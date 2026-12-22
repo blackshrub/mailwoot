@@ -128,6 +128,9 @@ const TABLES: &str = "
     CREATE TABLE unread_words (mail INTEGER PRIMARY KEY REFERENCES mails (id) ON DELETE CASCADE);
     PRAGMA user_version = 1;";
 
+/// Mails that a search found are fetched after new mail, which has far lower ranks, and before all others.
+const WANTED: i64 = 1_000_000;
+
 impl Store {
     pub fn open(path: &Path) -> Result<Self> {
         let db = Connection::open(path)?;
@@ -201,6 +204,27 @@ impl Store {
     /// The account of a mail and its number at Gmail.
     pub fn gmail(&self, mail: u32) -> Result<(u16, u64)> {
         self.0.prepare_cached("SELECT account, gmail FROM mails WHERE id = ?")?.query_row([mail], |row| Ok((row.get(0)?, row.get::<_, i64>(1)?.cast_unsigned())))
+    }
+
+    /// Fetches these mails, which a search at Gmail found, before the ones that nobody asks for. Gives how many are not here yet.
+    pub(crate) fn want(&mut self, account: u16, found: &[u64], after: usize) -> Result<usize> {
+        self.step(|step| {
+            let mut new = 0;
+            for (n, gmail) in found.iter().enumerate() {
+                new += step
+                    .prepare_cached(
+                        "INSERT INTO unfetched SELECT ?1, ?2, ?3 WHERE NOT EXISTS (SELECT 1 FROM mails WHERE account = ?1 AND gmail = ?2)
+                         ON CONFLICT DO UPDATE SET rank = min(rank, excluded.rank)",
+                    )?
+                    .execute(params![account, gmail.cast_signed(), (after + n) as i64 - WANTED])?;
+            }
+            Ok(new)
+        })
+    }
+
+    /// Nobody waits any longer for what an earlier search found.
+    pub(crate) fn calm(&mut self) -> Result<()> {
+        self.0.prepare_cached("UPDATE unfetched SET rank = 0 WHERE rank BETWEEN ? AND -1")?.execute([-WANTED]).map(|_| ())
     }
 
     /// Every mail of the conversation that `mail` is part of, oldest first, the ones in Trash and Spam too.

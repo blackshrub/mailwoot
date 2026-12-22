@@ -18,7 +18,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use block2::{Block, RcBlock};
-use dispatch2::DispatchQueue;
+use dispatch2::{DispatchQueue, DispatchTime};
 use engine::changes::Action;
 use engine::worker::Event;
 use objc2::rc::Retained;
@@ -47,6 +47,7 @@ pub struct Window {
     place: Cell<Place>,
     /// The conversation to open as soon as the list with it is there.
     wanted: RefCell<Vec<u32>>,
+    searches: Cell<u64>,
     /// The person is putting a conversation away, so the next one may open.
     acting: Cell<bool>,
 }
@@ -69,7 +70,17 @@ impl Window {
             let named = named.map_or("", |rest| rest.split(['"', ' ', ')']).next().unwrap_or_default());
             self.header.name(&format!("Searching {}", if named.is_empty() && place.account.is_none() { "All" } else { named }));
         }
-        with_mails(|mails| mails.list(place, text.trim()));
+        let text = text.trim().to_string();
+        with_mails(|mails| mails.list(place, &text));
+        // What is on this Mac shows at once. Gmail is asked about the rest when the person stops typing for a moment.
+        let number = self.searches.get() + 1;
+        self.searches.set(number);
+        let ask = move || with_window(|w| {
+            if w.searches.get() == number {
+                with_mails(|mails| mails.tell(Event::Search(text.clone(), place.account)));
+            }
+        });
+        let _ = DispatchQueue::main().after(DispatchTime::try_from(Duration::from_millis(300)).expect("a moment fits"), ask);
     }
 
     /// The engine has something. Runs on the main thread soon after.
@@ -396,7 +407,7 @@ fn build(mtm: MainThreadMarker) -> Window {
             button.setFrameOrigin(NSPoint::new(9.0 + 20.0 * n as f64, button.frame().origin.y));
         }
     }
-    Window { window, header, places, list, reader, place: Cell::new(START), wanted: RefCell::default(), acting: Cell::new(false) }
+    Window { window, header, places, list, reader, place: Cell::new(START), wanted: RefCell::default(), searches: Cell::new(0), acting: Cell::new(false) }
 }
 
 fn menu(app: &NSApplication, mtm: MainThreadMarker) {

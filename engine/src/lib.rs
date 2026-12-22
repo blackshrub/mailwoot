@@ -3,6 +3,7 @@
 //! for what they sent. `worker` runs that for all accounts at once, and `google` signs in.
 pub mod bits;
 pub mod changes;
+pub mod compose;
 pub mod first;
 pub mod google;
 mod hash;

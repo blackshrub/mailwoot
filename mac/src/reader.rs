@@ -4,11 +4,12 @@ use std::cell::{Cell, OnceCell, RefCell};
 use block2::Block;
 use dispatch2::DispatchQueue;
 use engine::changes::Action;
+use engine::message::{Message, Picture};
 use engine::place::Folder;
 use engine::worker::Event;
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
-use objc2::{AnyThread, DefinedClass, Message, MainThreadMarker, MainThreadOnly, define_class, msg_send};
+use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{NSAutoresizingMaskOptions as Fit, NSEvent, NSView, NSWorkspace};
 use objc2_foundation::{NSData, NSError, NSNumber, NSObject, NSObjectProtocol, NSRect, NSString, NSURLResponse};
 use objc2_web_kit::{
@@ -60,11 +61,22 @@ define_class!(
             let name = NSString::from_str(name).stringByRemovingPercentEncoding().map_or_else(|| name.to_string(), |name| name.to_string());
             let number = FETCHING.with_borrow_mut(|(last, tasks)| {
                 *last += 1;
-                tasks.push((*last, task.retain()));
+                tasks.push((*last, objc2::Message::retain(task)));
                 *last
             });
-            let give = Box::new(move |found| DispatchQueue::main().exec_async(move || fetched(number, found)));
-            crate::with_mails(|mails| mails.tell(Event::Picture(mail.parse().unwrap_or(u32::MAX), name, give)));
+            let mail = mail.parse().unwrap_or(u32::MAX);
+            let give = Box::new(move |whole: Option<&Message>| {
+                let found = whole.and_then(|whole| whole.picture(&name));
+                DispatchQueue::main().exec_async(move || match found {
+                    Some((kind, Picture::Here(bytes))) => fetched(number, Some((kind, bytes))),
+                    Some((kind, Picture::There(at))) => {
+                        let give = Box::new(move |bytes: Option<Vec<u8>>| DispatchQueue::main().exec_async(move || fetched(number, bytes.map(|bytes| (kind, bytes)))));
+                        crate::with_mails(|mails| mails.tell(Event::Bytes(mail, at, give)));
+                    }
+                    None => fetched(number, None),
+                });
+            });
+            crate::with_mails(|mails| mails.tell(Event::Whole(mail, give)));
         }
 
         /// After this WebKit takes no answer any more.

@@ -10,9 +10,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde::Deserialize;
 
 use crate::changes::{Action, Undo};
-use crate::google::{Code, Google, Token};
+use crate::google::{Code, Google, Token, form};
 use crate::index::{INBOX, Mail, SENT, UNREAD};
-use crate::message::{Message, Picture, attached};
+use crate::message::{Message, attached, number};
 use crate::store::{Account, Store};
 use crate::sync::{Call, Method, News, Reply, Sync};
 use crate::words::Words;
@@ -47,13 +47,19 @@ pub enum Event {
     Act(Vec<u32>, Action),
     /// Takes the last of these back.
     Undo,
-    /// A picture that came with this mail, by its name there.
-    Picture(u32, String, Give),
+    /// The whole mail as Gmail has it, with its headers and files.
+    Whole(u32, GiveMail),
     Parts(u16, u64, Reply),
+    /// A file of this mail, by the name under which Gmail keeps it.
+    Bytes(u32, String, GiveBytes),
+    /// The person looks for this in one account or in all. Without a text they no longer do.
+    Search(String, Option<u16>),
+    Found { account: u16, search: u64, before: usize, path: String, reply: Reply },
 }
 
-/// Takes the kind of a picture and its bytes, or nothing if it cannot be had now.
-pub type Give = Box<dyn FnOnce(Option<(String, Vec<u8>)>) + Send>;
+/// Takes the mail, or nothing if it cannot be had now.
+pub type GiveMail = Box<dyn FnOnce(Option<&Message>) + Send>;
+pub type GiveBytes = Box<dyn FnOnce(Option<Vec<u8>>) + Send>;
 
 pub enum Tell {
     /// `new` has only what the person wants to hear about: unread mail from others that came into an Inbox after the start.
@@ -106,14 +112,18 @@ pub struct Worker {
     /// The last trouble that the person was told about.
     told: String,
     undo: Option<Undo>,
-    /// Pictures that wait for their mail, so that each mail is fetched once for all of them.
-    waiting: BTreeMap<(u16, u64), Vec<(String, Give)>>,
+    /// Who waits for a whole mail, so that it is fetched once for all of them.
+    waiting: BTreeMap<(u16, u64), Vec<GiveMail>>,
+    /// The number of the latest search. Answers to earlier ones count no more.
+    search: u64,
 }
 
 /// So often Gmail is asked for changes while the person looks at the window, and while they do not, in milliseconds.
 const FRONT: i64 = 5_000;
 const BACK: i64 = 15_000;
 const HOUR: i64 = 3_600_000;
+/// So many mails of one account a search at Gmail brings here at once. The others come with the rest of the mail.
+const MOST_FOUND: usize = 500;
 /// Google's advice for one request.
 const TOGETHER: usize = 50;
 const MARK: &str = "bagian-surat";
@@ -128,6 +138,19 @@ pub const COLORS: [u32; 21] = [
 #[serde(rename_all = "camelCase", default)]
 struct Profile {
     email_address: String,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct Hits {
+    messages: Vec<Hit>,
+    next_page_token: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Hit {
+    id: String,
 }
 
 #[derive(Default, Deserialize)]
@@ -151,7 +174,7 @@ fn now() -> i64 {
 impl Worker {
     /// `back` leads to the receiver that `run` gets. Without `google` nothing goes out.
     pub fn new(store: Store, words: Arc<Words>, google: Option<Google>, keys: Keys, around: Around, back: Sender<Event>) -> Result<Self> {
-        let mut this = Self { store, words, fed: 0, google, keys, each: vec![], around, back, online: true, every: FRONT, told: String::new(), undo: None, waiting: BTreeMap::new() };
+        let mut this = Self { store, words, fed: 0, google, keys, each: vec![], around, back, online: true, every: FRONT, told: String::new(), undo: None, waiting: BTreeMap::new(), search: 0 };
         let known = this.store.accounts()?;
         for account in known {
             let own = this.own(account);
@@ -370,13 +393,13 @@ impl Worker {
                     self.acted(changed, false);
                 }
             }
-            Event::Picture(mail, name, give) => {
+            Event::Whole(mail, give) => {
                 let Ok((account, gmail)) = self.store.gmail(mail) else {
                     give(None);
                     return Ok(());
                 };
                 let waiting = self.waiting.entry((account, gmail)).or_default();
-                waiting.push((name, give));
+                waiting.push(give);
                 if waiting.len() == 1 {
                     let back = self.back.clone();
                     self.get(account, &format!("messages/{gmail:x}?format=full"), Box::new(move |reply| drop(back.send(Event::Parts(account, gmail, reply)))));
@@ -384,14 +407,38 @@ impl Worker {
             }
             Event::Parts(account, gmail, reply) => {
                 let mail = if let Reply::Answer(200, body) = &reply { serde_json::from_slice::<Message>(body).ok() } else { None };
-                for (name, give) in self.waiting.remove(&(account, gmail)).unwrap_or_default() {
-                    match mail.as_ref().and_then(|mail| mail.picture(&name)) {
-                        Some((kind, Picture::Here(bytes))) => give(Some((kind, bytes))),
-                        Some((kind, Picture::There(at))) => self.get(account, &format!("messages/{gmail:x}/attachments/{at}"), Box::new(move |reply| {
-                            give(if let Reply::Answer(200, body) = &reply { attached(body).map(|bytes| (kind, bytes)) } else { None });
-                        })),
-                        None => give(None),
-                    }
+                for give in self.waiting.remove(&(account, gmail)).unwrap_or_default() {
+                    give(mail.as_ref());
+                }
+            }
+            Event::Bytes(mail, at, give) => match self.store.gmail(mail) {
+                Ok((account, gmail)) => self.get(account, &format!("messages/{gmail:x}/attachments/{at}"), Box::new(move |reply| {
+                    give(if let Reply::Answer(200, body) = &reply { attached(body) } else { None });
+                })),
+                Err(_) => give(None),
+            },
+            Event::Search(text, account) => {
+                self.search += 1;
+                self.store.calm()?;
+                if !text.is_empty() {
+                    let path = format!("messages?maxResults=100&{}", form(&[("q", &text)]));
+                    let all = self.each.iter().map(|own| own.account.id).filter(|id| account.is_none_or(|one| one == *id));
+                    all.for_each(|id| self.look(id, 0, path.clone()));
+                }
+            }
+            Event::Found { account, search, before, path, reply } => {
+                let found: Hits = if let Reply::Answer(200, body) = &reply { serde_json::from_slice(body).unwrap_or_default() } else { Hits::default() };
+                if search != self.search {
+                    return Ok(());
+                }
+                let mails: Vec<u64> = found.messages.iter().filter_map(|hit| number(&hit.id)).collect();
+                if self.store.want(account, &mails, before)? > 0 && let Some(own) = self.each.iter_mut().find(|own| own.account.id == account) {
+                    own.next = 0;
+                }
+                let before = before + mails.len();
+                if let Some(page) = found.next_page_token.filter(|_| before < MOST_FOUND) {
+                    let path = path.split("&pageToken").next().unwrap_or_default();
+                    self.look(account, before, format!("{path}&pageToken={page}"));
                 }
             }
         }
@@ -404,6 +451,12 @@ impl Worker {
             own.next = 0;
         }
         (self.around.tell)(Tell::Acted(changed, read));
+    }
+
+    /// Asks Gmail for older mail that fits the search, which may not be here yet.
+    fn look(&self, account: u16, before: usize, path: String) {
+        let (back, search) = (self.back.clone(), self.search);
+        self.get(account, &path.clone(), Box::new(move |reply| drop(back.send(Event::Found { account, search, before, path, reply }))));
     }
 
     /// Reads something at Gmail that has nothing to do with what is kept here.

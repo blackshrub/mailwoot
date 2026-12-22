@@ -226,7 +226,8 @@ impl Gmail {
                 }
                 let below = ask("pageToken").map_or(u64::MAX, hex);
                 let label = ask("labelIds");
-                let fits = |id: &u64| self.view(*id).is_some_and(|(_, state)| label.is_none_or(|label| state.labels.as_ref().unwrap().contains(label)));
+                let text = ask("q");
+                let fits = |id: &u64| text.is_none_or(|text| self.mails[id].marker == text) && self.view(*id).is_some_and(|(_, state)| label.is_none_or(|label| state.labels.as_ref().unwrap().contains(label)));
                 let found: Vec<u64> = self.mails.keys().rev().copied().filter(|id| *id < below && fits(id)).take(self.habits.page + 1).collect();
                 let page = &found[..found.len().min(self.habits.page)];
                 let more = (found.len() > page.len()).then(|| format!("{:x}", page[page.len() - 1]));

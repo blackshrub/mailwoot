@@ -240,7 +240,7 @@ mod tests {
         // Twenty accounts are known from before, one signs in now.
         let keys: Keys = (0..20).map(|n| (format!("akun{n}@contoh.example"), format!("kunci-{n}"))).collect();
         let worker = Worker::new(Store::open(&dir.join("mail.db")).unwrap(), words.clone(), google, keys, around, back.clone()).unwrap();
-        let mut world = World { worker, server: Server::new(21, 30, START), sent, told, events, now: START, new: Cell::new(0) };
+        let mut world = World { worker, server: Server::new(22, 30, START), sent, told, events, now: START, new: Cell::new(0) };
         assert_eq!(world.told().1.last().unwrap(), "20 accounts");
         let token = format!(r#"{{"access_token":"akses-20-1","expires_in":3599,"refresh_token":"kunci-20","scope":"https://mail.google.com/"}}"#);
         world.server.accounts[20].token = 1;
@@ -278,7 +278,7 @@ mod tests {
             assert_eq!(at_gmail.join(" "), labels);
         }
         let (give, got) = channel();
-        back.send(Event::Picture(mail, "x@y".into(), Box::new(move |picture| give.send(picture.is_none()).unwrap()))).unwrap();
+        back.send(Event::Whole(mail, Box::new(move |mail| give.send(mail.is_some_and(|mail| mail.picture("x@y").is_none())).unwrap()))).unwrap();
         world.pass(100);
         assert!(got.try_recv().unwrap());
         world.told();
@@ -308,6 +308,21 @@ mod tests {
         back.send(Event::Online(true)).unwrap();
         world.pass(2_000);
         assert_eq!(world.told().0, 1);
+
+        // A new account has more mail than Gmail hands out in ten minutes. What a search finds comes first, however old it is.
+        let old = world.server.accounts[21].gmail.arrive(&["INBOX"], "langka", None);
+        for _ in 0..900 {
+            world.server.accounts[21].gmail.arrive(&["INBOX"], "banyak", None);
+        }
+        world.server.accounts[21].token = 1;
+        let token = r#"{"access_token":"akses-21-1","expires_in":3599,"refresh_token":"kunci-21","scope":"https://mail.google.com/"}"#;
+        back.send(Event::Exchanged(Reply::Answer(200, token.into()))).unwrap();
+        world.pass(60_000);
+        let here = |id| (1..3000).any(|mail| store.gmail(mail).is_ok_and(|(_, number)| number == id));
+        assert!(!here(old));
+        back.send(Event::Search("langka".into(), None)).unwrap();
+        world.pass(3_000);
+        assert!(here(old));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -6,6 +6,7 @@ use serde::Deserialize;
 
 use crate::index::{FILES, Mail};
 use crate::store::{Head, New};
+use crate::compose::Origin;
 use crate::text::from_html;
 
 /// Gmail leaves the padding out, others put it in.
@@ -48,6 +49,7 @@ struct Header {
 struct Body {
     data: String,
     attachment_id: String,
+    size: u32,
 }
 
 /// A picture that came with a mail: its bytes, or the name under which Gmail keeps them.
@@ -154,7 +156,41 @@ fn to_html(text: &str) -> String {
     format!("<div style=\"white-space:pre-wrap\">{safe}</div>")
 }
 
+/// A file that hangs on a mail or stands in its text.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Attached {
+    pub name: String,
+    pub kind: String,
+    pub size: u32,
+    /// What the text calls it after `cid:`. Empty for a file that the person sees as an attachment.
+    pub id: String,
+    /// The name under which Gmail keeps it.
+    pub at: String,
+}
+
 impl Message {
+    /// What an answer or a forwarded copy has to know about this mail.
+    pub fn origin(&self) -> Origin {
+        let line = |name: &str| words(self.payload.header(name));
+        Origin {
+            id: line("Message-ID"), references: line("References"), reply_to: line("Reply-To"), from: line("From"), to: line("To"), cc: line("Cc"), date: line("Date"), subject: line("Subject"),
+        }
+    }
+
+    pub fn files(&self) -> Vec<Attached> {
+        let mut parts = vec![];
+        self.payload.all(&mut parts);
+        let files = parts.into_iter().filter(|part| !part.body.attachment_id.is_empty());
+        files.map(|part| {
+            let beside = part.header("Content-Disposition").trim_start().to_ascii_lowercase().starts_with("attachment");
+            let id = part.header("Content-ID").trim().trim_matches(['<', '>']);
+            Attached {
+                name: words(&part.filename), kind: part.mime_type.clone(), size: part.body.size,
+                id: if beside { String::new() } else { id.into() }, at: part.body.attachment_id.clone(),
+            }
+        }).collect()
+    }
+
     /// The kind and the content of the picture that the text calls `cid:` and this name.
     pub fn picture(&self, name: &str) -> Option<(String, Picture)> {
         let mut parts = vec![];

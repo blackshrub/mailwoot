@@ -136,7 +136,7 @@ impl Door {
     }
 }
 
-fn form(pairs: &[(&str, &str)]) -> String {
+pub(crate) fn form(pairs: &[(&str, &str)]) -> String {
     let mut out = String::new();
     for (name, value) in pairs {
         let _ = write!(out, "{}{name}=", if out.is_empty() { "" } else { "&" });
