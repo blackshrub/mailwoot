@@ -1,6 +1,6 @@
 //! Runs all accounts on one thread that sleeps until something is due. The questions "what changed?" of all accounts go out in one request,
 //! so 21 accounts cost the network and the battery as much as one.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::error::Error;
 use std::fmt::Write;
 use std::sync::Arc;
@@ -13,6 +13,7 @@ use crate::changes::{Action, Undo};
 use crate::google::{Code, Google, Token, form};
 use crate::index::{INBOX, Mail, SENT, UNREAD};
 use crate::message::{Message, attached, number};
+use crate::outbox::{Post, Written};
 use crate::store::{Account, Store};
 use crate::sync::{Call, Method, News, Reply, Sync};
 use crate::words::Words;
@@ -47,6 +48,12 @@ pub enum Event {
     Act(Vec<u32>, Action),
     /// Takes the last of these back.
     Undo,
+    /// The mail as the person has written it so far. It leaves at this time, in milliseconds since 1970, or stays a draft without one.
+    Write(Paper, Option<i64>),
+    /// The mail with this marker shall not leave yet, and is a draft again.
+    Hold(u16, String),
+    /// The person threw it away.
+    Away(u16, String),
     /// The whole mail as Gmail has it, with its headers and files.
     Whole(u32, GiveMail),
     Parts(u16, u64, Reply),
@@ -55,6 +62,17 @@ pub enum Event {
     /// The person looks for this in one account or in all. Without a text they no longer do.
     Search(String, Option<u16>),
     Found { account: u16, search: u64, before: usize, path: String, reply: Reply },
+}
+
+/// A mail that the person writes. The marker is its Message-ID without the brackets, from the first word until it is sent.
+pub struct Paper {
+    pub account: u16,
+    pub marker: String,
+    pub raw: Vec<u8>,
+    /// The conversation it answers, by Gmail's number.
+    pub thread: Option<u64>,
+    /// It was a draft at Gmail before this program knew it.
+    pub old: bool,
 }
 
 /// Takes the mail, or nothing if it cannot be had now.
@@ -67,6 +85,12 @@ pub enum Tell {
     /// The person changed these mails. With `true` they were only read, and a list of unread mail keeps them for now.
     Acted(Vec<Mail>, bool),
     Accounts(Vec<Account>),
+    /// The mail with this marker went out.
+    Sent(String),
+    /// It did not, or nobody knows. With what Gmail says about it, which may be nothing.
+    Unsent(String, String),
+    /// It is on its way already, so it can be neither changed nor held back.
+    Late(String),
     /// Google no longer takes the key of this address.
     SignIn(String),
     /// In words for the person.
@@ -114,6 +138,9 @@ pub struct Worker {
     undo: Option<Undo>,
     /// Who waits for a whole mail, so that it is fetched once for all of them.
     waiting: BTreeMap<(u16, u64), Vec<GiveMail>>,
+    /// Mails that were sent or thrown away since the start. The outbox forgets them, and a late word from their window must not bring one back:
+    /// it would go out twice.
+    gone: HashSet<(u16, String)>,
     /// The number of the latest search. Answers to earlier ones count no more.
     search: u64,
 }
@@ -176,7 +203,7 @@ fn now() -> i64 {
 impl Worker {
     /// `back` leads to the receiver that `run` gets. Without `google` nothing goes out.
     pub fn new(store: Store, words: Arc<Words>, google: Option<Google>, keys: Keys, around: Around, back: Sender<Event>) -> Result<Self> {
-        let mut this = Self { store, words, fed: 0, google, keys, each: vec![], around, back, online: true, every: FRONT, told: String::new(), undo: None, waiting: BTreeMap::new(), search: 0 };
+        let mut this = Self { store, words, fed: 0, google, keys, each: vec![], around, back, online: true, every: FRONT, told: String::new(), undo: None, waiting: BTreeMap::new(), gone: HashSet::new(), search: 0 };
         if this.words.is_new() {
             this.store.feed_all()?;
         }
@@ -413,6 +440,31 @@ impl Worker {
                     self.acted(changed, false);
                 }
             }
+            Event::Write(paper, after) => {
+                let Paper { account, marker, raw, thread, old } = paper;
+                let late = self.gone.contains(&(account, marker.clone()));
+                if late || self.store.write(&Written { account, raw: &raw, marker: &marker, thread, old }, after)?.is_none() {
+                    (self.around.tell)(Tell::Late(marker));
+                }
+                self.hurry(account);
+            }
+            Event::Hold(account, marker) => {
+                let held = match self.store.outgoing(account, &marker)? {
+                    Some(id) => self.store.take_back(id)?,
+                    None => false,
+                };
+                if !held {
+                    (self.around.tell)(Tell::Late(marker));
+                }
+                self.hurry(account);
+            }
+            Event::Away(account, marker) => {
+                if let Some(id) = self.store.outgoing(account, &marker)? {
+                    self.store.throw_away(id)?;
+                }
+                self.gone.insert((account, marker));
+                self.hurry(account);
+            }
             Event::Whole(mail, give) => {
                 let Ok((account, gmail)) = self.store.gmail(mail) else {
                     give(None);
@@ -465,6 +517,11 @@ impl Worker {
         Ok(())
     }
 
+    /// Something of this account may be due now.
+    fn hurry(&mut self, account: u16) {
+        self.each.iter_mut().filter(|own| own.account.id == account).for_each(|own| own.next = 0);
+    }
+
     /// Tells the window at once, and Gmail as soon as there is a way.
     fn acted(&mut self, changed: Vec<Mail>, read: bool) {
         for own in self.each.iter_mut().filter(|own| changed.iter().any(|mail| mail.account == own.account.id)) {
@@ -505,7 +562,15 @@ impl Worker {
         let mut news = std::mem::take(&mut own.sync.news);
         let is_news = |mail: &Mail| mail.flags & (INBOX | UNREAD | SENT) == INBOX | UNREAD && i64::from(mail.date) * 1000 >= own.since;
         news.new.retain(|id| news.changed.iter().any(|mail| mail.id == *id && is_news(mail)));
-        // `posts` comes from mail to send, which the window does not have yet.
+        for post in std::mem::take(&mut news.posts) {
+            (self.around.tell)(match post {
+                Post::Sent(marker) => {
+                    self.gone.insert((id, marker.clone()));
+                    Tell::Sent(marker)
+                }
+                Post::Stuck(marker, answer) => Tell::Unsent(marker, why(answer.as_bytes())),
+            });
+        }
         if news.told.iter().any(|told| told.label != "UNREAD") {
             self.trouble("Gmail did not accept a change. The list shows the mail as it is at Gmail.".into());
         }

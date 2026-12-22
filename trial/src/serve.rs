@@ -165,7 +165,7 @@ mod tests {
     use engine::changes::Action;
     use engine::store::Store;
     use engine::words::{ANYWHERE, Words};
-    use engine::worker::{Around, Done, Event, Keys, Request, Tell, Worker};
+    use engine::worker::{Around, Done, Event, Keys, Paper, Request, Tell, Worker};
 
     use super::*;
 
@@ -218,6 +218,9 @@ mod tests {
                         self.new.set(self.new.get() + news.new.len());
                     }
                     Tell::Acted(changed, _) => mails += changed.len(),
+                    Tell::Sent(marker) => rest.push(format!("sent {marker}")),
+                    Tell::Unsent(marker, why) => rest.push(format!("unsent {marker}: {why}")),
+                    Tell::Late(marker) => rest.push(format!("late {marker}")),
                     Tell::Accounts(accounts) => rest.push(format!("{} accounts", accounts.len())),
                     Tell::SignIn(address) => rest.push(format!("sign in {address}")),
                     Tell::Trouble(text) | Tell::Disk(text) => rest.push(text),
@@ -288,6 +291,44 @@ mod tests {
         world.pass(100);
         assert!(got.try_recv().unwrap());
         world.told();
+
+        // A mail that is written: a draft that follows every change, a send that is taken back in time, and one that is not.
+        let nine = store.accounts().unwrap().iter().find(|account| account.address == "user9@mail.example").unwrap().id;
+        let paper = |marker: &str, text: &str| Paper { account: nine, marker: marker.into(), raw: format!("{marker}#{text}").into(), thread: None, old: false };
+        let ours = |marker: &str| (nine, marker.to_string());
+        let drafts = |world: &World, marker: &str| world.server.accounts[9].gmail.drafts_of(marker).join(" ");
+        back.send(Event::Write(paper("one", "a"), None)).unwrap();
+        world.pass(1_000);
+        assert_eq!(drafts(&world, "one"), "one#a");
+        back.send(Event::Write(paper("one", "b"), None)).unwrap();
+        world.pass(5_000);
+        assert_eq!(drafts(&world, "one"), "one#b");
+        back.send(Event::Write(paper("one", "c"), Some(world.now + 5_000))).unwrap();
+        world.pass(3_000);
+        let (account, marker) = ours("one");
+        back.send(Event::Hold(account, marker)).unwrap();
+        world.pass(20_000);
+        assert_eq!((drafts(&world, "one"), world.server.accounts[9].gmail.sent.len()), ("one#c".into(), 0));
+        assert_eq!(world.told().1, Vec::<String>::new());
+        back.send(Event::Write(paper("one", "d"), Some(world.now + 5_000))).unwrap();
+        world.pass(4_000);
+        assert!(world.server.accounts[9].gmail.sent.is_empty());
+        world.pass(4_000);
+        assert_eq!((world.server.accounts[9].gmail.sent["one"], &*world.server.accounts[9].gmail.said["one"], drafts(&world, "one")), (1, "one#d", String::new()));
+        assert_eq!(world.told().1, ["sent one"]);
+        // Too late for all of these. A draft that is thrown away is gone at Gmail too.
+        let (account, marker) = ours("one");
+        back.send(Event::Hold(account, marker)).unwrap();
+        back.send(Event::Write(paper("one", "e"), Some(0))).unwrap();
+        back.send(Event::Write(paper("two", "a"), None)).unwrap();
+        world.pass(2_000);
+        assert_eq!((world.told().1, drafts(&world, "two")), (vec!["late one".to_string(); 2], "two#a".into()));
+        let (account, marker) = ours("two");
+        back.send(Event::Away(account, marker)).unwrap();
+        back.send(Event::Write(paper("two", "b"), None)).unwrap();
+        world.pass(600_000);
+        assert_eq!((drafts(&world, "two"), world.server.accounts[9].gmail.sent["one"], world.server.accounts[9].gmail.sent.len()), (String::new(), 1, 1));
+        assert_eq!(world.told().1, ["late two"]);
 
         // Google forgets a token early. A second later all is well again.
         world.server.accounts[3].token += 1;

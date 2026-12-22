@@ -71,11 +71,12 @@ pub(crate) enum Ask {
     Remove,
 }
 
+/// What became of a mail, by its marker.
 #[derive(Debug, PartialEq)]
 pub enum Post {
-    Sent(i64),
-    /// The mail did not go out, or nobody knows. Gmail's words, or empty when there is no answer to be had.
-    Stuck(i64, String),
+    Sent(String),
+    /// The mail did not go out, or nobody knows. Gmail's answer, or empty when there is none to be had.
+    Stuck(String, String),
 }
 
 /// A call: how, where to, its JSON, and the mail that goes with it.
@@ -146,6 +147,11 @@ impl Store {
                 }
             }
         })
+    }
+
+    /// The number of a mail in the outbox.
+    pub fn outgoing(&self, account: u16, marker: &str) -> Result<Option<i64>> {
+        self.0.prepare_cached("SELECT id FROM outbox WHERE account = ? AND marker = ?")?.query_row(params![account, marker], |row| row.get(0)).optional()
     }
 
     /// Stops a mail that was not sent yet, and keeps it as a draft. False when it is too late.
@@ -268,14 +274,14 @@ impl Out {
             (Ask::Make, _) if reply.is_lost() => (self.step, self.first, self.untidy) = (Step::Making, now, true),
             (Ask::Send, _) if reply.is_lost() => (self.step, self.first) = (Step::Sending, now),
             (Ask::Send, Reply::Answer(200, _)) => {
-                news = Some(Post::Sent(self.id));
+                news = Some(Post::Sent(self.marker.clone()));
                 (self.step, self.draft) = (Step::Tidy, String::new());
             }
             (Ask::Send, Reply::Answer(404, _)) => (self.step, self.first) = (Step::Gone, now),
             (Ask::Make | Ask::Change | Ask::Send, Reply::Answer(..500, body)) => {
                 self.step = Step::Stuck;
                 trouble = String::from_utf8_lossy(body).into_owned();
-                news = Some(Post::Stuck(self.id, trouble.clone()));
+                news = Some(Post::Stuck(self.marker.clone(), trouble.clone()));
             }
             (Ask::Find, Reply::Answer(200, body)) => {
                 let found: Drafts = serde_json::from_slice(body).unwrap_or_default();
@@ -291,11 +297,11 @@ impl Out {
                 // shortcut: a mail that the person sent into the same conversation from another device within these minutes would count as well.
                 let sent = |m: &Message| m.label_ids.iter().any(|label| label == "SENT") && m.internal_date.parse().is_ok_and(|at: i64| at >= self.first - SEARCH);
                 if thread.messages.iter().any(sent) {
-                    news = Some(Post::Sent(self.id));
+                    news = Some(Post::Sent(self.marker.clone()));
                     (self.step, self.draft) = (Step::Tidy, String::new());
                 } else if now >= self.first + SEARCH {
                     (self.step, self.draft) = (Step::Stuck, String::new());
-                    news = Some(Post::Stuck(self.id, String::new()));
+                    news = Some(Post::Stuck(self.marker.clone(), String::new()));
                 }
             }
             (Ask::Leftovers, Reply::Answer(200, body)) => {

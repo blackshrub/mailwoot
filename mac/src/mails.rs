@@ -348,6 +348,8 @@ fn work(dir: &Path, asked: &Receiver<Ask>, answer: &Sender<Answer>, gmail: Gmail
                     answer.send(Answer::Accounts(accounts))?;
                     (list, counts) = (true, true);
                 }
+                Ask::Tell(Tell::Unsent(_, why)) => answer.send(Answer::Trouble(format!("A mail was not sent. {why}")))?,
+                Ask::Tell(Tell::Sent(_) | Tell::Late(_)) => {}
                 Ask::Tell(Tell::SignIn(address)) => answer.send(Answer::SignIn(address))?,
                 Ask::Tell(Tell::Trouble(trouble)) => answer.send(Answer::Trouble(trouble))?,
                 Ask::Tell(Tell::Disk(trouble)) => {
