@@ -79,10 +79,37 @@ line stands between list and reader. The sidebar has no line, it throws a soft s
 - Subject at x 823, y 132, bold, about 18. A small arrow for "add label" and one grey pill per label with an x follow it.
 - Avatar 40 at x 823, y 173. Sender at x 879, "To:" line under it with a small arrow that opens all addresses.
 - Right side of that line: a crossed-out eye when a tracker was stopped, "Today, 10:50", reply, Block (only for bulk senders), more.
+- Conversation: when some mails sit in Trash or Spam, a band 35 high on `#e6f4ff` under the subject says "13 messages in this thread are
+  hidden because it was moved to trash or spam." with "Show all messages" in the accent colour at its right.
+- Older mails are one entry each: avatar 40, name 15 bold `#656565`, one line of preview and the date in `#aeb0b2`. Between the first and the
+  last of them a grey disc 40 with a white number and "more emails". The newest mail is open under them. Entries follow each other every 66.
+- Marked important (Gmail): a yellow arrow 15 x 13, `#ffd41a`, after the subject.
 - Text of a plain mail starts at x 823, y 263. An HTML mail starts at y 247, centred in the pane.
 - Reply and Forward: two buttons 150 x 45, 20 apart, border 1, radius about 5, right under a short mail. When the mail is longer than the
   window they sit in a bar 81 high at the bottom with a shadow above it.
 - More: Reply, Forward, Pin Thread, Snooze Thread, Archive, Flag, Move to Folder, Apply Labels, Print Thread, Collapse All.
+
+### Compose
+
+Its own window, 1728 x 542 when the main window is full size, bottom corners rounded. Positions count from its top left.
+
+- Traffic lights as in the main window. No title.
+- Four fields, 44 high each, the first from y 34, lines `#e7ebed` from x 10 to 10 before the right edge: TO, CC, FROM, Subject.
+- "TO", "CC", "FROM": 13 semibold capitals, `#797d80`, at x 20. "BCC" the same at the right end of the TO line. "Subject" is a placeholder,
+  `#b6bdc2`, at x 20. The cursor stands in TO, 1 x 18, accent colour.
+- FROM: name and address in black at x 78, a small triangle 8 wide after it. Signature icon 23 at the right end, `#b6bdc2`.
+- Format bar, 44 high, icons `#797d80`, 34 apart from centre to centre. From x 27: bold, italic, underline, strike through, clear format, colour
+  (square 14, radius 3). Line at 220. Font name at 242 with an arrow at 315. Line at 333. Size at 352 with an arrow at 368. From x 391: emoji,
+  stickers, link, indent, outdent, left, centre, right, quote, code, numbers, bullets.
+- Text area up to a full-width line at y 487.
+- Bottom bar 54 high: paper plane 19 and "Send" 15 bold in the accent colour at x 27, line at 115, clock (send later) at 145, line at 174,
+  paperclip 204, picture 246, templates 288 with an arrow, line at 332. At the right end a bin and "Delete", `#797d80`.
+- Closing an empty one leaves no draft: the Drafts count stayed the same.
+
+Send later: a white panel 523 x 427 in the middle, radius about 12, soft shadow, the window behind it darkened by 30%. A red close dot
+at its top left, "Send Later" 17 bold, "All times are in WIB" 17 grey, a gear at the right (opens Schedule Options), a line.
+Then "Later today 18:00", "Tomorrow 9:00", "Next week Monday at 9:00", 50 apart, name black and time grey, each with a ring 24 at
+the right. "Pick date & time" with an arrow. "Schedule": 440 x 44, fully round, accent colour, white bold.
 
 ### Search
 
@@ -155,10 +182,13 @@ From a recording at 15 pictures a second, so each figure is good to 0.07 seconds
 | Type in the search field until the first results | 1.3 s |
 | Until the list stops changing | 4.7 s |
 | Clear the search until the Inbox is back | 0.7 s |
+| Click Compose until the window is there | 0.9 s |
 
-Main process 118 MB of memory. Its helper processes were not counted.
+Memory: 780 MB in 26 processes with 21 accounts, added up with `ps` on 22 December 2026. `ps` counts memory that processes share
+more than once, so ours is measured with the same command. The main process alone had 118 MB.
 
 ## Not seen yet
 
-The composer (opening it may create a draft), the sidebar below Trash, dark mode, the bottom and full-screen layouts, a conversation with
-several mails, the snooze and move panels, the undo message, multi-select, Add Account, notifications, start time and total memory.
+The composer with text, files or addresses in it, its pop-ups for colour, font, size, emoji, stickers, templates and dates, the sidebar below
+Trash, dark mode, the bottom and full-screen layouts, the snooze and move panels, the undo message, multi-select, Add Account,
+notifications and start time.
