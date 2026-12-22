@@ -123,7 +123,7 @@ fn draw(page: &Page, pictures: &Pictures, mail: u32, high: f64) -> Option<(CFRet
     let start = Instant::now();
     let area = rect(0.0, 0.0, WIDE, high);
     themed(|t| pen.fill(area, &t.white));
-    scenes::draw(&pen, page, pictures, mail, (0.0, 0.0), area, None);
+    scenes::draw(&pen, page, pictures, mail, (0.0, 0.0), area, None, &[]);
     let took = start.elapsed().as_secs_f64() * 1e3;
     CGBitmapContextCreateImage(Some(&to)).map(|image| (image, took))
 }
@@ -135,7 +135,7 @@ fn first_calls() -> Vec<String> {
         let asked = NSMutableURLRequest::requestWithURL(&url);
         asked.setAssumesHTTP3Capable(n % 2 == 1);
         let (tell, told) = std::sync::mpsc::channel();
-        let done = RcBlock::new(move |_: *mut NSData, response: *mut NSURLResponse, _: *mut NSError| drop(tell.send(!response.is_null())));
+        let done = RcBlock::new(move |_: *mut NSData, response: *mut NSURLResponse, _: *mut NSError| { let _ = tell.send(!response.is_null()); });
         let start = Instant::now();
         // SAFETY: the block takes what the system hands over, and the sender may be used on any thread.
         unsafe { NSURLSession::sessionWithConfiguration(&NSURLSessionConfiguration::ephemeralSessionConfiguration()).dataTaskWithRequest_completionHandler(&asked, &done) }.resume();

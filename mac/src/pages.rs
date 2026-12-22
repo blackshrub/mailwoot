@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use dispatch2::DispatchQueue;
 use engine::page::layout::Sizes;
 use engine::page::scene::Scene;
+use engine::page::style::Color;
 use engine::page::text::{Face, Fonts};
 use objc2_core_foundation::CFRetained;
 use objc2_core_text::CTLine;
@@ -17,13 +18,20 @@ use crate::letters::{self, Letters};
 pub struct Page {
     pub scene: Rc<Scene>,
     lines: Vec<OnceCell<Option<CFRetained<CTLine>>>>,
+    /// Only a dark window asks for it.
+    grounds: OnceCell<Vec<Option<Color>>>,
 }
 
 impl Page {
     pub fn new(scene: impl Into<Rc<Scene>>) -> Self {
         let scene = scene.into();
         let lines = scene.runs.iter().map(|_| OnceCell::new()).collect();
-        Self { scene, lines }
+        Self { scene, lines, grounds: OnceCell::new() }
+    }
+
+    /// What lies behind each run.
+    pub fn grounds(&self) -> &[Option<Color>] {
+        self.grounds.get_or_init(|| self.scene.grounds())
     }
 
     pub fn line(&self, run: usize) -> Option<&CFRetained<CTLine>> {
@@ -63,7 +71,7 @@ impl Pages {
                     if answer.send((job.mail, job.width, scene)).is_err() {
                         return;
                     }
-                    DispatchQueue::main().exec_async(|| crate::with_window(|w| w.reader.laid()));
+                    DispatchQueue::main().exec_async(crate::reader::laid);
                 }
             })
             .expect("macOS starts a thread");

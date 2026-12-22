@@ -1,17 +1,20 @@
 //! The column on the left: new mail and refresh, which stay in place, and under them every account with its unread count.
 use std::cell::{Cell, RefCell};
 
+use engine::changes::Action;
 use engine::place::Folder;
 use engine::store::Account;
 use engine::worker::Event;
 use objc2::rc::Retained;
-use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
-use objc2_app_kit::{NSAutoresizingMaskOptions, NSEvent, NSScrollView, NSScrollerStyle, NSView};
-use objc2_foundation::{NSPoint, NSRect, NSSize};
+use objc2::runtime::ProtocolObject;
+use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2_app_kit::{NSAutoresizingMaskOptions, NSDragOperation, NSDraggingInfo, NSEvent, NSMenu, NSMenuItem, NSScrollView, NSScrollerStyle, NSView};
+use objc2_foundation::{NSArray, NSPoint, NSRect, NSSize, NSString};
 
-use crate::draw::{Pen, rect, rgb, rgba, themed};
+use crate::deed::{self, Deed};
+use crate::draw::{Pen, rect, rgb, themed};
 use crate::mails::{Counts, Place, START};
-use crate::tiles;
+use crate::{settings, tiles};
 use crate::touch::{Touch, fade};
 
 pub const WIDTH: f64 = 250.0;
@@ -46,7 +49,7 @@ define_class!(
                 themed(|t| {
                     pen.fill(self.bounds(), &t.white);
                     let pill = rect(13.0, 30.0, 116.0, 33.0);
-                    pen.shadowed(1.0, 5.0, &rgba(0, 0.2), || pen.round(pill, 16.5, &t.white));
+                    pen.shadowed(1.0, 5.0, &t.pill_shade, || pen.round(pill, 16.5, if t.dark { &t.pill } else { &t.white }));
                     self.ivars().draw(pen, t, COMPOSE, pill, 16.5);
                     self.ivars().draw(pen, t, REFRESH, rect(206.0, 31.0, 32.0, 32.0), 8.0);
                     pen.icon(&t.icons.pencil, 26.0, 36.5, 20.0, &t.accent);
@@ -174,8 +177,110 @@ define_class!(
         fn mouse_up(&self, _event: &NSEvent) {
             self.ivars().touch.down(self, None);
         }
+
+        /// What can be done with an account or with one of its labels.
+        #[unsafe(method_id(menuForEvent:))]
+        fn menu_for(&self, event: &NSEvent) -> Option<Retained<NSMenu>> {
+            self.menu_at(event)
+        }
+
+        #[unsafe(method(newLabel:))]
+        fn new_label(&self, item: &NSMenuItem) {
+            if let Some((account, _)) = named(item) {
+                make_label(account);
+            }
+        }
+
+        #[unsafe(method(editLabel:))]
+        fn edit_label(&self, item: &NSMenuItem) {
+            if let Some((account, label)) = named(item) {
+                rename_label(account, label);
+            }
+        }
+
+        #[unsafe(method(deleteLabel:))]
+        fn delete_label(&self, item: &NSMenuItem) {
+            if let Some((account, label)) = named(item) {
+                delete_label(account, label);
+            }
+        }
+
+        #[unsafe(method(showAccount:))]
+        fn show_account(&self, item: &NSMenuItem) {
+            if let Some((account, _)) = named(item) {
+                crate::prefs::open(crate::prefs::Tab::Accounts, Some(account));
+            }
+        }
+
+        #[unsafe(method(draggingEntered:))]
+        fn drag_entered(&self, info: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
+            self.dragged(info)
+        }
+
+        #[unsafe(method(draggingUpdated:))]
+        fn drag_moved(&self, info: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
+            self.dragged(info)
+        }
+
+        #[unsafe(method(draggingExited:))]
+        fn drag_left(&self, _info: Option<&ProtocolObject<dyn NSDraggingInfo>>) {
+            self.ivars().touch.over(self, None);
+        }
+
+        #[unsafe(method(performDragOperation:))]
+        fn dropped(&self, info: &ProtocolObject<dyn NSDraggingInfo>) -> bool {
+            self.ivars().touch.over(self, None);
+            let target = self.target(info);
+            let any = target.is_some();
+            match target {
+                Some((mails, _, Drop::Do(action))) => deed::act(&mails, action),
+                Some((mails, _, Drop::Snooze)) => deed::run(Deed::Snooze, &mails),
+                None => {}
+            }
+            any
+        }
     }
 );
+
+/// What letting go of conversations on a place does with them.
+enum Drop {
+    Do(Action),
+    Snooze,
+}
+
+fn named(item: &NSMenuItem) -> Option<(u16, u32)> {
+    let about = item.representedObject()?.downcast::<NSString>().ok()?.to_string();
+    let (account, label) = about.split_once(' ')?;
+    Some((account.parse().ok()?, label.parse().ok()?))
+}
+
+/// Gmail's name for a label and the one that people see.
+fn label(account: u16, number: u32) -> Option<(String, String)> {
+    let mut found = None;
+    crate::with_mails(|mails| found = mails.labels(account).into_iter().find(|label| label.0 == number).map(|label| (label.1, label.2)));
+    found
+}
+
+pub fn make_label(account: u16) {
+    crate::prompt("New Label", "", "Create", move |name| crate::with_mails(|mails| mails.tell(Event::Label(account, None, Some(name)))));
+}
+
+pub fn rename_label(account: u16, number: u32) {
+    let Some((gmail, name)) = label(account, number) else { return };
+    let old = name.clone();
+    crate::prompt("Rename Label", &name, "Rename", move |name| if name != old {
+        crate::with_mails(|mails| mails.tell(Event::Label(account, Some(gmail.clone()), Some(name))));
+    });
+}
+
+pub fn delete_label(account: u16, number: u32) {
+    let Some((gmail, name)) = label(account, number) else { return };
+    let text = "The label comes off all its mails, at Gmail and on this Mac. The mails themselves stay. This cannot be taken back.";
+    crate::ask(&format!("Delete the label \"{name}\"?"), text, &["Delete".into()], move |_| {
+        crate::with_window(|w| if w.place().folder == Folder::Label(number) { w.places.choose(Place { account: Some(account), folder: Folder::Inbox }) });
+        crate::with_mails(|mails| mails.tell(Event::Label(account, Some(gmail.clone()), None)));
+    });
+}
 
 enum Item {
     All,
@@ -204,8 +309,87 @@ impl Places {
         // SAFETY: the usual way to make a view.
         let this: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: rect(0.0, 0.0, WIDTH, ROW)] };
         Touch::watch(&this);
+        this.registerForDraggedTypes(&NSArray::from_retained_slice(&[NSString::from_str(crate::list::DRAG)]));
         this.fit();
         this
+    }
+
+    fn menu_at(&self, event: &NSEvent) -> Option<Retained<NSMenu>> {
+        let (item, _) = self.rows().into_iter().nth(self.at(event)?)?;
+        let (account, label) = match item {
+            Item::Account(account) | Item::Folder(Some(account), Folder::Inbox) => (account, None),
+            Item::Folder(Some(account), Folder::Label(label)) => (account, Some(label)),
+            _ => return None,
+        };
+        let menu = NSMenu::new(self.mtm());
+        let mut names = vec![("New Label...", sel!(newLabel:))];
+        if label.is_some() {
+            names.extend([("Rename Label...", sel!(editLabel:)), ("Delete Label...", sel!(deleteLabel:))]);
+        } else {
+            names.push(("Account Settings...", sel!(showAccount:)));
+        }
+        for (name, action) in names {
+            // SAFETY: the methods exist in this class and take the item, and any object may be kept with one.
+            unsafe {
+                let item = NSMenuItem::initWithTitle_action_keyEquivalent(NSMenuItem::alloc(self.mtm()), &NSString::from_str(name), Some(action), &NSString::new());
+                item.setTarget(Some(self));
+                item.setRepresentedObject(Some(&NSString::from_str(&format!("{account} {}", label.unwrap_or(0)))));
+                menu.addItem(&item);
+            }
+        }
+        Some(menu)
+    }
+
+    /// The conversations over a place, its line, and what letting go does. `None` where nothing would happen.
+    fn target(&self, info: &ProtocolObject<dyn NSDraggingInfo>) -> Option<(Vec<u32>, usize, Drop)> {
+        let named = info.draggingPasteboard().stringForType(&NSString::from_str(crate::list::DRAG))?.to_string();
+        let mails: Vec<u32> = named.split(',').filter_map(|mail| mail.parse().ok()).collect();
+        let at = self.convertPoint_fromView(info.draggingLocation(), None);
+        let (n, (item, _)) = self.rows().into_iter().enumerate().find(|(_, (_, y))| (*y..y + ROW).contains(&at.y))?;
+        let mut account = None;
+        crate::with_mails(|all| account = all.flags(&mails).2);
+        let place = item.place();
+        // A mail cannot change its account.
+        if place.account.is_some() && place.account != account {
+            return None;
+        }
+        let mut open = START;
+        crate::with_window(|w| open = w.place());
+        if open == place {
+            return None;
+        }
+        let from = if let Folder::Label(label) = open.folder { Some(label) } else { None };
+        let drop = match place.folder {
+            Folder::Inbox => Drop::Do(Action::Inbox),
+            Folder::Unread => Drop::Do(Action::Unread),
+            Folder::Flagged => Drop::Do(Action::Flag),
+            Folder::Pinned => Drop::Do(Action::Pin),
+            Folder::Spam => Drop::Do(Action::Spam),
+            Folder::Trash => Drop::Do(Action::Trash),
+            Folder::Snoozed => Drop::Snooze,
+            Folder::Label(label) => Drop::Do(Action::Move(label, from)),
+            Folder::Today | Folder::Drafts | Folder::Sent => return None,
+        };
+        Some((mails, n, drop))
+    }
+
+    fn dragged(&self, info: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
+        let target = self.target(info).map(|(_, n, _)| n);
+        self.ivars().touch.over(self, target);
+        if target.is_some() { NSDragOperation::Move } else { NSDragOperation::None }
+    }
+
+    /// Goes to the place above or below.
+    pub fn step(&self, by: isize) {
+        let places: Vec<Place> = self.rows().iter().filter(|(item, _)| !matches!(item, Item::Folder(Some(_), Folder::Inbox))).map(|(item, _)| item.place()).collect();
+        let now = self.ivars().chosen.get().and_then(|now| places.iter().position(|place| *place == now)).unwrap_or(0);
+        let next = now.saturating_add_signed(by).min(places.len() - 1);
+        if next != now {
+            self.choose(places[next]);
+            if let Some((_, y)) = self.rows().iter().find(|(item, _)| item.place() == places[next]) {
+                self.scrollRectToVisible(rect(0.0, *y, WIDTH, ROW));
+            }
+        }
     }
 
     /// Every line and where it starts.
@@ -222,6 +406,9 @@ impl Places {
                 add(Item::Account(account.id));
                 if self.ivars().open.get() == Some(account.id) {
                     Folder::LISTED.into_iter().for_each(|folder| add(Item::Folder(Some(account.id), folder)));
+                    // Names with a slash are labels inside labels, and come in the order of the alphabet.
+                    mails.labels(account.id).into_iter().filter(|label| !settings::with(|settings| settings.hidden_labels.contains(&(account.address.clone(), label.1.clone()))))
+                        .for_each(|label| add(Item::Folder(Some(account.id), Folder::Label(label.0))));
                 }
             }
         });
@@ -265,6 +452,7 @@ impl Places {
 
     fn draw(&self, pen: &Pen, dirty: NSRect, accounts: &[Account]) {
         let counts = self.ivars().counts.borrow();
+        let (icons, all_counts) = settings::with(|settings| (settings.sidebar_icons, settings.show_unread_for_all));
         themed(|t| {
             pen.fill(self.bounds(), &t.white);
             pen.fill(rect(30.0, LINE, 220.0, 1.0), &t.line);
@@ -291,13 +479,15 @@ impl Places {
                 match item {
                     Item::All => {
                         pen.disc(rect(19.0, y + 10.0, 18.0, 18.0), &t.accent);
-                        pen.icon(&t.icons.email, 22.0, y + 13.0, 12.0, &t.white);
+                        pen.icon(&t.icons.email, 22.0, y + 13.0, 12.0, &t.on_accent);
                         pen.text(font, color, "All Inboxes", 49.0, y + 9.0, 17.0, 160.0);
                         count(Some(&counts.unread.iter().sum()), y);
                     }
                     Item::Account(id) => {
                         let Some(account) = accounts.iter().find(|a| a.id == id) else { continue };
-                        pen.fill(rect(12.0, y + 8.0, 2.0, 22.0), &rgb(account.color));
+                        if account.color != settings::NO_COLOR {
+                            pen.fill(rect(12.0, y + 8.0, 2.0, 22.0), &rgb(account.color));
+                        }
                         pen.disc(rect(19.0, y + 10.0, 18.0, 18.0), &rgb(0xa0c3ff));
                         pen.disc(rect(24.5, y + 13.0, 7.0, 7.0), &rgb(0x4374e0));
                         pen.round(rect(22.0, y + 21.0, 12.0, 6.0), 3.0, &rgb(0x4374e0));
@@ -317,12 +507,21 @@ impl Places {
                             Folder::Drafts => &i.drafts,
                             Folder::Spam => &i.spam,
                             Folder::Trash => &i.trash,
+                            Folder::Label(_) => &i.label,
                         };
                         // The folders of an account are set in under its name.
                         let (x, listed, numbers): (_, &[Folder], _) =
                             if account.is_some() { (31.0, &Folder::LISTED, &counts.open) } else { (19.0, &Folder::GATHERED, &counts.gathered) };
-                        pen.icon(icon, x, y + 10.0, 18.0, if mine { &t.accent } else { &t.place });
-                        pen.text(font, color, folder.name(), x + 30.0, y + 9.0, 17.0, 150.0);
+                        let mut left = x;
+                        if icons {
+                            pen.icon(icon, x, y + 10.0, 18.0, if mine { &t.accent } else { &t.place });
+                            left += 30.0;
+                        }
+                        let name = if let (Folder::Label(number), Some(account)) = (folder, account) { label(account, number).map(|label| label.1).unwrap_or_default() } else { folder.name().into() };
+                        pen.text(font, color, &name, left, y + 9.0, 17.0, 205.0 - left);
+                        if !all_counts && folder != Folder::Inbox {
+                            continue;
+                        }
                         count(listed.iter().position(|f| *f == folder).and_then(|n| numbers.get(n)), y);
                     }
                 }

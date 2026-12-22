@@ -5,12 +5,12 @@ use objc2::rc::Retained;
 use objc2::runtime::{ProtocolObject, Sel};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSAutoresizingMaskOptions, NSColor, NSControl, NSControlTextEditingDelegate, NSEvent, NSFocusRingType, NSFont, NSFontAttributeName, NSFontWeightRegular,
+    NSAutoresizingMaskOptions, NSControl, NSControlTextEditingDelegate, NSEvent, NSFocusRingType, NSFont, NSFontAttributeName, NSFontWeightRegular,
     NSForegroundColorAttributeName, NSKernAttributeName, NSTextField, NSTextFieldDelegate, NSTextView, NSView,
 };
 use objc2_foundation::{NSAttributedString, NSDictionary, NSNotification, NSNumber, NSObjectProtocol, NSRect, NSString};
 
-use crate::draw::{Pen, rect, themed};
+use crate::draw::{Pen, native, rect, themed};
 use crate::tiles;
 
 pub const HEIGHT: f64 = 68.0;
@@ -109,17 +109,7 @@ impl Header {
         let field = NSTextField::initWithFrame(NSTextField::alloc(mtm), rect(frame.size.width - FROM_RIGHT + 30.0, 25.0, WIDE - 60.0, 18.0));
         // SAFETY: a constant exported by AppKit.
         let font = NSFont::systemFontOfSize_weight(14.0, unsafe { NSFontWeightRegular });
-        let light = NSColor::colorWithSRGBRed_green_blue_alpha(182.0 / 255.0, 189.0 / 255.0, 194.0 / 255.0, 1.0);
-        // SAFETY: both keys hold the type of object that AppKit expects.
-        let place = unsafe {
-            let kern = NSNumber::new_f64(-0.47);
-            let looks = NSDictionary::from_slices(
-                &[NSFontAttributeName, NSForegroundColorAttributeName, NSKernAttributeName], &[font.as_ref(), light.as_ref(), kern.as_ref()],
-            );
-            NSAttributedString::new_with_attributes(&NSString::from_str("Search all emails"), &looks)
-        };
         field.setFont(Some(&font));
-        field.setPlaceholderAttributedString(Some(&place));
         field.setBezeled(false);
         field.setDrawsBackground(false);
         field.setFocusRingType(NSFocusRingType::None);
@@ -132,7 +122,25 @@ impl Header {
         // SAFETY: the header lives as long as the program, and so does its field.
         unsafe { field.setDelegate(Some(ProtocolObject::from_ref(&*this))) };
         this.ivars().field.set(field).ok();
+        this.redress();
         this
+    }
+
+    /// Takes the colours of now.
+    pub fn redress(&self) {
+        let Some(field) = self.ivars().field.get() else { return };
+        let Some(font) = field.font() else { return };
+        let light = themed(|t| native(t.light_hex));
+        // SAFETY: the keys hold the type of object that AppKit expects.
+        let place = unsafe {
+            let kern = NSNumber::new_f64(-0.47);
+            let looks = NSDictionary::from_slices(
+                &[NSFontAttributeName, NSForegroundColorAttributeName, NSKernAttributeName], &[font.as_ref(), light.as_ref(), kern.as_ref()],
+            );
+            NSAttributedString::new_with_attributes(&NSString::from_str("Search all emails"), &looks)
+        };
+        field.setPlaceholderAttributedString(Some(&place));
+        self.setNeedsDisplay(true);
     }
 
     pub fn typed(&self) -> String {

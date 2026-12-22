@@ -1,7 +1,7 @@
 //! The window's side of the engine. Lists and searches are worked out on a thread of their own, so typing and scrolling never wait for
 //! them. The texts of the few mails on the screen are read directly, which takes a tenth of a millisecond.
 use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -13,12 +13,13 @@ use engine::changes::Action;
 use engine::first;
 use engine::google::Google;
 use engine::heights::Heights;
-use engine::index::{Mail, Row, SPAM, TRASH, UNREAD, place_of};
+use engine::index::{BACK, DRAFT, INBOX, Mail, PINNED, Row, SPAM, TRASH, UNREAD, place_of};
+use engine::leave::{self, Leave};
 use engine::line::{Line, line};
 use engine::names::{picture, shown};
 use engine::compose::Origin;
 use engine::people::{People, addresses};
-use engine::place::Folder;
+use engine::place::{Folder, first as put_first};
 use engine::query::{Context, marks, search};
 use engine::store::{Account, Store};
 use engine::when;
@@ -71,10 +72,14 @@ pub enum Answer {
     List(Found),
     Counts(Counts),
     Accounts(Vec<Account>),
+    /// The person's own labels are others now.
+    Labels,
     /// Mails that just came into an Inbox.
     New(Vec<u32>),
     /// The mail with this marker has left, or could not be taken back any more.
     Sent(String),
+    /// It had left before the person took it back or changed it.
+    Late(String),
     /// It has not, with what Gmail says about it.
     Unsent(String, String),
     /// Google wants the person to sign in to this address again.
@@ -94,6 +99,7 @@ pub struct Counts {
 
 pub struct Mails {
     pub accounts: RefCell<Vec<Account>>,
+    kept_labels: RefCell<HashMap<u16, Vec<(u32, String, String)>>>,
     dir: PathBuf,
     store: Store,
     ask: Sender<Ask>,
@@ -123,14 +129,32 @@ pub struct Letter {
     pub unread: bool,
     /// Its pictures may be fetched from the internet.
     pub outside: bool,
+    /// It came from a list that says how to leave it.
+    pub list: bool,
+    /// The person has not sent it yet.
+    pub draft: bool,
 }
 
+/// Stands for the Inbox among the numbers of the labels.
+pub const INBOX_TAG: u32 = u32::MAX;
+
+/// What stands behind the subject of a conversation.
+#[derive(Default, PartialEq)]
+pub struct Tags {
+    pub labels: Vec<(u32, String)>,
+    pub important: bool,
+}
+
+#[derive(Default)]
 pub struct Talk {
     pub subject: String,
+    pub tags: Tags,
     /// Oldest first.
     pub mails: Vec<Letter>,
     /// So many more lie in Trash or Spam.
     pub aside: usize,
+    /// The newest one comes first.
+    pub down: bool,
 }
 
 impl Mails {
@@ -138,10 +162,11 @@ impl Mails {
     pub fn open(dir: PathBuf, first: Place) -> Result<Self, Box<dyn Error>> {
         std::fs::create_dir_all(&dir)?;
         let store = Store::open(&dir.join("mail.db"))?;
-        let accounts = store.accounts()?;
+        let mut accounts = store.accounts()?;
+        settings::with(|settings| settings.dress(&mut accounts));
         let kept = first::read(&dir.join(FIRST)).map(|(rows, mut counts)| {
             let unread = counts.split_off(counts.len().min(Folder::GATHERED.len()));
-            (Found { heights: Heights::new(&rows), rows: rows.into(), ..Found::default() }, Counts { unread, gathered: counts, open: vec![] })
+            (Found { heights: heights(&rows), rows: rows.into(), ..Found::default() }, Counts { unread, gathered: counts, open: vec![] })
         });
         let (ask, asked) = channel();
         let (answer, answers) = channel();
@@ -153,7 +178,7 @@ impl Mails {
         std::thread::Builder::new().name("engine".into())
             // shortcut: a disk that cannot be read ends the program. One that cannot be written to is told and tried again.
             .spawn(move || work(&folder, &asked, &answer, gmail).expect("the mail on this Mac can be read"))?;
-        Ok(Self { accounts: RefCell::new(accounts), dir, store, ask, events, answers, number: Cell::new(0), first: Cell::new(kept), signing_in: Cell::new(None) })
+        Ok(Self { accounts: RefCell::new(accounts), kept_labels: RefCell::default(), dir, store, ask, events, answers, number: Cell::new(0), first: Cell::new(kept), signing_in: Cell::new(None) })
     }
 
     /// Lets the person sign in with Google in their browser. The account comes by itself after that.
@@ -185,18 +210,81 @@ impl Mails {
         self.send(Ask::Gmail);
     }
 
-    /// Does something with the conversation of a mail. In Trash and Spam that means the mails that lie there, elsewhere all the others.
-    pub fn act(&self, mail: u32, action: Action) {
-        let Ok(all) = self.store.conversation(mail) else { return };
-        let mut mails: Vec<_> = all.into_iter().map(|(mail, _)| mail).collect();
+    /// The mails of the conversation of `mail`, oldest first. In Trash and Spam that means the ones that lie there, elsewhere all the others.
+    fn together(&self, mail: u32) -> Vec<Mail> {
+        let mut mails: Vec<_> = self.store.conversation(mail).unwrap_or_default().into_iter().map(|(mail, _)| mail).collect();
         let aside = |mail: &Mail| mail.flags & (TRASH | SPAM) != 0;
         let here = mails.iter().find(|one| one.id == mail).is_some_and(aside);
         mails.retain(|mail| aside(mail) == here);
-        // A star belongs to one mail. Edison and Gmail put it on the newest.
-        if action == Action::Flag {
-            mails.drain(..mails.len().saturating_sub(1));
+        mails
+    }
+
+    /// Does something with the conversations of these mails, in one step that can be taken back.
+    pub fn act(&self, mails: &[u32], action: Action) {
+        let each = mails.iter().flat_map(|mail| {
+            let mut mails = self.together(*mail);
+            // A star belongs to one mail. Edison and Gmail put it on the newest, and so do we with a pin.
+            if matches!(action, Action::Flag | Action::Pin) {
+                mails.drain(..mails.len().saturating_sub(1));
+            }
+            mails
+        });
+        self.tell(Event::Act(each.map(|mail| mail.id).collect(), action));
+    }
+
+    /// What any of these conversations has, what all of them have, and their account if it is the same one.
+    pub fn flags(&self, mails: &[u32]) -> (u16, u16, Option<u16>) {
+        let (mut any, mut all, mut account) = (0, u16::MAX, None);
+        for (n, mail) in mails.iter().enumerate() {
+            let mails = self.together(*mail);
+            let flags = mails.iter().fold(0, |flags, mail| flags | mail.flags);
+            (any, all) = (any | flags, all & flags);
+            let own = mails.first().map(|mail| mail.account);
+            account = if n == 0 { own } else { account.filter(|account| Some(*account) == own) };
         }
-        self.tell(Event::Act(mails.iter().map(|mail| mail.id).collect(), action));
+        (any, all, account)
+    }
+
+    /// The labels of an account, with their numbers and Gmail's names for them. The sidebar asks at every move of the pointer.
+    pub fn labels(&self, account: u16) -> Vec<(u32, String, String)> {
+        self.kept_labels.borrow_mut().entry(account).or_insert_with(|| self.store.labels(account).unwrap_or_default()).clone()
+    }
+
+    /// Gives the accounts the names, the colours and the order of now.
+    pub fn dress(&self) {
+        if let Ok(mut accounts) = self.store.accounts() {
+            settings::with(|settings| settings.dress(&mut accounts));
+            *self.accounts.borrow_mut() = accounts;
+        }
+    }
+
+    /// They are read again when they are asked for next.
+    pub fn forget_labels(&self) {
+        self.kept_labels.borrow_mut().clear();
+    }
+
+    /// The labels that any mail of these conversations has.
+    pub fn labels_on(&self, mails: &[u32]) -> HashSet<u32> {
+        mails.iter().flat_map(|mail| self.together(*mail)).flat_map(|mail| self.store.labels_of(mail.id).unwrap_or_default()).collect()
+    }
+
+    /// How to leave the list that a mail came from.
+    pub fn leave(&self, mail: u32) -> Option<Leave> {
+        leave::best(&self.store.leave(mail).ok()?)
+    }
+
+    /// Who wrote a mail: name and address.
+    pub fn sender(&self, mail: u32) -> Option<(String, String)> {
+        addresses(&self.store.head(mail).ok()?.from).into_iter().next()
+    }
+
+    /// The heading over the list.
+    pub fn title(&self, place: Place) -> String {
+        match (place.folder, place.account) {
+            _ if place == START => "All Inboxes".into(),
+            (Folder::Label(label), Some(account)) => self.labels(account).into_iter().find(|one| one.0 == label).map_or("Label".into(), |one| one.2),
+            (folder, _) => folder.name().into(),
+        }
     }
 
     /// For the thread that asks Gmail.
@@ -233,7 +321,12 @@ impl Mails {
     }
 
     pub fn line(&self, row: Row) -> Line {
-        line(row, &self.store.conversation(row.mail).unwrap_or_default(), &self.accounts.borrow())
+        let mails = self.store.conversation(row.mail).unwrap_or_default();
+        let mut line = line(row, &mails, &self.accounts.borrow());
+        if settings::with(|settings| settings.show_important) && let Some(label) = self.important_label(line.account) {
+            line.important = mails.iter().any(|(mail, _)| self.store.labels_of(mail.id).is_ok_and(|labels| labels.contains(&label)));
+        }
+        line
     }
 
     pub fn color(&self, account: u16) -> u32 {
@@ -261,8 +354,8 @@ impl Mails {
         let here = found.iter().find(|(one, _)| one.id == mail).is_some_and(|(one, _)| aside(one));
         let subject = found.first().map(|(_, head)| head.subject.clone()).unwrap_or_default();
         let shown_ones = found.iter().filter(|(one, _)| all || aside(one) == here).count();
-        let images = settings::with(|settings| settings.autoload_images);
-        let mails = found.iter().filter(|(one, _)| all || aside(one) == here).map(|(one, head)| {
+        let (images, down) = settings::with(|settings| (settings.autoload_images, settings.newest_first));
+        let mut mails: Vec<_> = found.iter().filter(|(one, _)| all || aside(one) == here).map(|(one, head)| {
             let (name, address) = addresses(&head.from).into_iter().next().unwrap_or_default();
             let (letter, disc) = picture(&name, &address);
             let to: Vec<String> = addresses(&head.to).iter().map(|(name, address)| shown(name, address, false, one.account, &accounts)).collect();
@@ -277,10 +370,59 @@ impl Mails {
                 preview: head.preview.clone(),
                 files: head.files.lines().map(str::to_owned).collect(),
                 unread: one.flags & UNREAD != 0,
+                list: self.leave(one.id).is_some(),
+                draft: one.flags & DRAFT != 0,
                 outside: images && one.flags & SPAM == 0,
             }
         }).collect();
-        Talk { subject, mails, aside: if here { 0 } else { found.len() - shown_ones } }
+        if down {
+            mails.reverse();
+        }
+        Talk { subject, tags: self.tags(mail), mails, down, aside: if here { 0 } else { found.len() - shown_ones } }
+    }
+
+    /// The labels of a conversation, and whether Gmail thinks that it is important.
+    pub fn tags(&self, mail: u32) -> Tags {
+        let (show, important) = settings::with(|settings| (settings.show_labels, settings.show_important));
+        let (mails, on) = (self.together(mail), self.labels_on(&[mail]));
+        let Some(first) = mails.first() else { return Tags::default() };
+        let mut labels = vec![];
+        if show {
+            labels.extend(mails.iter().any(|mail| mail.flags & INBOX != 0).then(|| (INBOX_TAG, "Inbox".into())));
+            labels.extend(self.labels(first.account).into_iter().filter(|label| on.contains(&label.0)).map(|label| (label.0, label.2)));
+        }
+        Tags { labels, important: important && self.important_label(first.account).is_some_and(|label| on.contains(&label)) }
+    }
+
+    fn important_label(&self, account: u16) -> Option<u32> {
+        self.store.label(account, "IMPORTANT").ok().flatten()
+    }
+
+    /// The number of the label for what matters, if these conversations are all of one account.
+    pub fn important(&self, mails: &[u32]) -> Option<u32> {
+        self.important_label(self.flags(mails).2?)
+    }
+
+    /// Whether the person wants to hear about this mail.
+    pub fn is_told(&self, mail: u32) -> bool {
+        let Ok(one) = self.store.mail(mail) else { return false };
+        let how = self.accounts.borrow().iter().find(|own| own.id == one.account).map(|own| settings::with(|settings| settings.accounts.get(&own.address).map(|own| own.notify.clone()).unwrap_or_default()));
+        match how.as_deref() {
+            Some("none") => false,
+            Some("important") => self.important_label(one.account).is_some_and(|label| self.store.labels_of(mail).is_ok_and(|labels| labels.contains(&label))),
+            _ => true,
+        }
+    }
+
+    pub fn is_draft(&self, mail: u32) -> bool {
+        self.store.mail(mail).is_ok_and(|mail| mail.flags & DRAFT != 0)
+    }
+
+    /// The page of Gmail in the browser with this conversation.
+    pub fn link(&self, mail: u32) -> Option<String> {
+        let one = self.store.mail(mail).ok()?;
+        let address = self.accounts.borrow().iter().find(|own| own.id == one.account)?.address.clone();
+        Some(format!("https://mail.google.com/mail/u/{address}/#all/{:x}", one.thread))
     }
 
     /// What an answer to a mail starts with: its account, its conversation at Gmail, its date, its head and its text.
@@ -335,6 +477,8 @@ fn work(dir: &Path, asked: &Receiver<Ask>, answer: &Sender<Answer>, gmail: Gmail
     let mut top = vec![];
     // Conversations that were read while the list was open.
     let mut read = HashSet::new();
+    // And the ones among them that stood at the top, because they had been put off.
+    let mut risen = HashSet::new();
     let (mut stale, mut refreshed, mut up) = (false, Instant::now(), false);
     loop {
         let next = if stale { asked.recv_timeout(PAUSE.saturating_sub(refreshed.elapsed())) } else { asked.recv().map_err(|_| RecvTimeoutError::Disconnected) };
@@ -347,6 +491,7 @@ fn work(dir: &Path, asked: &Receiver<Ask>, answer: &Sender<Answer>, gmail: Gmail
                 Ask::List { number: n, place: p, text: t } => {
                     if (p, &t) != (place, &text) {
                         read.clear();
+                        risen.clear();
                     }
                     (list, number, place, text) = (true, n, p, t);
                 }
@@ -362,6 +507,9 @@ fn work(dir: &Path, asked: &Receiver<Ask>, answer: &Sender<Answer>, gmail: Gmail
                 }
                 Ask::Tell(Tell::Acted(mails, only_read)) => {
                     for mail in &mails {
+                        if only_read && index.flags(mail.id) & BACK != 0 {
+                            risen.insert(index.thread(mail.id));
+                        }
                         index.put(mail);
                         if only_read { read.insert(index.thread(mail.id)) } else { read.remove(&index.thread(mail.id)) };
                     }
@@ -371,8 +519,18 @@ fn work(dir: &Path, asked: &Receiver<Ask>, answer: &Sender<Answer>, gmail: Gmail
                     answer.send(Answer::Accounts(accounts))?;
                     (list, counts) = (true, true);
                 }
+                Ask::Tell(Tell::Labels) => {
+                    answer.send(Answer::Labels)?;
+                    list = true;
+                }
+                Ask::Tell(Tell::Back(mails)) => {
+                    mails.iter().for_each(|mail| index.put(mail));
+                    answer.send(Answer::New(mails.iter().map(|mail| mail.id).collect()))?;
+                    (list, counts) = (true, true);
+                }
                 Ask::Tell(Tell::Unsent(marker, why)) => answer.send(Answer::Unsent(marker, why))?,
-                Ask::Tell(Tell::Sent(marker) | Tell::Late(marker)) => answer.send(Answer::Sent(marker))?,
+                Ask::Tell(Tell::Sent(marker)) => answer.send(Answer::Sent(marker))?,
+                Ask::Tell(Tell::Late(marker)) => answer.send(Answer::Late(marker))?,
                 Ask::Tell(Tell::SignIn(address)) => answer.send(Answer::SignIn(address))?,
                 Ask::Tell(Tell::Trouble(trouble)) => answer.send(Answer::Trouble(trouble))?,
                 Ask::Tell(Tell::Disk(trouble)) => {
@@ -397,9 +555,12 @@ fn work(dir: &Path, asked: &Receiver<Ask>, answer: &Sender<Answer>, gmail: Gmail
             // As in Edison, a mail that was just read stays among the unread ones until the person leaves the list.
             for row in shown.iter().filter(|row| read.contains(&row.thread)) {
                 if place_of(*row, &rows).is_none() {
-                    let at = rows.partition_point(|other| index.date(other.mail) > index.date(row.mail));
+                    let at = rows.iter().position(|other| other.flags & (PINNED | BACK) == 0 && index.date(other.mail) <= index.date(row.mail)).unwrap_or(rows.len());
                     rows.insert(at, Row { flags: row.flags & !UNREAD, ..*row });
                 }
+            }
+            if text.is_empty() && !matches!(place.folder, Folder::Trash | Folder::Spam | Folder::Drafts) {
+                put_first(&mut rows, |thread| risen.contains(&thread));
             }
             let rows = Arc::new(rows);
             if place == START && text.is_empty() {
@@ -408,7 +569,7 @@ fn work(dir: &Path, asked: &Receiver<Ask>, answer: &Sender<Answer>, gmail: Gmail
             // Mail that this list does not show changes nothing in the window.
             if list || rows != shown {
                 shown = rows.clone();
-                let heights = Heights::new(&rows);
+                let heights = heights(&rows);
                 answer.send(Answer::List(Found { number, place, rows, heights, marks, took: since.elapsed().as_secs_f64() * 1000.0 }))?;
             }
         }
@@ -436,6 +597,11 @@ fn work(dir: &Path, asked: &Receiver<Ask>, answer: &Sender<Answer>, gmail: Gmail
             std::thread::Builder::new().name("gmail".into()).spawn(move || ask_gmail(&dir, words, &gmail))?;
         }
     }
+}
+
+fn heights(rows: &[Row]) -> Heights {
+    let (lines, cards) = settings::looks();
+    Heights::new(rows, lines, cards)
 }
 
 fn open_words<'a>(words: &'a mut Option<Arc<Words>>, dir: &Path) -> std::io::Result<&'a Arc<Words>> {
@@ -470,7 +636,3 @@ fn tell_window() {
     DispatchQueue::main().exec_async(crate::take_answers);
 }
 
-/// The heading over the list.
-pub fn title(place: Place) -> &'static str {
-    if place == START { "All Inboxes" } else { place.folder.name() }
-}

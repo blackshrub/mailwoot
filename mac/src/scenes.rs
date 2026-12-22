@@ -3,12 +3,13 @@ use std::f64::consts::PI;
 use std::ptr::null_mut;
 
 use engine::page::layout::Rect;
+use engine::page::night;
 use engine::page::scene::What;
 use engine::page::style::Color;
 use objc2_core_foundation::{CGPoint, CGRect};
 use objc2_core_graphics::{CGColorSpace, CGContext, CGGradient, CGGradientDrawingOptions};
 
-use crate::draw::{Pen, rect, themed};
+use crate::draw::{Pen, rect, rgb, themed};
 use crate::pages::Page;
 use crate::pictures::{Picture, Pictures};
 
@@ -64,10 +65,17 @@ fn meets(a: &CGRect, b: &CGRect) -> bool {
     a.origin.y < b.origin.y + b.size.height && a.origin.y + a.size.height > b.origin.y
 }
 
-/// Draws what lies in `dirty`, with the page's corner at `x`, `y`.
-pub fn draw(pen: &Pen, page: &Page, pictures: &Pictures, mail: u32, (x, y): (f64, f64), dirty: CGRect, chosen: Option<(Spot, Spot)>) {
+/// Draws what lies in `dirty`, with the page's corner at `x`, `y`. `found` are the places that a search has found, with the one that it stands at.
+#[expect(clippy::too_many_arguments)]
+pub fn draw(pen: &Pen, page: &Page, pictures: &Pictures, mail: u32, (x, y): (f64, f64), dirty: CGRect, chosen: Option<(Spot, Spot)>, found: &[(Spot, Spot, bool)]) {
     let to = &*pen.0;
     let scene = &page.scene;
+    let (dark, night) = themed(|t| (t.dark, t.dark && t.adapts));
+    if dark && !night {
+        // A mail that keeps its colours needs the white paper that they were chosen for.
+        pen.round(rect(x - 12.0, y - 12.0, f64::from(scene.width) + 24.0, f64::from(scene.height) + 24.0), 8.0, &rgb(0xffffff));
+    }
+    let ground = |color: Color| if night { night::ground(color) } else { color };
     for item in &scene.items {
         let area = moved(&item.area, x, y);
         if !meets(&area, &dirty) && !matches!(item.what, What::Cut | What::Uncut) {
@@ -76,7 +84,7 @@ pub fn draw(pen: &Pen, page: &Page, pictures: &Pictures, mail: u32, (x, y): (f64
         let square = item.round == [0.0; 4];
         match &item.what {
             What::Fill(color) => {
-                paint(to, *color);
+                paint(to, ground(*color));
                 if square {
                     CGContext::fill_rect(Some(to), area);
                 } else {
@@ -85,6 +93,7 @@ pub fn draw(pen: &Pen, page: &Page, pictures: &Pictures, mail: u32, (x, y): (f64
                 }
             }
             What::Edge(thick, color) => {
+                let color = ground(*color);
                 let part = |at: usize| f64::from(color[at]) / 255.0;
                 CGContext::set_rgb_stroke_color(Some(to), part(0), part(1), part(2), part(3));
                 CGContext::set_line_width(Some(to), f64::from(*thick));
@@ -96,7 +105,12 @@ pub fn draw(pen: &Pen, page: &Page, pictures: &Pictures, mail: u32, (x, y): (f64
                 if let Some(area) = chosen.and_then(|(from, till)| marked(page, *at as usize, from, till)) {
                     themed(|t| pen.fill(rect(x + area.origin.x, y + area.origin.y, area.size.width, area.size.height), &t.chosen_text));
                 }
-                paint(to, run.color);
+                for (from, till, here) in found {
+                    if let Some(area) = marked(page, *at as usize, *from, *till) {
+                        themed(|t| pen.round(rect(x + area.origin.x - 1.0, y + area.origin.y, area.size.width + 2.0, area.size.height), 2.0, if *here { &t.flagged } else { &t.mark }));
+                    }
+                }
+                paint(to, if night { night::letters(run.color, page.grounds()[*at as usize]) } else { run.color });
                 let (left, base) = (x + f64::from(run.x), y + f64::from(run.base));
                 if let Some(line) = page.line(*at as usize) {
                     CGContext::set_text_position(Some(to), left, base);
@@ -136,7 +150,9 @@ pub fn draw(pen: &Pen, page: &Page, pictures: &Pictures, mail: u32, (x, y): (f64
                 CGContext::save_g_state(Some(to));
                 corners(to, area, item.round, 0.0);
                 CGContext::clip(Some(to));
-                colors(to, area, *way, stops);
+                // One that has any strong colour stays as it is.
+                let turned: Vec<_> = stops.iter().map(|(at, color)| (*at, ground(*color))).collect();
+                colors(to, area, *way, if turned.iter().zip(stops).all(|(new, old)| new != old) { &turned } else { stops });
                 CGContext::restore_g_state(Some(to));
             }
             What::Cut => {

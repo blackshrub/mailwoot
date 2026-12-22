@@ -1,0 +1,1155 @@
+//! The window with the settings. The pages, their words and their order are Edison's, without what needs Edison's server.
+use std::cell::{Cell, OnceCell, RefCell};
+use std::collections::{BTreeSet, HashSet};
+use std::rc::{Rc, Weak};
+
+use dispatch2::{DispatchQueue, MainThreadBound};
+use engine::names::picture;
+use engine::store::Account;
+use engine::worker::Event;
+use engine::{compose, page, rich, when};
+use objc2::rc::Retained;
+use objc2::runtime::ProtocolObject;
+use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
+use objc2_app_kit::{
+    NSAccessibility, NSAutoresizingMaskOptions as Fit, NSBackingStoreType, NSColorPanel, NSControlTextEditingDelegate, NSDatePicker, NSDatePickerElementFlags, NSDatePickerStyle, NSEvent, NSFocusRingType,
+    NSFont, NSImage, NSModalResponseOK, NSOpenPanel, NSScrollView, NSScrollerStyle, NSTextField, NSTextFieldDelegate, NSView, NSWindow, NSWindowStyleMask, NSWindowTitleVisibility,
+};
+use objc2_foundation::{NSData, NSDate, NSNotification, NSObjectProtocol, NSRect, NSSize, NSString};
+
+use crate::button::{Button, Pick, Style};
+use crate::composer::{FONTS, SIZES};
+use crate::deed::{self, Deed};
+use crate::draw::{Pen, rect, rgb, themed};
+use crate::editor::{Editor, Format, Given};
+use crate::forms::{Form, LEFT, Page, STEP, put, right};
+use crate::keys::{self, KEYS};
+use crate::settings::{self, Own, Settings, Text};
+use crate::sidebar::{Shadow, delete_label, make_label, rename_label};
+use crate::touch::{Touch, fade};
+use crate::with_mails;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Tab {
+    General,
+    Notifications,
+    Labels,
+    Accounts,
+    Appearance,
+    Actions,
+    Shortcuts,
+    Signatures,
+    Templates,
+    Snooze,
+    Schedule,
+    Blocked,
+}
+
+const TABS: [(Tab, &str, Pick); 12] = [
+    (Tab::General, "General", |i| &i.general),
+    (Tab::Notifications, "Notifications", |i| &i.notifications),
+    (Tab::Labels, "Labels", |i| &i.labels),
+    (Tab::Accounts, "Accounts", |i| &i.accounts),
+    (Tab::Appearance, "Appearance", |i| &i.appearance),
+    (Tab::Actions, "Customize Actions", |i| &i.actions),
+    (Tab::Shortcuts, "Shortcuts", |i| &i.shortcuts),
+    (Tab::Signatures, "Signatures", |i| &i.signatures),
+    (Tab::Templates, "Templates", |i| &i.templates),
+    (Tab::Snooze, "Snooze Options", |i| &i.snooze),
+    (Tab::Schedule, "Schedule Options", |i| &i.schedule),
+    (Tab::Blocked, "Blocked Senders", |i| &i.blocked),
+];
+
+const WIDE: f64 = 1102.0;
+const HIGH: f64 = 672.0;
+/// The part with the pages, and the one with the title.
+const SIDE: f64 = 250.0;
+const TOP: f64 = 73.0;
+const ROW: f64 = 36.0;
+/// The field for the search, and where the right half of a page with a list begins.
+const FIELD: (f64, f64) = (705.0, 380.0);
+const HALF: f64 = 320.0;
+
+/// Edison's colours for accounts.
+const COLORS: [u32; 24] = [
+    0xf44336, 0xef9a9a, 0xec407a, 0xf8bbd0, 0x9c27b0, 0xf497fd, 0x673ab7, 0xb39ddb, 0x3f51b5, 0xb2c2ff, 0x2196f3, 0xb6e3ff, 0x00bcd4, 0x8ee6e6, 0x4caf50, 0xbfecb8, 0xfdd835, 0xf8f88c, 0xfb8c00, 0xffd38a, 0x6d4c41,
+    0xa1887f, 0xa4a4a4, settings::NO_COLOR,
+];
+
+/// What a quick button or a swipe can do: the name in the settings, and the one for people.
+const DEEDS: [(&str, &str); 10] = [
+    ("none", "None"), ("archive", "Archive"), ("trash", "Trash"), ("spam", "Mark as Spam"), ("read", "Mark Read/Unread"), ("flag", "Flag/Unflag"), ("pin", "Pin/Unpin"), ("snooze", "Snooze"),
+    ("folder", "Move to Folder"), ("label", "Apply Labels"),
+];
+
+struct Prefs {
+    window: Retained<NSWindow>,
+    board: Retained<Board>,
+    scroll: Retained<NSScrollView>,
+    page: Retained<Page>,
+    search: Retained<NSTextField>,
+    tab: Cell<Tab>,
+    /// The account that a page is about, by its address.
+    account: RefCell<String>,
+    /// The signature or the template that is open.
+    text: Cell<usize>,
+    editor: RefCell<Option<Retained<Editor>>>,
+    /// Among the blocked: the ones that fit this, and the ones that are ticked.
+    find: RefCell<String>,
+    ticked: RefCell<BTreeSet<String>>,
+    /// The command that gets new keys.
+    asking: Cell<Option<usize>>,
+    /// All words of every page, for the search.
+    words: OnceCell<Vec<String>>,
+}
+
+thread_local! {
+    static OPEN: RefCell<Option<Rc<Prefs>>> = const { RefCell::new(None) };
+}
+
+fn with(f: impl FnOnce(&Rc<Prefs>)) {
+    if let Some(prefs) = OPEN.with_borrow(Clone::clone) {
+        f(&prefs);
+    }
+}
+
+#[derive(Default)]
+struct BoardState {
+    prefs: RefCell<Weak<Prefs>>,
+    touch: Touch,
+}
+
+define_class!(
+    /// Everything around the page: the names of the pages, the title and the search.
+    // SAFETY: NSView may be subclassed, and only methods meant for it are overridden.
+    #[unsafe(super(NSView))]
+    #[name = "EmailBoard"]
+    #[ivars = BoardState]
+    struct Board;
+
+    impl Board {
+        #[unsafe(method(isFlipped))]
+        fn is_flipped(&self) -> bool {
+            true
+        }
+
+        #[unsafe(method(drawRect:))]
+        fn draw_rect(&self, _dirty: NSRect) {
+            let (Some(pen), Some(prefs)) = (Pen::current(), self.ivars().prefs.borrow().upgrade()) else { return };
+            let (wide, high) = (self.bounds().size.width, self.bounds().size.height);
+            themed(|t| {
+                pen.fill(self.bounds(), &t.white);
+                for (row, (tab, name, icon)) in prefs.tabs().into_iter().enumerate() {
+                    let (y, mine) = (TOP + row as f64 * ROW, tab == prefs.tab.get());
+                    let area = rect(0.0, y, SIDE, ROW);
+                    if mine {
+                        pen.fill(area, &t.field);
+                    }
+                    self.ivars().touch.draw(&pen, t, row, area, 0.0);
+                    pen.icon(icon(&t.icons), 20.0, y + 10.0, 16.0, if mine { &t.text } else { &t.place });
+                    pen.text(if mine { &t.chosen } else { &t.side }, if mine { &t.text } else { &t.place }, name, 48.0, y, ROW, SIDE - 60.0);
+                }
+                let title = TABS.iter().find(|tab| tab.0 == prefs.tab.get()).map_or("", |tab| tab.1);
+                pen.text(&t.title, &t.text, title, SIDE + 20.0, 16.0, 40.0, FIELD.0 - SIDE - 30.0);
+                pen.fill(rect(SIDE, TOP - 1.0, wide - SIDE, 1.0), &t.line);
+                pen.round(rect(wide - WIDE + FIELD.0, 17.0, FIELD.1, 38.0), 8.0, &t.field);
+                pen.icon(&t.icons.search, wide - WIDE + FIELD.0 + 9.0, 27.0, 18.0, &t.light);
+                pen.fill(rect(SIDE, 0.0, 1.0, high), &t.field);
+            });
+        }
+
+        #[unsafe(method(mouseMoved:))]
+        fn moved(&self, event: &NSEvent) {
+            self.ivars().touch.over(self, self.at(event));
+        }
+
+        #[unsafe(method(mouseExited:))]
+        fn exited(&self, _event: &NSEvent) {
+            self.ivars().touch.over(self, None);
+        }
+
+        #[unsafe(method(mouseDown:))]
+        fn down(&self, event: &NSEvent) {
+            self.ivars().touch.down(self, self.at(event));
+        }
+
+        #[unsafe(method(mouseUp:))]
+        fn up(&self, event: &NSEvent) {
+            if let Some(row) = self.ivars().touch.up(self, self.at(event)) {
+                with(|prefs| if let Some((tab, ..)) = prefs.tabs().get(row) { prefs.show(*tab, false) });
+            }
+        }
+
+        /// Escape closes the window, as in the system's own settings.
+        #[unsafe(method(cancelOperation:))]
+        fn cancel(&self, _sender: Option<&objc2::runtime::AnyObject>) {
+            self.window().inspect(|window| window.performClose(None));
+        }
+    }
+
+    // SAFETY: the protocol has no extra conditions.
+    unsafe impl NSObjectProtocol for Board {}
+
+    // SAFETY: the method has the signature that AppKit calls.
+    unsafe impl NSControlTextEditingDelegate for Board {
+        #[unsafe(method(controlTextDidChange:))]
+        fn sought(&self, _note: &NSNotification) {
+            with(Prefs::seek);
+        }
+    }
+
+    // SAFETY: the protocol has no extra conditions.
+    unsafe impl NSTextFieldDelegate for Board {}
+);
+
+impl Board {
+    fn at(&self, event: &NSEvent) -> Option<usize> {
+        let at = self.convertPoint_fromView(event.locationInWindow(), None);
+        let row = ((at.y - TOP) / ROW).floor();
+        let mut count = 0;
+        with(|prefs| count = prefs.tabs().len());
+        (at.x < SIDE && row >= 0.0 && (row as usize) < count).then_some(row as usize)
+    }
+}
+
+/// Whether this is what lies under everything in this window.
+pub fn is_board(view: &NSView) -> bool {
+    view.downcast_ref::<Board>().is_some()
+}
+
+/// Opens the window, or brings it to the front.
+pub fn open(tab: Tab, account: Option<u16>) {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let there = OPEN.with_borrow(Option::is_some);
+    if !there {
+        let prefs = Prefs::new(mtm);
+        OPEN.set(Some(prefs));
+    }
+    with(|prefs| {
+        if let Some(own) = all().into_iter().find(|own| Some(own.id) == account) {
+            *prefs.account.borrow_mut() = own.address;
+        }
+        if !there || account.is_some() {
+            prefs.show(tab, false);
+        }
+        if !there {
+            prefs.window.center();
+        }
+        prefs.window.makeKeyAndOrderFront(None);
+    });
+}
+
+/// The window was closed.
+pub fn closed(window: &NSWindow) {
+    let ours = OPEN.with_borrow(|open| open.as_ref().is_some_and(|prefs| std::ptr::eq(&*prefs.window, window)));
+    if ours && let (Some(gone), Some(mtm)) = (OPEN.take(), MainThreadMarker::new()) {
+        // Its views may still be at work in the call that closed it.
+        let gone = MainThreadBound::new(gone, mtm);
+        DispatchQueue::main().exec_async(move || drop(gone));
+    }
+}
+
+/// The accounts or the labels are others now.
+pub fn renew() {
+    with(|prefs| {
+        let typing = prefs.window.firstResponder().is_some_and(|there| there.downcast::<objc2_app_kit::NSText>().is_ok());
+        if !typing && matches!(prefs.tab.get(), Tab::Labels | Tab::Accounts | Tab::Notifications) {
+            again();
+        }
+    });
+}
+
+/// Builds the page once more, after the click that asks for it is over.
+fn again() {
+    DispatchQueue::main().exec_async(|| with(|prefs| prefs.show(prefs.tab.get(), true)));
+}
+
+fn all() -> Vec<Account> {
+    let mut all = vec![];
+    with_mails(|mails| all.clone_from(&mails.accounts.borrow()));
+    all
+}
+
+fn set(change: impl FnOnce(&mut Settings)) {
+    settings::change(change);
+    crate::settle();
+}
+
+/// The same while a person types, which should not draw the whole mail window at every letter.
+fn set_text(change: impl FnOnce(&mut Settings)) {
+    settings::change(change);
+    crate::settle_soon();
+}
+
+fn set_own(address: &str, change: impl FnOnce(&mut Own)) {
+    set_text(|settings| change(settings.accounts.entry(address.into()).or_default()));
+}
+
+fn names(all: &[&str]) -> Vec<String> {
+    all.iter().map(ToString::to_string).collect()
+}
+
+/// The number of `now` among the values, or the first one.
+fn among<T: PartialEq>(values: &[T], now: &T) -> usize {
+    values.iter().position(|value| value == now).unwrap_or(0)
+}
+
+impl Prefs {
+    fn new(mtm: MainThreadMarker) -> Rc<Self> {
+        let how = NSWindowStyleMask::Titled | NSWindowStyleMask::Closable | NSWindowStyleMask::Miniaturizable | NSWindowStyleMask::Resizable | NSWindowStyleMask::FullSizeContentView;
+        // SAFETY: the usual way to make a window. `OPEN` holds it until it is closed, so AppKit may not release it as well.
+        let window = unsafe {
+            let window = NSWindow::initWithContentRect_styleMask_backing_defer(NSWindow::alloc(mtm), rect(0.0, 0.0, WIDE, HIGH), how, NSBackingStoreType::Buffered, false);
+            window.setReleasedWhenClosed(false);
+            window
+        };
+        window.setTitle(&NSString::from_str("Settings"));
+        window.setTitlebarAppearsTransparent(true);
+        window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
+        window.setBackgroundColor(Some(&themed(|t| t.ground())));
+        window.setContentMinSize(NSSize::new(WIDE, 480.0));
+        window.setContentMaxSize(NSSize::new(WIDE, 4000.0));
+        // SAFETY: the usual way to make a view.
+        let board: Retained<Board> = unsafe { msg_send![super(Board::alloc(mtm).set_ivars(BoardState::default())), initWithFrame: rect(0.0, 0.0, WIDE, HIGH)] };
+        board.setWantsLayer(true);
+        Touch::watch(&board);
+        window.setContentView(Some(&board));
+        let page = Page::new(mtm, WIDE - SIDE - 1.0);
+        let scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), rect(SIDE + 1.0, TOP, WIDE - SIDE - 1.0, HIGH - TOP));
+        scroll.setHasVerticalScroller(true);
+        scroll.setScrollerStyle(NSScrollerStyle::Overlay);
+        scroll.setDrawsBackground(false);
+        scroll.setAutoresizingMask(Fit::ViewWidthSizable | Fit::ViewHeightSizable);
+        scroll.setDocumentView(Some(&page));
+        board.addSubview(&scroll);
+        let shadow = Shadow::new(mtm, rect(SIDE, 0.0, 10.0, HIGH));
+        shadow.setAutoresizingMask(Fit::ViewHeightSizable);
+        board.addSubview(&shadow);
+        let search = NSTextField::initWithFrame(NSTextField::alloc(mtm), rect(FIELD.0 + 34.0, 27.0, FIELD.1 - 44.0, 18.0));
+        search.setFont(Some(&NSFont::systemFontOfSize(14.0)));
+        search.setPlaceholderString(Some(&NSString::from_str("Search settings")));
+        search.setAccessibilityLabel(Some(&NSString::from_str("Search settings")));
+        search.setBezeled(false);
+        search.setDrawsBackground(false);
+        search.setFocusRingType(NSFocusRingType::None);
+        // SAFETY: the board lives as long as the field on it.
+        unsafe { search.setDelegate(Some(ProtocolObject::from_ref(&*board))) };
+        board.addSubview(&search);
+        let this = Rc::new(Self {
+            window, board, scroll, page, search, tab: Cell::new(Tab::General), account: RefCell::default(), text: Cell::new(0), editor: RefCell::default(), find: RefCell::default(),
+            ticked: RefCell::default(), asking: Cell::new(None), words: OnceCell::new(),
+        });
+        *this.board.ivars().prefs.borrow_mut() = Rc::downgrade(&this);
+        this
+    }
+
+    /// The pages that have what is typed in the search, and without a search all of them.
+    fn tabs(&self) -> Vec<(Tab, &'static str, Pick)> {
+        let sought = self.search.stringValue().to_string().trim().to_lowercase();
+        if sought.is_empty() {
+            return TABS.to_vec();
+        }
+        let words = self.words.get_or_init(|| {
+            let page = Page::new(self.page.mtm(), 800.0);
+            TABS.iter().map(|(tab, name, _)| {
+                page.clear();
+                self.fill(*tab, &page);
+                name.to_lowercase() + "\n" + &page.words()
+            }).collect()
+        });
+        TABS.iter().zip(words).filter(|(_, words)| words.contains(&sought)).map(|(tab, _)| *tab).collect()
+    }
+
+    fn seek(self: &Rc<Self>) {
+        let tabs = self.tabs();
+        let open = if tabs.is_empty() || tabs.iter().any(|tab| tab.0 == self.tab.get()) { self.tab.get() } else { tabs[0].0 };
+        if open != self.tab.get() {
+            self.show(open, false);
+        } else {
+            self.mark();
+        }
+        self.board.setNeedsDisplay(true);
+    }
+
+    fn mark(&self) {
+        if let Some(y) = self.page.seek(self.search.stringValue().to_string().trim()) {
+            self.page.scrollRectToVisible(rect(0.0, (y - 60.0).max(0.0), 10.0, 160.0));
+        }
+    }
+
+    fn show(&self, tab: Tab, keep: bool) {
+        if !keep {
+            self.text.set(0);
+            self.ticked.borrow_mut().clear();
+            self.find.borrow_mut().clear();
+            self.asking.set(None);
+        }
+        self.tab.set(tab);
+        fade(&self.scroll);
+        let seen = self.page.visibleRect();
+        self.page.clear();
+        self.fill(tab, &self.page);
+        if keep { _ = self.page.scrollRectToVisible(seen) } else { self.page.scrollPoint(objc2_foundation::NSPoint::new(0.0, 0.0)) }
+        self.mark();
+        self.board.setNeedsDisplay(true);
+    }
+
+    fn fill(&self, tab: Tab, page: &Page) {
+        let mut form = Form::new(page);
+        let now = settings::with(Settings::clone);
+        match tab {
+            Tab::General => general(&mut form, &now),
+            Tab::Notifications => self.notifications(&mut form, &now),
+            Tab::Labels => self.labels(&mut form, &now),
+            Tab::Accounts => self.accounts(&mut form, &now),
+            Tab::Appearance => appearance(&mut form, &now),
+            Tab::Actions => actions(&mut form, &now),
+            Tab::Shortcuts => self.shortcuts(&mut form),
+            Tab::Signatures => self.texts(&mut form, &now, false),
+            Tab::Templates => self.texts(&mut form, &now, true),
+            Tab::Snooze => times(&mut form, (now.snooze, now.snooze_day), |settings| (&mut settings.snooze, &mut settings.snooze_day)),
+            Tab::Schedule => times(&mut form, (now.later, now.later_day), |settings| (&mut settings.later, &mut settings.later_day)),
+            Tab::Blocked => self.blocked(&mut form, &now),
+        }
+        form.done();
+    }
+
+    /// The account that the page is about.
+    fn chosen(&self) -> Option<Account> {
+        let all = all();
+        let at = all.iter().position(|own| own.address == *self.account.borrow()).unwrap_or(0);
+        all.into_iter().nth(at)
+    }
+
+    /// The accounts under each other, one of them chosen.
+    fn list(&self, form: &mut Form, x: f64) {
+        let chosen = self.chosen().map(|own| own.address);
+        for own in all() {
+            let (area, mine) = (rect(x, form.y, HALF - 18.0 - x, 64.0), chosen.as_ref() == Some(&own.address));
+            let (letter, colors) = picture("", &own.address);
+            let (name, address) = (own.name.clone(), own.address.clone());
+            form.known(&format!("{name} {address}"), rect(x + 66.0, form.y + 14.0, 160.0, 36.0));
+            form.hit(area, 8.0, move || {
+                with(|prefs| prefs.account.borrow_mut().clone_from(&own.address));
+                again();
+            });
+            form.paint(area, move |pen, t, area| {
+                let (x, y) = (area.origin.x, area.origin.y);
+                if mine {
+                    pen.round(area, 8.0, &t.selected);
+                }
+                pen.gradient(rect(x + 12.0, y + 12.0, 40.0, 40.0), colors.0, (colors.1, 1.0), true, false, 1.0);
+                pen.text(&t.initial, &t.on_accent, &letter, x + 32.0 - t.initial.width(&letter) / 2.0, y + 13.0, 38.0, 40.0);
+                let max = area.size.width - 74.0;
+                if name == address {
+                    pen.text(&t.label, &t.text, &name, x + 66.0, y, 64.0, max);
+                } else {
+                    pen.text(&t.label, &t.text, &name, x + 66.0, y + 13.0, 18.0, max);
+                    pen.text(&t.time, &t.grey, &address, x + 66.0, y + 33.0, 18.0, max);
+                }
+            });
+            form.y += 66.0;
+        }
+    }
+
+    fn notifications(&self, form: &mut Form, now: &Settings) {
+        form.head("Email notifications");
+        let top = form.y;
+        self.list(form, LEFT);
+        let end = form.y;
+        let Some(own) = self.chosen() else { return form.say("There is no account yet. Add one on the page Accounts.", 500.0) };
+        let mine = now.accounts.get(&own.address).cloned().unwrap_or_default();
+        (form.x, form.y) = (HALF + 20.0, top);
+        form.paint(rect(HALF, top - 10.0, 1.0, (end - top + 20.0).max(330.0)), |pen, t, area| pen.fill(area, &t.line));
+        form.small(&own.name);
+        form.say(match &*mine.notify {
+            "none" => "No notifications will be sent for this account.",
+            "important" => "Notifications will be sent for emails that Gmail marks as important in this account.",
+            _ => "Notifications will be sent for all emails for this account.",
+        }, 380.0);
+        for (value, name) in [("none", "None/Mute"), ("", "All mail"), ("important", "Marked as Important")] {
+            let address = own.address.clone();
+            form.radio(name, mine.notify == value, move |_| {
+                set_own(&address, |own| own.notify = value.into());
+                again();
+            });
+            form.y -= 9.0;
+        }
+        form.y += 24.0;
+        form.check("New mail notification sound", now.notification_sound, |on| set(|settings| settings.notification_sound = on));
+        form.choice("Number on the Dock icon:", &names(&["Unread mail", "None"]), usize::from(now.count_badge == "hide"), |n| set(|settings| settings.count_badge = ["unread", "hide"][n].into()));
+        let open = Button::new(form.page.mtm(), rect(form.x, form.y + 4.0, 250.0, 34.0), None, "Open macOS Notification Settings", "", Style::Framed, false, crate::notify::open_settings);
+        form.known("Open macOS Notification Settings", rect(form.x, form.y + 4.0, 250.0, 34.0));
+        form.add(&open);
+        form.x = LEFT;
+        form.y = end.max(top + 340.0);
+    }
+
+    fn labels(&self, form: &mut Form, now: &Settings) {
+        form.head("Manage labels");
+        form.say("Manage your list of labels and decide what's shown in your menu list. Removing a label won't remove messages with that label.", 580.0);
+        let all = all();
+        let Some(own) = self.chosen() else { return form.say("There is no account yet. Add one on the page Accounts.", 500.0) };
+        let addresses: Vec<String> = all.iter().map(|own| own.address.clone()).collect();
+        let at = among(&addresses, &own.address);
+        let account = own.id;
+        form.add(&Button::new(form.page.mtm(), rect(602.0, form.y - 5.0, 114.0, 34.0), Some((|i| &i.plus, 16.0)), "New Label", "", Style::Main, false, move || make_label(account)));
+        form.known("New Label", rect(602.0, form.y, 114.0, 24.0));
+        form.choice("Account:", &all.iter().map(|own| own.name.clone()).collect::<Vec<_>>(), at, move |n| {
+            with(|prefs| prefs.account.borrow_mut().clone_from(&addresses[n]));
+            again();
+        });
+        let mut labels = vec![];
+        with_mails(|mails| labels = mails.labels(own.id));
+        form.y += 4.0;
+        let (top, high) = (form.y, 46.0 + 40.0 * labels.len().max(3) as f64);
+        form.paint(rect(LEFT, top, 716.0 - LEFT, high), |pen, t, area| {
+            pen.border(area, 4.0, &t.line);
+            pen.text(&t.label, &t.light, "Label Name", area.origin.x + 16.0, area.origin.y + 8.0, 28.0, 200.0);
+            pen.text(&t.label, &t.light, "Show in menu?", area.origin.x + 260.0, area.origin.y + 8.0, 28.0, 200.0);
+        });
+        if labels.is_empty() {
+            form.paint(rect(LEFT, top + 60.0, 670.0, 40.0), |pen, t, area| _ = pen.text(&t.note, &t.grey, "This account has no labels of your own.", area.origin.x + 16.0, area.origin.y, 40.0, 500.0));
+        }
+        for (n, (number, gmail, name)) in labels.into_iter().enumerate() {
+            let y = top + 42.0 + 40.0 * n as f64;
+            let key = (own.address.clone(), gmail);
+            let shown = !now.hidden_labels.contains(&key);
+            form.known(&name, rect(LEFT + 16.0, y + 8.0, 200.0, 24.0));
+            form.paint(rect(LEFT, y, 670.0, 40.0), move |pen, t, area| _ = pen.text(&t.plain_small, &t.text, &name, area.origin.x + 16.0, area.origin.y, 40.0, 230.0));
+            for (x, words, on) in [(LEFT + 260.0, "show", true), (LEFT + 330.0, "hide", false)] {
+                let (pill, key) = (rect(x, y + 9.0, 62.0, 22.0), key.clone());
+                form.paint(pill, move |pen, t, area| {
+                    if shown == on {
+                        pen.round(area, 11.0, &t.down);
+                    }
+                    let used = t.plain_small.width(words);
+                    pen.text(&t.plain_small, if shown == on { &t.text } else { &t.grey }, words, area.origin.x + (62.0 - used) / 2.0, area.origin.y, 22.0, 62.0);
+                });
+                form.hit(pill, 11.0, move || {
+                    set(|settings| {
+                        settings.hidden_labels.retain(|hidden| *hidden != key);
+                        if !on {
+                            settings.hidden_labels.push(key.clone());
+                        }
+                    });
+                    again();
+                });
+            }
+            let edit = rect(LEFT + 540.0, y + 9.0, 62.0, 22.0);
+            form.paint(edit, |pen, t, area| {
+                pen.round(area, 11.0, &t.down);
+                pen.text(&t.plain_small, &t.text, "Edit", area.origin.x + (62.0 - t.plain_small.width("Edit")) / 2.0, area.origin.y, 22.0, 62.0);
+            });
+            form.hit(edit, 11.0, move || rename_label(account, number));
+            form.add(&Button::icon(form.page.mtm(), (LEFT + 634.0, y + 20.0), |i| &i.close, 16.0, "Delete this label", move || delete_label(account, number)));
+        }
+        form.y = top + high;
+    }
+
+    fn accounts(&self, form: &mut Form, now: &Settings) {
+        let mtm = form.page.mtm();
+        form.y = 14.0;
+        self.list(form, 14.0);
+        form.add(&Button::new(mtm, rect(14.0, form.y + 10.0, HALF - 32.0, 36.0), Some((|i| &i.plus, 18.0)), "Add Account", "", Style::Main, false, || {
+            crate::with_window(crate::Window::sign_in);
+        }));
+        form.known("Add Account", rect(110.0, form.y + 16.0, 100.0, 24.0));
+        let end = form.y + 60.0;
+        let Some(own) = self.chosen() else { return };
+        let mine = now.accounts.get(&own.address).cloned().unwrap_or_default();
+        (form.x, form.y) = (HALF + 20.0, 28.0);
+        form.small("Gmail account");
+        let till = 740.0;
+        let line = |form: &mut Form, words: &str, value: &str, hint: &str, change: fn(&mut Own, String)| {
+            let address = own.address.clone();
+            form.field(words, value, hint, till, move |typed| set_own(&address, |own| change(own, typed)));
+        };
+        line(form, "Description:", if mine.name.is_empty() { &own.name } else { &mine.name }, "", |own, typed| own.name = typed.trim().into());
+        line(form, "Sender Name:", &mine.sender, "The name that others see", |own, typed| own.sender = typed.trim().into());
+        form.y += 6.0;
+        line(form, "When composing, automatically CC:", &mine.cc, "Comma-separated email addresses", |own, typed| own.cc = typed);
+        line(form, "When composing, automatically BCC:", &mine.bcc, "Comma-separated email addresses", |own, typed| own.bcc = typed);
+        form.y += 8.0;
+        let left = form.before("Color");
+        let color = mine.color.unwrap_or(own.color);
+        for (n, one) in COLORS.into_iter().enumerate() {
+            let area = rect(left + 4.0 + (n % 12) as f64 * 29.0, form.y + (n / 12) as f64 * 29.0, 24.0, 24.0);
+            form.paint(area, move |pen, t, area| {
+                if one == settings::NO_COLOR {
+                    pen.border(area, 12.0, &t.line);
+                    pen.icon(&t.icons.close, area.origin.x + 6.0, area.origin.y + 6.0, 12.0, &t.flagged);
+                } else {
+                    pen.disc(area, &rgb(one));
+                }
+                if one == color {
+                    pen.icon(&t.icons.check, area.origin.x + 5.0, area.origin.y + 5.0, 14.0, if one == settings::NO_COLOR { &t.text } else { &t.on_accent });
+                }
+            });
+            let address = own.address.clone();
+            form.hit(area, 12.0, move || {
+                set_own(&address, |own| own.color = Some(one));
+                again();
+            });
+        }
+        form.y += 70.0;
+        form.say("A small strip of color will appear on email rows in grouped folders. It can be turned off on the page Appearance.", till - form.x);
+        form.y += 8.0;
+        form.small("Aliases");
+        form.say("Other addresses that this account may write from. Gmail has to know them first, under \"Send mail as\" in its settings.", till - form.x);
+        line(form, "", &mine.aliases, "Comma-separated email addresses", |own, typed| own.aliases = typed);
+        form.y += 14.0;
+        form.small("Order and removal");
+        let mut x = form.x;
+        let all: Vec<String> = all().into_iter().map(|own| own.address).collect();
+        let at = among(&all, &own.address);
+        for (words, by) in [("Move Up", -1_isize), ("Move Down", 1)] {
+            let other = at.checked_add_signed(by).filter(|other| *other < all.len());
+            let all = all.clone();
+            let button = Button::new(mtm, rect(x, form.y, 104.0, 34.0), None, words, "", Style::Framed, false, move || if let Some(other) = other {
+                let mut order = all.clone();
+                order.swap(at, other);
+                set(|settings| settings.order = order);
+                again();
+            });
+            button.is_off(other.is_none());
+            form.add(&button);
+            x += 114.0;
+        }
+        let (id, address) = (own.id, own.address.clone());
+        form.add(&Button::new(mtm, rect(x, form.y, 150.0, 34.0), None, "Remove Account...", "", Style::Framed, false, move || {
+            let gone = address.clone();
+            let text = "Its mail is taken off this Mac, with its colour, names and other settings here. At Gmail everything stays as it is, and you can add the account again.";
+            crate::ask(&format!("Remove {address}?"), text, &["Remove Account".into()], move |_| {
+                with_mails(|mails| mails.tell(Event::Forget(id)));
+                let gone = gone.clone();
+                crate::with_window(|w| if w.place().account == Some(id) { w.places.choose(crate::mails::START) });
+                REMOVED.with_borrow_mut(|all| all.push(gone));
+            });
+        }));
+        form.known("Move Up Move Down Remove Account", rect(form.x, form.y, x + 150.0 - form.x, 34.0));
+        form.y = (form.y + 50.0).max(end);
+        form.paint(rect(HALF, 0.0, 1.0, form.y.max(HIGH - TOP)), |pen, t, area| pen.fill(area, &t.line));
+        form.x = LEFT;
+    }
+
+    fn shortcuts(&self, form: &mut Form) {
+        form.head("Shortcuts");
+        form.say("To customize a shortcut, click it in the list below and enter a replacement on your keyboard. Click somewhere else to keep the old one.", 440.0);
+        form.add(&Button::new(form.page.mtm(), rect(540.0, 58.0, 176.0, 34.0), None, "Reset to Defaults", "", Style::Framed, false, || {
+            set(|settings| settings.keys.clear());
+            again();
+        }));
+        form.known("Reset to Defaults", rect(540.0, 58.0, 176.0, 34.0));
+        let mut group = "";
+        for (n, key) in KEYS.iter().enumerate() {
+            if key.group != group {
+                group = key.group;
+                form.head(group);
+            }
+            let (asking, words) = (self.asking.get() == Some(n), keys::words(&key.keys()));
+            let area = rect(LEFT, form.y, 670.0, 26.0);
+            form.known(key.name, rect(LEFT + 200.0 - themed(|t| t.side.width(key.name)).min(190.0) + 100.0, form.y + 2.0, themed(|t| t.side.width(key.name)), 22.0));
+            form.paint(area, move |pen, t, area| {
+                pen.text_right(&t.side, &t.grey, key.name, area.origin.x + 300.0, area.origin.y, 26.0);
+                let (font, color, words) = if asking { (&t.side, &t.accent, "Type the new keys\u{2026}") } else if words.is_empty() { (&t.side, &t.light, "None") } else { (&t.chosen, &t.text, &*words) };
+                pen.text(font, color, words, area.origin.x + 330.0, area.origin.y, 26.0, 330.0);
+            });
+            form.hit(area, 6.0, move || {
+                with(|prefs| prefs.asking.set(Some(n)));
+                DispatchQueue::main().exec_async(move || with(|prefs| prefs.record(n)));
+            });
+            form.y += 26.0;
+        }
+    }
+
+    /// Waits for the new keys of a command.
+    fn record(self: &Rc<Self>, n: usize) {
+        self.show(Tab::Shortcuts, true);
+        self.page.listen(Rc::new(move |event: Option<Retained<NSEvent>>| {
+            let typed = event.as_ref().map(|event| keys::pressed(event));
+            if typed.as_ref().is_some_and(String::is_empty) {
+                return;
+            }
+            with(|prefs| prefs.asking.set(None));
+            again();
+            // A click somewhere else keeps the old ones.
+            let Some(typed) = typed else { return };
+            let name = KEYS[n].name;
+            set(|settings| {
+                // Keys do one thing only, so whoever had them loses them.
+                for key in KEYS.iter().filter(|key| key.name != name && (matches!(key.what, keys::What::Write(_)) == matches!(KEYS[n].what, keys::What::Write(_)))) {
+                    let old = settings.keys.get(key.name).cloned().unwrap_or_else(|| key.usual().into());
+                    if old.split(',').any(|one| one == typed) {
+                        settings.keys.insert(key.name.into(), old.split(',').filter(|one| *one != typed).collect::<Vec<_>>().join(","));
+                    }
+                }
+                if typed == KEYS[n].usual() { settings.keys.remove(name) } else { settings.keys.insert(name.into(), typed.clone()) };
+            });
+        }));
+    }
+
+    /// The page with the signatures, or the one with the templates.
+    fn texts(&self, form: &mut Form, now: &Settings, templates: bool) {
+        fn of(settings: &mut Settings, templates: bool) -> &mut Vec<Text> {
+            if templates { &mut settings.templates } else { &mut settings.signatures }
+        }
+        let mtm = form.page.mtm();
+        let (one, about) = if templates {
+            ("Template", "A way to quickly reuse frequently sent replies in email. In a new message, choose one with the button beside the paper clip. Changes are saved automatically.")
+        } else {
+            ("Signature", "Create email signatures to automatically add to the end of your messages. Add a different signature for each account, or use the same one for several accounts.")
+        };
+        form.head(&format!("{one}s"));
+        form.say(about, 560.0);
+        form.y += 4.0;
+        form.paint(rect(14.0, form.y, 702.0, 1.0), |pen, t, area| pen.fill(area, &t.line));
+        form.y += 22.0;
+        let top = form.y;
+        let all = if templates { &now.templates } else { &now.signatures };
+        let open = self.text.get().min(all.len().saturating_sub(1));
+        for (n, text) in all.iter().enumerate() {
+            let area = rect(14.0, form.y, HALF - 32.0, 54.0);
+            let title = if text.title.is_empty() { format!("Untitled {one}") } else { text.title.clone() };
+            let preview = compose::plain(&text.html).split_whitespace().collect::<Vec<_>>().join(" ");
+            form.known(&title, rect(40.0, form.y + 8.0, 180.0, 18.0));
+            form.hit(area, 8.0, move || {
+                with(|prefs| prefs.text.set(n));
+                again();
+            });
+            form.paint(area, move |pen, t, area| {
+                if n == open {
+                    pen.round(area, 8.0, &t.selected);
+                }
+                pen.text(&t.label, &t.text, &title, area.origin.x + 16.0, area.origin.y + 8.0, 18.0, area.size.width - 32.0);
+                pen.text(&t.time, &t.grey, &preview, area.origin.x + 16.0, area.origin.y + 28.0, 18.0, area.size.width - 32.0);
+            });
+            form.y += 56.0;
+        }
+        form.add(&Button::new(mtm, rect(14.0, form.y + 10.0, HALF - 32.0, 36.0), Some((|i| &i.plus, 18.0)), &format!("New {one}"), "", Style::Main, false, move || {
+            set(|settings| of(settings, templates).push(Text { title: format!("New {one}"), ..Text::default() }));
+            with(|prefs| prefs.text.set(usize::MAX));
+            again();
+        }));
+        form.known(&format!("New {one}"), rect(100.0, form.y + 16.0, 120.0, 24.0));
+        let end = form.y + 60.0;
+        // The search builds this page too, out of sight.
+        let seen = std::ptr::eq(form.page, &*self.page);
+        if seen {
+            self.editor.replace(None);
+        }
+        let Some(text) = all.get(open) else {
+            form.y = end;
+            return;
+        };
+        (form.x, form.y) = (HALF + 4.0, top);
+        form.paint(rect(HALF - 10.0, top - 22.0, 1.0, 520.0), |pen, t, area| pen.fill(area, &t.line));
+        let till = 830.0;
+        let put_in = move |change: &dyn Fn(&mut Text)| set_text(|settings| if let Some(text) = of(settings, templates).get_mut(open) { change(text) });
+        form.field("Name:", &text.title, "", till, move |typed| put_in(&|text| text.title.clone_from(&typed)));
+        if templates {
+            form.field("Subject:", &text.subject, "", till, move |typed| put_in(&|text| text.subject.clone_from(&typed)));
+        }
+        let bar = form.y + 2.0;
+        let area = rect(form.x, bar, till - form.x, 300.0);
+        form.paint(area, |pen, t, area| {
+            pen.border(area, 4.0, &t.line);
+            pen.fill(rect(area.origin.x + 10.0, area.origin.y + 42.0, area.size.width - 20.0, 1.0), &t.line);
+        });
+        let scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), rect(form.x + 12.0, bar + 50.0, till - form.x - 24.0, 240.0));
+        scroll.setHasVerticalScroller(true);
+        scroll.setScrollerStyle(NSScrollerStyle::Overlay);
+        scroll.setDrawsBackground(false);
+        let editor = Editor::new(mtm, rect(0.0, 0.0, till - form.x - 24.0, 240.0));
+        editor.setMinSize(NSSize::new(0.0, 240.0));
+        editor.setAccessibilityLabel(Some(&NSString::from_str(one)));
+        scroll.setDocumentView(Some(&editor));
+        form.add(&scroll);
+        editor.write(&rich::from_html(&text.html), &held);
+        let weak = objc2::rc::Weak::from_retained(&editor);
+        editor.ivars().changed.replace(Some(Box::new(move || if let Some(editor) = weak.load() {
+            let html = if editor.is_empty() { String::new() } else { rich::to_html(&editor.read()) };
+            put_in(&|text| text.html.clone_from(&html));
+        })));
+        editor.ivars().given.replace(Some(Box::new(|given| match given {
+            Given::Picture(bytes) => insert_picture("picture.png", &bytes),
+            Given::Files(paths) => paths.iter().for_each(|path| insert_file(path)),
+        })));
+        // The bar over the text.
+        let with_editor = |act: fn(&Editor)| move || with(|prefs| if let Some(editor) = &*prefs.editor.borrow() { act(editor) });
+        let mut x = form.x + 22.0;
+        let icons: [(Pick, &str, fn(&Editor)); 9] = [
+            (|i| &i.bold, "Bold", |e| e.format(Format::Bold, &held)),
+            (|i| &i.italic, "Italic", |e| e.format(Format::Italic, &held)),
+            (|i| &i.underline, "Underline", |e| e.format(Format::Under, &held)),
+            (|i| &i.strike, "Strikethrough", |e| e.format(Format::Strike, &held)),
+            (|i| &i.clear, "Clear formatting", |e| e.format(Format::Clear, &held)),
+            (|i| &i.square, "Text colour", |e| {
+                e.window().inspect(|window| _ = window.makeFirstResponder(Some(e)));
+                NSColorPanel::sharedColorPanel(e.mtm()).orderFront(None);
+            }),
+            (|i| &i.link, "Link", |e| {
+                let (look, _) = e.here();
+                crate::prompt("Where should the link lead?", if look.link.is_empty() { "https://" } else { &look.link }, "Save", |to| with(|prefs| if let Some(editor) = &*prefs.editor.borrow() {
+                    editor.link(&compose::address_of(&to));
+                }));
+            }),
+            (|i| &i.inline, "Picture", |_| choose_picture()),
+            (|i| &i.bullets, "Bulleted list", |e| e.format(Format::Bullets, &held)),
+        ];
+        for (icon, hint, act) in icons {
+            form.add(&Button::icon(mtm, (x, bar + 21.0), icon, 17.0, hint, with_editor(act)));
+            x += 31.0;
+        }
+        let font = form.menu(rect(x - 10.0, bar + 8.0, 100.0, 26.0), "Font", &FONTS.map(String::from), 0, |n| with(|prefs| if let Some(editor) = &*prefs.editor.borrow() {
+            editor.dress(&|look| look.family = if n == 0 { String::new() } else { FONTS[n].into() });
+        }));
+        font.setFrameSize(NSSize::new(118.0, 26.0));
+        form.menu(rect(right(&font) + 4.0, bar + 8.0, 60.0, 26.0), "Size", &SIZES.map(|size| size.to_string()), 2, |n| with(|prefs| if let Some(editor) = &*prefs.editor.borrow() {
+            editor.dress(&|look| look.size = Some(SIZES[n]).filter(|size| *size != 14));
+        }));
+        if seen {
+            self.editor.replace(Some(editor));
+        }
+        form.y = bar + 314.0;
+        if templates {
+            form.add(&Button::new(mtm, rect(form.x, form.y, 170.0, 34.0), None, "Insert First Name", "", Style::Framed, false, || with(|prefs| if let Some(editor) = &*prefs.editor.borrow() {
+                editor.insert(&rich::from_html(FIRST_NAME), &held);
+            })));
+            form.known("Insert First Name", rect(form.x, form.y, 170.0, 34.0));
+            form.y += 46.0;
+            form.say(&format!("{FIRST_NAME} becomes the first name of the person that the message goes to."), till - form.x);
+        } else {
+            form.small("Use this signature as the default for:");
+            for own in crate::prefs::all() {
+                let on = now.accounts.get(&own.address).is_some_and(|mine| mine.signature == open + 1);
+                form.check(&own.name, on, move |on| {
+                    set_own(&own.address, |own| own.signature = if on { open + 1 } else { 0 });
+                });
+                form.y -= 8.0;
+            }
+            form.y += 14.0;
+        }
+        let title = text.title.clone();
+        form.add(&Button::new(mtm, rect(form.x, form.y, 170.0, 34.0), Some((|i| &i.trash, 16.0)), &format!("Delete {one}"), "", Style::Framed, false, move || {
+            crate::ask(&format!("Delete \"{title}\"?"), "This cannot be taken back.", &["Delete".into()], move |_| {
+                set(|settings| {
+                    let texts = of(settings, templates);
+                    if open < texts.len() {
+                        texts.remove(open);
+                    }
+                    if !templates {
+                        // The accounts count them, so the ones behind it move up.
+                        for own in settings.accounts.values_mut().filter(|own| own.signature > open) {
+                            own.signature = if own.signature == open + 1 { 0 } else { own.signature - 1 };
+                        }
+                    }
+                });
+                again();
+            });
+        }));
+        form.known(&format!("Delete {one}"), rect(form.x, form.y, 170.0, 34.0));
+        form.y = (form.y + 50.0).max(end);
+        form.x = LEFT;
+    }
+
+    fn blocked(&self, form: &mut Form, now: &Settings) {
+        form.head("Blocked senders");
+        form.say("Contacts you have blocked in your email will appear here. To unblock them, remove their name from this list.", 640.0);
+        let find = self.find.borrow().to_lowercase();
+        let mut all: Vec<&(String, u32)> = now.blocked.iter().filter(|(who, _)| who.to_lowercase().contains(&find)).collect();
+        all.sort_by_key(|(_, since)| std::cmp::Reverse(*since));
+        let (count, ticked) = (now.blocked.len(), self.ticked.borrow().clone());
+        let (top, wide) = (form.y, 740.0 - LEFT);
+        let shown: Vec<String> = all.iter().map(|(who, _)| who.clone()).collect();
+        let every = !shown.is_empty() && shown.iter().all(|who| ticked.contains(who));
+        form.paint(rect(LEFT, top, wide, 46.0 + 40.0 * all.len().max(3) as f64), |pen, t, area| {
+            pen.border(area, 4.0, &t.line);
+            pen.fill(rect(area.origin.x, area.origin.y + 44.0, area.size.width, 1.0), &t.line);
+        });
+        let ring = |form: &Form, y: f64, on: bool, who: Vec<String>| {
+            form.paint(rect(LEFT + 20.0, y, 18.0, 18.0), move |pen, t, area| if on {
+                pen.disc(area, &t.accent);
+                pen.icon(&t.icons.check, area.origin.x + 3.0, area.origin.y + 3.0, 12.0, &t.on_accent);
+            } else {
+                pen.border(area, 9.0, &t.light);
+            });
+            form.hit(rect(LEFT + 1.0, y - 12.0, if who.len() == 1 && y > top + 40.0 { wide - 2.0 } else { 160.0 }, 40.0), 0.0, move || {
+                with(|prefs| {
+                    let mut ticked = prefs.ticked.borrow_mut();
+                    who.iter().for_each(|who| if on { _ = ticked.remove(who) } else { _ = ticked.insert(who.clone()) });
+                });
+                again();
+            });
+        };
+        if !shown.is_empty() {
+            ring(form, top + 13.0, every, shown);
+        }
+        let words = if ticked.is_empty() { format!("{count} blocked") } else { format!("{} selected", ticked.len()) };
+        form.paint(rect(LEFT + 50.0, top, 200.0, 44.0), move |pen, t, area| _ = pen.text(&t.label, &t.light, &words, area.origin.x, area.origin.y, 44.0, 200.0));
+        if !ticked.is_empty() {
+            form.add(&Button::new(form.page.mtm(), rect(LEFT + 300.0, top + 6.0, 110.0, 32.0), None, "Unblock", "", Style::Main, false, move || {
+                deed::unblock(&ticked.iter().cloned().collect::<Vec<_>>());
+                with(|prefs| prefs.ticked.borrow_mut().clear());
+                again();
+            }));
+        }
+        form.y = top + 10.0;
+        form.x = 540.0;
+        let field = form.field("", &self.find.borrow(), "Find a contact", 730.0, |typed| {
+            with(|prefs| *prefs.find.borrow_mut() = typed);
+            // The page is built again around the field, which gets the keyboard back.
+            DispatchQueue::main().exec_async(|| with(|prefs| {
+                prefs.show(Tab::Blocked, true);
+                prefs.page.subviews().to_vec().iter().filter_map(|view| view.downcast_ref::<NSTextField>()).for_each(|field| {
+                    prefs.window.makeFirstResponder(Some(field));
+                    field.currentEditor().inspect(|editor| editor.setSelectedRange(objc2_foundation::NSRange::new(editor.string().length(), 0)));
+                });
+            }));
+        });
+        put(&field, 540.0, top + 10.0);
+        form.x = LEFT;
+        for (n, (who, _)) in all.iter().enumerate() {
+            let y = top + 46.0 + 40.0 * n as f64;
+            ring(form, y + 11.0, self.ticked.borrow().contains(who), vec![who.clone()]);
+            form.known(who, rect(LEFT + 50.0, y + 8.0, 300.0, 24.0));
+            let who = who.clone();
+            form.paint(rect(LEFT, y, wide, 40.0), move |pen, t, area| {
+                let words = who.strip_prefix('@').map_or_else(|| who.clone(), |domain| format!("Everybody at {domain}"));
+                pen.text(&t.plain_small, &t.text, &words, area.origin.x + 50.0, area.origin.y, 40.0, 600.0);
+            });
+        }
+        form.y = top + 46.0 + 40.0 * all.len().max(3) as f64;
+    }
+}
+
+thread_local! {
+    /// Addresses whose settings go as soon as the engine has let go of their mail.
+    static REMOVED: RefCell<Vec<String>> = const { RefCell::new(vec![]) };
+}
+
+/// These accounts are left. The settings of one that was removed go now, and not before: the engine may have said no.
+pub fn left(accounts: &[Account]) {
+    let gone: HashSet<String> = REMOVED.take().into_iter().filter(|address| !accounts.iter().any(|own| own.address == *address)).collect();
+    if !gone.is_empty() {
+        settings::change(|settings| {
+            settings.accounts.retain(|address, _| !gone.contains(address));
+            settings.order.retain(|address| !gone.contains(address));
+            settings.hidden_labels.retain(|(address, _)| !gone.contains(address));
+        });
+    }
+}
+
+/// Stands in a template for the first name of the person that it goes to.
+pub const FIRST_NAME: &str = "{First Name}";
+
+/// The picture that a signature holds in its own address.
+fn held(name: &str) -> Option<Retained<NSImage>> {
+    NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(&page::inside(name)?))
+}
+
+fn insert_picture(name: &str, bytes: &[u8]) {
+    let kind = compose::kind_of(name);
+    if !kind.starts_with("image/") || bytes.len() > 2 << 20 {
+        return crate::ask("This picture cannot be used", "Take a PNG, JPEG or GIF picture of up to 2 MB. It goes along with every mail.", &[], |_| {});
+    }
+    let line = rich::Line { pieces: vec![rich::Piece::Picture(compose::packed(kind, bytes), None)], ..rich::Line::default() };
+    with(|prefs| if let Some(editor) = &*prefs.editor.borrow() { editor.insert(&[line], &held) });
+}
+
+fn insert_file(path: &std::path::Path) {
+    if let Ok(bytes) = std::fs::read(path) {
+        insert_picture(&path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default(), &bytes);
+    }
+}
+
+fn choose_picture() {
+    with(|prefs| {
+        let panel = NSOpenPanel::openPanel(prefs.window.mtm());
+        let chosen = panel.clone();
+        let done = block2::RcBlock::new(move |button| if button == NSModalResponseOK && let Some(path) = chosen.URL().and_then(|url| url.path()) {
+            insert_file(path.to_string().as_ref());
+        });
+        panel.beginSheetModalForWindow_completionHandler(&prefs.window, &done);
+    });
+}
+
+fn general(form: &mut Form, now: &Settings) {
+    form.head("Email");
+    form.check("Show important markers", now.show_important, |on| set(|settings| settings.show_important = on));
+    form.check("Show labels", now.show_labels, |on| set(|settings| settings.show_labels = on));
+    form.check("Show unread count for all folders", now.show_unread_for_all, |on| set(|settings| settings.show_unread_for_all = on));
+    const AFTER: [&str; 3] = ["next", "previous", "return"];
+    form.choice("When mail is Archived or Deleted:", &names(&["Open next", "Open previous", "Return to email list"]), among(&AFTER, &&*now.action_after_remove), |n| set(|settings| settings.action_after_remove = AFTER[n].into()));
+    let mut from = vec![String::new()];
+    from.extend(all().into_iter().map(|own| own.address));
+    let shown: Vec<_> = from.iter().map(|address| if address.is_empty() { "Automatically select best account".into() } else { address.clone() }).collect();
+    form.choice("Send new mail from:", &shown, among(&from, &now.default_account), move |n| set(|settings| settings.default_account.clone_from(&from[n])));
+    form.check("Send mail sound", now.send_sound, |on| set(|settings| settings.send_sound = on));
+    form.choice("Default reply behavior:", &names(&["Reply", "Reply All"]), now.reply_all.into(), |n| set(|settings| settings.reply_all = n == 1));
+    const UNDO: [i64; 5] = [5, 15, 30, 60, 0];
+    form.choice("Undo time window:", &names(&["5 seconds", "15 seconds", "30 seconds", "60 seconds", "Disable"]), among(&UNDO, &now.undo_send_delay), |n| set(|settings| settings.undo_send_delay = UNDO[n]));
+    form.head("Reading & responding");
+    const READ: [i64; 4] = [0, 500, 2000, -1];
+    form.choice("When reading messages, mark as read after:", &names(&["Instantly", "After \u{bd} Second", "After 2 Seconds", "Manually"]), among(&READ, &now.mark_as_read_delay), |n| set(|settings| settings.mark_as_read_delay = READ[n]));
+    form.check("Automatically load images in open emails", now.autoload_images, |on| set(|settings| settings.autoload_images = on));
+    form.check("Include original email when replying to a message", now.include_original, |on| set(|settings| settings.include_original = on));
+    const COPIES: [&str; 3] = ["none", "cc", "cc+bcc"];
+    form.choice("Show CC, BCC when composing new draft:", &names(&["None", "CC", "CC and BCC"]), among(&COPIES, &&*now.show_cc_and_bcc), |n| set(|settings| settings.show_cc_and_bcc = COPIES[n].into()));
+    form.check("Display conversations in descending chronological order", now.newest_first, |on| set(|settings| settings.newest_first = on));
+    form.check("Allow system text replacement when typing", now.autocorrect, |on| set(|settings| settings.autocorrect = on));
+    form.check("Check messages for spelling", now.spellcheck, |on| set(|settings| settings.spellcheck = on));
+    form.head("Attachments");
+    form.check("Open containing folder after downloading attachments", now.open_folder_after_download, |on| set(|settings| settings.open_folder_after_download = on));
+    form.check("When dragging files into the composer, always add as an attachment", now.drop_as_attachment, |on| set(|settings| settings.drop_as_attachment = on));
+    let folder = std::path::Path::new(&now.download_folder).file_name().map(|name| name.to_string_lossy().into_owned());
+    let mut folders = names(&["Downloads", "Choose Folder..."]);
+    if let Some(folder) = &folder {
+        folders.insert(1, folder.clone());
+    }
+    let (at, last) = (usize::from(folder.is_some()), folders.len() - 1);
+    form.choice("Save attachments to:", &folders, at, move |n| {
+        if n == last {
+            choose_folder();
+        } else if n == 0 {
+            set(|settings| settings.download_folder.clear());
+            again();
+        }
+    });
+}
+
+fn choose_folder() {
+    with(|prefs| {
+        let panel = NSOpenPanel::openPanel(prefs.window.mtm());
+        panel.setCanChooseFiles(false);
+        panel.setCanChooseDirectories(true);
+        panel.setCanCreateDirectories(true);
+        let chosen = panel.clone();
+        let done = block2::RcBlock::new(move |button| {
+            if button == NSModalResponseOK && let Some(path) = chosen.URL().and_then(|url| url.path()) {
+                set(|settings| settings.download_folder = path.to_string());
+            }
+            // Without a choice the menu goes back to what it was.
+            again();
+        });
+        panel.beginSheetModalForWindow_completionHandler(&prefs.window, &done);
+    });
+}
+
+/// Cards of which one is chosen, each with a drawing on it.
+fn cards(form: &mut Form, wide: f64, high: f64, all: &[(&'static str, &'static str)], now: &str, draw: fn(&Pen, &crate::draw::Theme, f64, f64, &str, bool), then: fn(&mut Settings, &str)) {
+    for (n, (value, name)) in all.iter().copied().enumerate() {
+        let (area, mine) = (rect(LEFT + n as f64 * (wide + 20.0), form.y, wide, high), value == now);
+        form.known(name, rect(area.origin.x + 20.0, area.origin.y + high - 36.0, wide - 40.0, 20.0));
+        form.hit(area, 8.0, move || {
+            set(|settings| then(settings, value));
+            again();
+        });
+        form.paint(area, move |pen, t, area| {
+            pen.border(area, 8.0, if mine { &t.accent } else { &t.line });
+            draw(pen, t, area.origin.x, area.origin.y, value, mine);
+            let used = t.plain_small.width(name);
+            pen.text(&t.plain_small, if mine { &t.accent } else { &t.grey }, name, area.origin.x + (wide - used) / 2.0, area.origin.y + high - 34.0, 20.0, wide);
+        });
+    }
+    form.y += high + 24.0;
+}
+
+fn appearance(form: &mut Form, now: &Settings) {
+    form.head("General");
+    form.check("Show icons in the left-hand menu.", now.sidebar_icons, |on| set(|settings| settings.sidebar_icons = on));
+    form.check("Show attachment cards in the email list.", now.attachment_cards, |on| set(|settings| settings.attachment_cards = on));
+    form.choice("Preview lines:", &names(&["None", "1 line", "2 lines", "3 lines", "4 lines"]), usize::from(now.preview_lines.min(4)), |n| set(|settings| settings.preview_lines = n as u8));
+    form.head("Date & time");
+    const ORDER: [&str; 3] = ["dmy", "mdy", "ymd"];
+    form.choice("Date format:", &names(&["DD/MM/YY", "MM/DD/YY", "YY/MM/DD"]), among(&ORDER, &&*now.date_format), |n| set(|settings| settings.date_format = ORDER[n].into()));
+    form.check("Use 24-hour clock", now.hours_24, |on| set(|settings| settings.hours_24 = on));
+    form.head("Account colors");
+    form.check("Show account colors in the email list.", now.account_colors, |on| set(|settings| settings.account_colors = on));
+    form.head("Layout");
+    cards(form, 220.0, 146.0, &[("yes", "Profile Pictures"), ("no", "No Profile Pictures")], if now.profile_pictures { "yes" } else { "no" }, |pen, t, x, y, value, mine| {
+        let (color, left) = (if mine { &t.accent } else { &t.pill }, if value == "yes" { 76.0 } else { 28.0 });
+        if value == "yes" {
+            pen.disc(rect(x + 28.0, y + 38.0, 36.0, 36.0), color);
+        }
+        pen.fill(rect(x + left, y + 38.0, 110.0, 14.0), color);
+        pen.fill(rect(x + left, y + 60.0, 220.0 - left - 28.0, 14.0), color);
+    }, |settings, value| settings.profile_pictures = value == "yes");
+    form.head("Theme");
+    cards(form, 176.0, 112.0, &[("light", "Light Mode"), ("dark", "Dark Mode"), ("auto", "Use System Settings")], &now.theme, |pen, t, x, y, value, _| {
+        let colors = match value { "light" => [0xe0e3e6, 0xffffff, 0x0e90ff], "dark" => [0x7a7d80, 0x101010, 0x0e90ff], _ => [0xffffff, 0x101010, 0x0e90ff] };
+        for (n, color) in colors.into_iter().enumerate() {
+            let disc = rect(x + 42.0 + 28.0 * n as f64, y + 28.0, 36.0, 36.0);
+            pen.disc(disc, &rgb(color));
+            pen.border(disc, 18.0, &t.line);
+        }
+    }, |settings, value| settings.theme = value.into());
+    form.check("Enable Adaptive Coloring for emails.", now.adaptive_color, |on| set(|settings| settings.adaptive_color = on));
+    form.say("Email content takes on the colours of the dark theme, so that white pages do not glare. Without it every message stands on white paper.", 560.0);
+}
+
+fn actions(form: &mut Form, now: &Settings) {
+    let shown: Vec<String> = DEEDS.iter().map(|deed| deed.1.to_string()).collect();
+    let at = |value: &str| DEEDS.iter().position(|deed| deed.0 == value).unwrap_or(0);
+    form.head("Quick actions");
+    form.check("Show quick actions when hovering over emails in your list", now.quick_actions, |on| set(|settings| settings.quick_actions = on));
+    let quick = now.quick.clone();
+    form.paint(rect(LEFT + 14.0, form.y, 472.0, 132.0), move |pen, t, area| {
+        let (x, y) = (area.origin.x, area.origin.y);
+        pen.border(area, 8.0, &t.line);
+        pen.disc(rect(x + 18.0, y + 20.0, 48.0, 48.0), &t.pill);
+        for (line, wide, high) in [(20.0, 120.0, 22.0), (48.0, 200.0, 20.0), (74.0, 330.0, 36.0)] {
+            pen.fill(rect(x + 86.0, y + line, wide, high), &t.pill);
+        }
+        for (n, name) in quick.iter().enumerate() {
+            let disc = rect(x + 304.0 + 39.0 * n as f64, y + 14.0, 30.0, 30.0);
+            pen.disc(disc, &t.field);
+            if let Some(deed) = Deed::named(name) {
+                pen.icon(deed.icon(0)(&t.icons), disc.origin.x + 6.0, disc.origin.y + 6.0, 18.0, &t.grey);
+            }
+        }
+    });
+    form.y += 156.0;
+    for n in 0..4 {
+        form.choice(&format!("Action {}:", n + 1), &shown, at(&now.quick[n]), move |chosen| {
+            set(|settings| settings.quick[n] = DEEDS[chosen].0.into());
+            again();
+        });
+    }
+    form.head("Swipe actions");
+    form.check("Enable swipe actions", now.swipe_actions, |on| set(|settings| settings.swipe_actions = on));
+    let each: [(&str, &str, fn(&mut Settings) -> &mut String); 4] = [
+        ("Left short swipe:", &now.left_short_action, |s| &mut s.left_short_action), ("Left long swipe:", &now.left_long_action, |s| &mut s.left_long_action),
+        ("Right short swipe:", &now.right_short_action, |s| &mut s.right_short_action), ("Right long swipe:", &now.right_long_action, |s| &mut s.right_long_action),
+    ];
+    // A swipe ends at once, so what has to ask first is left out.
+    for (words, value, of) in each {
+        form.choice(words, &shown[..7], at(value).min(6), move |chosen| set(|settings| *of(settings) = DEEDS[chosen].0.into()));
+    }
+}
+
+/// The page for coming back later, or the one for sending later.
+fn times(form: &mut Form, (at, day): ([u16; 3], u8), of: fn(&mut Settings) -> (&mut [u16; 3], &mut u8)) {
+    form.head("Customize times");
+    let midnight = when::midnight(when::now(), 0);
+    for (n, words) in ["Later today", "Tomorrow", "Next week"].into_iter().enumerate() {
+        form.before(words);
+        let mut x = LEFT + 110.0;
+        if n == 2 {
+            let days = form.menu(rect(x, form.y - 1.0, 100.0, 26.0), "Day of next week", &when::DAYS.map(String::from), day.into(), move |chosen| set(|settings| *of(settings).1 = chosen as u8));
+            x = right(&days) + 10.0;
+        }
+        let date = NSDatePicker::initWithFrame(NSDatePicker::alloc(form.page.mtm()), rect(x, form.y - 1.0, 90.0, 26.0));
+        date.setDatePickerStyle(NSDatePickerStyle::TextFieldAndStepper);
+        date.setDatePickerElements(NSDatePickerElementFlags::HourMinute);
+        date.setDateValue(&NSDate::dateWithTimeIntervalSince1970(f64::from(midnight + u32::from(at[n]) * 60)));
+        date.setAccessibilityLabel(Some(&NSString::from_str(words)));
+        form.listen_to(&date, move |from| if let Ok(date) = from.downcast::<NSDatePicker>() {
+            let minutes = (date.dateValue().timeIntervalSince1970() as i64 - i64::from(midnight)).div_euclid(60).rem_euclid(1440) as u16;
+            set(|settings| of(settings).0[n] = minutes);
+        });
+        form.add(&date);
+        form.y += STEP;
+    }
+}
+

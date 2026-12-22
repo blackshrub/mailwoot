@@ -187,7 +187,7 @@ impl Pictures {
             let soon = DispatchTime::try_from(Duration::from_millis(16)).unwrap_or(DispatchTime::NOW);
             let _ = DispatchQueue::main().after(soon, || crate::with_window(|w| {
                 w.reader.pictures.due.set(false);
-                w.reader.pictured();
+                crate::reader::pictured();
             }));
         }
     }

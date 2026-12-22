@@ -1,7 +1,7 @@
 //! The interface icons as outlines, so that one drawing serves every size and colour.
 use std::ptr::null;
 
-use kurbo::{BezPath, PathEl};
+use kurbo::{Affine, BezPath, PathEl};
 use objc2_core_foundation::CFRetained;
 use objc2_core_graphics::{CGMutablePath, CGPath};
 
@@ -13,11 +13,12 @@ impl Icon {
 
     fn parse(svg: &str) -> Self {
         let path = CGMutablePath::new();
+        let side: f64 = svg.split("viewBox=\"0 0 ").nth(1).and_then(|rest| rest.split(' ').next()?.parse().ok()).unwrap_or(Self::BOX);
         for shape in svg.split("<path").skip(1) {
             let tag = &shape[..shape.find('>').unwrap_or(shape.len())];
             let outline = tag.split(" d=\"").nth(1).and_then(|rest| rest.split('"').next());
             if let Some(outline) = outline.filter(|_| !tag.contains("fill=\"none\"")) {
-                add(&path, &BezPath::from_svg(outline).expect("the icons in the program are valid"));
+                add(&path, &(Affine::scale(Self::BOX / side) * BezPath::from_svg(outline).expect("the icons in the program are valid")));
             }
         }
         Self(CFRetained::from(&*path as &CGPath))
@@ -36,6 +37,19 @@ fn add(path: &CGMutablePath, outline: &BezPath) {
                 PathEl::CurveTo(a, b, p) => CGMutablePath::add_curve_to_point(to, null(), a.x, a.y, b.x, b.y, p.x, p.y),
                 PathEl::ClosePath => CGMutablePath::close_subpath(to),
             }
+        }
+    }
+}
+
+impl Icons {
+    /// For a file, by the end of its name.
+    pub fn of_file(&self, kind: &str) -> &Icon {
+        match kind {
+            "pdf" => &self.pdf,
+            "doc" | "docx" => &self.doc,
+            "xls" | "xlsx" => &self.sheet,
+            "jpg" | "jpeg" | "png" | "gif" | "heic" | "webp" => &self.picture,
+            _ => &self.other,
         }
     }
 }
@@ -59,5 +73,8 @@ icons! {
     bold "bold" italic "italic" underline "underline" strike "strikethrough" clear "clear-formatting" deeper "increase-indent" higher "decrease-indent"
     left "format-align-left" center "format-align-center" right "format-align-right" quote "quote" code "code-block" numbers "num-list" bullets "bull-list"
     link "link" emoji "emoji" signature "signature" below "arrow-dropdown" inline "inline-image" reply_all "reply-all" folder "folder" label "label"
-    print "print" download "download" block "block" check "check-alone" clock "clock" plus "add" square "square"
+    print "print" download "download" block "block" check "check-alone" clock "clock" plus "add" square "square" up "arrow-dropup"
+    important "important" general "preference-general" notifications "preference-notifications" labels "preference-labels" accounts "preference-accounts"
+    appearance "preference-appearance" actions "preference-customizeactions" shortcuts "preference-shortcuts" signatures "preference-signatures" templates "preference-templates"
+    snooze "preference-snoozeoptions" schedule "send-later" blocked "preference-blockedsenders"
 }

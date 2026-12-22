@@ -317,9 +317,77 @@ impl Letter {
     }
 }
 
+/// The HTML with its pictures beside it: one that it holds in its own address, as signatures do, becomes a file with a name from `name`.
+pub fn unpacked(html: &str, name: impl Fn() -> String) -> (String, Vec<File>) {
+    let (mut out, mut files, mut rest) = (String::with_capacity(html.len()), vec![], html);
+    while let Some(at) = rest.find("\"data:image/") {
+        let start = at + 1;
+        let Some(end) = rest[start..].find('"').map(|end| start + end) else { break };
+        out.push_str(&rest[..start]);
+        match crate::page::inside(&rest[start..end]) {
+            Some(bytes) => {
+                let kind = rest[start + 5..end].split(';').next().unwrap_or_default();
+                let id = name();
+                out.push_str(&format!("cid:{id}"));
+                files.push(File { name: format!("picture.{}", kind[6..].split('+').next().unwrap_or_default()), kind: kind.into(), id, bytes });
+            }
+            None => out.push_str(&rest[start..end]),
+        }
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    (out, files)
+}
+
+/// A picture as an address that holds it.
+pub fn packed(kind: &str, bytes: &[u8]) -> String {
+    format!("data:{kind};base64,{}", STANDARD.encode(bytes))
+}
+
+/// `%20` and its like as what they stand for.
+fn decoded(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let (mut out, mut at) = (vec![], 0);
+    while at < bytes.len() {
+        let code = (bytes[at] == b'%').then(|| text.get(at + 1..at + 3).and_then(|hex| u8::from_str_radix(hex, 16).ok())).flatten();
+        out.push(code.unwrap_or(bytes[at]));
+        at += if code.is_some() { 3 } else { 1 };
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// The mail that a `mailto:` link asks for, and its text as it was given. A link can come from anybody, so what belongs on one line stays there.
+pub fn mailto(link: &str) -> (Letter, String) {
+    let link = link.get(7..).unwrap_or_default();
+    let (to, rest) = link.split_once('?').unwrap_or((link, ""));
+    let field = |name: &str| rest.split('&').find_map(|pair| pair.split_once('=').filter(|(own, _)| own.eq_ignore_ascii_case(name))).map(|(_, value)| decoded(value)).unwrap_or_default();
+    let line = |text: String| text.split(char::is_control).collect::<Vec<_>>().join(" ").trim().to_string();
+    let text = field("body");
+    let html = if text.is_empty() { String::new() } else { crate::message::to_html(&text) };
+    (Letter { to: line(decoded(to)), cc: line(field("cc")), bcc: line(field("bcc")), subject: line(field("subject")), html, ..Letter::default() }, text)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pictures_in_a_signature_go_beside_the_text() {
+        let picture = packed("image/png", b"bytes");
+        let html = format!("<p>a</p><img src=\"{picture}\"><img src=\"cid:x\"><img src=\"data:image/png;base64,***\">");
+        let (out, files) = unpacked(&html, || "n@pulse".into());
+        assert_eq!(out, "<p>a</p><img src=\"cid:n@pulse\"><img src=\"cid:x\"><img src=\"data:image/png;base64,***\">");
+        assert_eq!((files.len(), &*files[0].name, &*files[0].kind, &*files[0].id, &files[0].bytes[..]), (1, "picture.png", "image/png", "n@pulse", &b"bytes"[..]));
+    }
+
+    #[test]
+    fn a_link_that_wants_a_mail_fills_it_in() {
+        let (letter, text) = mailto("mailto:a@b.example,c%40d.example?subject=Good%20day%0D%0ABcc:%20x@y.example&CC=e@f.example&body=One%0ATwo%20%26");
+        assert_eq!((&*letter.to, &*letter.cc, &*letter.bcc, &*letter.subject), ("a@b.example,c@d.example", "e@f.example", "", "Good day  Bcc: x@y.example"));
+        assert_eq!(text, "One\nTwo &");
+        assert!(letter.html.contains("Two &amp;"));
+        assert_eq!(mailto("mail").0.to, "");
+    }
 
     #[test]
     fn answers_go_to_the_right_people() {

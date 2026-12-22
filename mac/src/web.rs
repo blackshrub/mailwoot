@@ -85,7 +85,10 @@ define_class!(
         fn received(&self, _from: &WKUserContentController, message: &WKScriptMessage) {
             // SAFETY: WebKit hands over a valid message.
             if let Ok(high) = unsafe { message.body() }.downcast::<NSNumber>() {
-                crate::with_window(|w| w.reader.web_height(high.as_f64()));
+                // SAFETY: a message has the web view that it came from.
+                if let Some(web) = unsafe { message.webView() } {
+                    crate::reader::of(&web, |reader| reader.web_height(high.as_f64()));
+                }
             }
         }
     }
@@ -164,7 +167,10 @@ impl Web {
     pub fn show(&self, mail: u32, body: &str, outside: bool) {
         let from = if outside { "data: cid: http: https:" } else { "data: cid:" };
         let body = body.replace("\"cid:", &format!("\"cid:{mail}/")).replace("'cid:", &format!("'cid:{mail}/"));
-        let page = format!("<!doctype html><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; img-src {from}\">{}{body}", crate::paper::BASE);
+        // In a dark window WebKit turns the colours itself, and pictures back again.
+        let night = crate::draw::themed(|t| t.dark && t.adapts);
+        let night = if night { "<style>html{background:#fff;filter:invert(.89) hue-rotate(180deg)}img,video{filter:invert(1) hue-rotate(180deg)}</style>" } else { "<style>html{background:#fff}</style>" };
+        let page = format!("<!doctype html><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; img-src {from}\">{}{night}{body}", crate::paper::BASE);
         // SAFETY: no address belongs to the text.
         unsafe { self.loadHTMLString_baseURL(&NSString::from_str(&page), None) };
     }

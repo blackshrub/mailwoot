@@ -11,6 +11,8 @@ use objc2::{class, msg_send};
 use objc2_app_kit::NSWorkspace;
 use objc2_foundation::{NSError, NSObject, NSString, NSURL};
 
+use crate::settings;
+
 #[link(name = "UserNotifications", kind = "framework")]
 unsafe extern "C" {}
 
@@ -51,7 +53,8 @@ pub fn open_settings() {
 }
 
 /// These mails just came into an Inbox.
-pub fn came(mails: Vec<u32>) {
+pub fn came(mut mails: Vec<u32>) {
+    crate::with_mails(|all| mails.retain(|mail| all.is_told(*mail)));
     WAITING.with_borrow_mut(|waiting| waiting.extend(mails));
     if !PAUSED.get() {
         next();
@@ -91,7 +94,9 @@ fn show(id: &str, title: &str, subtitle: &str, body: &str) {
         let () = msg_send![&content, setTitle: &*NSString::from_str(title)];
         let () = msg_send![&content, setSubtitle: &*NSString::from_str(subtitle)];
         let () = msg_send![&content, setBody: &*NSString::from_str(body)];
-        let () = msg_send![&content, setSound: &*sound];
+        if settings::with(|settings| settings.notification_sound) {
+            let () = msg_send![&content, setSound: &*sound];
+        }
         let request: Retained<NSObject> = msg_send![
             class!(UNNotificationRequest), requestWithIdentifier: &*NSString::from_str(id), content: &*content, trigger: None::<&NSObject>
         ];

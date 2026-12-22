@@ -1,5 +1,5 @@
 //! How a mail says that its reader can leave the list it was sent to: the headers of RFC 2369 and RFC 8058.
-use crate::compose::Letter;
+use crate::compose::{Letter, mailto};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Leave {
@@ -26,26 +26,13 @@ pub fn best(kept: &str) -> Option<Leave> {
         return Some(Leave::Call(url.into()));
     }
     if let Some(url) = web(&["mailto:"]) {
-        let (to, rest) = url[7..].split_once('?').unwrap_or((&url[7..], ""));
-        let field = |name: &str| rest.split('&').find_map(|pair| pair.split_once('=').filter(|(own, _)| own.eq_ignore_ascii_case(name))).map(|(_, value)| plain(value));
-        let to = plain(to);
+        let (Letter { to, subject, .. }, text) = mailto(url);
         if crate::compose::is_address(&to) {
-            return Some(Leave::Mail { to, subject: field("subject").unwrap_or_else(|| "unsubscribe".into()), text: field("body").unwrap_or_else(|| "unsubscribe".into()) });
+            let or = |text: String| if text.is_empty() { "unsubscribe".into() } else { text };
+            return Some(Leave::Mail { to, subject: or(subject), text: or(text) });
         }
     }
     web(&["https://", "http://"]).map(|url| Leave::Page(url.into()))
-}
-
-/// `%20` and its like as what they stand for.
-fn plain(text: &str) -> String {
-    let bytes = text.as_bytes();
-    let (mut out, mut at) = (vec![], 0);
-    while at < bytes.len() {
-        let code = (bytes[at] == b'%').then(|| text.get(at + 1..at + 3).and_then(|hex| u8::from_str_radix(hex, 16).ok())).flatten();
-        out.push(code.unwrap_or(bytes[at]));
-        at += if code.is_some() { 3 } else { 1 };
-    }
-    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// The mail that asks to be taken off the list.

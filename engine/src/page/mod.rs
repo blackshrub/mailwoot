@@ -3,6 +3,7 @@
 pub mod ground;
 pub mod html;
 pub mod layout;
+pub mod night;
 pub mod scene;
 pub mod style;
 pub mod text;
@@ -155,6 +156,25 @@ mod tests {
         assert_eq!(page.addresses, ["http://a.example/?x=1&y=2"]);
         assert!(scene("<p>\u{5e9}\u{5dc}\u{5d5}\u{5dd}</p>", &[]).unsure);
         assert!(scene("<p dir=rtl>a b</p>", &[]).unsure);
+    }
+
+    #[test]
+    fn words_are_found_over_the_end_of_a_line() {
+        let page = scene("<p>blue Red gold green pink gray white</p><p>a RED<b>dish</b></p>", &[]);
+        let found = |words: &str| page.find(words).into_iter().map(|(from, to)| page.copy(from, to)).collect::<Vec<_>>();
+        assert_eq!(found("red"), ["Red", "RED"]);
+        assert_eq!(found("reddish"), ["REDdish"]);
+        assert_eq!(found("blue  red gold green pink gray").len(), 1);
+        // The end of one paragraph and the start of the next are no phrase inside a word.
+        assert_eq!((found("whitea").len(), found(" ").len(), found("black").len()), (0, 0, 0));
+        assert!(page.runs.len() > 3);
+    }
+
+    #[test]
+    fn words_know_what_they_stand_on() {
+        let page = scene("<p>a</p><div style='background:#1293fd;color:#fff'>b</div><p>a</p>", &[]);
+        let behind: Vec<_> = page.grounds();
+        assert_eq!(behind, [Some(night::PAPER), Some([18, 147, 253, 255]), Some(night::PAPER)]);
     }
 
     #[test]

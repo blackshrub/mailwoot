@@ -4,14 +4,19 @@ use std::rc::Rc;
 
 use engine::changes::Action;
 use objc2::rc::Retained;
+use objc2::runtime::AnyObject;
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{NSAutoresizingMaskOptions, NSCursor, NSEvent, NSMenu, NSMenuItem, NSPasteboard, NSPasteboardTypeString, NSScrollElasticity, NSScrollView, NSScrollerStyle, NSView, NSWorkspace, NSViewBoundsDidChangeNotification};
 use objc2_core_foundation::CGRect;
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString, NSURL, NSNotification, NSNotificationCenter};
 
-use crate::draw::{Pen, rect, themed};
-use crate::mails::{Letter, Talk};
+use crate::composer::{self, Start};
+use crate::deed::{self, Deed};
+use crate::draw::{Pen, Theme, rect, themed};
+use crate::files::{self, Want};
+use crate::mails::{INBOX_TAG, Letter, Tags, Talk};
 use crate::pages::Page;
+use crate::reader;
 use crate::scenes::{self, Spot};
 use crate::tiles;
 use crate::touch::{Touch, fade};
@@ -29,6 +34,14 @@ const HEAD: f64 = 74.0;
 const BUTTON: (f64, f64) = (150.0, 45.0);
 /// How high an open mail is thought to be until it is laid out.
 const GUESS: f64 = 200.0;
+/// A card for a file, and the least width of one.
+const CARD: f64 = 48.0;
+const CARD_WIDE: f64 = 230.0;
+const GAP: f64 = 12.0;
+/// The words over several cards.
+const FILES: f64 = 34.0;
+/// Narrower than this, what can be done with a list is only in the menu.
+const ROOMY: f64 = 640.0;
 
 /// Something to press.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -41,13 +54,23 @@ pub enum Press {
     Reply(u32),
     Forward(u32),
     Menu(u32),
+    /// Goes on with a draft.
+    Edit(u32),
+    /// Shows all addresses of a mail, or one line of them.
+    To(usize),
+    /// Gets the pictures from the internet after all.
+    Images(u32),
+    Leave(u32),
+    Block(u32),
+    /// A file of a mail, by its number there.
+    File(u32, usize),
+    Save(u32, usize),
+    SaveAll(u32),
+    /// Takes one of the labels off.
+    Unlabel(usize),
+    AddLabel,
+    Important,
 }
-
-/// The menu of a mail. The first two are answers and have no action.
-const MORE: [(&str, Action); 7] = [
-    ("Reply", Action::Read), ("Forward", Action::Read), ("Archive", Action::Archive), ("Flag", Action::Flag), ("Mark as Unread", Action::Unread),
-    ("Mark as Spam", Action::Spam), ("Move to Trash", Action::Trash),
-];
 
 struct Part {
     letter: Letter,
@@ -58,15 +81,79 @@ struct Part {
     page: Option<Rc<Page>>,
     /// The height of the web view, for a mail that needs one.
     web: Option<f64>,
+    /// From its top to its text. All addresses take more room than one line of them.
+    head: f64,
+    wide: bool,
+}
+
+impl Part {
+    fn text_top(&self) -> f64 {
+        self.top + self.head
+    }
+
+    /// It has pictures on the internet that the person has not asked for.
+    fn hides(&self) -> bool {
+        !self.letter.outside && self.page.as_ref().is_some_and(|page| page.scene.pictures.iter().any(|address| address.starts_with("http") || address.starts_with("//")))
+    }
+}
+
+/// The right end of the head of an open mail.
+struct Corner {
+    more: CGRect,
+    images: Option<CGRect>,
+    block: Option<CGRect>,
+    leave: Option<CGRect>,
+    reply: CGRect,
+}
+
+fn corner(t: &Theme, part: &Part, wide: f64, y: f64) -> Corner {
+    let mut x = wide - SIDE - 28.0;
+    let more = rect(x, y + 1.0, 28.0, 28.0);
+    let mut pill = |words: &str| {
+        let w = t.label.width(words) + 26.0;
+        x -= w + 8.0;
+        rect(x, y + 1.0, w, 28.0)
+    };
+    let images = part.hides().then(|| pill("Load Images"));
+    let (block, leave) = if part.letter.list && wide > ROOMY { (Some(pill("Block")), Some(pill("Unsubscribe"))) } else { (None, None) };
+    Corner { more, images, block, leave, reply: rect(x - 44.0, y + 1.0, 28.0, 28.0) }
+}
+
+/// How much room the names of a mail have beside its time.
+fn room_for_names(t: &Theme, part: &Part, wide: f64) -> f64 {
+    (corner(t, part, wide, 0.0).reply.origin.x - 16.0 - t.note.width(&part.letter.time) - 16.0 - SIDE - 56.0).max(40.0)
+}
+
+/// Where the cards of so many files lie under the text.
+fn cards(count: usize, wide: f64, y: f64) -> (Vec<CGRect>, f64) {
+    if count == 0 {
+        return (vec![], 0.0);
+    }
+    let (room, top) = (wide - 2.0 * SIDE, if count > 1 { FILES } else { 0.0 });
+    let across = (((room + GAP) / (CARD_WIDE + GAP)) as usize).max(1);
+    let one = ((room + GAP) / across as f64 - GAP).min(320.0);
+    let cards = (0..count).map(|n| rect(SIDE + (n % across) as f64 * (one + GAP), y + 20.0 + top + (n / across) as f64 * (CARD + GAP), one, CARD)).collect();
+    (cards, 20.0 + top + count.div_ceil(across) as f64 * (CARD + GAP) - GAP)
 }
 
 #[derive(Default)]
 pub struct State {
     subject: RefCell<String>,
+    tags: RefCell<Tags>,
+    /// Where the label pills stand.
+    pills: RefCell<Vec<CGRect>>,
+    /// The buttons under the last mail begin here among `press`.
+    foot: Cell<usize>,
+    /// The words that the person looks for, where they stand, and which of these places is the one now.
+    needle: RefCell<String>,
+    hits: RefCell<Vec<(usize, Spot, Spot)>>,
+    hit: Cell<usize>,
     /// The mail that was asked for.
     mail: Cell<Option<u32>>,
     parts: RefCell<Vec<Part>>,
     aside: Cell<usize>,
+    /// The newest mail stands at the top.
+    down: Cell<bool>,
     /// The older mails between the first and the last closed one are drawn as a number.
     folded: Cell<bool>,
     press: RefCell<Vec<(CGRect, Press)>>,
@@ -109,7 +196,7 @@ define_class!(
             // SAFETY: the method of the class above takes the same size.
             let () = unsafe { msg_send![super(self), setFrameSize: size] };
             if was != size.width {
-                crate::with_window(|w| w.reader.resized());
+                reader::of(self, |reader| reader.resized());
             }
         }
 
@@ -129,7 +216,7 @@ define_class!(
             self.cover(0.0, true);
             if !self.ivars().ahead.replace(true) {
                 let soon = dispatch2::DispatchTime::try_from(std::time::Duration::from_millis(100)).unwrap_or(dispatch2::DispatchTime::NOW);
-                let _ = dispatch2::DispatchQueue::main().after(soon, || crate::with_window(|w| w.reader.ahead()));
+                let _ = dispatch2::DispatchQueue::main().after(soon, || reader::all().iter().for_each(|reader| reader.ahead()));
             }
         }
 
@@ -196,7 +283,7 @@ define_class!(
             let at = self.at(event);
             let spot = {
                 let parts = state.parts.borrow();
-                parts[part].page.as_ref().and_then(|page| scenes::nearest(page, at.x - SIDE, at.y - parts[part].top - HEAD))
+                parts[part].page.as_ref().and_then(|page| scenes::nearest(page, at.x - SIDE, at.y - parts[part].text_top()))
             };
             if let Some((spot, _)) = spot.filter(|(spot, _)| *spot != last) {
                 state.moved.set(true);
@@ -223,37 +310,30 @@ define_class!(
 
         #[unsafe(method_id(menuForEvent:))]
         fn menu_for(&self, event: &NSEvent) -> Option<Retained<NSMenu>> {
-            let mtm = self.mtm();
-            let menu = NSMenu::new(mtm);
-            let add = |name: &str, action, about: Option<&str>| {
-                // SAFETY: the methods exist in this class and take the sender.
-                let item = unsafe { NSMenuItem::initWithTitle_action_keyEquivalent(NSMenuItem::alloc(mtm), &NSString::from_str(name), Some(action), &NSString::new()) };
-                if let Some(about) = about {
-                    // SAFETY: any object may be kept with a menu item.
-                    unsafe { item.setRepresentedObject(Some(&NSString::from_str(about))) };
-                }
-                menu.addItem(&item);
-            };
-            if let Some(address) = self.link(self.at(event)) {
-                add("Open Link", objc2::sel!(openLink:), Some(&address));
-                add("Copy Link", objc2::sel!(copyLink:), Some(&address));
-            }
-            if self.ivars().chosen.get().is_some_and(|(_, from, till)| from != till) {
-                add("Copy", objc2::sel!(copy:), None);
-            }
-            add("Select All", objc2::sel!(selectAll:), None);
-            Some(menu)
+            self.menu_at(event)
         }
 
-        #[unsafe(method(doMore:))]
-        fn do_more(&self, item: &NSMenuItem) {
-            let (kind, mail) = (item.tag() as usize & 15, (item.tag() >> 4) as u32);
-            crate::with_window(|w| match kind {
-                0 => w.reader.answer(mail, false),
-                1 => w.reader.answer(mail, true),
-                kind => w.act(mail, MORE[kind].1),
-            });
+        #[unsafe(method(doFile:))]
+        fn do_file(&self, item: &NSMenuItem) {
+            let about = item.representedObject().and_then(|about| about.downcast::<NSString>().ok()).map(|about| about.to_string()).unwrap_or_default();
+            if let Some((mail, n)) = about.split_once(' ').and_then(|(mail, n)| Some((mail.parse().ok()?, n.parse().ok()?))) {
+                files::get(mail, n, FILE_MENU[item.tag() as usize].1);
+            }
         }
+
+        // The panel of Quick Look asks the view with the keyboard who fills it.
+        #[unsafe(method(acceptsPreviewPanelControl:))]
+        fn takes_panel(&self, _panel: &AnyObject) -> bool {
+            true
+        }
+
+        #[unsafe(method(beginPreviewPanelControl:))]
+        fn begin_panel(&self, panel: &AnyObject) {
+            files::fill(panel);
+        }
+
+        #[unsafe(method(endPreviewPanelControl:))]
+        fn end_panel(&self, _panel: &AnyObject) {}
 
         #[unsafe(method(openLink:))]
         fn open_link(&self, item: &NSMenuItem) {
@@ -291,10 +371,20 @@ define_class!(
             self.setNeedsDisplay(true);
         }
 
-        /// The arrows walk through the list, wherever the person clicked last.
+        /// The arrows walk through the list, wherever the person clicked last. A window of its own has no list.
         #[unsafe(method(keyDown:))]
         fn key_down(&self, event: &NSEvent) {
-            crate::with_window(|w| w.list.keyDown(event));
+            if reader::front().is_none() {
+                return crate::with_window(|w| w.list.keyDown(event));
+            }
+            let mut done = false;
+            if event.keyCode() == 53 {
+                reader::of(self, |reader| done = reader.close_window());
+            }
+            if !done && !crate::keys::alone(event) {
+                // SAFETY: hands a key we do not use to the class above.
+                let () = unsafe { msg_send![super(self), keyDown: event] };
+            }
         }
 
         #[unsafe(method_id(accessibilityRole))]
@@ -319,16 +409,22 @@ define_class!(
     }
 );
 
+/// The menu of a file.
+const FILE_MENU: [(&str, Want); 5] = [("Open", Want::Open), ("Quick Look", Want::Look), ("Save to Downloads", Want::Save), ("Save As...", Want::SaveAs), ("Save All to Downloads", Want::SaveAll)];
+
 fn open(address: &str) {
     let small = address.to_ascii_lowercase();
-    if ["http:", "https:", "mailto:"].iter().any(|kind| small.starts_with(kind))
+    if small.starts_with("mailto:") {
+        return composer::write_to(address);
+    }
+    if ["http:", "https:"].iter().any(|kind| small.starts_with(kind))
         && let Some(url) = NSURL::URLWithString(&NSString::from_str(address))
     {
         NSWorkspace::sharedWorkspace().openURL(&url);
     }
 }
 
-fn keep(text: &str) {
+pub fn keep(text: &str) {
     let board = NSPasteboard::generalPasteboard();
     board.clearContents();
     // SAFETY: the name is one that AppKit exports.
@@ -380,15 +476,19 @@ impl Paper {
     /// Puts another conversation on the paper, or none.
     pub fn show(&self, talk: Option<Talk>, mail: Option<u32>) {
         let state = self.ivars();
-        let talk = talk.unwrap_or(Talk { subject: String::new(), mails: vec![], aside: 0 });
+        let talk = talk.unwrap_or_default();
         let last = talk.mails.len().saturating_sub(1);
         state.subject.replace(if talk.subject.is_empty() && !talk.mails.is_empty() { "(No Subject)".into() } else { talk.subject });
+        state.tags.replace(talk.tags);
+        state.hits.borrow_mut().clear();
         state.mail.set(mail);
         state.fresh.set(mail);
         state.aside.set(talk.aside);
+        state.down.set(talk.down);
+        let newest = if talk.down { 0 } else { last };
         state.chosen.set(None);
         let parts: Vec<_> = talk.mails.into_iter().enumerate()
-            .map(|(at, letter)| Part { open: at == last || letter.unread, letter, top: 0.0, high: 0.0, page: None, web: None })
+            .map(|(at, letter)| Part { open: at == newest || letter.unread, letter, top: 0.0, high: 0.0, page: None, web: None, head: HEAD, wide: false })
             .collect();
         // Up to three closed ones stand under each other.
         state.folded.set(parts.iter().take_while(|part| !part.open).count() > 3);
@@ -400,7 +500,11 @@ impl Paper {
 
     /// The open mails, the newest first, with what is allowed for their pictures.
     pub fn opened(&self) -> Vec<(u32, bool)> {
-        self.ivars().parts.borrow().iter().rev().filter(|part| part.open).map(|part| (part.letter.id, part.letter.outside)).collect()
+        let mut opened: Vec<_> = self.ivars().parts.borrow().iter().filter(|part| part.open).map(|part| (part.letter.id, part.letter.outside)).collect();
+        if !self.ivars().down.get() {
+            opened.reverse();
+        }
+        opened
     }
 
     /// Takes a page that is ready. Says whether the mail is on the paper.
@@ -409,6 +513,50 @@ impl Paper {
         let Some(part) = parts.iter_mut().find(|part| part.letter.id == mail) else { return false };
         part.page = Some(page);
         true
+    }
+
+    fn menu_at(&self, event: &NSEvent) -> Option<Retained<NSMenu>> {
+        let mtm = self.mtm();
+        let menu = NSMenu::new(mtm);
+        let press = self.pressed(self.at(event)).and_then(|n| self.ivars().press.borrow().get(n).map(|(_, press)| *press));
+        if let Some(Press::File(mail, n) | Press::Save(mail, n)) = press {
+            for (tag, name) in FILE_MENU.iter().enumerate() {
+                // SAFETY: the method exists in this class and takes the item, and any object may be kept with one.
+                let item = unsafe {
+                    let item = NSMenuItem::initWithTitle_action_keyEquivalent(NSMenuItem::alloc(mtm), &NSString::from_str(name.0), Some(objc2::sel!(doFile:)), &NSString::new());
+                    item.setRepresentedObject(Some(&NSString::from_str(&format!("{mail} {n}"))));
+                    item
+                };
+                item.setTag(tag as isize);
+                menu.addItem(&item);
+            }
+            return Some(menu);
+        }
+        let add = |name: &str, action, about: Option<&str>| {
+            // SAFETY: the methods exist in this class and take the sender.
+            let item = unsafe { NSMenuItem::initWithTitle_action_keyEquivalent(NSMenuItem::alloc(mtm), &NSString::from_str(name), Some(action), &NSString::new()) };
+            if let Some(about) = about {
+                // SAFETY: any object may be kept with a menu item.
+                unsafe { item.setRepresentedObject(Some(&NSString::from_str(about))) };
+            }
+            menu.addItem(&item);
+        };
+        if let Some(address) = self.link(self.at(event)) {
+            add("Open Link", objc2::sel!(openLink:), Some(&address));
+            add("Copy Link", objc2::sel!(copyLink:), Some(&address));
+        }
+        if self.ivars().chosen.get().is_some_and(|(_, from, till)| from != till) {
+            add("Copy", objc2::sel!(copy:), None);
+        }
+        add("Select All", objc2::sel!(selectAll:), None);
+        Some(menu)
+    }
+
+    /// The colours or the settings are others now.
+    pub fn redress(&self) {
+        fade(self);
+        self.place(false);
+        self.setNeedsDisplay(true);
     }
 
     pub fn page(&self, mail: u32) -> Option<Rc<Page>> {
@@ -427,8 +575,7 @@ impl Paper {
         {
             let mut parts = state.parts.borrow_mut();
             if !parts.is_empty() {
-                let lines = themed(|t| Pen::lines(&t.subject, &state.subject.borrow(), wide - 2.0 * SIDE));
-                y += 22.0 * lines.min(4) as f64 + 22.0;
+                y = self.place_tags(&mut press, wide) + 22.0;
             }
             if state.aside.get() > 0 {
                 press.push((rect(wide - SIDE - 140.0, y - 6.0, 130.0, 25.0), Press::All));
@@ -445,7 +592,9 @@ impl Paper {
                     }
                     continue;
                 }
-                last_top = y;
+                if !state.down.get() {
+                    last_top = y;
+                }
                 let id = part.letter.id;
                 if !part.open {
                     part.high = 40.0;
@@ -453,23 +602,52 @@ impl Paper {
                     y += STEP;
                     continue;
                 }
-                press.push((rect(wide - SIDE - 72.0, y + 1.0, 28.0, 28.0), Press::Reply(id)));
-                press.push((rect(wide - SIDE - 28.0, y + 1.0, 28.0, 28.0), Press::Menu(id)));
+                themed(|t| {
+                    let corner = corner(t, part, wide, y);
+                    press.push((corner.reply, Press::Reply(id)));
+                    press.push((corner.more, Press::Menu(id)));
+                    press.extend(corner.images.map(|area| (area, Press::Images(id))));
+                    press.extend(corner.block.map(|area| (area, Press::Block(id))));
+                    press.extend(corner.leave.map(|area| (area, Press::Leave(id))));
+                    let room = room_for_names(t, part, wide);
+                    let long = t.note.width(&part.letter.to);
+                    part.head = HEAD;
+                    if long > room {
+                        let lines = if part.wide { Pen::lines(&t.note, &part.letter.to, room) as f64 } else { 1.0 };
+                        part.head += 20.0 * (lines - 1.0);
+                        press.push((rect(SIDE + 52.0, y + 21.0, room + 8.0, 20.0 * lines), Press::To(at)));
+                    }
+                });
                 if count > 1 {
                     press.push((rect(SIDE - 8.0, y - 8.0, wide - 2.0 * SIDE - 90.0, 56.0), Press::Toggle(at)));
                 }
                 let unsure = part.page.as_ref().is_some_and(|page| page.scene.unsure);
                 let text = part.web.filter(|_| unsure).or_else(|| part.page.as_ref().map(|page| f64::from(page.scene.height))).unwrap_or(GUESS);
-                part.high = HEAD + text;
+                let (areas, high) = cards(part.letter.files.len(), wide, y + part.head + text);
+                if areas.len() > 1 {
+                    press.push((rect(wide - SIDE - 90.0, y + part.head + text + 18.0, 90.0, 26.0), Press::SaveAll(id)));
+                }
+                for (n, area) in areas.into_iter().enumerate() {
+                    press.push((rect(area.origin.x + area.size.width - 42.0, area.origin.y + 8.0, 32.0, 32.0), Press::Save(id, n)));
+                    press.push((area, Press::File(id, n)));
+                }
+                part.high = part.head + text + high;
                 y += part.high + 30.0;
             }
-            if let Some(last) = parts.last() {
-                press.push((rect(SIDE, y, BUTTON.0, BUTTON.1), Press::Reply(last.letter.id)));
-                press.push((rect(SIDE + BUTTON.0 + 20.0, y, BUTTON.0, BUTTON.1), Press::Forward(last.letter.id)));
+            state.foot.set(press.len());
+            if let Some(last) = if state.down.get() { parts.first() } else { parts.last() } {
+                let (id, area) = (last.letter.id, rect(SIDE, y, BUTTON.0, BUTTON.1));
+                if last.letter.draft {
+                    press.push((area, Press::Edit(id)));
+                } else {
+                    press.push((area, Press::Reply(id)));
+                    press.push((rect(SIDE + BUTTON.0 + 20.0, y, BUTTON.0, BUTTON.1), Press::Forward(id)));
+                }
                 y += BUTTON.1 + 30.0;
             }
         }
         state.press.replace(press);
+        self.look_up();
         // SAFETY: the view is inside its scroll view for as long as the program runs.
         let window = self.enclosingScrollView().map_or(0.0, |scroll| scroll.contentSize().height);
         self.setFrameSize(NSSize::new(wide, y.max(window)));
@@ -491,24 +669,32 @@ impl Paper {
         let parts = self.ivars().parts.borrow();
         let (at, part) = parts.iter().enumerate().find(|(_, part)| part.open && part.top + part.high > top)?;
         let page = part.page.as_ref().filter(|_| part.top < top)?;
-        let run = page.scene.runs.iter().position(|run| part.top + HEAD + f64::from(run.base) > top)?;
-        Some((at, run, part.top + HEAD + f64::from(page.scene.runs[run].base)))
+        let run = page.scene.runs.iter().position(|run| part.text_top() + f64::from(run.base) > top)?;
+        Some((at, run, part.text_top() + f64::from(page.scene.runs[run].base)))
     }
 
     fn stands(&self, part: usize, run: usize) -> Option<f64> {
         let parts = self.ivars().parts.borrow();
         let part = parts.get(part)?;
-        Some(part.top + HEAD + f64::from(part.page.as_ref()?.scene.runs.get(run)?.base))
+        Some(part.text_top() + f64::from(part.page.as_ref()?.scene.runs.get(run)?.base))
+    }
+
+    /// The mail that the web view shows: the newest one that needs it.
+    fn in_web(&self) -> Option<usize> {
+        let parts = self.ivars().parts.borrow();
+        let mut fit = parts.iter().enumerate().filter(|(_, part)| part.open && part.page.as_ref().is_some_and(|page| page.scene.unsure)).map(|(at, _)| at);
+        if self.ivars().down.get() { fit.next() } else { fit.next_back() }
     }
 
     // shortcut: one web view, so of two such mails that are open in one conversation only the newest is shown by it.
     fn fit_web(&self) {
         let state = self.ivars();
-        let found = state.parts.borrow().iter().rev()
-            .find(|part| part.open && part.page.as_ref().is_some_and(|page| page.scene.unsure))
-            .map(|part| (part.letter.id, part.letter.outside, part.top, part.web));
+        let found = self.in_web().map(|at| {
+            let part = &state.parts.borrow()[at];
+            (part.letter.id, part.letter.outside, part.text_top(), part.web)
+        });
         let Some((mail, outside, top, high)) = found else { return };
-        let frame = rect(SIDE, top + HEAD, f64::from(self.room()), high.unwrap_or(GUESS));
+        let frame = rect(SIDE, top, f64::from(self.room()), high.unwrap_or(GUESS));
         let web = state.web.get_or_init(|| Web::new(self.mtm(), self, frame));
         web.setFrame(frame);
         if high.is_none() {
@@ -524,9 +710,8 @@ impl Paper {
     pub fn web_height(&self, high: f64) {
         let state = self.ivars();
         let changed = {
-            let mut parts = state.parts.borrow_mut();
-            let part = parts.iter_mut().rev().find(|part| part.open && part.page.as_ref().is_some_and(|page| page.scene.unsure));
-            part.is_some_and(|part| part.web.replace(high) != Some(high))
+            let at = self.in_web();
+            at.is_some_and(|at| state.parts.borrow_mut()[at].web.replace(high) != Some(high))
         };
         if let Some(web) = state.web.get() {
             web.setHidden(false);
@@ -552,8 +737,8 @@ impl Paper {
     /// The part under a point, with the point as its page counts.
     fn under(&self, at: NSPoint) -> Option<(usize, Rc<Page>, f64, f64)> {
         let parts = self.ivars().parts.borrow();
-        let (n, part) = parts.iter().enumerate().find(|(_, part)| part.open && (part.top + HEAD - 10.0..part.top + part.high + 10.0).contains(&at.y))?;
-        Some((n, part.page.clone().filter(|page| !page.scene.unsure)?, at.x - SIDE, at.y - part.top - HEAD))
+        let (n, part) = parts.iter().enumerate().find(|(_, part)| part.open && (part.text_top() - 10.0..part.top + part.high + 10.0).contains(&at.y))?;
+        Some((n, part.page.clone().filter(|page| !page.scene.unsure)?, at.x - SIDE, at.y - part.text_top()))
     }
 
     fn text(&self, at: NSPoint) -> Option<(usize, Spot, bool)> {
@@ -619,7 +804,7 @@ impl Paper {
                 state.folded.set(state.folded.get() && state.parts.borrow().iter().take_while(|part| !part.open).count() > 3);
                 state.chosen.set(None);
                 fade(self);
-                crate::with_window(|w| w.reader.fill());
+                reader::of(self, |reader| reader.fill());
             }
             Press::More => {
                 state.folded.set(false);
@@ -629,28 +814,128 @@ impl Paper {
             Press::All => {
                 if let Some(mail) = state.mail.get() {
                     fade(self);
-                    crate::with_window(|w| w.reader.show(mail, true));
+                    reader::of(self, |reader| reader.show(mail, true));
                 }
             }
-            Press::Reply(mail) => crate::with_window(|w| w.reader.answer(mail, false)),
-            Press::Forward(mail) => crate::with_window(|w| w.reader.answer(mail, true)),
-            Press::Menu(mail) => self.more(mail, event),
+            Press::Reply(mail) => reader::of(self, |reader| reader.answer(mail, false)),
+            Press::Forward(mail) => reader::of(self, |reader| reader.answer(mail, true)),
+            Press::Menu(mail) => NSMenu::popUpContextMenu_withEvent_forView(&deed::menu(self.mtm(), &[mail], true), event, self),
+            Press::Edit(mail) => composer::open(Start::Draft(mail)),
+            Press::To(at) => {
+                {
+                    let mut parts = state.parts.borrow_mut();
+                    parts[at].wide = !parts[at].wide;
+                }
+                fade(self);
+                self.place(false);
+            }
+            Press::Images(mail) => {
+                state.parts.borrow_mut().iter_mut().filter(|part| part.letter.id == mail).for_each(|part| (part.letter.outside, part.web) = (true, None));
+                fade(self);
+                reader::of(self, |reader| _ = reader.settle());
+                self.place(false);
+            }
+            Press::Leave(mail) => deed::run(Deed::Leave, &[mail]),
+            Press::Block(mail) => deed::run(Deed::Block, &[mail]),
+            Press::File(mail, n) => files::get(mail, n, Want::Look),
+            Press::Save(mail, n) => files::get(mail, n, Want::Save),
+            Press::SaveAll(mail) => files::get(mail, 0, Want::SaveAll),
+            Press::Unlabel(n) => {
+                let label = state.tags.borrow().labels.get(n).map(|label| label.0);
+                if let (Some(mail), Some(label)) = (state.mail.get(), label) {
+                    deed::act(&[mail], if label == INBOX_TAG { Action::Archive } else { Action::Unlabel(label) });
+                }
+            }
+            Press::AddLabel => state.mail.get().into_iter().for_each(|mail| deed::run(Deed::Labels, &[mail])),
+            Press::Important => crate::keys::run(crate::keys::What::Important(false)),
         }
     }
 
-    fn more(&self, mail: u32, event: &NSEvent) {
-        let mtm = self.mtm();
-        let menu = NSMenu::new(mtm);
-        for (n, (name, _)) in MORE.iter().enumerate() {
-            if n == 2 {
-                menu.addItem(&NSMenuItem::separatorItem(mtm));
+    /// Puts the label pills behind the last line of the subject, or under it. Gives the end of all of it.
+    fn place_tags(&self, press: &mut Vec<(CGRect, Press)>, wide: f64) -> f64 {
+        let (state, right) = (self.ivars(), wide - SIDE);
+        themed(|t| {
+            let (lines, last) = Pen::end(&t.subject, &state.subject.borrow(), wide - 2.0 * SIDE);
+            let (mut x, mut y) = (if lines > 4 { right } else { SIDE + last + 12.0 }, TOP + 22.0 * (lines.min(4) - 1) as f64);
+            let mut add = |w: f64| {
+                if x + w > right {
+                    (x, y) = (SIDE, y + 26.0);
+                }
+                let area = rect(x, y + 1.0, w, 20.0);
+                x += w + 8.0;
+                area
+            };
+            let tags = state.tags.borrow();
+            if tags.important {
+                press.push((add(20.0), Press::Important));
             }
-            // SAFETY: the method exists above and takes the item.
-            let item = unsafe { NSMenuItem::initWithTitle_action_keyEquivalent(NSMenuItem::alloc(mtm), &NSString::from_str(name), Some(objc2::sel!(doMore:)), &NSString::new()) };
-            item.setTag(n as isize | (mail as isize) << 4);
-            menu.addItem(&item);
+            press.push((add(20.0), Press::AddLabel));
+            let pills: Vec<_> = tags.labels.iter().map(|(_, name)| add(t.time.width(name).min(200.0) + 30.0)).collect();
+            press.extend(pills.iter().enumerate().map(|(n, area)| (rect(area.origin.x + area.size.width - 20.0, area.origin.y, 20.0, 20.0), Press::Unlabel(n))));
+            state.pills.replace(pills);
+            y + 22.0
+        })
+    }
+
+    /// Other labels are on the conversation now.
+    pub fn relabel(&self, tags: Tags) {
+        if *self.ivars().tags.borrow() != tags {
+            self.ivars().tags.replace(tags);
+            fade(self);
+            self.place(false);
         }
-        NSMenu::popUpContextMenu_withEvent_forView(&menu, event, self);
+    }
+
+    pub fn open_all(&self) {
+        self.ivars().folded.set(false);
+        self.ivars().parts.borrow_mut().iter_mut().for_each(|part| part.open = true);
+    }
+
+    // shortcut: mails that only the web view can show are not searched. Ask WebKit to find words there when somebody misses it.
+    fn look_up(&self) {
+        let state = self.ivars();
+        let needle = state.needle.borrow();
+        let mut hits = vec![];
+        if !needle.is_empty() {
+            for (at, part) in state.parts.borrow().iter().enumerate().filter(|(_, part)| part.open) {
+                hits.extend(part.page.iter().filter(|page| !page.scene.unsure).flat_map(|page| page.scene.find(&needle)).map(|(from, till)| (at, from, till)));
+            }
+        }
+        state.hit.set(state.hit.get().min(hits.len().saturating_sub(1)));
+        state.hits.replace(hits);
+    }
+
+    /// Which of how many places the search stands at.
+    pub fn found(&self) -> (usize, usize) {
+        (self.ivars().hit.get(), self.ivars().hits.borrow().len())
+    }
+
+    /// Marks these words, and goes to the first ones from the top of the window on.
+    pub fn seek(&self, words: &str) -> (usize, usize) {
+        let state = self.ivars();
+        *state.needle.borrow_mut() = words.trim().into();
+        self.look_up();
+        let top = self.visibleRect().origin.y;
+        let first = state.hits.borrow().iter().position(|(part, from, _)| self.stands(*part, from.0).is_some_and(|y| y > top)).unwrap_or(0);
+        state.hit.set(first);
+        self.seek_next(0)
+    }
+
+    pub fn seek_next(&self, by: isize) -> (usize, usize) {
+        let state = self.ivars();
+        let count = state.hits.borrow().len();
+        if count > 0 {
+            state.hit.set((state.hit.get() as isize + by).rem_euclid(count as isize) as usize);
+            let (part, from, _) = state.hits.borrow()[state.hit.get()];
+            if let Some(y) = self.stands(part, from.0) {
+                let seen = self.visibleRect();
+                if y - 40.0 < seen.origin.y || y + 40.0 > seen.origin.y + seen.size.height {
+                    self.scrollPoint(NSPoint::new(0.0, (y - seen.size.height / 2.0).max(0.0)));
+                }
+            }
+        }
+        self.setNeedsDisplay(true);
+        self.found()
     }
 
     fn paint(&self, pen: &Pen, dirty: CGRect) {
@@ -667,6 +952,27 @@ impl Paper {
                 pen.paragraph(&t.subject, &t.text, &subject, SIDE, TOP, 22.0, wide - 2.0 * SIDE, 4);
             }
             let press = state.press.borrow();
+            if dirty.origin.y < parts[0].top {
+                let tags = state.tags.borrow();
+                for (n, (area, one)) in press.iter().enumerate().take_while(|(_, (area, _))| area.origin.y < parts[0].top - 20.0) {
+                    let (x, y) = (area.origin.x, area.origin.y);
+                    match one {
+                        Press::Important => pen.icon(&t.icons.important, x + 1.0, y + 1.0, 18.0, &t.important),
+                        Press::AddLabel => {
+                            state.touch.draw(pen, t, n, *area, 5.0);
+                            pen.icon(&t.icons.label, x + 1.0, y + 1.0, 18.0, &t.light);
+                        }
+                        Press::Unlabel(label) => {
+                            let Some((pill, (_, name))) = state.pills.borrow().get(*label).copied().zip(tags.labels.get(*label)) else { continue };
+                            pen.round(pill, 4.0, &t.pill);
+                            pen.text(&t.time, &t.grey, name, pill.origin.x + 8.0, pill.origin.y, 20.0, pill.size.width - 28.0);
+                            state.touch.draw(pen, t, n, *area, 4.0);
+                            pen.icon(&t.icons.close, x + 4.0, y + 4.0, 12.0, &t.grey);
+                        }
+                        _ => {}
+                    }
+                }
+            }
             let place = |wanted: Press| press.iter().position(|(_, one)| *one == wanted);
             if state.aside.get() > 0
                 && let Some(at) = place(Press::All)
@@ -690,7 +996,7 @@ impl Paper {
                         let hidden = parts.iter().filter(|part| part.high == 0.0).count().to_string();
                         pen.disc(rect(SIDE, y, 40.0, 40.0), &t.light);
                         let w = t.note.width(&hidden);
-                        pen.text(&t.note, &t.white, &hidden, SIDE + 20.0 - w / 2.0, y, 40.0, 40.0);
+                        pen.text(&t.note, &t.on_accent, &hidden, SIDE + 20.0 - w / 2.0, y, 40.0, 40.0);
                         pen.text(&t.note, &t.older, "more emails", SIDE + 56.0, y, 40.0, 200.0);
                     }
                     continue;
@@ -701,7 +1007,7 @@ impl Paper {
                 }
                 pen.gradient(rect(SIDE, y, 40.0, 40.0), letter.disc.0, (letter.disc.1, 1.0), true, false, 1.0);
                 let w = t.initial.width(&letter.letter);
-                pen.text(&t.initial, &t.white, &letter.letter, SIDE + 20.0 - w / 2.0, y, 40.0, 40.0);
+                pen.text(&t.initial, &t.on_accent, &letter.letter, SIDE + 20.0 - w / 2.0, y, 40.0, 40.0);
                 let (left, right) = (SIDE + 56.0, wide - SIDE);
                 if !part.open {
                     let date = pen.text_right(&t.note, &t.oldest, &letter.short, right, y + 2.0, 18.0);
@@ -717,24 +1023,67 @@ impl Paper {
                         pen.icon(icon, area.origin.x + 2.0, area.origin.y + 2.0, 24.0, &t.light);
                     }
                 }
-                let time = pen.text_right(&t.note, &t.grey, &letter.time, right - 88.0, y + 5.0, 20.0);
-                let room = right - left - 88.0 - time - 16.0;
+                let corner = corner(t, part, wide, y);
+                for (area, words, wanted) in [(corner.images, "Load Images", Press::Images(letter.id)), (corner.block, "Block", Press::Block(letter.id)), (corner.leave, "Unsubscribe", Press::Leave(letter.id))] {
+                    if let (Some(area), Some(n)) = (area, place(wanted)) {
+                        pen.round(area, 14.0, &t.field);
+                        state.touch.draw(pen, t, n, area, 14.0);
+                        pen.text(&t.label, &t.accent, words, area.origin.x + 13.0, area.origin.y, area.size.height, area.size.width);
+                    }
+                }
+                pen.text_right(&t.note, &t.grey, &letter.time, corner.reply.origin.x - 16.0, y + 5.0, 20.0);
+                let room = room_for_names(t, part, wide);
                 pen.text(&t.strong, &t.text, &letter.from, left, y + 1.0, 20.0, room);
-                pen.text(&t.note, &t.grey, &letter.to, left, y + 21.0, 20.0, room);
+                match place(Press::To(at)) {
+                    Some(n) => {
+                        state.touch.draw(pen, t, n, press[n].0, 4.0);
+                        if part.wide {
+                            pen.paragraph(&t.note, &t.grey, &letter.to, left, y + 21.0, 20.0, room, 100);
+                        } else {
+                            pen.text(&t.note, &t.grey, &letter.to, left, y + 21.0, 20.0, room - 16.0);
+                            pen.icon(&t.icons.below, left + room - 14.0, y + 24.0, 14.0, &t.light);
+                        }
+                    }
+                    None => _ = pen.text(&t.note, &t.grey, &letter.to, left, y + 21.0, 20.0, room),
+                }
+                let count = letter.files.len();
+                if count > 1 && let Some(n) = place(Press::SaveAll(letter.id)) {
+                    let area = press[n].0;
+                    pen.text(&t.label, &t.grey, &format!("{count} attachments"), SIDE, area.origin.y, area.size.height, 200.0);
+                    state.touch.draw(pen, t, n, area, 6.0);
+                    pen.text_right(&t.label, &t.accent, "Save All", right - 12.0, area.origin.y, area.size.height);
+                }
+                for (file, name) in letter.files.iter().enumerate() {
+                    let (Some(card), Some(save)) = (place(Press::File(letter.id, file)), place(Press::Save(letter.id, file))) else { continue };
+                    let (area, button) = (press[card].0, press[save].0);
+                    state.touch.draw(pen, t, card, area, 8.0);
+                    pen.border(area, 8.0, &t.line);
+                    let kind = name.rsplit_once('.').map(|(_, kind)| kind.to_lowercase()).unwrap_or_default();
+                    pen.icon(t.icons.of_file(&kind), area.origin.x + 12.0, area.origin.y + 12.0, 24.0, &t.light);
+                    pen.middle(&t.preview, &t.file, name, area.origin.x + 46.0, area.origin.y, CARD, area.size.width - 46.0 - 48.0);
+                    state.touch.draw(pen, t, save, button, 8.0);
+                    pen.icon(&t.icons.download, button.origin.x + 6.0, button.origin.y + 6.0, 20.0, &t.light);
+                }
                 if let Some(page) = part.page.as_ref().filter(|page| !page.scene.unsure) {
+                    let now = state.hit.get();
+                    let hits: Vec<_> = state.hits.borrow().iter().enumerate().filter(|(_, hit)| hit.0 == at).map(|(n, hit)| (hit.1, hit.2, n == now)).collect();
                     let chosen = state.chosen.get().filter(|(one, a, b)| *one == at && a != b).map(|(_, a, b)| (a.min(b), a.max(b)));
-                    crate::with_window(|w| scenes::draw(pen, page, &w.reader.pictures, letter.id, (SIDE, y + HEAD), dirty, chosen));
+                    crate::with_window(|w| scenes::draw(pen, page, &w.reader.pictures, letter.id, (SIDE, part.text_top()), dirty, chosen, &hits));
                     if (state.fresh.get() == Some(letter.id) || at + 1 == parts.len())
                         && let Some(mail) = state.fresh.take()
                     {
                         // Told after this picture has gone to the screen.
-                        dispatch2::DispatchQueue::main().exec_async(move || crate::with_window(|w| w.reader.painted(mail)));
+                        dispatch2::DispatchQueue::main().exec_async(move || reader::all().iter().for_each(|reader| reader.painted(mail)));
                     }
                 }
             }
-            for (name, icon, wanted) in [("Reply", &t.icons.reply, 0), ("Forward", &t.icons.forward, 1)] {
-                let n = press.len() - 2 + wanted;
-                let area = press[n].0;
+            for (n, (area, one)) in press.iter().enumerate().skip(state.foot.get()) {
+                let area = *area;
+                let (name, icon) = match one {
+                    Press::Edit(_) => ("Edit Draft", &t.icons.pencil),
+                    Press::Reply(_) => ("Reply", &t.icons.reply),
+                    _ => ("Forward", &t.icons.forward),
+                };
                 state.touch.draw(pen, t, n, area, 5.0);
                 pen.border(area, 5.0, &t.line);
                 pen.icon(icon, area.origin.x + 21.0, area.origin.y + 10.5, 24.0, &t.light);

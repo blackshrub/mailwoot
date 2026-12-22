@@ -23,6 +23,10 @@ pub struct Line {
     pub pinned: bool,
     /// Somebody started an answer.
     pub draft: bool,
+    /// What any mail of the conversation has.
+    pub flags: u16,
+    /// Gmail thinks that it matters to the person. Told by whoever knows the labels.
+    pub important: bool,
 }
 
 type Contact = (String, String);
@@ -47,6 +51,8 @@ pub fn line(row: Row, mails: &[(Mail, Head)], mine: &[Account]) -> Line {
         flagged: row.flags & FLAGGED != 0,
         pinned: row.flags & PINNED != 0,
         draft: row.flags & DRAFT != 0,
+        flags: row.flags,
+        important: false,
     }
 }
 

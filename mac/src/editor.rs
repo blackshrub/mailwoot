@@ -6,16 +6,17 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
-    NSAttachmentAttributeName, NSAttributedStringAttachmentConveniences, NSColor, NSColorSpace, NSDragOperation, NSDraggingInfo, NSFont, NSFontAttributeName, NSFontManager, NSFontTraitMask, NSForegroundColorAttributeName,
+    NSSelectionAffinity, NSAttachmentAttributeName, NSAttributedStringAttachmentConveniences, NSColor, NSColorSpace, NSDragOperation, NSDraggingInfo, NSFont, NSFontAttributeName, NSFontManager, NSFontTraitMask, NSForegroundColorAttributeName,
     NSImage, NSLinkAttributeName, NSMutableParagraphStyle, NSParagraphStyle, NSParagraphStyleAttributeName, NSPasteboard, NSPasteboardTypeFileURL, NSPasteboardTypePNG, NSPasteboardTypeTIFF,
     NSStrikethroughStyleAttributeName, NSTextAlignment, NSTextAttachment, NSTextBlock, NSTextBlockLayer, NSTextBlockValueType, NSTextList, NSTextTab, NSTextView,
     NSUnderlineStyleAttributeName, NSBitmapImageRep, NSBitmapImageFileType,
 };
 use objc2_foundation::{
-    NSArray, NSAttributedString, NSCopying, NSDictionary, NSMutableAttributedString, NSMutableDictionary, NSNumber, NSRange, NSRect, NSRectEdge, NSSize, NSString, NSURL,
+    NSValue, NSArray, NSAttributedString, NSDictionary, NSMutableAttributedString, NSMutableDictionary, NSNumber, NSRange, NSRect, NSRectEdge, NSSize, NSString, NSURL,
 };
 
 use crate::draw::themed;
+use crate::settings;
 
 /// The size of text that has none of its own, as in Edison.
 const USUAL: u16 = 14;
@@ -36,8 +37,13 @@ pub struct State {
     pub changed: RefCell<Option<Box<dyn Fn()>>>,
     pub sized: RefCell<Option<Box<dyn Fn()>>>,
     pub given: RefCell<Option<Box<dyn Fn(Given)>>>,
+    /// The cursor stands somewhere else.
+    pub moved: RefCell<Option<Box<dyn Fn()>>>,
     high: Cell<f64>,
 }
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Format { Bold, Italic, Under, Strike, Clear, Deeper, Higher, Side(Side), Quote, Code, Numbers, Bullets }
 
 define_class!(
     // SAFETY: NSTextView may be subclassed, and the methods below call the class above for everything that is not ours.
@@ -62,6 +68,15 @@ define_class!(
             let () = unsafe { msg_send![super(self), didChangeText] };
             if let Some(changed) = &*self.ivars().changed.borrow() {
                 changed();
+            }
+        }
+
+        #[unsafe(method(setSelectedRanges:affinity:stillSelecting:))]
+        fn select(&self, ranges: &NSArray<NSValue>, affinity: NSSelectionAffinity, still: bool) {
+            // SAFETY: the method of the class above takes the same.
+            let () = unsafe { msg_send![super(self), setSelectedRanges: ranges, affinity: affinity, stillSelecting: still] };
+            if !still && let Some(moved) = &*self.ivars().moved.borrow() {
+                moved();
             }
         }
 
@@ -162,7 +177,8 @@ fn looks(look: &Look, line: &Line) -> Looks {
     // SAFETY: the keys are constants of AppKit.
     unsafe {
         set(NSFontAttributeName, &font(look));
-        set(NSForegroundColorAttributeName, &ns(look.color.unwrap_or_else(plain_color)));
+        // Text without a colour of its own is dark on light and light on dark, also when the theme changes later.
+        set(NSForegroundColorAttributeName, &look.color.map_or_else(NSColor::textColor, ns));
         set(NSParagraphStyleAttributeName, &paragraph(line));
         if look.under {
             set(NSUnderlineStyleAttributeName, &NSNumber::new_isize(1));
@@ -296,9 +312,12 @@ impl Editor {
         this.setHorizontallyResizable(false);
         this.setMinSize(NSSize::new(0.0, 40.0));
         this.setMaxSize(NSSize::new(f64::MAX, f64::MAX));
-        this.setAutomaticQuoteSubstitutionEnabled(false);
-        this.setAutomaticDashSubstitutionEnabled(false);
-        this.setAutomaticTextReplacementEnabled(false);
+        let (replaces, spells) = settings::with(|settings| (settings.autocorrect, settings.spellcheck));
+        this.setAutomaticQuoteSubstitutionEnabled(replaces);
+        this.setAutomaticDashSubstitutionEnabled(replaces);
+        this.setAutomaticTextReplacementEnabled(replaces);
+        this.setAutomaticSpellingCorrectionEnabled(replaces);
+        this.setContinuousSpellCheckingEnabled(spells);
         // SAFETY: the name is one that AppKit exports.
         this.registerForDraggedTypes(&NSArray::from_slice(&[unsafe { NSPasteboardTypeFileURL }]));
         this.usual();
@@ -467,6 +486,50 @@ impl Editor {
         if let Some(line) = lines.last() {
             // SAFETY: the values have the types that AppKit expects.
             unsafe { self.setTypingAttributes(&looks(&self.here().0, line)) };
+        }
+    }
+
+    /// Makes a link of the chosen text, or puts the address itself into the text. An empty one takes the link away.
+    pub fn link(&self, to: &str) {
+        self.window().inspect(|window| _ = window.makeFirstResponder(Some(self)));
+        if self.selectedRange().length > 0 || to.is_empty() {
+            self.dress(&|look| look.link = to.into());
+        } else {
+            let look = Look { link: to.into(), ..Look::default() };
+            self.insert(&[Line { pieces: vec![Piece::Text(to.into(), look)], ..Line::default() }], &|_| None);
+        }
+    }
+
+    /// Changes how the chosen text looks, or what is typed next.
+    pub fn format(&self, how: Format, source: Source) {
+        self.window().inspect(|window| _ = window.makeFirstResponder(Some(self)));
+        let (look, line) = self.here();
+        match how {
+            Format::Bold => self.dress(&|one| one.bold = !look.bold),
+            Format::Italic => self.dress(&|one| one.italic = !look.italic),
+            Format::Under => self.dress(&|one| one.under = !look.under),
+            Format::Strike => self.dress(&|one| one.strike = !look.strike),
+            Format::Code => self.dress(&|one| one.code = !look.code),
+            Format::Clear => {
+                self.dress(&|one| *one = Look { link: std::mem::take(&mut one.link), ..Default::default() });
+                self.line_up(source, &|one| *one = Line { pieces: std::mem::take(&mut one.pieces), ..Line::default() });
+            }
+            Format::Deeper => self.line_up(source, &|one| one.deep = (one.deep + 1).min(8)),
+            Format::Higher => self.line_up(source, &|one| {
+                one.deep = one.deep.saturating_sub(1);
+                if one.deep == 0 {
+                    one.list = List::None;
+                }
+            }),
+            Format::Side(side) => self.line_up(source, &|one| one.side = side),
+            Format::Quote => self.line_up(source, &|one| one.quote = !line.quote),
+            Format::Numbers | Format::Bullets => {
+                let want = if how == Format::Numbers { List::Numbers } else { List::Bullets };
+                self.line_up(source, &|one| {
+                    let off = line.list == want;
+                    (one.list, one.deep) = if off { (List::None, 0) } else { (want, one.deep.max(1)) };
+                });
+            }
         }
     }
 

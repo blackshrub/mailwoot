@@ -1,0 +1,355 @@
+//! Everything that can be done with conversations. The menu bar, the menu under the right button, the keys, the buttons on a row and the ones
+//! over the reader all come here, so each of them says the same words and does the same thing.
+use engine::changes::Action;
+use engine::compose::is_address;
+use engine::index::{FLAGGED, INBOX, PINNED, SPAM, TRASH, UNREAD};
+use engine::leave::{self, Leave};
+use engine::when;
+use engine::worker::{Event, Paper};
+use objc2::rc::Retained;
+use objc2::{MainThreadMarker, sel};
+use objc2_app_kit::{NSMenu, NSMenuItem};
+use objc2_foundation::{NSString, NSURL};
+
+use crate::button::Pick;
+use crate::composer::{self, Start};
+use crate::settings;
+use crate::{keys, moment, picker, reader, toast, with_mails, with_window};
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Deed {
+    Reply,
+    ReplyAll,
+    Forward,
+    Archive,
+    Trash,
+    Spam,
+    Read,
+    Flag,
+    Pin,
+    Snooze,
+    Move,
+    Labels,
+    Block,
+    Leave,
+    Print,
+    Pdf,
+    Original,
+    Find,
+    Popout,
+    CopyLink,
+}
+
+use Deed::*;
+
+/// A menu item keeps its place in here as its tag.
+pub const ALL: [Deed; 20] =
+    [Reply, ReplyAll, Forward, Archive, Trash, Spam, Read, Flag, Pin, Snooze, Move, Labels, Block, Leave, Print, Pdf, Original, Find, Popout, CopyLink];
+
+/// The menu of a conversation. `None` is a line between two groups.
+const MENU: [Option<Deed>; 19] = [
+    Some(Reply), Some(ReplyAll), Some(Forward), None, Some(Archive), Some(Trash), Some(Spam), None, Some(Read), Some(Flag), Some(Pin), Some(Snooze), None, Some(Move),
+    Some(Labels), None, Some(Block), Some(Leave), Some(Popout),
+];
+/// What the reader adds to it.
+const READER: [Option<Deed>; 6] = [None, Some(Find), Some(Print), Some(Pdf), Some(Original), Some(CopyLink)];
+
+impl Deed {
+    pub fn tag(self) -> isize {
+        ALL.iter().position(|deed| *deed == self).unwrap_or(0) as isize
+    }
+
+    /// Works for one conversation and not for several.
+    fn single(self) -> bool {
+        !matches!(self, Archive | Trash | Spam | Read | Flag | Pin | Snooze | Move | Labels)
+    }
+
+    /// Its words for conversations of which any or all have these flags.
+    pub fn name(self, any: u16, all: u16) -> &'static str {
+        match self {
+            Reply => "Reply",
+            ReplyAll => "Reply All",
+            Forward => "Forward",
+            Archive => "Archive",
+            Trash if all & TRASH != 0 => "Move to Inbox",
+            Trash => "Trash",
+            Spam if all & SPAM != 0 => "Not Spam",
+            Spam => "Mark as Spam",
+            Read if any & UNREAD != 0 => "Mark as Read",
+            Read => "Mark as Unread",
+            Flag if any & FLAGGED != 0 => "Unflag",
+            Flag => "Flag",
+            Pin if any & PINNED != 0 => "Unpin Thread",
+            Pin => "Pin Thread",
+            Snooze => "Snooze Thread...",
+            Move => "Move to Folder...",
+            Labels => "Apply Labels...",
+            Block => "Block Sender...",
+            Leave => "Unsubscribe",
+            Print => "Print Thread...",
+            Pdf => "Export to PDF...",
+            Original => "Show Original",
+            Find => "Find in Thread",
+            Popout => "Open in New Window",
+            CopyLink => "Copy Thread Url",
+        }
+    }
+
+    pub fn icon(self, any: u16) -> Pick {
+        match self {
+            Archive => |i| &i.archive,
+            Trash => |i| &i.trash,
+            Spam => |i| &i.spam,
+            Read if any & UNREAD != 0 => |i| &i.read,
+            Read => |i| &i.unread,
+            Flag => |i| &i.flag,
+            Pin => |i| &i.pin,
+            Snooze => |i| &i.snoozed,
+            Move => |i| &i.folder,
+            Labels => |i| &i.label,
+            Print => |i| &i.print,
+            Popout => |i| &i.popout,
+            Reply => |i| &i.reply,
+            ReplyAll => |i| &i.reply_all,
+            Block => |i| &i.block,
+            Forward => |i| &i.forward,
+            _ => |i| &i.more,
+        }
+    }
+
+    /// From its name in the settings.
+    pub fn named(name: &str) -> Option<Self> {
+        Some(match name {
+            "archive" => Archive,
+            "trash" => Trash,
+            "spam" => Spam,
+            "read" => Read,
+            "flag" => Flag,
+            "pin" => Pin,
+            "snooze" => Snooze,
+            "folder" => Move,
+            "label" => Labels,
+            _ => return None,
+        })
+    }
+
+    /// Whether it can be done with conversations that have these flags.
+    pub fn fits(self, mails: &[u32], any: u16, all: u16, account: Option<u16>) -> bool {
+        match self {
+            _ if mails.is_empty() || self.single() && mails.len() > 1 => false,
+            Archive => any & INBOX != 0 || all & (TRASH | SPAM) != 0,
+            Snooze => all & (TRASH | SPAM) == 0,
+            Labels => account.is_some() && all & (TRASH | SPAM) == 0,
+            Move => account.is_some(),
+            Leave => {
+                let mut list = false;
+                with_mails(|all| list = all.leave(mails[0]).is_some());
+                list
+            }
+            _ => true,
+        }
+    }
+}
+
+/// What the menu item was made for: the conversations that it names, or else the ones that are chosen now.
+pub fn targets(item: &NSMenuItem) -> Vec<u32> {
+    let named = item.representedObject().and_then(|about| about.downcast::<NSString>().ok()).map(|about| about.to_string());
+    named.map_or_else(chosen, |named| named.split(',').filter_map(|mail| mail.parse().ok()).collect())
+}
+
+/// The conversations that the person means now: the one in the window in front, or what is chosen in the list.
+pub fn chosen() -> Vec<u32> {
+    if let Some(mail) = reader::front() {
+        return vec![mail];
+    }
+    let mut mails = vec![];
+    with_window(|w| if w.window.isKeyWindow() || w.window.isMainWindow() { mails = w.list.meant() });
+    mails
+}
+
+/// Gives a menu item the words that fit its conversations, and says whether it can be chosen.
+pub fn validate(item: &NSMenuItem) -> bool {
+    let (Some(deed), mails) = (ALL.get(item.tag() as usize), targets(item)) else { return false };
+    let (mut any, mut all, mut account) = (0, 0, None);
+    with_mails(|own| (any, all, account) = own.flags(&mails));
+    item.setTitle(&NSString::from_str(deed.name(any, all)));
+    deed.fits(&mails, any, all, account)
+}
+
+/// The menu for these conversations.
+pub fn menu(mtm: MainThreadMarker, mails: &[u32], reader: bool) -> Retained<NSMenu> {
+    let menu = NSMenu::new(mtm);
+    let named = mails.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
+    let (mut any, mut all, mut account) = (0, 0, None);
+    with_mails(|own| (any, all, account) = own.flags(mails));
+    let mut line = false;
+    for deed in MENU.iter().chain(READER.iter().filter(|_| reader)) {
+        let Some(deed) = deed.filter(|deed| deed.fits(mails, any, all, account)) else {
+            line |= deed.is_none();
+            continue;
+        };
+        if std::mem::take(&mut line) && menu.numberOfItems() > 0 {
+            menu.addItem(&NSMenuItem::separatorItem(mtm));
+        }
+        let (item, name) = (NSMenuItem::new(mtm), deed.name(any, all));
+        item.setTitle(&NSString::from_str(name));
+        // SAFETY: the delegate of the app has `deed:`, and any object may be kept with a menu item.
+        unsafe {
+            item.setAction(Some(sel!(deed:)));
+            item.setRepresentedObject(Some(&NSString::from_str(&named)));
+        }
+        item.setTag(deed.tag());
+        keys::show(&item, keys::of(deed));
+        menu.addItem(&item);
+    }
+    menu
+}
+
+fn many(count: usize) -> String {
+    if count == 1 { "1 message".into() } else { format!("{count} messages") }
+}
+
+/// Does it, and says what was done where the list does not show it by itself.
+pub fn act(mails: &[u32], action: Action) {
+    if mails.is_empty() {
+        return;
+    }
+    let what = many(mails.len());
+    let said = match action {
+        Action::Archive => Some(format!("Archived {what}")),
+        Action::Trash => Some(format!("Trashed {what}")),
+        Action::Spam => Some(format!("Marked {what} as Spam")),
+        Action::Inbox => Some(format!("Moved {what} to Inbox")),
+        Action::Snooze(until) => Some(format!("Snoozed {what} until {}", when::in_mail(until, when::now()))),
+        Action::Move(to, _) => {
+            let mut name = String::new();
+            with_mails(|all| name = all.flags(mails).2.and_then(|account| all.labels(account).into_iter().find(|label| label.0 == to)).map(|label| label.2).unwrap_or_default());
+            Some(format!("Moved {what} to {name}"))
+        }
+        _ => None,
+    };
+    with_window(|w| w.act(mails, action));
+    if let Some(said) = said {
+        toast::show(&said, Some(("Undo", Box::new(|| with_mails(|mails| mails.tell(Event::Undo))))), 5.0);
+    }
+}
+
+pub fn run(deed: Deed, mails: &[u32]) {
+    let Some(first) = mails.first().copied() else { return };
+    let (mut any, mut all, mut account) = (0, 0, None);
+    with_mails(|own| (any, all, account) = own.flags(mails));
+    if !deed.fits(mails, any, all, account) {
+        return;
+    }
+    let either = |on: bool, yes, no| act(mails, if on { yes } else { no });
+    match deed {
+        Reply => composer::open(Start::Answer(first, false)),
+        ReplyAll => composer::open(Start::Answer(first, true)),
+        Forward => composer::open(Start::Forward(first)),
+        Archive => act(mails, Action::Archive),
+        Trash => either(all & TRASH != 0, Action::Inbox, Action::Trash),
+        Spam => either(all & SPAM != 0, Action::Inbox, Action::Spam),
+        Read => either(any & UNREAD != 0, Action::Read, Action::Unread),
+        Flag => either(any & FLAGGED != 0, Action::Unflag, Action::Flag),
+        Pin => either(any & PINNED != 0, Action::Unpin, Action::Pin),
+        Snooze => {
+            let mails = mails.to_vec();
+            with_window(|w| moment::ask(&w.window, "Snooze", "Snooze", settings::with(|settings| (settings.snooze, settings.snooze_day)), move |until| act(&mails, Action::Snooze(until))));
+        }
+        Move => picker::open(picker::Kind::Move, mails, account),
+        Labels => picker::open(picker::Kind::Labels, mails, account),
+        Block => block(first),
+        Leave => leave(first),
+        Print => crate::print::paper(first),
+        Pdf => crate::print::pdf(first),
+        Original => crate::source::open(first),
+        Find => reader::with_front(|reader| reader.find()),
+        Popout => reader::popout(first),
+        CopyLink => {
+            let mut link = None;
+            with_mails(|own| link = own.link(first));
+            if let Some(link) = link {
+                crate::paper::keep(&link);
+                toast::show("Copied", None, 2.0);
+            }
+        }
+    }
+}
+
+/// Anybody can have an address there, so blocking all of it would hit people that the person knows.
+const SHARED: [&str; 14] = [
+    "gmail.com", "googlemail.com", "yahoo.com", "yahoo.co.id", "ymail.com", "hotmail.com", "outlook.com", "live.com", "msn.com", "icloud.com", "me.com", "aol.com", "proton.me", "gmx.com",
+];
+
+fn block(mail: u32) {
+    let mut from = None;
+    with_mails(|mails| from = mails.sender(mail));
+    let Some((_, address)) = from.filter(|(_, address)| is_address(address)) else { return };
+    let domain = address.rsplit_once('@').map(|(_, domain)| domain.to_string()).unwrap_or_default();
+    let mut buttons = vec!["Block Sender".to_string()];
+    if !SHARED.contains(&domain.as_str()) {
+        buttons.push(format!("Block @{domain}"));
+    }
+    let text = "New mail from there goes to Trash without a notification. You can take this back in Settings, under Blocked Senders.";
+    crate::ask(&format!("Block {address}?"), text, &buttons, move |n| block_these(vec![if n == 0 { address.clone() } else { format!("@{domain}") }]));
+}
+
+pub fn block_these(who: Vec<String>) {
+    let said = if let [one] = &who[..] { format!("Blocked {one}") } else { format!("Blocked {} senders", who.len()) };
+    settings::change(|settings| {
+        settings.blocked.retain(|(old, _)| !who.contains(old));
+        settings.blocked.extend(who.iter().map(|who| (who.clone(), when::now())));
+    });
+    tell_blocked();
+    toast::show(&said, Some(("Undo", Box::new(move || unblock(&who)))), 5.0);
+}
+
+pub fn unblock(who: &[String]) {
+    settings::change(|settings| settings.blocked.retain(|(old, _)| !who.contains(old)));
+    tell_blocked();
+}
+
+pub fn tell_blocked() {
+    with_mails(|mails| mails.tell(Event::Blocked(settings::with(|settings| settings.blocked.clone()))));
+}
+
+/// Tells the sender in the way that their mail asks for, so the mail stops for every program and not only for this one.
+pub fn leave(mail: u32) {
+    let (mut way, mut name) = (None, String::new());
+    with_mails(|mails| {
+        way = mails.leave(mail);
+        name = mails.sender(mail).map(|(name, address)| if name.is_empty() { address } else { name }).unwrap_or_default();
+    });
+    match way {
+        None => {}
+        Some(Leave::Call(url)) => {
+            toast::show(&format!("Unsubscribing from {name}\u{2026}"), None, 10.0);
+            let done = move |took: bool| {
+                dispatch2::DispatchQueue::main().exec_async(move || {
+                    if took {
+                        toast::show(&format!("Unsubscribed from {name}"), None, 5.0);
+                    } else {
+                        toast::hide();
+                        crate::say("The sender did not take it", &format!("{name} did not accept the wish to unsubscribe. Try again later, or block the sender."), None);
+                    }
+                });
+            };
+            with_mails(|mails| mails.tell(Event::Leave(url, Box::new(done))));
+        }
+        Some(Leave::Mail { to, subject, text }) => with_mails(|mails| {
+            let Some((account, ..)) = mails.about(mail) else { return };
+            let own = mails.accounts.borrow().iter().find(|own| own.id == account).map(|own| own.address.clone()).unwrap_or_default();
+            let marker = composer::marker(&own);
+            let letter = leave::letter(own, to, subject, &text);
+            let raw = letter.raw(&marker, when::now());
+            mails.tell(Event::Write(Paper { account, marker, raw, thread: None, old: false }, Some(i64::from(when::now()) * 1000)));
+            toast::show(&format!("Asked {name} by mail to take you off the list"), None, 5.0);
+        }),
+        Some(Leave::Page(url)) => {
+            if let Some(url) = NSURL::URLWithString(&NSString::from_str(&url)) {
+                objc2_app_kit::NSWorkspace::sharedWorkspace().openURL(&url);
+                toast::show("Finish on the page that opened in your browser", None, 5.0);
+            }
+        }
+    }
+}

@@ -4,7 +4,7 @@ import os
 import sys
 root = sys.argv[1]
 FRAMEWORKS = dict.fromkeys('ImageIO CoreFoundation CoreGraphics QuartzCore CoreText IOSurface CoreVideo CoreImage CoreData CloudKit Security '
-                           'JavaScriptCore WebKit UserNotifications UniformTypeIdentifiers Carbon Metal IOKit Network'.split(), 'A')
+                           'JavaScriptCore WebKit Quartz UserNotifications UniformTypeIdentifiers Carbon Metal IOKit Network'.split(), 'A')
 FRAMEWORKS.update(AppKit='C', Foundation='C')
 libs = {'usr/lib/libSystem.tbd': '/usr/lib/libSystem.B.dylib', 'usr/lib/libobjc.tbd': '/usr/lib/libobjc.A.dylib',
         'usr/lib/libiconv.tbd': '/usr/lib/libiconv.2.dylib', 'usr/lib/libc++.tbd': '/usr/lib/libc++.1.dylib',

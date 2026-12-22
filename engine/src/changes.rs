@@ -382,7 +382,7 @@ impl Store {
     pub fn act(&mut self, mails: &[u32], action: Action) -> Result<(Vec<Mail>, Undo)> {
         self.step(|step| {
             let (mut changed, mut undo) = (vec![], Undo::default());
-            for id in mails {
+            for (n, id) in mails.iter().enumerate() {
                 let Some(mut mail) = by_id(step, *id)? else { continue };
                 let was = mail.names(step)?;
                 let label = |number: u32| step.prepare_cached("SELECT gmail FROM labels WHERE id = ?")?.query_row([number], |row| row.get::<_, String>(0));
@@ -407,7 +407,9 @@ impl Store {
                         wants
                     }
                     Action::Snooze(until) => {
-                        let last = Some(id) == mails.last();
+                        // The mails of a conversation follow each other, and its newest one stands for all of them.
+                        let next = mails.get(n + 1).map(|next| by_id(step, *next)).transpose()?.flatten();
+                        let last = next.is_none_or(|next| (next.mail.account, next.mail.thread) != (mail.mail.account, mail.mail.thread));
                         if last {
                             step.prepare_cached("INSERT INTO later VALUES (?1, ?2) ON CONFLICT DO UPDATE SET until = ?2")?.execute(params![id, until])?;
                         }

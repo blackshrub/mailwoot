@@ -180,10 +180,30 @@ impl Store {
         self.0.execute("INSERT INTO accounts (id, name, address, color) VALUES (?, ?, ?, ?)", params![account.id, account.name, account.address, account.color]).map(|_| ())
     }
 
+    /// Takes an account and all its mail off this Mac. Gives the mails that went, or nothing at all when some mail of it has not reached Gmail yet.
+    // shortcut: the word index keeps the words of these mails, by numbers that lead nowhere any more. Write it again when its size matters.
+    pub fn forget(&mut self, account: u16) -> Result<Option<Vec<u32>>> {
+        self.step(|step| {
+            if step.query_row("SELECT EXISTS (SELECT 1 FROM outbox WHERE account = ?)", [account], |row| row.get(0))? {
+                return Ok(None);
+            }
+            let gone = step.prepare("SELECT id FROM mails WHERE account = ?")?.query_map([account], |row| row.get(0))?.collect::<Result<_>>()?;
+            for from in ["mails WHERE account", "unfetched WHERE account", "labels WHERE account", "accounts WHERE id"] {
+                step.execute(&format!("DELETE FROM {from} = ?"), [account])?;
+            }
+            Ok(Some(gone))
+        })
+    }
+
     /// The person's own labels of one account, by name: number, Gmail's name for it, and the name.
     pub fn labels(&self, account: u16) -> Result<Vec<(u32, String, String)>> {
         let mut all = self.0.prepare_cached("SELECT id, gmail, name FROM labels WHERE account = ? AND gmail LIKE 'Label!_%' ESCAPE '!' AND name != '' ORDER BY name COLLATE NOCASE")?;
         all.query_map([account], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?.collect()
+    }
+
+    /// The number that stands for a label of Gmail itself, such as `IMPORTANT`.
+    pub fn label(&self, account: u16, gmail: &str) -> Result<Option<u32>> {
+        self.0.prepare_cached("SELECT id FROM labels WHERE account = ? AND gmail = ?")?.query_row(params![account, gmail], |row| row.get(0)).optional()
     }
 
     /// The numbers of the labels on a mail.
@@ -437,6 +457,14 @@ mod tests {
         assert_eq!(store.feed(&again, &mut 0, 100).unwrap(), 3);
         store.fed(&again.flush().unwrap()).unwrap();
         assert_eq!(hits(&Words::open(&dir.join("words")).unwrap(), "same"), 1);
+        // An account that goes takes its mail along, and no other. While a mail of it waits to leave, nothing goes.
+        let mut other = [New { mail: Mail { account: 3, ..new(8, "Else", "kept").mail }, ..new(8, "Else", "kept") }];
+        store.add(&mut other).unwrap();
+        store.0.execute_batch("INSERT INTO outbox (account, after, marker, raw, thread) VALUES (2, 0, 'm', '', '')").unwrap();
+        assert_eq!(store.forget(2).unwrap(), None);
+        store.0.execute_batch("DELETE FROM outbox").unwrap();
+        assert_eq!(store.forget(2).unwrap(), Some(vec![1, 2, 3]));
+        assert!(store.head(2).is_err() && store.body(other[0].mail.id).unwrap().is_some());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -1,7 +1,7 @@
 //! The window in which a mail is written. It keeps what was written as a draft at Gmail, and stays around, out of sight, until the mail has left,
 //! so that nothing is lost when it does not.
 use std::cell::{Cell, OnceCell, RefCell};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 use std::time::Duration;
 
@@ -20,15 +20,15 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSAccessibility, NSAlert, NSAlertFirstButtonReturn, NSAlertSecondButtonReturn, NSApplication, NSBackingStoreType, NSColor, NSColorPanel, NSControl, NSControlTextEditingDelegate, NSDatePicker, NSDatePickerElementFlags, NSDatePickerStyle,
-    NSEvent, NSFocusRingType, NSFont, NSImage, NSMenu, NSMenuItem, NSModalResponse, NSModalResponseOK, NSOpenPanel, NSPopUpButton, NSScrollView, NSScrollerStyle, NSTextField, NSTextFieldDelegate, NSTextView, NSTokenField,
-    NSTokenFieldDelegate, NSTokenStyle, NSView, NSWindow, NSWindowButton, NSWindowDelegate, NSWindowStyleMask, NSWindowTitleVisibility,
+    NSAccessibility, NSAlert, NSAlertFirstButtonReturn, NSAlertSecondButtonReturn, NSApplication, NSBackingStoreType, NSColorPanel, NSControl, NSControlTextEditingDelegate,
+    NSEvent, NSFocusRingType, NSFont, NSImage, NSMenu, NSMenuItem, NSModalResponse, NSModalResponseOK, NSOpenPanel, NSPopUpButton, NSScrollView, NSScrollerStyle, NSSound, NSTextField, NSTextFieldDelegate, NSTextView, NSTokenField,
+    NSTokenFieldDelegate, NSTokenStyle, NSView, NSWindow, NSWindowDelegate, NSWindowStyleMask, NSWindowTitleVisibility,
 };
-use objc2_foundation::{NSArray, NSData, NSDate, NSInteger, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, NSURL};
+use objc2_foundation::{NSArray, NSData, NSInteger, NSNotification, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString};
 
 use crate::button::{Button, Style};
 use crate::draw::{Pen, rect, themed};
-use crate::editor::{Editor, Given, hex};
+use crate::editor::{Editor, Format, Given, hex};
 use crate::letters::Letters;
 use crate::pages::Page;
 use crate::paper::BASE;
@@ -56,8 +56,8 @@ const TEXT: f64 = 78.0;
 const PAUSE: Duration = Duration::from_secs(10);
 /// Gmail takes no more than this in one mail.
 const MOST: usize = 25 << 20;
-const FONTS: [&str; 9] = ["Sans Serif", "Arial", "Courier New", "Georgia", "Helvetica Neue", "Tahoma", "Times New Roman", "Trebuchet MS", "Verdana"];
-const SIZES: [u16; 8] = [10, 12, 14, 16, 18, 22, 26, 32];
+pub const FONTS: [&str; 9] = ["Sans Serif", "Arial", "Courier New", "Georgia", "Helvetica Neue", "Tahoma", "Times New Roman", "Trebuchet MS", "Verdana"];
+pub const SIZES: [u16; 8] = [10, 12, 14, 16, 18, 22, 26, 32];
 
 /// The numbers of the fields, as they stand under each other.
 const TO: usize = 0;
@@ -107,6 +107,8 @@ pub struct Sheet {
     typed: RefCell<Option<String>>,
     /// The lines of the head: what stands before each, and where it begins and ends.
     lines: RefCell<Vec<(&'static str, f64, f64)>>,
+    /// When it goes out, once the person has sent it, in milliseconds since 1970.
+    leaves: Cell<i64>,
     /// When it leaves, for one that was scheduled.
     later: Cell<Option<i64>>,
 }
@@ -137,9 +139,22 @@ thread_local! {
     static OPEN: RefCell<Vec<Rc<Sheet>>> = const { RefCell::new(vec![]) };
 }
 
-/// The window for writing that the person works in.
-pub fn front() -> Option<Rc<Sheet>> {
-    OPEN.with_borrow(|all| all.iter().find(|sheet| !sheet.away.get() && sheet.window.isKeyWindow()).cloned())
+/// The program is about to end. Keeps what is being written, and lets go now what waits only so that it can be taken back.
+pub fn finish() {
+    let now = milliseconds();
+    for sheet in OPEN.with_borrow(Clone::clone) {
+        if !sheet.away.get() {
+            sheet.save();
+        } else if sheet.leaves.get() < now + 120_000 {
+            sheet.write(Some(now));
+        }
+    }
+}
+
+/// Some mail is on its way out right now.
+pub fn leaving() -> bool {
+    let soon = milliseconds() + 120_000;
+    OPEN.with_borrow(|all| all.iter().any(|sheet| sheet.away.get() && sheet.leaves.get() < soon))
 }
 
 /// Something is being written, or is on its way out and may come back.
@@ -154,6 +169,9 @@ fn find(marker: &str) -> Option<Rc<Sheet>> {
 /// The mail with this marker has left.
 pub fn sent(marker: &str) {
     if let Some(sheet) = find(marker) {
+        if settings::with(|settings| settings.send_sound) && let Some(sound) = NSSound::soundNamed(&NSString::from_str("Blow")) {
+            sound.play();
+        }
         sheet.forget();
     }
 }
@@ -234,6 +252,18 @@ define_class!(
             if let Some(sheet) = self.sheet() {
                 sheet.from_changed();
             }
+        }
+
+        /// The keys of this window come before the ones of the menu bar.
+        #[unsafe(method(performKeyEquivalent:))]
+        fn key(&self, event: &NSEvent) -> bool {
+            let ours = crate::keys::writing(event).and_then(|name| std::ffi::CString::new(name).ok()).map(|name| Sel::register(&name));
+            if let Some(ours) = ours {
+                // SAFETY: every one of these methods stands below and takes the sender, which may be none.
+                let _: *mut AnyObject = unsafe { msg_send![self, performSelector: ours, withObject: None::<&AnyObject>] };
+            }
+            // SAFETY: the method of the class above takes the same event.
+            ours.is_some() || unsafe { msg_send![super(self), performKeyEquivalent: event] }
         }
 
         // What the menu bar and its keys reach.
@@ -369,7 +399,7 @@ define_class!(
             let Some(sheet) = self.ivars().borrow().upgrade() else { return };
             let (Some(pen), Some(page)) = (Pen::current(), sheet.page.borrow().clone()) else { return };
             let top = sheet.quote_top();
-            with_window(|w| scenes::draw(&pen, &page, &w.reader.pictures, sheet.quoted.get(), (SIDE, top), dirty, None));
+            with_window(|w| scenes::draw(&pen, &page, &w.reader.pictures, sheet.quoted.get(), (SIDE, top), dirty, None, &[]));
         }
 
         /// A click under the text goes to its end.
@@ -381,9 +411,6 @@ define_class!(
         }
     }
 );
-
-#[derive(Clone, Copy, PartialEq)]
-pub enum Format { Bold, Italic, Under, Strike, Clear, Deeper, Higher, Side(Side), Quote, Code, Numbers, Bullets }
 
 /// What a menu of this window means: the hundreds say which one it is.
 const FONT: isize = 100;
@@ -418,8 +445,42 @@ fn milliseconds() -> i64 {
 /// The names that a person's own accounts have in a mail: number, name and address.
 fn accounts() -> Vec<(u16, String, String)> {
     let mut all = vec![];
-    with_mails(|mails| all = mails.accounts.borrow().iter().map(|own| (own.id, settings::with(|settings| settings.sender(&own.address)), own.address.clone())).collect());
+    with_mails(|mails| settings::with(|settings| for own in mails.accounts.borrow().iter() {
+        let sender = settings.sender(&own.address);
+        all.push((own.id, sender.clone(), own.address.clone()));
+        all.extend(settings.aliases(&own.address).into_iter().map(|(name, address)| (own.id, if name.is_empty() { sender.clone() } else { name }, address)));
+    }));
     all
+}
+
+/// Whether this is what lies under everything in a window for writing.
+pub fn is_ground(view: &NSView) -> bool {
+    view.downcast_ref::<Ground>().is_some()
+}
+
+/// A new Message-ID without its brackets, for a mail from this address.
+pub fn marker(address: &str) -> String {
+    format!("{}@{}", random(), address.split('@').nth(1).unwrap_or("mail.invalid"))
+}
+
+/// A link in a mail or on a page wants a mail to be written.
+pub fn write_to(link: &str) {
+    let (about, _) = compose::mailto(link);
+    open(Start::New);
+    let Some(sheet) = OPEN.with_borrow(|all| all.last().cloned()) else { return };
+    for (n, people) in [(TO, &about.to), (CC, &about.cc), (BCC, &about.bcc)] {
+        if !people.is_empty() {
+            fill(&sheet.fields[n], people);
+            let mut shown = sheet.shown.get();
+            shown[n] = true;
+            sheet.shown.set(shown);
+        }
+    }
+    sheet.subject.setStringValue(&NSString::from_str(&about.subject));
+    if !about.html.is_empty() {
+        sheet.text.insert(&rich::from_html(&about.html), &sheet.source());
+    }
+    sheet.place();
 }
 
 /// Opens a window to write in.
@@ -528,7 +589,7 @@ impl Sheet {
             mtm, window, fields, from, subject, scroll, desk, text, buttons: OnceCell::new(), shown: Cell::new([true, true, false]), accounts, account: Cell::new(0),
             marker: RefCell::default(), thread: Cell::new(None), origin: RefCell::default(), old: Cell::new(false), files: RefCell::default(), quote: RefCell::default(),
             page: RefCell::default(), quoted: Cell::new(0), people: OnceCell::new(), version: Cell::new(0), saved: Cell::new(0), written: Cell::new(false), written_here: Cell::new(false),
-            waiting: Cell::new(0), due: Cell::new(None), away: Cell::new(false), signed: RefCell::default(), typed: RefCell::default(), lines: RefCell::default(), later: Cell::new(None),
+            waiting: Cell::new(0), due: Cell::new(None), away: Cell::new(false), signed: RefCell::default(), typed: RefCell::default(), lines: RefCell::default(), leaves: Cell::new(0), later: Cell::new(None),
         });
         *ground.ivars().borrow_mut() = Rc::downgrade(&this);
         *this.desk.ivars().borrow_mut() = Rc::downgrade(&this);
@@ -537,6 +598,8 @@ impl Sheet {
         let (one, two, three) = (Rc::downgrade(&this), Rc::downgrade(&this), Rc::downgrade(&this));
         this.text.ivars().changed.replace(Some(Box::new(move || if let Some(sheet) = one.upgrade() { sheet.touched() })));
         this.text.ivars().sized.replace(Some(Box::new(move || if let Some(sheet) = two.upgrade() { sheet.fit() })));
+        let four = Rc::downgrade(&this);
+        this.text.ivars().moved.replace(Some(Box::new(move || if let Some(sheet) = four.upgrade() { sheet.show_look() })));
         this.text.ivars().given.replace(Some(Box::new(move |given| if let Some(sheet) = three.upgrade() { sheet.given(given) })));
         this
     }
@@ -639,13 +702,14 @@ impl Sheet {
         let account = head.as_ref().map(|(account, ..)| *account).or(first);
         self.account.set(account.and_then(|id| self.accounts.iter().position(|own| own.0 == id)).unwrap_or(0));
         self.from.selectItemWithTag(self.account.get() as isize);
-        *self.marker.borrow_mut() = format!("{}@{}", random(), self.account().2.split('@').nth(1).unwrap_or("mail.invalid"));
+        *self.marker.borrow_mut() = marker(&self.account().2);
         match (start, head) {
             (Start::New, _) | (_, None) => {
                 let (cc, bcc) = settings::with(|settings| settings.copies(&self.account().2));
                 fill(&self.fields[CC], &cc);
                 fill(&self.fields[BCC], &bcc);
-                self.shown.set([true, true, !bcc.is_empty()]);
+                let lines = settings::with(|settings| settings.show_cc_and_bcc.clone());
+                self.shown.set([true, lines != "none" || !cc.is_empty(), lines == "cc+bcc" || !bcc.is_empty()]);
                 self.sign(settings::with(|settings| settings.signature_of(&self.account().2)));
                 self.window.makeFirstResponder(Some(&self.fields[TO]));
             }
@@ -984,9 +1048,10 @@ impl Sheet {
 
     fn paper(&self) -> Paper {
         let (account, name, address) = self.account();
-        let html = self.html();
+        let (html, mut pictures) = compose::unpacked(&self.html(), || format!("{}@pulse", random()));
         // A picture that was taken out of the text again stays here.
-        let files = self.files.borrow().iter().filter(|file| file.id.is_empty() || html.contains(&format!("cid:{}", file.id))).cloned().collect();
+        let mut files: Vec<File> = self.files.borrow().iter().filter(|file| file.id.is_empty() || html.contains(&format!("cid:{}", file.id))).cloned().collect();
+        files.append(&mut pictures);
         let [to, cc, bcc] = [TO, CC, BCC].map(|n| if self.shown.get()[n] { line(&self.fields[n]) } else { String::new() });
         let letter = Letter { from: person(name, address), to, cc, bcc, subject: self.subject.stringValue().to_string(), html, files, origin: self.origin.borrow().clone() };
         let marker = self.marker.borrow().clone();
@@ -1133,7 +1198,8 @@ impl Sheet {
 
     fn leave(&self, after: Option<i64>) {
         let wait = settings::with(|settings| settings.undo_send_delay).clamp(0, 60);
-        self.write(Some(after.unwrap_or_else(|| milliseconds() + wait * 1000)));
+        self.leaves.set(after.unwrap_or_else(|| milliseconds() + wait * 1000));
+        self.write(Some(self.leaves.get()));
         self.away.set(true);
         self.window.orderOut(None);
         let marker = self.marker.borrow().clone();
@@ -1151,12 +1217,22 @@ impl Sheet {
 
     fn ask_later(&self) {
         let marker = self.marker.borrow().clone();
-        crate::moment::ask(&self.window, "Send Later", "Schedule", move |when| if let Some(sheet) = find(&marker) { sheet.send(Some(i64::from(when) * 1000)) });
+        crate::moment::ask(&self.window, "Send Later", "Schedule", settings::with(|settings| (settings.later, settings.later_day)), move |when| if let Some(sheet) = find(&marker) { sheet.send(Some(i64::from(when) * 1000)) });
     }
 
     fn given(&self, given: Given) {
         match given {
-            Given::Files(paths) => self.attach(&paths),
+            Given::Files(paths) => {
+                let beside = settings::with(|settings| settings.drop_as_attachment);
+                let (inside, files): (Vec<_>, Vec<_>) = paths.into_iter().partition(|path| !beside && compose::kind_of(&path.to_string_lossy()).starts_with("image/"));
+                self.attach(&files);
+                for path in inside {
+                    match std::fs::read(&path) {
+                        Ok(bytes) => self.picture(&path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default(), bytes),
+                        Err(_) => self.attach(&[path]),
+                    }
+                }
+            }
             Given::Picture(bytes) => self.picture("picture.png", bytes),
         }
     }
@@ -1222,36 +1298,7 @@ impl Sheet {
     }
 
     fn format(&self, how: Format) {
-        self.window.makeFirstResponder(Some(&self.text));
-        let (look, line) = self.text.here();
-        let source = self.source();
-        match how {
-            Format::Bold => self.text.dress(&|one| one.bold = !look.bold),
-            Format::Italic => self.text.dress(&|one| one.italic = !look.italic),
-            Format::Under => self.text.dress(&|one| one.under = !look.under),
-            Format::Strike => self.text.dress(&|one| one.strike = !look.strike),
-            Format::Code => self.text.dress(&|one| one.code = !look.code),
-            Format::Clear => {
-                self.text.dress(&|one| *one = engine::rich::Look { link: std::mem::take(&mut one.link), ..Default::default() });
-                self.text.line_up(&source, &|one| *one = Line { pieces: std::mem::take(&mut one.pieces), ..Line::default() });
-            }
-            Format::Deeper => self.text.line_up(&source, &|one| one.deep = (one.deep + 1).min(8)),
-            Format::Higher => self.text.line_up(&source, &|one| {
-                one.deep = one.deep.saturating_sub(1);
-                if one.deep == 0 {
-                    one.list = List::None;
-                }
-            }),
-            Format::Side(side) => self.text.line_up(&source, &|one| one.side = side),
-            Format::Quote => self.text.line_up(&source, &|one| one.quote = !line.quote),
-            Format::Numbers | Format::Bullets => {
-                let want = if how == Format::Numbers { List::Numbers } else { List::Bullets };
-                self.text.line_up(&source, &|one| {
-                    let off = line.list == want;
-                    (one.list, one.deep) = if off { (List::None, 0) } else { (want, one.deep.max(1)) };
-                });
-            }
-        }
+        self.text.format(how, &self.source());
         self.show_look();
     }
 
@@ -1312,7 +1359,12 @@ impl Sheet {
                 if self.subject.stringValue().length() == 0 {
                     self.subject.setStringValue(&NSString::from_str(&one.subject));
                 }
-                self.text.insert(&rich::from_html(&one.html), &self.source());
+                let first = addresses(&line(&self.fields[TO])).first().and_then(|(name, _)| name.split_whitespace().next().map(str::to_owned));
+                // Without a name it stays, so that the person sees what is missing.
+                let html = first.map_or_else(|| one.html.clone(), |first| one.html.replace(crate::prefs::FIRST_NAME, &first.replace(['<', '>', '&'], "")));
+                let (html, mut pictures) = compose::unpacked(&html, || format!("{}@pulse", random()));
+                self.files.borrow_mut().append(&mut pictures);
+                self.text.insert(&rich::from_html(&html), &self.source());
             }
             _ => {
                 self.sign(n.checked_sub(1));
@@ -1334,7 +1386,7 @@ impl Sheet {
             // Another account cannot take a draft over, so the one of the old account goes.
             let (account, marker) = (self.accounts[old].0, self.marker.borrow().clone());
             with_mails(|mails| mails.tell(Event::Away(account, marker)));
-            *self.marker.borrow_mut() = format!("{}@{}", random(), self.account().2.split('@').nth(1).unwrap_or("mail.invalid"));
+            *self.marker.borrow_mut() = self::marker(&self.account().2);
             self.old.set(false);
             self.written_here.set(false);
         }
@@ -1372,13 +1424,7 @@ impl Sheet {
         let done = RcBlock::new(move |button: NSModalResponse| {
             let Some(sheet) = find(&marker).filter(|_| button != NSAlertSecondButtonReturn) else { return };
             let to = if button == NSAlertFirstButtonReturn { compose::address_of(&field.stringValue().to_string()) } else { String::new() };
-            sheet.window.makeFirstResponder(Some(&sheet.text));
-            if sheet.text.selectedRange().length > 0 || to.is_empty() {
-                sheet.text.dress(&|look| look.link = to.clone());
-            } else {
-                let look = engine::rich::Look { link: to.clone(), ..Default::default() };
-                sheet.text.insert(&[Line { pieces: vec![Piece::Text(to, look)], ..Line::default() }], &|_| None);
-            }
+            sheet.text.link(&to);
         });
         alert.beginSheetModalForWindow_completionHandler(&self.window, Some(&done));
     }

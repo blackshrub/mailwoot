@@ -1,8 +1,13 @@
 //! Colours, fonts and drawing with Core Graphics and Core Text. Every view that uses this has its y axis pointing down.
+use std::cell::RefCell;
 use std::ptr::null;
+use std::rc::Rc;
 
+use block2::RcBlock;
 use objc2::rc::Retained;
-use objc2_app_kit::{NSFont, NSFontWeightBold, NSFontWeightRegular, NSFontWeightSemibold, NSGraphicsContext};
+use objc2::runtime::Bool;
+use objc2_app_kit::{NSColor, NSFont, NSFontWeightBold, NSFontWeightRegular, NSFontWeightSemibold, NSGraphicsContext, NSImage};
+use objc2_foundation::{NSRect, NSSize};
 use objc2_core_foundation::{
     CFAttributedString, CFDictionary, CFNumber, CFRange, CFRetained, CFString, CFType, CGAffineTransform, CGPoint, CGRect, CGSize, kCFBooleanTrue,
 };
@@ -30,8 +35,12 @@ pub fn rect(x: f64, y: f64, w: f64, h: f64) -> CGRect {
     CGRect::new(CGPoint::new(x, y), CGSize::new(w, h))
 }
 
-/// The light theme. Values come from Edison's style sheets and from the measurements in docs/edison-look.md.
+/// What everything looks like, light or dark. Values come from Edison's style sheets and from the measurements in docs/edison-look.md.
 pub struct Theme {
+    pub dark: bool,
+    /// Mails take on the colours of a dark window.
+    pub adapts: bool,
+    /// Behind everything: white, or nearly black in the dark theme.
     pub white: Color,
     pub text: Color,
     pub accent: Color,
@@ -39,11 +48,15 @@ pub struct Theme {
     /// For AppKit's own views.
     pub text_hex: u32,
     pub accent_hex: u32,
+    pub white_hex: u32,
+    pub light_hex: u32,
     pub grey: Color,
     pub light: Color,
     pub line: Color,
     pub selected: Color,
     pub mark: Color,
+    /// What Gmail thinks matters.
+    pub important: Color,
     /// Behind text that the person has chosen.
     pub chosen_text: Color,
     /// Names, previews and dates of the older mails of a conversation.
@@ -64,10 +77,14 @@ pub struct Theme {
     pub toast: Color,
     pub on_toast: Color,
     pub shade: Color,
+    /// Under the button for a new mail.
+    pub pill_shade: Color,
     pub title: Font,
     pub strong: Font,
     pub plain: Font,
     pub preview: Font,
+    /// Beside the controls of AppKit, and as large as their own words.
+    pub plain_small: Font,
     pub side: Font,
     pub chosen: Font,
     pub swipe: Font,
@@ -77,6 +94,7 @@ pub struct Theme {
     pub initial: Font,
     pub subject: Font,
     pub answer: Font,
+    /// The headings in Settings.
     pub tag: Font,
     pub note: Font,
     /// What stands before a field.
@@ -85,47 +103,89 @@ pub struct Theme {
 }
 
 thread_local! {
-    static THEME: Theme = Theme::light();
+    static THEME: RefCell<Rc<Theme>> = RefCell::new(Rc::new(Theme::new(false, false)));
 }
 
 pub fn themed<R>(f: impl FnOnce(&Theme) -> R) -> R {
-    THEME.with(f)
+    let theme = THEME.with_borrow(Rc::clone);
+    f(&theme)
+}
+
+/// From now on everything is drawn like this. Says whether that is a change.
+pub fn dress(dark: bool, adapts: bool) -> bool {
+    let other = themed(|t| (t.dark, t.adapts) != (dark, adapts));
+    if other {
+        THEME.set(Rc::new(Theme::new(dark, adapts)));
+    }
+    other
+}
+
+/// Draws for paper, which is white whatever the window looks like.
+pub fn on_paper<R>(f: impl FnOnce() -> R) -> R {
+    let theme = THEME.with_borrow(Rc::clone);
+    if !theme.dark {
+        return f();
+    }
+    THEME.set(Rc::new(Theme::new(false, false)));
+    let out = f();
+    THEME.set(theme);
+    out
+}
+
+/// One of the colours above for AppKit's own views.
+pub fn native(hex: u32) -> Retained<NSColor> {
+    let part = |shift: u32| f64::from(hex >> shift & 255) / 255.0;
+    NSColor::colorWithSRGBRed_green_blue_alpha(part(16), part(8), part(0), 1.0)
 }
 
 impl Theme {
-    fn light() -> Self {
+    /// Behind everything in a window.
+    pub fn ground(&self) -> Retained<NSColor> {
+        native(self.white_hex)
+    }
+
+    fn new(dark: bool, adapts: bool) -> Self {
+        let pick = |light: u32, night: u32| if dark { night } else { light };
+        let rgb = |light: u32, night: u32| rgb(pick(light, night));
         // SAFETY: these statics are plain numbers that AppKit exports.
         let (regular, half, bold) = unsafe { (NSFontWeightRegular, NSFontWeightSemibold, NSFontWeightBold) };
         Self {
-            white: rgb(0xffffff),
-            text: rgb(0x000000),
-            accent: rgb(0x1293fd),
-            on_accent: rgb(0xffffff),
-            text_hex: 0x000000,
-            accent_hex: 0x1293fd,
-            grey: rgb(0x797d80),
-            light: rgb(0xb6bdc2),
-            line: rgb(0xe8ebed),
-            selected: rgb(0xdfedf9),
-            mark: rgb(0xffd41a),
-            chosen_text: rgb(0xb3d7ff),
-            older: rgb(0x656565),
-            oldest: rgb(0xaeb0b2),
-            pill: rgb(0xe7e7e7),
-            band: rgb(0xe6f4ff),
-            flagged: rgb(0xfd7e31),
-            draft: rgb(0xff485f),
-            field: rgb(0xf8f8fa),
-            place: rgb(0x59656f),
-            over: rgb(0xf3f4f5),
-            down: rgb(0xe3e6e8),
-            file: rgb(0x606060),
-            toast: rgb(0x2b3034),
-            on_toast: rgb(0xffffff),
-            shade: rgba(0x000000, 0.25),
+            dark,
+            adapts,
+            white: rgb(0xffffff, 0x1e1e1f),
+            text: rgb(0x000000, 0xffffff),
+            accent: rgb(0x1293fd, 0x1f9aff),
+            on_accent: rgb(0xffffff, 0xffffff),
+            text_hex: pick(0x000000, 0xffffff),
+            accent_hex: pick(0x1293fd, 0x1f9aff),
+            white_hex: pick(0xffffff, 0x1e1e1f),
+            light_hex: pick(0xb6bdc2, 0x7d8287),
+            grey: rgb(0x797d80, 0xa3a7aa),
+            light: rgb(0xb6bdc2, 0x7d8287),
+            line: rgb(0xe8ebed, 0x363738),
+            selected: rgb(0xdfedf9, 0x24374a),
+            mark: rgb(0xffd41a, 0x7a6200),
+            important: rgb(0xffd41a, 0xffd41a),
+            chosen_text: rgb(0xb3d7ff, 0x3f638b),
+            older: rgb(0x656565, 0xb9bbbd),
+            oldest: rgb(0xaeb0b2, 0x85888b),
+            pill: rgb(0xe7e7e7, 0x3a3b3d),
+            band: rgb(0xe6f4ff, 0x20303f),
+            flagged: rgb(0xfd7e31, 0xfd7e31),
+            draft: rgb(0xff485f, 0xff6b7d),
+            field: rgb(0xf8f8fa, 0x2a2a2c),
+            place: rgb(0x59656f, 0xa3abb2),
+            over: rgb(0xf3f4f5, 0x2b2b2c),
+            down: rgb(0xe3e6e8, 0x3a3b3d),
+            file: rgb(0x606060, 0xc4c6c8),
+            toast: rgb(0x2b3034, 0x46494d),
+            on_toast: rgb(0xffffff, 0xffffff),
+            shade: rgba(0x000000, if dark { 0.6 } else { 0.25 }),
+            pill_shade: rgba(0x000000, if dark { 0.5 } else { 0.2 }),
             title: Font::system(32.0, bold, 0.0),
             strong: Font::system(15.0, bold, 0.25),
             plain: Font::system(15.0, regular, 0.24),
+            plain_small: Font::system(13.0, regular, 0.0),
             preview: Font::system(14.0, regular, 0.18),
             side: Font::system(14.0, regular, -0.25),
             chosen: Font::system(14.0, half, -0.25),
@@ -136,7 +196,7 @@ impl Theme {
             initial: Font::system(20.0, regular, 0.0),
             subject: Font::system(18.0, bold, -0.3),
             answer: Font::system(15.0, bold, -0.2),
-            tag: Font::system(10.0, regular, -0.1),
+            tag: Font::system(11.0, bold, 0.1),
             note: Font::system(14.0, regular, 0.0),
             label: Font::system(13.0, half, 0.0),
             icons: Icons::load(),
@@ -310,6 +370,16 @@ impl Pen {
         max
     }
 
+    /// One line that loses its middle when it is too long, so that the end of a file name can still be read.
+    #[expect(clippy::too_many_arguments)]
+    pub fn middle(&self, font: &Font, color: &CGColor, s: &str, x: f64, y: f64, height: f64, max: f64) {
+        self.color(color);
+        let line = font.shape(s);
+        // SAFETY: both lines are valid. None comes back when it fits, or when not even the mark does.
+        let cut = unsafe { line.truncated_line(max, CTLineTruncationType::Middle, Some(&font.shape("\u{2026}"))) };
+        self.put(if width(&line) > max { cut.as_ref().unwrap_or(&line) } else { &line }, font, x, y, height);
+    }
+
     pub fn text_right(&self, font: &Font, color: &CGColor, s: &str, right: f64, y: f64, height: f64) -> f64 {
         self.color(color);
         let line = font.shape(s);
@@ -352,16 +422,25 @@ impl Pen {
 
     /// How many lines the text takes at this width.
     pub fn lines(font: &Font, s: &str, wide: f64) -> usize {
+        Self::end(font, s, wide).0
+    }
+
+    /// The same, and how wide the last of them is.
+    pub fn end(font: &Font, s: &str, wide: f64) -> (usize, f64) {
         let end = s.encode_utf16().count() as isize;
         // SAFETY: the string outlives the typesetter, and every place lies inside it.
         unsafe {
             let setter = CTTypesetter::with_attributed_string(&font.string(s));
-            let (mut at, mut lines) = (0, 0);
+            let (mut at, mut lines, mut last) = (0, 0, 0.0);
             while at < end {
-                at += setter.suggest_line_break(at, wide).max(1);
+                let fits = setter.suggest_line_break(at, wide).max(1);
+                if at + fits >= end {
+                    last = width(&setter.line(CFRange { location: at, length: end - at }));
+                }
+                at += fits;
                 lines += 1;
             }
-            lines.max(1)
+            (lines.max(1), last)
         }
     }
 
@@ -374,4 +453,15 @@ impl Pen {
         CGContext::fill_path(Some(&self.0));
         CGContext::restore_g_state(Some(&self.0));
     }
+}
+
+/// A picture of one's own, for whatever AppKit wants one for. It is drawn when it is shown, sharp on every screen.
+pub fn picture(wide: f64, high: f64, paint: impl Fn(&Pen) + 'static) -> Retained<NSImage> {
+    let draw = RcBlock::new(move |_area: NSRect| {
+        if let Some(pen) = Pen::current() {
+            paint(&pen);
+        }
+        Bool::YES
+    });
+    NSImage::imageWithSize_flipped_drawingHandler(NSSize::new(wide, high), true, &draw)
 }

@@ -1,9 +1,27 @@
 //! Local time, and dates as the list and the reader write them.
-//!
-//! shortcut: always 24 hours and day before month, as Edison is set. Read both from the settings once there is a page for them.
+use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+
+/// The order of a date in its lowest bits, and 4 for a clock with twelve hours.
+static HOW: AtomicU8 = AtomicU8::new(0);
+
+/// How the person wants dates: 0 with the day first, 1 with the month first, 2 with the year first, and the clock with 24 hours or with 12.
+pub fn write_as(order: u8, hours_24: bool) {
+    HOW.store(order.min(2) | if hours_24 { 0 } else { 4 }, Relaxed);
+}
+
+/// "18:05" or "6:05 PM".
+fn clock(hour: i32, minute: i32, how: u8) -> String {
+    if how & 4 == 0 { format!("{hour:02}:{minute:02}") } else { format!("{}:{minute:02} {}", (hour + 11) % 12 + 1, if hour < 12 { "AM" } else { "PM" }) }
+}
+
+/// "28/12/25", "12/28/25" or "25/12/28".
+fn numbers(day: i32, month: i32, year: i32, how: u8) -> String {
+    let (a, b, c) = match how & 3 { 1 => (month, day, year), 2 => (year, month, day), _ => (day, month, year) };
+    format!("{a:02}/{b:02}/{c:02}")
+}
 
 pub fn now() -> u32 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |t| t.as_secs() as u32)
@@ -35,11 +53,12 @@ pub fn midnight(time: u32, days: i32) -> u32 {
 pub fn in_list(time: u32, now: u32) -> String {
     let (t, today) = (local(time), local(now));
     if (t.tm_year, t.tm_yday) == (today.tm_year, today.tm_yday) {
-        format!("{:02}:{:02}", t.tm_hour, t.tm_min)
+        clock(t.tm_hour, t.tm_min, HOW.load(Relaxed))
     } else if t.tm_year == today.tm_year {
-        format!("{} {}", t.tm_mday, &MONTHS[t.tm_mon as usize][..3])
+        let month = &MONTHS[t.tm_mon as usize][..3];
+        if HOW.load(Relaxed) & 3 == 0 { format!("{} {month}", t.tm_mday) } else { format!("{month} {}", t.tm_mday) }
     } else {
-        format!("{:02}/{:02}/{:02}", t.tm_mday, t.tm_mon + 1, t.tm_year % 100)
+        numbers(t.tm_mday, t.tm_mon + 1, t.tm_year % 100, HOW.load(Relaxed))
     }
 }
 
@@ -58,7 +77,7 @@ pub fn in_mail(time: u32, now: u32) -> String {
     } else {
         format!("{month} {}, {}", t.tm_mday, t.tm_year + 1900)
     };
-    format!("{day}, {:02}:{:02}", t.tm_hour, t.tm_min)
+    format!("{day}, {}", clock(t.tm_hour, t.tm_min, HOW.load(Relaxed)))
 }
 
 /// What the clock of this Mac is called now, such as "WIB".
@@ -71,20 +90,27 @@ pub fn zone(time: u32) -> String {
     unsafe { std::ffi::CStr::from_ptr(name) }.to_string_lossy().into_owned()
 }
 
-/// Edison's three times to put something off to, with their words. `at` has the minutes after midnight for today, for tomorrow and for Monday.
-/// Today is left out when its time is over.
-pub fn choices(now: u32, at: [u16; 3]) -> Vec<(String, String, u32)> {
-    // Monday of next week is eight days off on a Sunday, because the week of tomorrow is this one to a person who begins it with Monday.
-    let monday = (8 - local(now).tm_wday) % 7;
-    let days = [0, 1, if monday < 2 { monday + 7 } else { monday }];
-    let words = [("Later today", ""), ("Tomorrow", ""), ("Next week", "Monday at ")];
+pub const DAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+
+/// Edison's three times to put something off to, with their words. `at` has the minutes after midnight for today, for tomorrow and for the day
+/// `on` of next week, counted from Sunday. Today is left out when its time is over.
+pub fn choices(now: u32, at: [u16; 3], on: u8) -> Vec<(String, String, u32)> {
+    // A day that is today or tomorrow is meant a week later: nobody calls tomorrow next week.
+    let days = (i32::from(on) + 7 - local(now).tm_wday) % 7;
+    let days = [0, 1, if days < 2 { days + 7 } else { days }];
+    let next = format!("{} at ", DAYS[usize::from(on) % 7]);
+    let words = [("Later today", ""), ("Tomorrow", ""), ("Next week", &next)];
     let all = words.into_iter().zip(days).zip(at).map(|(((name, day), days), minutes)| {
         // By the hands of the clock, also on a day when the clock changes.
         let mut time = local(midnight(now, -days));
         (time.tm_hour, time.tm_min, time.tm_isdst) = (i32::from(minutes) / 60, i32::from(minutes) % 60, -1);
         // SAFETY: the pointer is valid.
         let when = (unsafe { libc::mktime(&raw mut time) }) as u32;
-        (name.to_string(), format!("{day}{}:{:02}", minutes / 60, minutes % 60), when)
+        (name.to_string(), {
+            let how = HOW.load(Relaxed);
+            let time = clock(i32::from(minutes) / 60, i32::from(minutes) % 60, how);
+            format!("{day}{}", if how & 4 == 0 { time.trim_start_matches('0').to_string() } else { time })
+        }, when)
     });
     all.filter(|(_, _, when)| *when > now + 60).collect()
 }
@@ -98,14 +124,20 @@ mod tests {
         let noon = midnight(1_797_897_600, 0) + 12 * 3600;
         for day in 0..14 {
             let now = midnight(noon, -day) + 12 * 3600;
-            let all = choices(now, [1080, 540, 545]);
+            let all = choices(now, [1080, 540, 545], 1);
             assert_eq!(all.iter().map(|one| one.1.as_str()).collect::<Vec<_>>(), ["18:00", "9:00", "Monday at 9:05"]);
             assert_eq!(all[0].2, midnight(now, 0) + 18 * 3600);
             assert!(in_mail(all[1].2, now) == "Tomorrow, 09:00", "{}", in_mail(all[1].2, now));
             assert_eq!(local(all[2].2).tm_wday, 1);
             assert!(all[2].2 > midnight(now, -2) && all[2].2 < midnight(now, -9), "day {day}");
-            assert_eq!(choices(midnight(now, 0) + 19 * 3600, [1080, 540, 545]).len(), 2);
+            assert_eq!(choices(midnight(now, 0) + 19 * 3600, [1080, 540, 545], 1).len(), 2);
         }
+    }
+
+    #[test]
+    fn writes_dates_as_others_do() {
+        assert_eq!([0, 9, 12, 23].map(|hour| clock(hour, 5, 4)), ["12:05 AM", "9:05 AM", "12:05 PM", "11:05 PM"]);
+        assert_eq!([0, 1, 2].map(|how| numbers(28, 12, 25, how)), ["28/12/25", "12/28/25", "25/12/28"]);
     }
 
     #[test]

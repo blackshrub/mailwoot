@@ -1,8 +1,11 @@
-//! What the person chose in Preferences. The names and the defaults are Edison's (`config-schema.es6`).
+//! What the person chose in Preferences. The names are Edison's (`config-schema.es6`), and the defaults are the ones in `docs/edison-look.md`.
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
 
+use engine::people::addresses;
+use engine::store::Account;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -14,25 +17,42 @@ pub struct Text {
     pub html: String,
 }
 
+/// An account that has no colour in the list.
+pub const NO_COLOR: u32 = 1 << 24;
+
 /// What belongs to one account, by its address.
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Own {
-    /// The name that others see. Without one, the name of the account if it is no address.
+    /// What the sidebar calls it, and the colour of its mails. Without them the ones that it came with.
+    pub name: String,
+    pub color: Option<u32>,
+    /// The name that others see.
     pub sender: String,
     /// People who get a copy of everything that is sent from here.
     pub cc: String,
     pub bcc: String,
     /// The signature, counted from one. Zero for none.
     pub signature: usize,
+    /// Which new mails are told: `none`, `important`, or all of them.
+    pub notify: String,
+    /// Other addresses that Gmail lets this account write from, with a comma between them.
+    pub aliases: String,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
     pub accounts: BTreeMap<String, Own>,
+    /// The addresses in the order of the sidebar. Others follow.
+    pub order: Vec<String>,
     pub signatures: Vec<Text>,
     pub templates: Vec<Text>,
+    /// Addresses, or `@` and a domain, with the second from which on their mail goes to Trash.
+    pub blocked: Vec<(String, u32)>,
+    /// The person's own keys, by the name of the command.
+    pub keys: BTreeMap<String, String>,
+
     /// Where a new mail leaves from when the list shows all accounts. Empty for the first one.
     pub default_account: String,
     /// The usual answer goes to everybody.
@@ -41,62 +61,157 @@ pub struct Settings {
     pub include_original: bool,
     /// Seconds in which a sent mail can be taken back.
     pub undo_send_delay: i64,
-    /// Minutes after midnight for later today, tomorrow and next Monday.
+    /// `none`, `cc` or `cc+bcc`: the lines that a new mail shows.
+    pub show_cc_and_bcc: String,
+    pub send_sound: bool,
+    /// macOS puts signs and words right while a person types, and looks after the spelling.
+    pub autocorrect: bool,
+    pub spellcheck: bool,
+    /// Pictures that are dropped on a mail become files beside it and do not stand in the text.
+    pub drop_as_attachment: bool,
+
+    /// Minutes after midnight for later today, tomorrow and next week, for sending and for coming back, and the day of next week from Sunday on.
     pub later: [u16; 3],
+    pub snooze: [u16; 3],
+    pub later_day: u8,
+    pub snooze_day: u8,
+
     /// Milliseconds. Below zero a mail stays unread until the person says so.
     pub mark_as_read_delay: i64,
     pub autoload_images: bool,
     /// `next`, `previous` or `return`.
     pub action_after_remove: String,
+    /// The newest mail of a conversation stands at its top.
+    pub newest_first: bool,
+    pub show_important: bool,
+    pub show_labels: bool,
+    /// The labels that the sidebar leaves out: address, and Gmail's name for the label.
+    pub hidden_labels: Vec<(String, String)>,
+    pub show_unread_for_all: bool,
+
+    pub open_folder_after_download: bool,
+    /// Empty for the folder of macOS for downloads.
+    pub download_folder: String,
+
+    pub notification_sound: bool,
+    /// `unread`, `total` or `hide`.
+    pub count_badge: String,
+    /// The person has heard that macOS keeps the notifications of this app back.
+    pub knows_silence: bool,
+
+    /// `light`, `dark` or `auto`.
+    pub theme: String,
+    /// Mails take on the colours of a dark window.
+    pub adaptive_color: bool,
+    pub sidebar_icons: bool,
+    pub attachment_cards: bool,
+    pub preview_lines: u8,
+    pub account_colors: bool,
+    pub profile_pictures: bool,
+    /// `dmy`, `mdy` or `ymd`.
+    pub date_format: String,
+    pub hours_24: bool,
+
+    pub quick_actions: bool,
+    /// From the left.
+    pub quick: [String; 4],
     pub swipe_actions: bool,
     pub left_short_action: String,
     pub left_long_action: String,
     pub right_short_action: String,
     pub right_long_action: String,
-    /// `unread`, `total` or `hide`.
-    pub count_badge: String,
-    /// The person has heard that macOS keeps the notifications of this app back.
-    pub knows_silence: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Self {
             accounts: BTreeMap::new(),
+            order: vec![],
             signatures: vec![],
             templates: vec![],
+            blocked: vec![],
+            keys: BTreeMap::new(),
             default_account: String::new(),
             reply_all: true,
             include_original: true,
             undo_send_delay: 5,
+            show_cc_and_bcc: "cc".into(),
+            send_sound: true,
+            autocorrect: false,
+            spellcheck: false,
+            drop_as_attachment: true,
             later: [18 * 60, 9 * 60, 9 * 60],
+            snooze: [18 * 60, 9 * 60, 9 * 60],
+            later_day: 1,
+            snooze_day: 1,
             mark_as_read_delay: 0,
             autoload_images: true,
             action_after_remove: "next".into(),
-            swipe_actions: true,
-            left_short_action: "archive".into(),
-            left_long_action: "flag".into(),
-            right_short_action: "read".into(),
-            right_long_action: "trash".into(),
+            newest_first: false,
+            show_important: true,
+            show_labels: true,
+            hidden_labels: vec![],
+            show_unread_for_all: true,
+            open_folder_after_download: false,
+            download_folder: String::new(),
+            notification_sound: true,
             count_badge: "unread".into(),
             knows_silence: false,
+            theme: "light".into(),
+            adaptive_color: true,
+            sidebar_icons: true,
+            attachment_cards: true,
+            preview_lines: 3,
+            account_colors: true,
+            profile_pictures: true,
+            date_format: "dmy".into(),
+            hours_24: true,
+            quick_actions: true,
+            quick: ["spam", "none", "read", "trash"].map(String::from),
+            swipe_actions: true,
+            left_short_action: "trash".into(),
+            left_long_action: "trash".into(),
+            right_short_action: "read".into(),
+            right_long_action: "read".into(),
         }
     }
 }
 
 impl Settings {
+    /// What was chosen for the account with this address, or with this alias.
+    fn own(&self, address: &str) -> Option<&Own> {
+        self.accounts.get(address).or_else(|| self.accounts.values().find(|own| addresses(&own.aliases).iter().any(|(_, alias)| alias == address)))
+    }
+
     /// The name that stands before this address in a mail from it.
     pub fn sender(&self, address: &str) -> String {
-        self.accounts.get(address).map(|own| own.sender.clone()).unwrap_or_default()
+        self.own(address).map(|own| own.sender.clone()).unwrap_or_default()
+    }
+
+    /// The other addresses of an account: name and address.
+    pub fn aliases(&self, address: &str) -> Vec<(String, String)> {
+        self.accounts.get(address).map(|own| addresses(&own.aliases)).unwrap_or_default()
     }
 
     /// Who gets a copy of a mail from this address: lines for Cc and Bcc.
     pub fn copies(&self, address: &str) -> (String, String) {
-        self.accounts.get(address).map(|own| (own.cc.clone(), own.bcc.clone())).unwrap_or_default()
+        self.own(address).map(|own| (own.cc.clone(), own.bcc.clone())).unwrap_or_default()
     }
 
     pub fn signature_of(&self, address: &str) -> Option<usize> {
-        self.accounts.get(address)?.signature.checked_sub(1).filter(|n| *n < self.signatures.len())
+        self.own(address)?.signature.checked_sub(1).filter(|n| *n < self.signatures.len())
+    }
+
+    /// The accounts as the person wants to see them: with their names and colours, and in their order.
+    pub fn dress(&self, accounts: &mut [Account]) {
+        for account in accounts.iter_mut() {
+            let Some(own) = self.accounts.get(&account.address) else { continue };
+            if !own.name.is_empty() {
+                account.name.clone_from(&own.name);
+            }
+            account.color = own.color.unwrap_or(account.color);
+        }
+        accounts.sort_by_key(|account| self.order.iter().position(|address| *address == account.address).unwrap_or(usize::MAX));
     }
 }
 
@@ -104,10 +219,25 @@ thread_local! {
     static NOW: RefCell<(PathBuf, Settings)> = RefCell::default();
 }
 
+/// What the thread of the engine has to know of it: how many lines of a mail a row shows, and whether it shows cards.
+static LOOKS: AtomicU8 = AtomicU8::new(0);
+
+pub fn looks() -> (u8, bool) {
+    let looks = LOOKS.load(Relaxed);
+    (looks & 15, looks & 16 != 0)
+}
+
+fn tell(settings: &Settings) {
+    LOOKS.store(settings.preview_lines.min(4) | if settings.attachment_cards { 16 } else { 0 }, Relaxed);
+    let order = match settings.date_format.as_str() { "mdy" => 1, "ymd" => 2, _ => 0 };
+    engine::when::write_as(order, settings.hours_24);
+}
+
 /// A file that cannot be read counts as none, so a damaged one never keeps the app from starting.
 pub fn open(dir: &Path) {
     let file = dir.join("settings.json");
-    let settings = std::fs::read(&file).ok().and_then(|text| serde_json::from_slice(&text).ok()).unwrap_or_default();
+    let settings: Settings = std::fs::read(&file).ok().and_then(|text| serde_json::from_slice(&text).ok()).unwrap_or_default();
+    tell(&settings);
     NOW.set((file, settings));
 }
 
@@ -119,6 +249,7 @@ pub fn with<R>(f: impl FnOnce(&Settings) -> R) -> R {
 pub fn change(f: impl FnOnce(&mut Settings)) {
     NOW.with_borrow_mut(|(file, settings)| {
         f(settings);
+        tell(settings);
         let new = file.with_extension("new");
         let saved = serde_json::to_vec_pretty(settings).map_err(std::io::Error::from).and_then(|text| std::fs::write(&new, text)).and_then(|()| std::fs::rename(&new, &file));
         if let Err(trouble) = saved {

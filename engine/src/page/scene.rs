@@ -126,6 +126,44 @@ impl Scene {
         }
         out
     }
+
+    /// Every place where these words stand, also over the end of a line. Large and small letters count as the same.
+    pub fn find(&self, words: &str) -> Vec<((usize, usize), (usize, usize))> {
+        let wanted: Vec<char> = words.split_whitespace().collect::<Vec<_>>().join(" ").chars().flat_map(char::to_lowercase).collect();
+        if wanted.is_empty() {
+            return vec![];
+        }
+        // Each letter with the place where it begins and where it ends.
+        let mut all: Vec<(char, (usize, usize), (usize, usize))> = vec![];
+        for run in 0..self.runs.len() {
+            if let Some(last) = run.checked_sub(1) {
+                let (last, now) = (&self.runs[last], &self.runs[run]);
+                let apart = last.block != now.block || (last.base - now.base).abs() > 1.0 || now.x > last.x + last.w + 0.5;
+                if apart && all.last().is_some_and(|last| last.0 != ' ') {
+                    all.push((' ', (run, 0), (run, 0)));
+                }
+            }
+            for (at, letter) in self.words(run).char_indices() {
+                if letter.is_whitespace() {
+                    if all.last().is_none_or(|last| last.0 != ' ') {
+                        all.push((' ', (run, at), (run, at + letter.len_utf8())));
+                    }
+                } else {
+                    all.extend(letter.to_lowercase().map(|small| (small, (run, at), (run, at + letter.len_utf8()))));
+                }
+            }
+        }
+        let (mut found, mut at) = (vec![], 0);
+        while at + wanted.len() <= all.len() {
+            if all[at..].iter().zip(&wanted).all(|(one, wanted)| one.0 == *wanted) {
+                found.push((all[at].1, all[at + wanted.len() - 1].2));
+                at += wanted.len();
+            } else {
+                at += 1;
+            }
+        }
+        found
+    }
 }
 
 /// Writing from right to left, or without gaps between words, which needs rules that we do not have.

@@ -49,6 +49,8 @@ pub enum Event {
     Act(Vec<u32>, Action),
     /// Takes the last of these back.
     Undo,
+    /// Is called when everything that was told before is done.
+    Reached(Box<dyn FnOnce() + Send>),
     /// The mail as the person has written it so far. It leaves at this time, in milliseconds since 1970, or stays a draft without one.
     Write(Paper, Option<i64>),
     /// The mail with this marker shall not leave yet, and is a draft again.
@@ -67,6 +69,8 @@ pub enum Event {
     Labelled(u16, Reply),
     /// Mail from these, an address or `@` and a domain, goes to Trash if it is newer than the time beside it.
     Blocked(Vec<(String, u32)>),
+    /// The person no longer wants this account here. At Gmail everything stays as it is.
+    Forget(u16),
     /// Leaves a list with one call. Says whether the sender took it.
     Leave(String, Box<dyn FnOnce(bool) + Send>),
     /// The person looks for this in one account or in all. Without a text they no longer do.
@@ -155,6 +159,8 @@ pub struct Worker {
     /// Mails that were sent or thrown away since the start. The outbox forgets them, and a late word from their window must not bring one back:
     /// it would go out twice.
     gone: HashSet<(u16, String)>,
+    /// The highest number that an account had which is gone.
+    last: u16,
     /// The number of the latest search. Answers to earlier ones count no more.
     search: u64,
     blocked: Vec<(String, u32)>,
@@ -218,7 +224,7 @@ fn now() -> i64 {
 impl Worker {
     /// `back` leads to the receiver that `run` gets. Without `google` nothing goes out.
     pub fn new(store: Store, words: Arc<Words>, google: Option<Google>, keys: Keys, around: Around, back: Sender<Event>) -> Result<Self> {
-        let mut this = Self { store, words, fed: 0, google, keys, each: vec![], around, back, online: true, every: FRONT, told: String::new(), undo: None, waiting: BTreeMap::new(), gone: HashSet::new(), search: 0, blocked: vec![] };
+        let mut this = Self { store, words, fed: 0, google, keys, each: vec![], around, back, online: true, every: FRONT, told: String::new(), undo: None, waiting: BTreeMap::new(), gone: HashSet::new(), search: 0, blocked: vec![], last: 0 };
         if this.words.is_new() {
             this.store.feed_all()?;
         }
@@ -253,7 +259,7 @@ impl Worker {
         if let Some(n) = self.each.iter().position(|own| own.account.address == address) {
             return Ok(&mut self.each[n]);
         }
-        let id = self.each.iter().map(|own| own.account.id + 1).max().unwrap_or(1);
+        let id = self.each.iter().map(|own| own.account.id).max().unwrap_or(0).max(self.last) + 1;
         let account = Account { id, name: address.into(), address: address.into(), color: COLORS[self.each.len() % COLORS.len()] };
         self.store.add_account(&account)?;
         let own = self.own(account);
@@ -457,6 +463,7 @@ impl Worker {
                     self.acted(changed, read);
                 }
             }
+            Event::Reached(then) => then(),
             Event::Undo => {
                 if let Some(undo) = self.undo.take() {
                     let changed = self.store.undo(&undo)?;
@@ -538,6 +545,25 @@ impl Worker {
                 self.hurry(Some(account));
             }
             Event::Blocked(all) => self.blocked = all,
+            Event::Forget(id) => {
+                let Some(n) = self.each.iter().position(|own| own.account.id == id) else { return Ok(()) };
+                let address = self.each[n].account.address.clone();
+                match self.store.forget(id)? {
+                    None => (self.around.tell)(Tell::Trouble(format!("{address} was not removed, because a mail written there has not reached Gmail yet. Look among its drafts, and try again when it is there."))),
+                    Some(gone) => {
+                        self.each.remove(n);
+                        // An answer to the old account that is still on its way must not reach a new one.
+                        self.last = self.last.max(id);
+                        self.undo = None;
+                        self.keys.remove(&address);
+                        if !(self.around.keep)(&self.keys) {
+                            self.trouble(format!("macOS did not let Pulse Mail take the key of {address} out of the Keychain. Remove it at myaccount.google.com/permissions."));
+                        }
+                        (self.around.tell)(Tell::News(News { gone, ..News::default() }));
+                        self.tell_accounts();
+                    }
+                }
+            }
             Event::Leave(url, give) => {
                 if !self.online || !url.starts_with("https://") {
                     give(false);

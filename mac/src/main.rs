@@ -1,10 +1,15 @@
 //! A mail window for the Mac in one native program.
 mod button;
 mod composer;
+mod deed;
 mod draw;
 mod editor;
+mod files;
+mod find;
+mod forms;
 mod header;
 mod icons;
+mod keys;
 mod list;
 mod measure;
 mod mails;
@@ -15,39 +20,45 @@ mod gallery;
 mod letters;
 mod pages;
 mod paper;
+mod picker;
 mod pictures;
+mod prefs;
+mod print;
 mod quiet;
 mod scenes;
 mod web;
 mod reader;
 mod settings;
 mod sidebar;
+mod source;
+mod stack;
 mod tiles;
 mod toast;
 mod touch;
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::time::Duration;
 
 use block2::{Block, RcBlock};
-use dispatch2::{DispatchQueue, DispatchTime};
+use dispatch2::{DispatchQueue, DispatchTime, MainThreadBound};
 use engine::changes::Action;
 use engine::worker::Event;
 use objc2::rc::Retained;
 use objc2::runtime::{ProtocolObject, Sel};
-use objc2::{MainThreadMarker, MainThreadOnly, class, define_class, msg_send, sel};
+use objc2::{MainThreadMarker, MainThreadOnly, Message, class, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSAlert, NSAlertFirstButtonReturn, NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSApplicationDidHideNotification, NSApplicationDidUnhideNotification, NSAutoresizingMaskOptions as Fit, NSBackingStoreType, NSColor, NSMenu,
-    NSMenuItem, NSModalResponse, NSScreen, NSView, NSWindow, NSWindowButton, NSWindowDidChangeOcclusionStateNotification, NSWindowDidDeminiaturizeNotification,
+    NSAlert, NSAlertFirstButtonReturn, NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSApplicationTerminateReply, NSApplicationDidHideNotification, NSApplicationDidUnhideNotification, NSAutoresizingMaskOptions as Fit, NSBackingStoreType, NSEventModifierFlags as Held, NSMenu,
+    NSMenuItem, NSModalResponse, NSScreen, NSText, NSTextField, NSView, NSWindow, NSWindowButton, NSWindowDidChangeOcclusionStateNotification, NSWindowDidDeminiaturizeNotification,
     NSWindowDidMiniaturizeNotification, NSWindowOcclusionState, NSWindowStyleMask, NSWindowWillCloseNotification, NSWindowTitleVisibility,
 };
-use objc2_foundation::{NSNotification, NSNotificationCenter, NSObject, NSObjectProtocol, NSPoint, NSSize, NSString};
+use objc2_foundation::{NSArray, NSNotification, NSNotificationCenter, NSObject, NSObjectProtocol, NSPoint, NSSize, NSString};
 
 use crate::draw::rect;
 use crate::header::Header;
 use crate::list::{List, Shown};
-use crate::mails::{Answer, Found, Mails, Place, START, title};
+use crate::mails::{Answer, Found, Mails, Place, START};
 use crate::reader::Reader;
 use crate::sidebar::{Places, Shadow, Sidebar};
 
@@ -56,7 +67,7 @@ pub struct Window {
     pub header: Retained<Header>,
     pub places: Retained<Places>,
     pub list: Retained<List>,
-    pub reader: Reader,
+    pub reader: Rc<Reader>,
     /// Where the person is, or was before they started to search.
     place: Cell<Place>,
     /// The conversation to open as soon as the list with it is there.
@@ -74,15 +85,17 @@ impl Window {
     pub fn go(&self, place: Place) {
         self.place.set(place);
         self.header.write("");
-        self.header.name(title(place));
-        with_mails(|mails| mails.list(place, ""));
+        with_mails(|mails| {
+            self.header.name(&mails.title(place));
+            mails.list(place, "");
+        });
     }
 
     /// Shows what fits the text. Without a text the place from before comes back.
     pub fn search(&self, text: &str) {
         let place = self.place.get();
         if text.trim().is_empty() {
-            self.header.name(title(place));
+            with_mails(|mails| self.header.name(&mails.title(place)));
         } else {
             let named = text.split_once("in:").map(|(_, rest)| rest.trim_start().trim_start_matches('"'));
             let named = named.map_or("", |rest| rest.split(['"', ' ', ')']).next().unwrap_or_default());
@@ -128,10 +141,13 @@ impl Window {
         }
     }
 
-    /// Does something with the conversation of a mail. The list shows it at once, and Gmail soon after.
-    pub fn act(&self, mail: u32, action: Action) {
+    /// Does something with the conversations of these mails. The list shows it at once, and Gmail soon after.
+    pub fn act(&self, mails: &[u32], action: Action) {
         self.acting.set(true);
-        with_mails(|mails| mails.act(mail, action));
+        with_mails(|all| all.act(mails, action));
+        if matches!(action, Action::Archive | Action::Trash | Action::Spam | Action::Move(..) | Action::Snooze(_)) {
+            reader::gone(mails);
+        }
     }
 
     /// Hangs on the window while mail keeps coming. macOS shows several one after the other.
@@ -160,7 +176,7 @@ impl Window {
         let took = found.took;
         let next = self.acting.take() && settings::with(|settings| settings.action_after_remove != "return");
         match self.list.show(found) {
-            Shown::Same => {}
+            Shown::Same => reader::all().iter().for_each(|reader| reader.relabel()),
             Shown::Gone(n) if next && self.list.len() > 0 => {
                 let before = settings::with(|settings| settings.action_after_remove == "previous");
                 self.list.choose(n.saturating_sub(before.into()).min(self.list.len() - 1));
@@ -210,13 +226,36 @@ fn take_answer(wait: Duration) -> bool {
             badge(counts.unread.iter().sum());
             with_window(|w| w.places.count(counts));
         }
-        Some(Answer::Accounts(accounts)) => {
+        Some(Answer::Accounts(mut accounts)) => {
+            prefs::left(&accounts);
+            settings::with(|settings| settings.dress(&mut accounts));
             with_mails(|mails| *mails.accounts.borrow_mut() = accounts);
             with_window(|w| w.places.fit());
+            menu();
+            prefs::renew();
             notify::allow();
+        }
+        Some(Answer::Labels) => {
+            with_mails(Mails::forget_labels);
+            // The open one may be gone.
+            let mut gone = false;
+            with_window(|w| if let Place { account: Some(account), folder: engine::place::Folder::Label(label) } = w.place() {
+                with_mails(|mails| gone = !mails.labels(account).iter().any(|one| one.0 == label));
+                if gone {
+                    w.places.choose(Place { account: Some(account), ..START });
+                }
+            });
+            with_window(|w| w.places.fit());
+            reader::all().iter().for_each(|reader| reader.relabel());
+            picker::arrived();
+            prefs::renew();
         }
         Some(Answer::New(mails)) => notify::came(mails),
         Some(Answer::Sent(marker)) => composer::sent(&marker),
+        Some(Answer::Late(marker)) => {
+            composer::sent(&marker);
+            toast::show("Too late to take back. The mail has been sent.", None, 6.0);
+        }
         Some(Answer::Unsent(marker, why)) => {
             if !composer::unsent(&marker, &why) {
                 let why = if why.is_empty() { "Nobody knows whether it went out. Look in Sent before you send it again." } else { &why };
@@ -263,6 +302,8 @@ fn may_notify(yes: bool) {
 thread_local! {
     static MAILS: OnceCell<Mails> = const { OnceCell::new() };
     static WINDOW: OnceCell<Window> = const { OnceCell::new() };
+    /// The engine has saved everything that it was told before the end.
+    static SAVED: Cell<bool> = const { Cell::new(false) };
     static UNTOLD: RefCell<Vec<Word>> = const { RefCell::new(vec![]) };
 }
 
@@ -286,12 +327,31 @@ define_class!(
     // SAFETY: NSView may be subclassed, and only methods meant for it are overridden.
     #[unsafe(super(NSView))]
     #[name = "EmailRoot"]
-    struct Root;
+    pub struct Root;
 
     impl Root {
         #[unsafe(method(isFlipped))]
         fn is_flipped(&self) -> bool {
             true
+        }
+
+        #[unsafe(method(viewDidChangeEffectiveAppearance))]
+        fn look_changed(&self) {
+            // Comes for each window while macOS is still at it.
+            DispatchQueue::main().exec_async(dress);
+        }
+
+        /// In a text field the letters are meant, and everywhere else what was done with the mail.
+        #[unsafe(method(undo:))]
+        fn undo(&self, _sender: Option<&NSObject>) {
+            let Some(window) = self.window() else { return };
+            if window.firstResponder().is_some_and(|there| there.downcast::<NSText>().is_ok()) {
+                if let Some(undo) = window.undoManager().filter(|undo| undo.canUndo()) {
+                    undo.undo();
+                }
+            } else {
+                keys::run(keys::What::Undo);
+            }
         }
     }
 );
@@ -327,7 +387,9 @@ define_class!(
             net::watch(|online| with_mails(|mails| mails.tell(Event::Online(online))));
             notify::listen(self);
             notify::stay_awake();
+            deed::tell_blocked();
             with_mails(Mails::go_online);
+            files::tidy();
             // Without a window nobody looks, and Gmail is asked less often.
             front();
             measure::log("ready");
@@ -342,6 +404,20 @@ define_class!(
         #[unsafe(method(applicationDidResignActive:))]
         fn to_back(&self, _note: &NSNotification) {
             front();
+        }
+
+        /// What is being written is kept before the program ends, and what was just sent goes out.
+        #[unsafe(method(applicationShouldTerminate:))]
+        fn may_end(&self, app: &NSApplication) -> NSApplicationTerminateReply {
+            if !composer::busy() {
+                return NSApplicationTerminateReply::TerminateNow;
+            }
+            composer::finish();
+            let app = MainThreadBound::new(app.retain(), self.mtm());
+            // The engine takes one thing after the other, so once it gets here it has saved all of it.
+            with_mails(|mails| mails.tell(Event::Reached(Box::new(|| DispatchQueue::main().exec_async(|| SAVED.set(true))))));
+            end_soon(app, 0);
+            NSApplicationTerminateReply::TerminateLater
         }
 
         /// Closing the window leaves the program running, as in Edison, so that new mail is still told. The Dock icon brings the window back.
@@ -360,6 +436,11 @@ define_class!(
         #[unsafe(method(covered:))]
         fn covered(&self, note: &NSNotification) {
             measure::log(&format!("{} {}", note.name(), in_sight()));
+            // SAFETY: the name lives as long as the program.
+            if &*note.name() == unsafe { NSWindowWillCloseNotification } && let Some(window) = note.object().and_then(|window| window.downcast::<NSWindow>().ok()) {
+                reader::closed(&window);
+                prefs::closed(&window);
+            }
             DispatchQueue::main().exec_async(front);
         }
 
@@ -367,6 +448,53 @@ define_class!(
         fn add_account(&self, _sender: Option<&NSObject>) {
             bring();
             with_window(Window::sign_in);
+        }
+
+        #[unsafe(method(deed:))]
+        fn deed(&self, item: &NSMenuItem) {
+            if let Some(deed) = deed::ALL.get(item.tag() as usize) {
+                deed::run(*deed, &deed::targets(item));
+            }
+        }
+
+        /// One of the commands that also have keys.
+        #[unsafe(method(command:))]
+        fn command(&self, item: &NSMenuItem) {
+            if let Some(key) = keys::KEYS.get(item.tag() as usize) {
+                bring();
+                keys::run(key.what);
+            }
+        }
+
+        #[unsafe(method(goToAccount:))]
+        fn go_to_account(&self, item: &NSMenuItem) {
+            bring();
+            let mut account = None;
+            with_mails(|mails| account = (item.tag() as usize).checked_sub(1).and_then(|n| mails.accounts.borrow().get(n).map(|own| own.id)));
+            with_window(|w| w.places.choose(Place { account, ..START }));
+        }
+
+        #[unsafe(method(messageViewer:))]
+        fn message_viewer(&self, _sender: Option<&NSObject>) {
+            bring();
+        }
+
+        #[unsafe(method(showSettings:))]
+        fn show_settings(&self, _sender: Option<&NSObject>) {
+            prefs::open(prefs::Tab::General, None);
+        }
+
+        #[unsafe(method(openPage:))]
+        fn open_page(&self, item: &NSMenuItem) {
+            if let Some((_, url)) = PAGES.get(item.tag() as usize) && let Some(url) = objc2_foundation::NSURL::URLWithString(&NSString::from_str(url)) {
+                objc2_app_kit::NSWorkspace::sharedWorkspace().openURL(&url);
+            }
+        }
+
+        /// The words of an entry follow the conversations that it would work on.
+        #[unsafe(method(validateMenuItem:))]
+        fn validate(&self, item: &NSMenuItem) -> bool {
+            item.action() != Some(sel!(deed:)) || deed::validate(item)
         }
 
         #[unsafe(method(userNotificationCenter:willPresentNotification:withCompletionHandler:))]
@@ -386,6 +514,15 @@ define_class!(
         }
     }
 );
+
+/// Ends the program as soon as everything is saved and sent, or after ten seconds. What did not go out by then leaves after the next start.
+fn end_soon(app: MainThreadBound<Retained<NSApplication>>, turn: u32) {
+    if turn >= 100 || SAVED.get() && !composer::leaving() {
+        let mtm = MainThreadMarker::new().expect("the main queue runs on the main thread");
+        return app.get(mtm).replyToApplicationShouldTerminate(true);
+    }
+    let _ = DispatchQueue::main().after(DispatchTime::try_from(Duration::from_millis(100)).unwrap_or(DispatchTime::NOW), move || end_soon(app, turn + 1));
+}
 
 /// The window is asked and not the app: the app counts as seen for as long as its menu bar is.
 fn in_sight() -> bool {
@@ -468,11 +605,84 @@ fn each(view: &NSView, f: &dyn Fn(&NSView)) {
     view.subviews().to_vec().iter().for_each(|view| each(view, f));
 }
 
+/// Takes on the light or the dark look, as the person or their Mac wants it.
+pub fn dress() {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let app = NSApplication::sharedApplication(mtm);
+    let (theme, adapts) = settings::with(|settings| (settings.theme.clone(), settings.adaptive_color));
+    // SAFETY: the names live as long as the program.
+    let (light, dark) = unsafe { (NSAppearanceNameAqua, NSAppearanceNameDarkAqua) };
+    let wanted = match &*theme {
+        "light" => Some(light),
+        "dark" => Some(dark),
+        _ => None,
+    };
+    let now = app.appearance().map(|look| look.name());
+    if now.as_deref() != wanted {
+        app.setAppearance(wanted.and_then(NSAppearance::appearanceNamed).as_deref());
+    }
+    let best = app.effectiveAppearance().bestMatchFromAppearancesWithNames(&NSArray::from_slice(&[light, dark]));
+    if draw::dress(best.as_deref() == Some(dark), adapts) {
+        redraw();
+    }
+}
+
+/// A setting was changed: everything that hangs on one looks at it again.
+pub fn settle() {
+    dress();
+    with_mails(Mails::dress);
+    menu();
+    with_window(|w| {
+        w.places.fit();
+        // The heights of the rows may be others now.
+        let (place, typed) = (w.place(), w.header.typed());
+        with_mails(|mails| {
+            if typed.trim().is_empty() {
+                w.header.name(&mails.title(place));
+            }
+            mails.list(place, typed.trim());
+        });
+    });
+    redraw();
+}
+
+/// The same when nothing more was changed for a moment.
+pub fn settle_soon() {
+    thread_local! {
+        static TURN: Cell<u32> = const { Cell::new(0) };
+    }
+    let turn = TURN.get() + 1;
+    TURN.set(turn);
+    let _ = DispatchQueue::main().after(DispatchTime::try_from(Duration::from_millis(400)).unwrap_or(DispatchTime::NOW), move || if TURN.get() == turn { settle() });
+}
+
+/// Draws everything again, because the look or a setting changed.
+pub fn redraw() {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let ground = draw::themed(|t| t.ground());
+    for window in NSApplication::sharedApplication(mtm).windows().to_vec() {
+        let Some(root) = window.contentView() else { continue };
+        if root.downcast_ref::<Root>().is_some() || composer::is_ground(&root) || prefs::is_board(&root) {
+            window.setBackgroundColor(Some(&ground));
+        }
+        each(&root, &|view| {
+            tiles::drop_all(view);
+            view.setNeedsDisplay(true);
+        });
+    }
+    with_window(|w| {
+        w.header.redress();
+        w.list.redraw();
+        w.places.fit();
+    });
+    reader::all().iter().for_each(|reader| reader.redress());
+}
+
 /// Puts the window on the screen. macOS takes a tenth of a second to get an app going, so this happens before that and not after it.
 fn show(mtm: MainThreadMarker) {
     WINDOW.with(|w| w.set(build(mtm)).ok());
     measure::mark("window made");
-    with_window(|w| w.header.name(title(START)));
+    with_window(|w| w.header.name("All Inboxes"));
     // The first picture has mail in it: what was there last time, or on the very first start the real list. A program that ran without a window
     // for hours asks for the list of now.
     let mut kept = None;
@@ -507,6 +717,61 @@ fn show(mtm: MainThreadMarker) {
     });
 }
 
+/// An empty ground for a window, with its first point at the top left.
+pub fn root(mtm: MainThreadMarker, wide: f64, high: f64) -> Retained<Root> {
+    // SAFETY: the usual way to make a view.
+    let root: Retained<Root> = unsafe { msg_send![Root::alloc(mtm), initWithFrame: rect(0.0, 0.0, wide, high)] };
+    root.setWantsLayer(true);
+    root
+}
+
+/// The window that the person works in, or the one with the mail.
+pub fn with_front_window(f: impl FnOnce(&NSWindow)) {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    match NSApplication::sharedApplication(mtm).keyWindow().filter(|window| window.sheetParent().is_none()) {
+        Some(window) => f(&window),
+        None => with_window(|w| f(&w.window)),
+    }
+}
+
+/// Asks with these buttons, the first one being the usual one, and one to cancel. `then` gets the number of the button.
+pub fn ask(title: &str, text: &str, buttons: &[String], then: impl Fn(usize) + 'static) {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let alert = NSAlert::new(mtm);
+    alert.setMessageText(&NSString::from_str(title));
+    alert.setInformativeText(&NSString::from_str(text));
+    buttons.iter().for_each(|name| _ = alert.addButtonWithTitle(&NSString::from_str(name)));
+    alert.addButtonWithTitle(&NSString::from_str("Cancel"));
+    let count = buttons.len();
+    let chosen = RcBlock::new(move |button: NSModalResponse| {
+        let n = (button - NSAlertFirstButtonReturn) as usize;
+        if n < count {
+            then(n);
+        }
+    });
+    with_front_window(|window| alert.beginSheetModalForWindow_completionHandler(window, Some(&chosen)));
+}
+
+/// Asks for a line of text.
+pub fn prompt(title: &str, value: &str, button: &str, then: impl Fn(String) + 'static) {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let alert = NSAlert::new(mtm);
+    alert.setMessageText(&NSString::from_str(title));
+    alert.addButtonWithTitle(&NSString::from_str(button));
+    alert.addButtonWithTitle(&NSString::from_str("Cancel"));
+    let field = NSTextField::initWithFrame(NSTextField::alloc(mtm), rect(0.0, 0.0, 260.0, 24.0));
+    field.setStringValue(&NSString::from_str(value));
+    alert.setAccessoryView(Some(&field));
+    alert.window().setInitialFirstResponder(Some(&field));
+    let chosen = RcBlock::new(move |button: NSModalResponse| {
+        let typed = field.stringValue().to_string().trim().to_string();
+        if button == NSAlertFirstButtonReturn && !typed.is_empty() {
+            then(typed);
+        }
+    });
+    with_front_window(|window| alert.beginSheetModalForWindow_completionHandler(window, Some(&chosen)));
+}
+
 fn build(mtm: MainThreadMarker) -> Window {
     let area = NSScreen::mainScreen(mtm).map_or(rect(0.0, 0.0, 1440.0, 900.0), |s| s.visibleFrame());
     let style = NSWindowStyleMask::Titled
@@ -524,13 +789,11 @@ fn build(mtm: MainThreadMarker) -> Window {
     window.setTitle(&NSString::from_str("Pulse Mail"));
     window.setTitlebarAppearsTransparent(true);
     window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
-    window.setBackgroundColor(Some(&NSColor::whiteColor()));
+    window.setBackgroundColor(Some(&draw::themed(|t| t.ground())));
     window.setMinSize(NSSize::new(1100.0, 500.0));
 
     let (wide, high) = (area.size.width, area.size.height);
-    // SAFETY: the usual way to make a view.
-    let root: Retained<Root> = unsafe { msg_send![Root::alloc(mtm), initWithFrame: rect(0.0, 0.0, wide, high)] };
-    root.setWantsLayer(true);
+    let root = root(mtm, wide, high);
     window.setContentView(Some(&root));
 
     let top = header::HEIGHT;
@@ -544,7 +807,7 @@ fn build(mtm: MainThreadMarker) -> Window {
     add(&header::Line::new(mtm, rect(middle, top, 1.0, high - top)), Fit::ViewHeightSizable);
     let mut data = PathBuf::new();
     with_mails(|mails| data = mails.dir().into());
-    let reader = Reader::new(mtm, rect(middle + 1.0, top, wide - middle - 1.0, high - top), data);
+    let reader = Rc::new(Reader::new(mtm, rect(middle + 1.0, top, wide - middle - 1.0, high - top), data));
     add(&reader.bar, Fit::ViewWidthSizable);
     add(&reader.scroll, Fit::ViewWidthSizable | Fit::ViewHeightSizable);
     let header = Header::new(mtm, rect(sidebar::WIDTH, 0.0, wide - sidebar::WIDTH, top));
@@ -562,22 +825,123 @@ fn build(mtm: MainThreadMarker) -> Window {
     Window { window, header, places, list, reader, place: Cell::new(START), wanted: RefCell::default(), searches: Cell::new(0), acting: Cell::new(false) }
 }
 
-fn menu(app: &NSApplication, mtm: MainThreadMarker) {
+/// Pages of this project.
+const PAGES: [(&str, &str); 3] = [
+    ("Help Center", "https://github.com/blackshrub/pulse-mail#readme"), ("Report Bug", "https://github.com/blackshrub/pulse-mail/issues"),
+    ("View License", "https://github.com/blackshrub/pulse-mail/blob/main/LICENSE"),
+];
+
+/// Makes the menu bar. Made again when the accounts or the keys change.
+pub fn menu() {
+    use deed::Deed;
+    use engine::place::Folder;
+    use keys::What;
+    enum Entry {
+        Line,
+        /// A method that some object in the window or the app has, with its key.
+        Do(&'static str, Sel, &'static str, Held),
+        Deed(Deed),
+        Key(&'static str, What),
+        Page(usize),
+        Grey(String),
+        Services,
+        Accounts,
+    }
+    use Entry::{Accounts, Do, Grey, Key, Line, Page, Services};
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let app = NSApplication::sharedApplication(mtm);
+    let (none, cmd) = (Held::empty(), Held::Command);
+    let more = |held: Held| Held::Command | held;
     let bar = NSMenu::new(mtm);
-    let app_menu: &[(&str, Sel, &str)] = &[("Add Account...", sel!(addAccount:), ""), ("Close Window", sel!(performClose:), "w"), ("Quit Pulse Mail", sel!(terminate:), "q")];
-    // Without these entries the usual keys do nothing in the search field.
-    let edit: &[(&str, Sel, &str)] = &[
-        ("Undo", sel!(undo:), "z"), ("Redo", sel!(redo:), "Z"), ("Cut", sel!(cut:), "x"), ("Copy", sel!(copy:), "c"), ("Paste", sel!(paste:), "v"),
-        ("Select All", sel!(selectAll:), "a"),
+    let menus = [
+        ("Pulse Mail", vec![
+            Do("About Pulse Mail", sel!(orderFrontStandardAboutPanel:), "", none), Page(2), Grey(format!("Version {}", env!("CARGO_PKG_VERSION"))), Line,
+            Do("Settings...", sel!(showSettings:), ",", cmd), Do("Add Account...", sel!(addAccount:), "", none), Line, Services, Line,
+            Do("Hide Pulse Mail", sel!(hide:), "h", cmd), Do("Hide Others", sel!(hideOtherApplications:), "h", more(Held::Option)), Do("Show All", sel!(unhideAllApplications:), "", none), Line,
+            Do("Quit Pulse Mail", sel!(terminate:), "q", cmd),
+        ]),
+        ("File", vec![Key("New Email", What::New), Key("Check for Mail...", What::Refresh), Line, Do("Close Window", sel!(performClose:), "w", cmd), Entry::Deed(Deed::Print)]),
+        ("Edit", vec![
+            Do("Undo", sel!(undo:), "z", cmd), Do("Redo", sel!(redo:), "z", more(Held::Shift)), Line, Do("Cut", sel!(cut:), "x", cmd), Do("Copy", sel!(copy:), "c", cmd),
+            Do("Paste", sel!(paste:), "v", cmd), Do("Paste without Style", sel!(pasteAsPlainText:), "v", more(Held::Option | Held::Shift)), Do("Select All", sel!(selectAll:), "a", cmd), Line,
+            Entry::Deed(Deed::Find),
+        ]),
+        ("View", vec![
+            Key("Previous Message", What::Step(-1)), Key("Next Message", What::Step(1)), Line, Key("Go to All Inbox", What::Go(Folder::Inbox)), Key("Go to Unread", What::Go(Folder::Unread)),
+            Key("Go to Sent", What::Go(Folder::Sent)), Line, Do("Enter Full Screen", sel!(toggleFullScreen:), "f", more(Held::Control)),
+        ]),
+        ("Thread", vec![
+            Entry::Deed(Deed::Reply), Entry::Deed(Deed::ReplyAll), Entry::Deed(Deed::Forward), Line, Entry::Deed(Deed::Archive), Entry::Deed(Deed::Flag), Entry::Deed(Deed::Trash), Entry::Deed(Deed::Move),
+            Entry::Deed(Deed::Labels), Entry::Deed(Deed::Snooze), Entry::Deed(Deed::Pin), Line, Entry::Deed(Deed::Read), Entry::Deed(Deed::Spam), Entry::Deed(Deed::Block), Entry::Deed(Deed::Leave), Line,
+            Entry::Deed(Deed::CopyLink), Entry::Deed(Deed::Pdf), Entry::Deed(Deed::Original),
+        ]),
+        ("Window", vec![
+            Do("Minimize", sel!(performMiniaturize:), "m", cmd), Do("Zoom", sel!(performZoom:), "m", more(Held::Control | Held::Option)), Line, Do("Message Viewer", sel!(messageViewer:), "0", cmd), Line,
+            Accounts, Do("Add Account...", sel!(addAccount:), "", none), Line, Do("Bring All to Front", sel!(arrangeInFront:), "", none),
+        ]),
+        ("Help", vec![Page(0), Page(1)]),
     ];
-    for (name, entries) in [("Pulse Mail", app_menu), ("Edit", edit)] {
+    let make = |title: &str, action: Option<Sel>| {
+        // SAFETY: every action exists on the delegate or on objects in the responder chain.
+        unsafe { NSMenuItem::initWithTitle_action_keyEquivalent(NSMenuItem::alloc(mtm), &NSString::from_str(title), action, &NSString::new()) }
+    };
+    for (name, entries) in menus {
         let menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str(name));
-        for (title, action, key) in entries {
-            // SAFETY: every action exists on objects in the responder chain.
-            let item = unsafe {
-                NSMenuItem::initWithTitle_action_keyEquivalent(NSMenuItem::alloc(mtm), &NSString::from_str(title), Some(*action), &NSString::from_str(key))
+        for entry in entries {
+            let item = match entry {
+                Line => NSMenuItem::separatorItem(mtm),
+                Do(title, action, key, held) => {
+                    let item = make(title, Some(action));
+                    item.setKeyEquivalent(&NSString::from_str(key));
+                    item.setKeyEquivalentModifierMask(held);
+                    item
+                }
+                Entry::Deed(deed) => {
+                    let item = make(deed.name(0, 0), Some(sel!(deed:)));
+                    item.setTag(deed.tag());
+                    keys::show(&item, keys::of(deed));
+                    item
+                }
+                Key(title, what) => {
+                    let item = make(title, Some(sel!(command:)));
+                    if let Some(n) = keys::KEYS.iter().position(|key| key.what == what) {
+                        item.setTag(n as isize);
+                        keys::show(&item, keys::KEYS[n].keys());
+                    }
+                    item
+                }
+                Page(n) => {
+                    let item = make(PAGES[n].0, Some(sel!(openPage:)));
+                    item.setTag(n as isize);
+                    item
+                }
+                Grey(title) => make(&title, None),
+                Services => {
+                    let (item, services) = (make("Services", None), NSMenu::new(mtm));
+                    item.setSubmenu(Some(&services));
+                    app.setServicesMenu(Some(&services));
+                    item
+                }
+                Accounts => {
+                    let mut names = vec!["All Accounts".to_string()];
+                    with_mails(|mails| names.extend(mails.accounts.borrow().iter().map(|own| own.name.clone())));
+                    for (n, name) in names.iter().enumerate() {
+                        let item = make(name, Some(sel!(goToAccount:)));
+                        item.setTag(n as isize);
+                        if n < 9 {
+                            item.setKeyEquivalent(&NSString::from_str(&(n + 1).to_string()));
+                        }
+                        menu.addItem(&item);
+                    }
+                    continue;
+                }
             };
             menu.addItem(&item);
+        }
+        match name {
+            "Window" => app.setWindowsMenu(Some(&menu)),
+            "Help" => app.setHelpMenu(Some(&menu)),
+            _ => {}
         }
         let holder = NSMenuItem::new(mtm);
         holder.setSubmenu(Some(&menu));
@@ -614,10 +978,11 @@ fn main() {
 
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
-    menu(&app, mtm);
     // SAFETY: the usual way to make an object.
     let delegate: Retained<Delegate> = unsafe { msg_send![Delegate::alloc(mtm), init] };
     app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+    menu();
+    dress();
     if quiet::on() {
         measure::log("runs without a window");
     } else {
