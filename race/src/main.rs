@@ -1,22 +1,27 @@
 //! Our engine in the race of `race`: `cargo run --release -p race -- <mails> <width|berat> <pictures> <fonts>`.
 use anyrender::{AntiAliasing, Glyph, ImageRenderer, PaintScene};
 use harfrust::{FontRef, ShaperData, UnicodeBuffer};
-use html::{NONE, Tag};
+use engine::page::html::{NONE, Tag};
+use engine::page::layout::{Rect, Sizes};
+use engine::page::scene::{Scene, What};
+use engine::page::style::Color as C;
+use engine::page::{open, text};
 use kurbo::{Affine, Rect as R, RoundedRect, RoundedRectRadii, Vec2};
-use layout::Page;
-use engine::page::{html, layout, style, text};
 use peniko::{Blob, Color, Fill, FontData};
+use std::collections::HashMap;
 use std::time::Instant;
 use std::{cell::RefCell, rc::Rc};
-use style::{Color as C, Display};
 /// The same letters for every engine, shaped as they do it.
 struct Face {
     data: &'static [u8],
     shaper: ShaperData,
     line: text::Line,
+    font: FontData,
 }
 struct Set {
     faces: Vec<Face>,
+    /// Which of `faces` each number of the engine means.
+    known: Vec<usize>,
     buffer: Option<UnicodeBuffer>,
 }
 #[derive(Clone)]
@@ -32,12 +37,13 @@ impl Letters {
                 let m = skrifa::FontRef::new(data).unwrap().metrics(skrifa::instance::Size::unscaled(), skrifa::instance::LocationRef::default());
                 faces.push(Face {
                     data,
+                    font: FontData::new(Blob::from(data.to_vec()), 0),
                     shaper: ShaperData::new(&font),
                     line: text::Line { upem: m.units_per_em as f32, up: m.ascent, down: -m.descent, gap: m.leading, x: m.x_height.unwrap_or(m.ascent / 2.0) },
                 });
             }
         }
-        Letters(Rc::new(RefCell::new(Set { faces, buffer: None })))
+        Letters(Rc::new(RefCell::new(Set { faces, known: vec![], buffer: None })))
     }
     fn shape(&self, f: usize, t: &str, mut each: impl FnMut(u32, f32, f32)) -> f32 {
         let set = &mut *self.0.borrow_mut();
@@ -57,152 +63,96 @@ impl Letters {
         x
     }
 }
+fn number(family: u8, bold: bool, italic: bool) -> usize {
+    usize::from(text::FAMILIES[family as usize].1) * 4 + usize::from(bold) + usize::from(italic) * 2
+}
 impl text::Shape for Letters {
-    fn line(&self, f: usize) -> text::Line {
-        self.0.borrow().faces[f].line
+    fn face(&mut self, face: text::Face) -> text::Line {
+        let set = &mut *self.0.borrow_mut();
+        let at = number(face.family, face.bold, face.italic);
+        set.known.push(at);
+        set.faces[at].line
     }
-    fn width(&mut self, f: usize, t: &str) -> f32 {
-        self.shape(f, t, |_, _, _| {})
+    fn width(&mut self, face: usize, text: &str) -> f32 {
+        let face = self.0.borrow().known[face];
+        self.shape(face, text, |_, _, _| {})
+    }
+    fn clear(&mut self) {
+        self.0.borrow_mut().known.clear();
     }
 }
 struct Draw<'x, S: PaintScene> {
     s: &'x mut S,
-    fonts: &'x [FontData],
     letters: &'x Letters,
-    show: f32,
+    pictures: &'x HashMap<String, (f32, f32, C)>,
 }
 fn c(v: C) -> Color {
     Color::from_rgba8(v[0], v[1], v[2], v[3])
 }
+fn area(r: &Rect) -> R {
+    R::new(r.x as f64, r.y as f64, (r.x + r.w) as f64, (r.y + r.h) as f64)
+}
 impl<S: PaintScene> Draw<'_, S> {
-    fn rect(&mut self, x: f32, y: f32, w: f32, h: f32, v: C) {
-        if v[3] > 0 && w > 0.0 && h > 0.0 {
-            self.s.fill(Fill::NonZero, Affine::IDENTITY, c(v), None, &R::new(x as f64, y as f64, (x + w) as f64, (y + h) as f64), AntiAliasing::default());
-        }
-    }
-    fn ground(&mut self, p: &Page, n: u32, x: f32, y: f32, w: f32, h: f32) {
-        let s = &p.s[n as usize];
-        if s.unseen {
-            return;
-        }
-        let (x0, y0) = (x.round(), y.round());
-        let (w, h) = ((x + w).round() - x0, (y + h).round() - y0);
-        let b: [f32; 4] = std::array::from_fn(|i| s.b(i));
-        let round = s.radius.iter().any(|r| *r > 0.0);
-        let small = w.min(h);
-        let rr = |inset: f32| {
-            let k: [f64; 4] = std::array::from_fn(|i| {
-                let r = s.radius[i];
-                ((if r >= 1000.0 || r > small / 2.0 { small / 2.0 } else { r }) - inset).max(0.0) as f64
-            });
-            RoundedRect::new((x0 + inset) as f64, (y0 + inset) as f64, (x0 + w - inset) as f64, (y0 + h - inset) as f64, RoundedRectRadii::new(k[0], k[1], k[2], k[3]))
-        };
-        if s.bg[3] > 0 {
-            if round {
-                self.s.fill(Fill::NonZero, Affine::IDENTITY, c(s.bg), None, &rr(0.0), AntiAliasing::default());
-            } else {
-                self.rect(x0, y0, w, h, s.bg);
+    fn all(&mut self, scene: &Scene, show: f32) {
+        for item in &scene.items {
+            let near = item.area.y < show || matches!(item.what, What::Cut | What::Uncut);
+            if !near {
+                continue;
             }
-        }
-        if b.iter().sum::<f32>() > 0.0 {
-            let k = |i: usize| s.border_c[i].unwrap_or(s.color);
-            if round && b.iter().all(|v| *v == b[0]) {
-                self.s.stroke(&kurbo::Stroke::new(b[0] as f64), Affine::IDENTITY, c(k(0)), None, &rr(b[0] / 2.0), AntiAliasing::default());
-            } else {
-                self.rect(x0, y0, w, b[0], k(0));
-                self.rect(x0, y0 + h - b[2], w, b[2], k(2));
-                self.rect(x0, y0 + b[0], b[3], h - b[0] - b[2], k(3));
-                self.rect(x0 + w - b[1], y0 + b[0], b[1], h - b[0] - b[2], k(1));
+            let shape = |inset: f32| {
+                let k = item.round.map(|r| (r - inset).max(0.0) as f64);
+                RoundedRect::from_rect(area(&item.area).inset(-inset as f64), RoundedRectRadii::new(k[0], k[1], k[2], k[3]))
+            };
+            match &item.what {
+                What::Fill(color) if item.round == [0.0; 4] => self.s.fill(Fill::NonZero, Affine::IDENTITY, c(*color), None, &area(&item.area), AntiAliasing::default()),
+                What::Fill(color) => self.s.fill(Fill::NonZero, Affine::IDENTITY, c(*color), None, &shape(0.0), AntiAliasing::default()),
+                What::Edge(thick, color) => self.s.stroke(&kurbo::Stroke::new(*thick as f64), Affine::IDENTITY, c(*color), None, &shape(thick / 2.0), AntiAliasing::default()),
+                What::Cut => self.s.push_clip_layer(Fill::NonZero, Affine::IDENTITY, &area(&item.area)),
+                What::Uncut => self.s.pop_layer(),
+                // The pictures of the race have one colour each.
+                What::Picture(at) => {
+                    if let Some((.., color)) = self.pictures.get(&scene.pictures[*at as usize]) {
+                        self.s.fill(Fill::NonZero, Affine::IDENTITY, c(*color), None, &shape(0.0), AntiAliasing::default());
+                    }
+                }
+                What::Behind(at, first, repeat) => {
+                    if let Some((.., color)) = self.pictures.get(&scene.pictures[*at as usize]) {
+                        let (a, b) = (&item.area, first);
+                        let (x0, x1) = if repeat.0 { (a.x, a.x + a.w) } else { ((a.x + b.x).max(a.x), (a.x + b.x + b.w).min(a.x + a.w)) };
+                        let (y0, y1) = if repeat.1 { (a.y, a.y + a.h) } else { ((a.y + b.y).max(a.y), (a.y + b.y + b.h).min(a.y + a.h)) };
+                        if x1 > x0 && y1 > y0 {
+                            self.s.push_clip_layer(Fill::NonZero, Affine::IDENTITY, &shape(0.0));
+                            self.s.fill(Fill::NonZero, Affine::IDENTITY, c(*color), None, &R::new(x0 as f64, y0 as f64, x1 as f64, y1 as f64), AntiAliasing::default());
+                            self.s.pop_layer();
+                        }
+                    }
+                }
+                What::Colors(..) => {}
+                What::Text(at) => self.text(scene, *at as usize),
             }
         }
     }
-    fn node(&mut self, p: &mut Page, n: u32, x: f32, y: f32) {
-        let s = p.s[n as usize];
-        if s.display == Display::None || s.out || p.d.nodes[n as usize].tag == Tag::Text {
-            return;
-        }
-        let r = p.r[n as usize];
-        let boxed = !(s.display == Display::Inline && !p.head[n as usize].0 != NONE && r.w == 0.0);
-        let (ax, ay) = if boxed { (x + r.x, y + r.y) } else { (x, y) };
-        if boxed && s.display != Display::Column {
-            self.ground(p, n, ax, ay, r.w, r.h);
-        }
-        let table = matches!(s.display, Display::Row | Display::Group);
-        let (cx, cy) = if table {
-            (x, y)
-        } else if s.display == Display::Cell {
-            (ax, ay + p.tail(n))
-        } else {
-            (ax, ay)
-        };
-        let clip = s.clip && boxed && !table;
-        if clip {
-            if r.h < 0.5 || r.w < 0.5 {
-                return;
+    fn text(&mut self, scene: &Scene, at: usize) {
+        let run = &scene.runs[at];
+        let i = number(run.family, run.bold, run.italic);
+        let k = run.size / self.letters.0.borrow().faces[i].line.upem;
+        let (mut glyphs, mut more) = (vec![], 0.0);
+        self.letters.shape(i, scene.words(at), |id, dx, dy| {
+            glyphs.push(Glyph { id, x: run.x + dx * k + more, y: run.base - dy * k });
+            more += run.spacing;
+        });
+        let font = self.letters.0.borrow().faces[i].font.clone();
+        self.s.draw_glyphs(&font, run.size, false, &[], Vec2::ZERO, Fill::NonZero, c(run.color), 1.0, Affine::IDENTITY, None, glyphs.into_iter(), AntiAliasing::default());
+        let thick = (run.size / 14.0).max(1.0).round();
+        for (on, y) in [(run.under, run.base + (run.size * 0.11).round().max(1.0)), (run.strike, run.base - (run.size * 0.3).round())] {
+            if on {
+                self.s.fill(Fill::NonZero, Affine::IDENTITY, c(run.color), None, &area(&Rect { x: run.x, y, w: run.w, h: thick }), AntiAliasing::default());
             }
-            self.s.push_clip_layer(Fill::NonZero, Affine::IDENTITY, &R::new(ax as f64, ay as f64, (ax + r.w) as f64, (ay + r.h) as f64));
-        }
-        let mut f = p.head[n as usize].0;
-        while f != NONE {
-            let q = p.frags[f as usize];
-            f = q.next;
-            let fs = p.s[q.node as usize];
-            if q.text.0 == q.text.1 {
-                self.ground(p, q.node, cx + q.x, cy + q.y, q.w, q.h);
-                continue;
-            }
-            if fs.unseen || cy + q.y - 60.0 > self.show {
-                continue;
-            }
-            let i = text::face(fs.family, fs.bold, fs.italic);
-            let k = fs.size / p.fonts.faces[i].upem;
-            let t = &p.buf[q.text.0 as usize..q.text.1 as usize];
-            let mut g = vec![];
-            let (bx, by) = (cx + q.x, (cy + q.y).round());
-            let mut num = 0.0;
-            self.letters.shape(i, t, |id, dx, dy| {
-                g.push(Glyph { id, x: bx + dx * k + num, y: by - dy * k });
-                num += fs.spacing;
-            });
-            self.s.draw_glyphs(
-                &self.fonts[i],
-                fs.size,
-                false,
-                &[],
-                Vec2::ZERO,
-                Fill::NonZero,
-                c(fs.color),
-                1.0,
-                Affine::IDENTITY,
-                None,
-                g.into_iter(),
-                AntiAliasing::default(),
-            );
-            let th = (fs.size / 14.0).max(1.0).round();
-            if fs.under {
-                self.rect(bx, by + (fs.size * 0.11).round().max(1.0), q.w, th, fs.color);
-            }
-            if fs.strike {
-                self.rect(bx, by - (fs.size * 0.3).round(), q.w, th, fs.color);
-            }
-        }
-        let mut k = p.d.nodes[n as usize].first;
-        while k != NONE {
-            self.node(p, k, cx, cy);
-            k = p.d.nodes[k as usize].next;
-        }
-        if clip {
-            self.s.pop_layer();
         }
     }
 }
 fn whole(src: &str, w: f32, fonts: &mut text::Fonts) -> f32 {
-    let mut d = html::parse(src);
-    let mut sheet = style::Sheet::read(&d.css, w);
-    let mut s = style::styles(&d, &mut sheet, w);
-    style::complete(&mut d, &mut s);
-    let mut p = Page::new(&d, s, fonts);
-    p.run(w)
+    Scene::new(src, w, fonts, &Sizes::default()).height
 }
 fn hard(a: &[String]) {
     let t = Instant::now();
@@ -337,51 +287,36 @@ fn main() {
     let w: u32 = a[2].parse().unwrap();
     let letters = Letters::load(&a[4]);
     let mut fonts = text::Fonts::new(Box::new(letters.clone()));
-    let data: Vec<FontData> = letters.0.borrow().faces.iter().map(|f| FontData::new(Blob::from(f.data.to_vec()), 0)).collect();
     let mut all: Vec<_> = std::fs::read_dir(&a[1]).unwrap().map(|e| e.unwrap().path()).collect();
     all.sort();
-    let mut parts = [0.0f64; 3];
-    for path in all {
-        let src = String::from_utf8_lossy(&std::fs::read(&path).unwrap()).into_owned();
+    let mut scenes = 0.0;
+    for path in &all {
+        let src = String::from_utf8_lossy(&std::fs::read(path).unwrap()).into_owned();
         let name = path.file_stem().unwrap().to_str().unwrap().to_string();
-        let mut run = |png: bool| {
-            let t = Instant::now();
-            let mut d = html::parse(&src);
-            let t1 = t.elapsed();
-            let mut sheet = style::Sheet::read(&d.css, w as f32);
-            let mut s = style::styles(&d, &mut sheet, w as f32);
-            style::complete(&mut d, &mut s);
-            let t2 = t.elapsed();
-            let mut p = Page::new(&d, s, &mut fonts);
-            let h = p.run(w as f32);
-            let t3 = t.elapsed();
-            if png && std::env::var("DUMP").is_ok_and(|v| v == name) {
-                for i in 0..d.nodes.len() {
-                    let mut k = 0;
-                    let mut q = d.nodes[i].parent;
-                    while q != NONE {
-                        k += 1;
-                        q = d.nodes[q as usize].parent;
-                    }
-                    if d.nodes[i].tag != Tag::Text {
-                        eprintln!("{:w$}{:?} {:?} {:?} {:?}", "", d.nodes[i].tag, p.s[i].display, p.r[i], d.attr(i as u32, "class").unwrap_or(""), w = k);
+        if std::env::var("DUMP").is_ok_and(|v| v == name) {
+            open(&src, w as f32, &mut fonts, &Sizes::default(), |p, _, _| {
+                for i in 0..p.d.nodes.len() {
+                    let deep = std::iter::successors(Some(p.d.nodes[i].parent), |q| (*q != NONE).then(|| p.d.nodes[*q as usize].parent)).count();
+                    if p.d.nodes[i].tag != Tag::Text {
+                        eprintln!("{:w$}{:?} {:?} {:?} {:?}", "", p.d.nodes[i].tag, p.s[i].display, p.r[i], p.d.attr(i as u32, "class").unwrap_or(""), w = deep);
                     }
                 }
-            }
-            let show = if png { (h.ceil() as u32).clamp(1, 8000) } else { 900 };
+            });
+        }
+        let pictures = pictures(&src);
+        let sizes: Sizes = pictures.iter().map(|(name, (w, h, _))| (name.clone(), (*w, *h))).collect();
+        let mut run = |png: bool| {
+            let t = Instant::now();
+            let scene = Scene::new(&src, w as f32, &mut fonts, &sizes);
+            let ready = t.elapsed().as_secs_f64() * 1e3;
+            let show = if png { (scene.height.ceil() as u32).clamp(1, 8000) } else { 900 };
             let mut r = anyrender_vello_cpu::VelloCpuImageRenderer::new(w, show);
             let mut out = vec![0; (w * show * 4) as usize];
             let t = Instant::now();
             r.render(
-                |sc| {
-                    let mut dr = Draw { s: sc, fonts: &data, letters: &letters, show: show as f32 };
-                    let mut bg = p.s[1].bg;
-                    if bg[3] == 0 {
-                        bg = p.s[0].bg;
-                    }
-                    dr.rect(0.0, 0.0, w as f32, show as f32, [255; 4]);
-                    dr.rect(0.0, 0.0, w as f32, show as f32, bg);
-                    dr.node(&mut p, 1, 0.0, 0.0);
+                |s| {
+                    s.fill(Fill::NonZero, Affine::IDENTITY, c([255; 4]), None, &R::new(0.0, 0.0, w as f64, show as f64), AntiAliasing::default());
+                    Draw { s, letters: &letters, pictures: &pictures }.all(&scene, show as f32);
                 },
                 &mut out,
             );
@@ -392,7 +327,7 @@ fn main() {
                 e.set_color(png::ColorType::Rgba);
                 e.write_header().unwrap().write_image_data(&out).unwrap();
             }
-            (t3.as_secs_f64() * 1e3, paint, h as u32, [t1, t2 - t1, t3 - t2].map(|t| t.as_secs_f64() * 1e3), sheet.unsure)
+            (ready, paint, scene.height as u32, scene.unsure)
         };
         let first = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(true)));
         if first.is_err() {
@@ -404,13 +339,25 @@ fn main() {
         let paint = r[4].1;
         r.sort_by(|a, b| a.0.total_cmp(&b.0));
         let m = &r[4];
-        for i in 0..3 {
-            parts[i] += m.3[i];
-        }
-        println!("{name} {:.3} {paint:.3} {}{}", m.0, m.2, if m.4 { " ragu" } else { "" });
+        scenes += m.0;
+        println!("{name} {:.3} {paint:.3} {}{}", m.0, m.2, if m.3 { " ragu" } else { "" });
     }
-    eprintln!("rata-rata: baca {:.3} gaya {:.3} tata letak {:.3} ms", parts[0] / 71.0, parts[1] / 71.0, parts[2] / 71.0);
+    eprintln!("rata-rata sampai siap digambar: {:.3} ms", scenes / all.len() as f64);
     for l in std::fs::read_to_string("/proc/self/status").unwrap().lines().filter(|l| l.starts_with("VmHWM") || l.starts_with("RssAnon")) {
         eprintln!("{l}");
     }
+}
+/// The pictures inside the mail itself (`rata.py gambar` puts them there), with their size and their one colour.
+fn pictures(src: &str) -> HashMap<String, (f32, f32, C)> {
+    let mut out = HashMap::new();
+    for part in src.split("data:image/png;base64,").skip(1) {
+        let code = part.split(['"', '\'', ')', '&']).next().unwrap();
+        if let Ok(mut picture) = png::Decoder::new(std::io::Cursor::new(engine::page::inside(&format!("data:image/png;base64,{code}")).unwrap_or_default())).read_info() {
+            let mut all = vec![0; picture.output_buffer_size().unwrap()];
+            let (w, h) = (picture.info().width as f32, picture.info().height as f32);
+            picture.next_frame(&mut all).unwrap();
+            out.insert(format!("data:image/png;base64,{code}"), (w, h, [all[0], all[1], all[2], 255]));
+        }
+    }
+    out
 }

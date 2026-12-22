@@ -266,6 +266,11 @@ pub fn parse(src: &str) -> Dom<'_> {
             pop_to(&d, &mut stack, &[P], &[Td, Th, Table, Div, Li, Center]);
         }
         match tag {
+            H1 | H2 | H3 | H4 | H5 | H6 => {
+                if matches!(tag_at(&d, *stack.last().unwrap()), H1 | H2 | H3 | H4 | H5 | H6) {
+                    stack.pop();
+                }
+            }
             Li => pop_to(&d, &mut stack, &[Li], &[Ul, Ol, Td, Th, Table]),
             Dt | Dd => pop_to(&d, &mut stack, &[Dt, Dd], &[Dl, Td, Th, Table]),
             A => pop_to(&d, &mut stack, &[A], &[Td, Th, Table]),

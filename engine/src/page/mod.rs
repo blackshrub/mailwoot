@@ -1,22 +1,33 @@
 //! Lays out the HTML of a mail without a browser: reads it, gives every element its style and place, and leaves the drawing to the app.
 //! What it does not know (grid, animations, right to left text and the like) it reports, so that a browser can show that mail instead.
+pub mod ground;
 pub mod html;
 pub mod layout;
+pub mod scene;
 pub mod style;
 pub mod text;
 
-use layout::Page;
+use layout::{Page, Sizes};
 use text::Fonts;
 
-/// Reads a mail and lays it out `width` wide. `then` gets the page, its height, and whether a browser would show it better.
-pub fn open<T>(html: &str, width: f32, fonts: &mut Fonts, then: impl FnOnce(&mut Page, f32, bool) -> T) -> T {
+/// Reads a mail and lays it out `width` wide. `then` gets the page, its height, what is behind the boxes, and whether a browser would show it better.
+pub fn open<T>(html: &str, width: f32, fonts: &mut Fonts, sizes: &Sizes, then: impl FnOnce(&mut Page, f32, &style::Sheet) -> T) -> T {
+    fonts.tidy();
     let mut dom = html::parse(html);
     let mut sheet = style::Sheet::read(&dom.css, width);
     let mut styles = style::styles(&dom, &mut sheet, width);
     style::complete(&mut dom, &mut styles);
-    let mut page = Page::new(&dom, styles, fonts);
+    let mut page = Page::new(&dom, styles, fonts, sizes);
     let height = page.run(width);
-    then(&mut page, height, sheet.unsure)
+    then(&mut page, height, &sheet)
+}
+
+/// The bytes of a picture that a mail holds in its own address, as `data:image/png;base64,…`.
+pub fn inside(address: &str) -> Option<Vec<u8>> {
+    let (about, code) = address.strip_prefix("data:")?.split_once(',')?;
+    let engine = base64::engine::GeneralPurpose::new(&base64::alphabet::STANDARD, base64::engine::GeneralPurposeConfig::new().with_decode_padding_mode(base64::engine::DecodePaddingMode::Indifferent));
+    let code: String = code.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+    about.ends_with("base64").then(|| base64::Engine::decode(&engine, code.replace("%2B", "+").replace("%2F", "/").replace("%3D", "=")).ok())?
 }
 
 #[cfg(test)]
@@ -28,9 +39,10 @@ mod tests {
     /// Letters that are all half as wide as they are high.
     struct Plain;
     impl text::Shape for Plain {
-        fn line(&self, _: usize) -> text::Line {
+        fn face(&mut self, _: text::Face) -> text::Line {
             text::Line { upem: 1000.0, up: 800.0, down: 200.0, gap: 0.0, x: 500.0 }
         }
+        fn clear(&mut self) {}
         fn width(&mut self, _: usize, text: &str) -> f32 {
             text.chars().count() as f32 * 500.0
         }
@@ -43,9 +55,9 @@ mod tests {
     /// The height of the mail, whether it is unsure, and the boxes of all elements of a kind.
     fn boxes(html: &str, width: f32, tag: Tag) -> (f32, bool, Vec<Rect>) {
         let mut fonts = Fonts::new(Box::new(Plain));
-        open(html, width, &mut fonts, |page, height, unsure| {
+        open(html, width, &mut fonts, &Sizes::default(), |page, height, sheet| {
             let all = (0..page.d.nodes.len()).filter(|n| page.d.nodes[*n].tag == tag && page.d.nodes[*n].attrs != (0, 0));
-            (height, unsure, all.map(|n| page.r[n]).collect())
+            (height, sheet.unsure, all.map(|n| page.r[n]).collect())
         })
     }
 
@@ -83,6 +95,47 @@ mod tests {
     fn what_only_a_browser_can_do_is_reported() {
         assert!(!boxes(&format!("{NEW}<div style='color:red'>a</div>"), 100.0, Tag::Div).1);
         assert!(boxes(&format!("{NEW}<div style='display:grid'>a</div>"), 100.0, Tag::Div).1);
+    }
+
+    fn scene(html: &str, sizes: &[(&str, f32, f32)]) -> scene::Scene {
+        let sizes = sizes.iter().map(|(name, w, h)| (name.to_string(), (*w, *h))).collect();
+        scene::Scene::new(&format!("{NEW}{html}"), 200.0, &mut Fonts::new(Box::new(Plain)), &sizes)
+    }
+
+    #[test]
+    fn a_picture_takes_its_own_size_once_it_is_there() {
+        let area = |html: &str, sizes: &[_]| scene(html, sizes).items.iter().find(|item| matches!(item.what, scene::What::Picture(_))).map(|item| (item.area.w, item.area.h));
+        assert_eq!(area("<img src=a>", &[]), Some((0.0, 0.0)));
+        assert_eq!(area("<img src=a>", &[("a", 120.0, 60.0)]), Some((120.0, 60.0)));
+        assert_eq!(area("<img src=a style='max-width:100%;height:auto'>", &[("a", 400.0, 100.0)]), Some((200.0, 50.0)));
+        assert_eq!(area("<img src='a?b=1&amp;c=2' width=50>", &[("a?b=1&c=2", 400.0, 100.0)]), Some((50.0, 12.5)));
+        // One that only counts who opens the mail is not even asked for.
+        let hidden = scene("<img src=x width=1 height=1><img src=y style='display:none'><img src=z>", &[]);
+        assert_eq!(hidden.pictures, ["z"]);
+    }
+
+    #[test]
+    fn what_is_behind_a_box_is_drawn_with_it() {
+        let colors = scene("<div style='background:linear-gradient(to right, #000, #fff 50%)'>a</div>", &[]);
+        assert!(matches!(&colors.items[0].what, scene::What::Colors(way, stops) if *way == 90.0 && stops[1].0 == 0.5) && !colors.unsure);
+        let cover = scene("<div style='height:100px;background:#eee url(&quot;p&quot;) no-repeat center/cover'>a</div>", &[("p", 100.0, 100.0)]);
+        assert!(matches!(&cover.items[1].what, scene::What::Behind(0, area, (false, false)) if (area.y, area.w) == (-50.0, 200.0)));
+        assert!(scene("<div style='background:radial-gradient(red, blue)'>a</div>", &[]).unsure);
+    }
+
+    #[test]
+    fn a_quote_written_for_html_does_not_end_a_rule() {
+        let run = &scene("<p style='font-family:&quot;Open Sans&quot;,Georgia,serif;color:#ff0000'>a</p>", &[]).runs[0];
+        assert_eq!((run.family, run.color), (7, [255, 0, 0, 255]));
+    }
+
+    #[test]
+    fn copied_text_reads_as_it_stands() {
+        let page = scene("<p>satu <b>dua</b> tiga empat lima</p><p>enam <a href='http://a.example/?x=1&amp;y=2'>tujuh</a></p><table><tr><td>a<td>b</table>", &[]);
+        let last = page.runs.len() - 1;
+        assert_eq!(page.copy((0, 0), (last, 1)), "satu dua tiga empat lima\nenam tujuh\na\tb");
+        assert_eq!(page.addresses, ["http://a.example/?x=1&y=2"]);
+        assert!(scene("<p>\u{5e9}\u{5dc}\u{5d5}\u{5dd}</p>", &[]).unsure);
     }
 
     #[test]

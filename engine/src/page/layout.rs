@@ -1,8 +1,11 @@
 //! Places everything. Positions are relative to the box around, so that a cell or a block moves without touching what is in it.
+use foldhash::fast::FixedState;
+use hashbrown::HashMap;
+
 use super::{
     html::{Dom, NONE, Tag, decode},
     style::*,
-    text::{Fonts, face},
+    text::Fonts,
 };
 #[derive(Clone, Copy, Default, Debug)]
 pub struct Rect {
@@ -81,7 +84,11 @@ pub struct Page<'a, 'f> {
     blocky: Vec<u8>,
     items: Vec<Vec<Item>>,
     almost: bool,
+    /// The own size of each picture. Zero as long as nobody knows it.
+    own: HashMap<u32, (f32, f32), FixedState>,
 }
+pub type Sizes = HashMap<String, (f32, f32), FixedState>;
+
 fn join(a: f32, b: f32) -> f32 {
     a.max(b).max(0.0) + a.min(b).min(0.0)
 }
@@ -91,7 +98,8 @@ fn outer(v: f32, s: &Style, f: f32) -> f32 {
 const FAR: f32 = 1e6;
 
 impl<'a, 'f> Page<'a, 'f> {
-    pub fn new(d: &'a Dom<'a>, s: Vec<Style>, fonts: &'f mut Fonts) -> Self {
+    /// `sizes` are the own sizes of the pictures that are there already, by the address that the mail gives them.
+    pub fn new(d: &'a Dom<'a>, s: Vec<Style>, fonts: &'f mut Fonts, sizes: &Sizes) -> Self {
         let n = d.nodes.len();
         let mut p = Page {
             d,
@@ -107,8 +115,16 @@ impl<'a, 'f> Page<'a, 'f> {
             blocky: vec![0; n],
             items: vec![],
             almost: d.almost,
+            own: HashMap::default(),
         };
         for i in (1..n).rev() {
+            if d.nodes[i].tag == Tag::Img {
+                let mut address = String::new();
+                decode(d.attr(i as u32, "src").unwrap_or("").trim(), &mut address);
+                let written = |name| d.attr(i as u32, name).and_then(|size| size.trim().trim_end_matches("px").parse::<f32>().ok()).unwrap_or(0.0).clamp(0.0, 20_000.0);
+                let own = sizes.get(&address).copied().unwrap_or_else(|| (written("width"), written("height")));
+                p.own.insert(i as u32, if own.0 > 0.0 && own.1 > 0.0 { own } else { (0.0, 0.0) });
+            }
             let st = &p.s[i];
             let own = st.display != Display::None
                 && st.float == 0
@@ -159,8 +175,9 @@ impl<'a, 'f> Page<'a, 'f> {
     fn outer(&self, v: f32, s: &Style, f: f32) -> f32 {
         outer(v, s, f)
     }
-    fn metrics(&self, s: &Style) -> (f32, f32) {
-        let f = &self.fonts.faces[face(s.family, s.bold, s.italic)];
+    fn metrics(&mut self, s: &Style) -> (f32, f32) {
+        let f = self.fonts.find(s.family, s.bold, s.italic, s.size);
+        let f = &self.fonts.faces[f];
         let k = s.size / f.upem;
         let (u, d) = ((f.up * k).round(), (f.down * k).round());
         let lh = match s.lh {
@@ -219,8 +236,37 @@ impl<'a, 'f> Page<'a, 'f> {
                 && self.kids(n).all(|c| self.gone(c) || self.empty_text(c)))
     }
 
+    /// The size of a picture with its frame, for a box around it that is `of` wide.
+    fn picture(&self, n: u32, of: Option<f32>, force: Option<f32>) -> (f32, f32) {
+        let (own, s) = (self.own[&n], self.st(n));
+        let f = self.frame(n, of.unwrap_or(0.0));
+        let (fx, fy) = (f[1] + f[3], f[0] + f[2]);
+        let inner = |v: f32, f: f32| if s.border_box { (v - f).max(0.0) } else { v };
+        let wide = |len: Len| of.map_or_else(|| len.fixed(), |of| len.px(of)).map(|v| inner(v, fx));
+        let high = |len: Len| len.fixed().map(|v| inner(v, fy));
+        let w_in = |w: f32| wide(s.max_w).map_or(w, |m| w.min(m)).max(wide(s.min_w).unwrap_or(0.0));
+        let h_in = |h: f32| high(s.max_h).map_or(h, |m| h.min(m)).max(high(s.min_h).unwrap_or(0.0));
+        let ratio = if own.0 > 0.0 { own.1 / own.0 } else { 0.0 };
+        let (w, h) = match (force.map(|w| (w - fx).max(0.0)).or(wide(s.w)), high(s.h)) {
+            (Some(w), Some(h)) => (w_in(w), h_in(h)),
+            (Some(w), None) => (w_in(w), h_in(w_in(w) * ratio)),
+            (None, Some(h)) => (w_in(if ratio > 0.0 { h_in(h) / ratio } else { 0.0 }), h_in(h)),
+            (None, None) => {
+                let w = w_in(own.0);
+                let h = h_in(w * ratio);
+                if ratio > 0.0 && (h - w * ratio).abs() > 0.01 { (w_in(h / ratio), h) } else { (w, h) }
+            }
+        };
+        (w + fx, h + fy)
+    }
+
     /// Lays a box out in the width it may take and gives its height. `force` is a width that its container has worked out.
     fn any(&mut self, n: u32, avail: f32, fl: &mut Floats, ox: f32, oy: f32, force: Option<f32>) -> f32 {
+        if self.own.contains_key(&n) {
+            let (w, h) = self.picture(n, Some(avail), force);
+            (self.r[n as usize].w, self.r[n as usize].h) = (w, h);
+            return h;
+        }
         let s = *self.st(n);
         let f = self.frame(n, avail);
         let (fx, fy) = (f[1] + f[3], f[0] + f[2]);
@@ -455,12 +501,13 @@ impl<'a, 'f> Page<'a, 'f> {
         out.push(Item { kind: Kind::Box, node: n, w: bw + m[1] + m[3], up: b + m[0], down: h + m[2] - b, split: true });
     }
     fn words(&mut self, n: u32, t: &str, s: &Style, out: &mut Vec<Item>, space: &mut bool) {
-        let f = face(s.family, s.bold, s.italic);
+        let f = self.fonts.find(s.family, s.bold, s.italic, s.size);
         let k = s.size / self.fonts.faces[f].upem;
         let keep = matches!(s.white, White::Pre | White::PreWrap);
         let lines = keep || s.white == White::PreLine;
         let sp = self.fonts.space(f) * k + s.spacing;
-        let mut split = *space;
+        // A line may also break between a picture and the word that touches it.
+        let mut split = *space || out.last().is_some_and(|item| matches!(item.kind, Kind::Box));
         let bytes = t.as_bytes();
         let mut i = 0;
         while i < bytes.len() {
@@ -578,7 +625,7 @@ impl<'a, 'f> Page<'a, 'f> {
                     _ => "•",
                 });
             }
-            let f = face(s.family, s.bold, s.italic);
+            let f = self.fonts.find(s.family, s.bold, s.italic, s.size);
             let t = self.buf[at as usize..].to_string();
             let mw = self.fonts.width(f, &t) * s.size / self.fonts.faces[f].upem;
             let to = self.buf.len() as u32;
@@ -650,7 +697,7 @@ impl<'a, 'f> Page<'a, 'f> {
                                 && !any
                             {
                                 let ws = *self.st(t.node);
-                                let f = face(ws.family, ws.bold, ws.italic);
+                                let f = self.fonts.find(ws.family, ws.bold, ws.italic, ws.size);
                                 let k = ws.size / self.fonts.faces[f].upem;
                                 let text = self.buf[a as usize..b as usize].to_string();
                                 let mut cw = 0.0;
@@ -724,9 +771,11 @@ impl<'a, 'f> Page<'a, 'f> {
             return 0.0;
         }
         let direct = |t: &Item| self.d.nodes[t.node as usize].parent == n;
+        // In old mails a <br> after a picture does not make the line higher.
+        let br = !self.almost || !it.iter().any(|t| matches!(t.kind, Kind::Box));
         let words = it[..end.max(hard as usize * it.len())]
             .iter()
-            .any(|t| (matches!(t.kind, Kind::Word(..) | Kind::Break) || matches!(t.kind, Kind::Space) && t.w > 0.0) && direct(t));
+            .any(|t| (matches!(t.kind, Kind::Word(..)) || br && matches!(t.kind, Kind::Break) || matches!(t.kind, Kind::Space) && t.w > 0.0) && direct(t));
         let (mut up, mut down) = if words || !self.almost { (su, sd) } else { (0.0, 0.0) };
         let mut tall: f32 = 0.0;
         let mut prev = NONE;
@@ -755,9 +804,10 @@ impl<'a, 'f> Page<'a, 'f> {
         for (i, t) in it.iter().enumerate() {
             let mut dy = 0.0;
             match t.kind {
+                Kind::Break if !br => {}
                 Kind::Word(..) | Kind::Break => {
                     if t.node != prev {
-                        let (a, b) = self.metrics(self.st(t.node));
+                        let (a, b) = self.metrics(&self.s[t.node as usize].clone());
                         pm = (a, b, shift(self, t.node));
                         prev = t.node;
                     }
@@ -769,7 +819,8 @@ impl<'a, 'f> Page<'a, 'f> {
                     let v = self.st(t.node).valign;
                     match v {
                         VAlign::Middle => {
-                            let f = &self.fonts.faces[face(s.family, s.bold, s.italic)];
+                            let f = self.fonts.find(s.family, s.bold, s.italic, s.size);
+                            let f = &self.fonts.faces[f];
                             let mid = f.x / f.upem * s.size / 2.0;
                             let h = t.up + t.down;
                             dy = h / 2.0 - mid - t.down;
@@ -815,9 +866,10 @@ impl<'a, 'f> Page<'a, 'f> {
         let mut open: Vec<(u32, f32)> = vec![];
         let mut bg: Vec<Frag> = vec![];
         let (mut x1, from) = (x, self.frags.len());
-        let ground = |p: &Self, node: u32, a: f32, b: f32| {
-            let st = p.st(node);
-            let f = &p.fonts.faces[face(st.family, st.bold, st.italic)];
+        let ground = |p: &mut Self, node: u32, a: f32, b: f32| {
+            let st = *p.st(node);
+            let f = p.fonts.find(st.family, st.bold, st.italic, st.size);
+            let f = &p.fonts.faces[f];
             let k = st.size / f.upem;
             let (u, d) = ((f.up * k).round() + st.pad[0].or0(0.0) + st.b(0), (f.down * k).round() + st.pad[2].or0(0.0) + st.b(2));
             Frag { node, text: (0, 0), x: a, y: base - u, w: b - a, h: u + d, next: NONE }
@@ -896,7 +948,11 @@ impl<'a, 'f> Page<'a, 'f> {
         let s = *self.st(n);
         let f = self.frame(n, 0.0);
         let fx = f[1] + f[3];
-        let out = if let (Some(w), false) = (s.w.fixed(), matches!(s.display, Display::Table | Display::InlineTable | Display::Cell)) {
+        let out = if self.own.contains_key(&n) {
+            let w = self.picture(n, None, None).0;
+            // One that is as wide as a part of its box can be as narrow as that box needs it.
+            (if matches!(s.w, Len::Mix(p, _) if p > 0.0) || matches!(s.max_w, Len::Mix(p, _) if p > 0.0) { fx } else { w }, w)
+        } else if let (Some(w), false) = (s.w.fixed(), matches!(s.display, Display::Table | Display::InlineTable | Display::Cell)) {
             let mut w = self.outer(w, &s, fx);
             if let Some(m) = s.max_w.fixed() {
                 w = w.min(self.outer(m, &s, fx));
@@ -1018,9 +1074,6 @@ impl<'a, 'f> Page<'a, 'f> {
                 let m = self.outer(m, &s, fx);
                 a = a.max(m);
                 b = b.max(m);
-            }
-            if matches!(s.w, Len::Mix(..)) && self.d.nodes[n as usize].tag == Tag::Img {
-                a = fx;
             }
             (a, b)
         };

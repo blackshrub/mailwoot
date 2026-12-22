@@ -1,5 +1,7 @@
 //! The CSS that mail uses, and the style of each node. What the engine does not know makes `unsure`, so that a browser can take over.
+use super::ground::{Ground, Kind};
 use super::html::{Dom, NONE, Tag};
+use super::text::family;
 use foldhash::fast::FixedState;
 use hashbrown::HashMap;
 
@@ -107,6 +109,8 @@ pub struct Style {
     pub border_c: [Option<Color>; 4],
     pub radius: [f32; 4],
     pub bg: Color,
+    /// Where in `Sheet::grounds` the picture behind the box is, counted from 1.
+    pub ground: u32,
     pub valign: VAlign,
     pub fixed: bool,
     pub dir_col: bool,
@@ -163,6 +167,7 @@ pub const ROOT: Style = Style {
     border_c: [None; 4],
     radius: [0.0; 4],
     bg: [0; 4],
+    ground: 0,
     valign: VAlign::Baseline,
     fixed: false,
     dir_col: false,
@@ -242,7 +247,14 @@ pub struct Sheet<'a> {
     by_id: Map<'a>,
     by_tag: Vec<(Tag, u32)>,
     any: Vec<u32>,
+    pub grounds: Vec<Ground>,
     pub unsure: bool,
+}
+
+/// Whether the `;` after this belongs to a sign as HTML writes it, such as `&quot;`.
+fn entity(before: &[u8]) -> bool {
+    let name = before.iter().rev().take(8).take_while(|c| c.is_ascii_alphanumeric() || **c == b'#').count();
+    name > 1 && before.iter().rev().nth(name) == Some(&b'&')
 }
 
 fn cut_top(s: &str, on: u8) -> impl Iterator<Item = &str> {
@@ -269,7 +281,7 @@ fn cut_top(s: &str, on: u8) -> impl Iterator<Item = &str> {
                     b'"' | b'\'' => quote = c,
                     _ => {}
                 }
-                if c == on && depth <= 0 {
+                if c == on && depth <= 0 && !(on == b';' && entity(&b[from..i])) {
                     let out = &s[from..i];
                     from = i + 1;
                     return Some(out);
@@ -826,21 +838,7 @@ fn font_size(v: &str, up: f32, vw: f32) -> Option<f32> {
         },
     })
 }
-fn family(v: &str) -> u8 {
-    let l = v.to_ascii_lowercase();
-    let one = l.split(',').next().unwrap_or("");
-    if one.contains("mono") || one.contains("courier") {
-        2
-    } else if one.contains("sans") {
-        0
-    } else if one.contains("serif") || one.contains("times") || one.contains("georgia") {
-        1
-    } else {
-        0
-    }
-}
-
-fn apply(s: &mut Style, up: &Style, d: &Decl, vw: f32, unsure: &mut bool) {
+fn apply(s: &mut Style, up: &Style, d: &Decl, vw: f32, unsure: &mut bool, grounds: &mut Vec<Ground>) {
     let (n, v) = (d.name, d.value);
     let em = s.size;
     let inherit = eq(v, "inherit");
@@ -956,13 +954,26 @@ fn apply(s: &mut Style, up: &Style, d: &Decl, vw: f32, unsure: &mut bool) {
             }
         }
         "background" => {
-            if v.contains("gradient") {
-                *unsure = true;
-            }
             s.bg = cut_top(v, b' ').find_map(color).unwrap_or([0; 4]);
+            s.ground = 0;
+            if v.contains('(') {
+                let mut ground = Ground::default();
+                *unsure |= !ground.set(n, v, |v| len(v, em, vw));
+                if ground.kind != Kind::None {
+                    grounds.push(ground);
+                    s.ground = grounds.len() as u32;
+                }
+            }
+        }
+        "background-image" | "background-repeat" | "background-position" | "background-size" => {
+            // Kept even without a picture, because that can come later.
+            let mut ground = s.ground.checked_sub(1).map_or_else(Ground::default, |at| grounds[at as usize].clone());
+            *unsure |= !ground.set(n, v, |v| len(v, em, vw));
+            grounds.push(ground);
+            s.ground = grounds.len() as u32;
         }
         "color" => set!(color, color(v)),
-        "font-family" => set!(family, Some(family(v))),
+        "font-family" => set!(family, family(v)),
         "font-weight" => set!(bold, Some(eq(v, "bold") || eq(v, "bolder") || v.parse::<u32>().is_ok_and(|w| w >= 600))),
         "font-style" => set!(italic, Some(eq(v, "italic") || eq(v, "oblique"))),
         "line-height" => set!(
@@ -991,9 +1002,9 @@ fn apply(s: &mut Style, up: &Style, d: &Decl, vw: f32, unsure: &mut bool) {
                     s.italic = true
                 } else if t.starts_with(|c: char| c.is_ascii_digit()) && t.parse::<u32>().is_err() {
                     if let Some((_, l)) = t.split_once('/') {
-                        apply(s, up, &Decl { name: "line-height", value: l, important: false }, vw, unsure);
+                        apply(s, up, &Decl { name: "line-height", value: l, important: false }, vw, unsure, grounds);
                     }
-                    s.family = family(r);
+                    s.family = family(r).unwrap_or(s.family);
                     break;
                 }
                 rest = r;
@@ -1251,6 +1262,7 @@ pub fn styles<'a>(d: &Dom<'a>, sheet: &mut Sheet<'a>, vw: f32) -> Vec<Style> {
     let mut hits: Vec<(u32, u32)> = vec![];
     let mut own: Vec<Decl<'a>> = vec![];
     let mut unsure = false;
+    let mut grounds = vec![];
     for n in 0..d.nodes.len() as u32 {
         let node = &d.nodes[n as usize];
         let up = if node.parent == NONE { ROOT } else { out[node.parent as usize] };
@@ -1281,6 +1293,12 @@ pub fn styles<'a>(d: &Dom<'a>, sheet: &mut Sheet<'a>, vw: f32) -> Vec<Style> {
             ..ROOT
         };
         usual(d, n, &mut s, &up, &out);
+        if matches!(node.tag, Tag::Body | Tag::Table | Tag::Td | Tag::Th | Tag::Tr)
+            && let Some(address) = d.attr(n, "background").map(str::trim).filter(|address| !address.is_empty())
+        {
+            grounds.push(Ground { kind: Kind::Picture(address.into()), ..Ground::default() });
+            s.ground = grounds.len() as u32;
+        }
         hits.clear();
         if !sheet.rules.is_empty() {
             let mut take = |list: &[u32]| {
@@ -1324,6 +1342,7 @@ pub fn styles<'a>(d: &Dom<'a>, sheet: &mut Sheet<'a>, vw: f32) -> Vec<Style> {
                     .chain(own.iter())
                     .filter(move |x| x.important == important)
             };
+            let before = s.size;
             for x in all(false).chain(all(true)) {
                 if eq(x.name, "font-size") {
                     if let Some(z) = font_size(x.value, up.size, vw) {
@@ -1339,9 +1358,20 @@ pub fn styles<'a>(d: &Dom<'a>, sheet: &mut Sheet<'a>, vw: f32) -> Vec<Style> {
                     s.size = z;
                 }
             }
-            for x in all(false).chain(all(true)) {
-                apply(&mut s, &up, x, vw, &mut unsure);
+            // The space above and below that browsers give is counted in letters, so it grows with them.
+            if s.size != before && before > 0.0 && matches!(node.tag, Tag::H1 | Tag::H2 | Tag::H3 | Tag::H4 | Tag::H5 | Tag::H6 | Tag::P | Tag::Ul | Tag::Ol | Tag::Dl | Tag::Pre | Tag::Blockquote) {
+                for side in [0, 2] {
+                    if let Len::Px(px) = s.margin[side] {
+                        s.margin[side] = Len::Px(px * s.size / before);
+                    }
+                }
             }
+            for x in all(false).chain(all(true)) {
+                apply(&mut s, &up, x, vw, &mut unsure, &mut grounds);
+            }
+        }
+        if node.tag == Tag::Img && s.display == Display::Inline {
+            s.display = Display::InlineBlock;
         }
         if s.float != 0 {
             s.display = match s.display {
@@ -1367,6 +1397,7 @@ pub fn styles<'a>(d: &Dom<'a>, sheet: &mut Sheet<'a>, vw: f32) -> Vec<Style> {
         out.push(s);
     }
     sheet.unsure |= unsure;
+    sheet.grounds = grounds;
     out
 }
 /// What browsers give an element before any CSS, with the old attributes.
@@ -1482,7 +1513,7 @@ fn usual(d: &Dom, n: u32, s: &mut Look, up: &Look, out: &[Look]) {
                 s.color = c;
             }
             if let Some(f) = a("face") {
-                s.family = family(f);
+                s.family = family(f).unwrap_or(s.family);
             }
             if let Some(z) = a("size") {
                 let k = if let Some(p) = z.strip_prefix('+') {
@@ -1561,7 +1592,27 @@ fn usual(d: &Dom, n: u32, s: &mut Look, up: &Look, out: &[Look]) {
                 s.white = White::Nowrap;
             }
         }
-        Img => s.border = [0.0; 4],
+        Img => {
+            s.border = [0.0; 4];
+            if let Some(b) = a("border").and_then(|b| b.trim().parse::<f32>().ok()).filter(|b| *b > 0.0) {
+                s.solid = [true; 4];
+                s.border = [b; 4];
+            }
+            match a("align").map(str::to_ascii_lowercase).as_deref() {
+                Some("left") => s.float = -1,
+                Some("right") => s.float = 1,
+                Some("middle" | "absmiddle" | "center") => s.valign = VAlign::Middle,
+                Some("top" | "texttop") => s.valign = VAlign::Top,
+                _ => {}
+            }
+            for (name, sides) in [("hspace", [1, 3]), ("vspace", [0, 2])] {
+                if let Some(space) = a(name).and_then(attr_len) {
+                    for side in sides {
+                        s.margin[side] = space;
+                    }
+                }
+            }
+        }
         Button | Input => {}
         _ => {}
     }
