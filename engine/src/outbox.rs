@@ -174,6 +174,8 @@ pub(crate) fn next(step: &Transaction, account: u16, busy: &[i64], now: i64) -> 
             continue;
         }
         if wish == AWAY && matches!(out.step, Step::New | Step::Making | Step::Ready | Step::Stuck) {
+            // Nobody has looked yet whether Gmail has a draft of it.
+            out.untidy |= out.step == Step::Making;
             out.step = Step::Tidy;
             out.leave(step, "")?;
         }

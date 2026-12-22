@@ -393,4 +393,25 @@ mod tests {
         assert_eq!(hits(&Words::open(&dir.join("words")).unwrap(), "sama"), 1);
         std::fs::remove_dir_all(&dir).unwrap();
     }
+
+    #[test]
+    fn an_older_store_learns_about_drafts() {
+        let path = std::env::temp_dir().join(format!("email-older-{}.db", std::process::id()));
+        let store = Store::open(&path).unwrap();
+        store.0.execute_batch("ALTER TABLE outbox DROP COLUMN wish; ALTER TABLE outbox DROP COLUMN version; ALTER TABLE outbox DROP COLUMN known; PRAGMA user_version = 1;
+            INSERT INTO outbox (account, after, marker, raw, thread) VALUES (1, 0, 'lama@contoh.example', x'41', '');").unwrap();
+        drop(store);
+        let mut store = Store::open(&path).unwrap();
+        let written = |marker| crate::outbox::Written { account: 1, raw: b"B", marker, thread: None, old: false };
+        // The mail that waited is still to be sent, and a draft has room beside it.
+        assert_eq!(store.0.query_row("SELECT wish FROM outbox", [], |row| row.get(0)), Ok(0));
+        assert_eq!(store.write(&written("baru@contoh.example"), None).unwrap(), Some(2));
+        assert_eq!(store.write(&written("baru@contoh.example"), Some(5)).unwrap(), Some(2));
+        assert_eq!(store.write(&written(""), None).unwrap(), None);
+        assert!(store.take_back(2).unwrap());
+        store.throw_away(2).unwrap();
+        assert_eq!(store.write(&written("baru@contoh.example"), None).unwrap(), None);
+        drop(store);
+        ["", "-wal", "-shm"].iter().for_each(|end| drop(std::fs::remove_file(format!("{}{end}", path.display()))));
+    }
 }
