@@ -105,7 +105,7 @@ define_class!(
 );
 
 pub fn on() -> bool {
-    ["--measure", "--memory", "--shots"].iter().any(|name| crate::option(name).is_some())
+    ["--measure", "--memory", "--shots", "--leave"].iter().any(|name| crate::option(name).is_some())
 }
 
 /// When a step of the start was done, in milliseconds since the system started this process.
@@ -163,7 +163,10 @@ fn memory(out: String) {
             dispatch2::DispatchQueue::main().exec_sync(move || crate::with_window(act));
             std::thread::sleep(std::time::Duration::from_millis(if what.is_empty() { 120 } else { 400 }));
             if !what.is_empty() {
-                taken.lock().expect("no other thread").push(json!({ "when": what, "mb": footprint(std::process::id() as i32).round(), "rests": crate::rests() }));
+                // Only the main thread knows this.
+                let mut rests = false;
+                dispatch2::DispatchQueue::main().exec_sync(|| rests = crate::rests());
+                taken.lock().expect("no other thread").push(json!({ "when": what, "mb": footprint(std::process::id() as i32).round(), "rests": rests }));
             }
         };
         on(3000, "after the start", |_| ());

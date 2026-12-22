@@ -12,7 +12,7 @@ look() {
 # One look at the memory. The app ends by itself.
 pass() {
   name=$1; data=$2; shift 2
-  email --data "$data" --memory "$dir/results/$name.json" --log "$dir/results/$name.log" "$@" 2>"$dir/results/$name.txt" &
+  "$dir/Pulse Mail.app/Contents/MacOS/email" --data "$data" --memory "$dir/results/$name.json" --log "$dir/results/$name.log" "$@" 2>"$dir/results/$name.txt" &
   app=$!
   until_there "$dir/results/$name.json.ready" 40; look $app "$name-open"
   [ $name != memory ] || heap -s $app 2>&1 | head -60 >"$dir/results/heap.txt"
