@@ -13,9 +13,10 @@ use std::cell::{Cell, OnceCell};
 use std::path::PathBuf;
 use std::time::Duration;
 
+use dispatch2::DispatchQueue;
 use objc2::rc::Retained;
 use objc2::runtime::{ProtocolObject, Sel};
-use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2::{MainThreadMarker, MainThreadOnly, class, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSAutoresizingMaskOptions as Fit, NSBackingStoreType, NSColor, NSMenu,
     NSMenuItem, NSScreen, NSView, NSWindow, NSWindowButton, NSWindowStyleMask, NSWindowTitleVisibility,
@@ -134,23 +135,9 @@ define_class!(
         fn launched(&self, _note: &NSNotification) {
             let mtm = self.mtm();
             measure::mark("app siap");
-            let window = build(mtm);
-            measure::mark("jendela dibuat");
-            window.header.name(title(START));
-            // The first picture has mail in it: what was there last time, or on the very first start the real list.
-            let mut kept = None;
-            with_mails(|mails| kept = mails.first());
-            if let Some((found, counts)) = kept {
-                window.list.show(found);
-                window.places.count(counts);
-            } else {
-                window.take_answer(Duration::from_millis(1500));
-            }
-            window.window.makeKeyAndOrderFront(None);
-            window.window.makeFirstResponder(Some(&window.list));
             NSApplication::sharedApplication(mtm).activate();
-            WINDOW.with(|w| w.set(window).ok());
-            measure::mark("daftar terisi");
+            // Now that the app is active, the window can take the keyboard.
+            with_window(|w| w.window.makeKeyAndOrderFront(None));
             // Answers that came before the window was there.
             with_window(Window::take_answers);
             measure::start(mtm);
@@ -162,6 +149,32 @@ define_class!(
         }
     }
 );
+
+/// Puts the window on the screen. macOS takes a tenth of a second to get an app going, so this happens before that and not after it.
+fn show(mtm: MainThreadMarker) {
+    let window = build(mtm);
+    measure::mark("jendela dibuat");
+    window.header.name(title(START));
+    // The first picture has mail in it: what was there last time, or on the very first start the real list.
+    let mut kept = None;
+    with_mails(|mails| kept = mails.first());
+    if let Some((found, counts)) = kept {
+        window.list.show(found);
+        window.places.count(counts);
+    } else {
+        window.take_answer(Duration::from_millis(1500));
+    }
+    window.window.makeKeyAndOrderFront(None);
+    window.window.makeFirstResponder(Some(&window.list));
+    measure::mark("daftar terisi");
+    window.window.displayIfNeeded();
+    // SAFETY: the method takes nothing and gives nothing back.
+    let () = unsafe { msg_send![class!(CATransaction), flush] };
+    measure::mark("gambar terkirim");
+    measure::proof(&window.window);
+    WINDOW.with(|w| w.set(window).ok());
+    DispatchQueue::main().exec_async(|| with_window(|w| w.reader.load()));
+}
 
 fn build(mtm: MainThreadMarker) -> Window {
     let area = NSScreen::mainScreen(mtm).map_or(rect(0.0, 0.0, 1440.0, 900.0), |s| s.visibleFrame());
@@ -198,7 +211,6 @@ fn build(mtm: MainThreadMarker) -> Window {
     add(&header::Line::new(mtm, rect(middle, top, 1.0, high - top)), Fit::ViewHeightSizable);
     let reader = Reader::new(mtm, rect(middle + 1.0, top, wide - middle - 1.0, high - top));
     add(&reader.bar, Fit::ViewWidthSizable);
-    add(&reader.web, Fit::ViewWidthSizable | Fit::ViewHeightSizable);
     let header = Header::new(mtm, rect(sidebar::WIDTH, 0.0, wide - sidebar::WIDTH, top));
     add(&header, Fit::ViewWidthSizable);
     let (sidebar, places) = Sidebar::new(mtm, rect(0.0, 0.0, sidebar::WIDTH, high));
@@ -266,5 +278,6 @@ fn main() {
     // SAFETY: the usual way to make an object.
     let delegate: Retained<Delegate> = unsafe { msg_send![Delegate::alloc(mtm), init] };
     app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+    show(mtm);
     app.run();
 }

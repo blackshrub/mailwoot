@@ -1,10 +1,10 @@
 //! The pane on the right. One web view shows the mail, and the neighbours of the open mail are laid out before anybody asks for them.
-use std::cell::Cell;
+use std::cell::{Cell, OnceCell};
 
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send};
-use objc2_app_kit::NSView;
+use objc2_app_kit::{NSAutoresizingMaskOptions as Fit, NSView};
 use objc2_foundation::{NSNumber, NSObject, NSObjectProtocol, NSRect, NSString};
 use objc2_web_kit::{
     WKScriptMessage, WKScriptMessageHandler, WKUserContentController, WKUserScript, WKUserScriptInjectionTime, WKWebView, WKWebViewConfiguration,
@@ -70,7 +70,8 @@ define_class!(
 
 pub struct Reader {
     pub bar: Retained<Bar>,
-    pub web: Retained<WKWebView>,
+    /// Made after the first picture, which does not need it.
+    pub web: OnceCell<Retained<WKWebView>>,
     open: Cell<Option<u32>>,
     ready: Cell<bool>,
 }
@@ -81,6 +82,15 @@ impl Reader {
         // SAFETY: the usual way to make a view.
         let bar: Retained<Bar> = unsafe { msg_send![Bar::alloc(mtm), initWithFrame: rect(x, y, wide, BAR)] };
         bar.setHidden(true);
+        Self { bar, web: OnceCell::new(), open: Cell::new(None), ready: Cell::new(false) }
+    }
+
+    /// Makes the web view under the bar. A mail that is clicked before it is ready is shown as soon as it is.
+    pub fn load(&self) {
+        let (mtm, bar) = (self.bar.mtm(), self.bar.frame());
+        // SAFETY: the bar is in the window for as long as the program runs.
+        let Some(root) = (unsafe { self.bar.superview() }) else { return };
+        let (x, y, wide) = (bar.origin.x, bar.origin.y + BAR, bar.size.width);
         // SAFETY: plain set-up calls on the main thread, with objects that live as long as the program.
         let web = unsafe {
             let setup = WKWebViewConfiguration::new(mtm);
@@ -90,16 +100,19 @@ impl Reader {
             link.addUserScript(&WKUserScript::initWithSource_injectionTime_forMainFrameOnly(
                 WKUserScript::alloc(mtm), &NSString::from_str(include_str!("reader.js")), WKUserScriptInjectionTime::AtDocumentEnd, true,
             ));
-            let web = WKWebView::initWithFrame_configuration(WKWebView::alloc(mtm), rect(x, y + BAR, wide, area.size.height - BAR), &setup);
+            let web = WKWebView::initWithFrame_configuration(WKWebView::alloc(mtm), rect(x, y, wide, root.frame().size.height - y), &setup);
             web.loadHTMLString_baseURL(&NSString::from_str(include_str!("reader.html")), None);
             web
         };
-        Self { bar, web, open: Cell::new(None), ready: Cell::new(false) }
+        web.setAutoresizingMask(Fit::ViewWidthSizable | Fit::ViewHeightSizable);
+        root.addSubview(&web);
+        self.web.set(web).ok();
     }
 
     fn run(&self, script: &str) {
+        let Some(web) = self.web.get() else { return };
         // SAFETY: the script is ours and nobody waits for an answer.
-        unsafe { self.web.evaluateJavaScript_completionHandler(&NSString::from_str(script), None) };
+        unsafe { web.evaluateJavaScript_completionHandler(&NSString::from_str(script), None) };
     }
 
     pub fn open(&self, mail: u32) {

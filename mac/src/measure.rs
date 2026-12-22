@@ -106,6 +106,13 @@ pub fn mark(step: &'static str) {
     }
 }
 
+/// With `--bukti` a picture of what the screen has of the window at this moment.
+pub fn proof(window: &NSWindow) {
+    if let Some(path) = crate::option("--bukti") {
+        shoot(window, &path);
+    }
+}
+
 fn steps() -> Value {
     STEPS.with_borrow(|steps| json!(steps))
 }
@@ -396,7 +403,7 @@ fn since_start_ms() -> f64 {
 /// Memory of this program and of the web view's helpers, counted like Edison's was: with `ps`. Also their processor seconds so far.
 fn processes() -> (Value, f64) {
     let mut ids = vec![("app", std::process::id() as i32)];
-    crate::with_window(|w| ids.extend(helpers(&w.reader.web)));
+    crate::with_window(|w| ids.extend(w.reader.web.get().map_or(vec![], |web| helpers(web))));
     let mut cpu = 0.0;
     let list: Vec<Value> = ids.iter().map(|(name, id)| {
         let shown = Command::new("/bin/ps").args(["-o", "rss=,cputime=", "-p", &id.to_string()]).output();
