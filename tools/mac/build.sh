@@ -14,8 +14,9 @@ BOX_WORK=$root BOX_TARGET=$kit/target BOX_DIR=$root BOX_JOBS=24 BOX_ARGS="--ro-b
  /scratch/work/mail_app-tools/box.sh cargo "$what" --release --target aarch64-apple-darwin -p email-mac
 [ "$what" = build ] || exit 0
 app=$root/out/Email.app
-rm -rf "$app"; mkdir -p "$app/Contents/MacOS"
+rm -rf "$app"; mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$kit/target/aarch64-apple-darwin/release/email" "$app/Contents/MacOS/email"
 cp "$root/mac/Info.plist" "$app/Contents/Info.plist"
+cp "$root/mac/Email.icns" "$app/Contents/Resources/Email.icns"
 tar -C "$root/out" -czf "$root/out/Email.tgz" Email.app
 ls -la "$root/out/Email.tgz"

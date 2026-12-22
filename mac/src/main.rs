@@ -302,6 +302,8 @@ fn build(mtm: MainThreadMarker) -> Window {
         window.setReleasedWhenClosed(false);
         window
     };
+    // Not in the window itself, but Mission Control and the Dock show it.
+    window.setTitle(&NSString::from_str("Email"));
     window.setTitlebarAppearsTransparent(true);
     window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
     window.setBackgroundColor(Some(&NSColor::whiteColor()));
@@ -378,7 +380,7 @@ fn main() {
         while !matches!(mails.answered(Duration::from_secs(60)), Some(Answer::Counts(_)) | None) {}
         return;
     }
-    let dir = option("--data").map_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join("Library/Application Support/local.email.trial"), PathBuf::from);
+    let dir = option("--data").map_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join("Library/Application Support/local.email"), PathBuf::from);
     measure::mark("program");
     let mails = Mails::open(dir, START).expect("the mail on this Mac can be opened");
     measure::mark("email dibuka");

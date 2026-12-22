@@ -29,6 +29,8 @@ main() {
   ssh -T build-server "cat $from" </dev/null | tar -xzf - -C "$dir" || { echo "Gagal mengambil app uji dari server."; return 1; }
   # For the invented Gmail below, which has no certificate. Only in this copy.
   plutil -insert NSAppTransportSecurity -json '{"NSAllowsLocalNetworking":true}' "$dir/Email.app/Contents/Info.plist"
+  # Its own identity, so that nothing it does is remembered for the real app.
+  plutil -replace CFBundleIdentifier -string local.email.trial "$dir/Email.app/Contents/Info.plist"
   codesign --force -s - "$dir/Email.app" 2>>"$dir/catatan.txt"
   echo "Menyiapkan 230.000 email karangan (sekitar 400 MB). Mac masih boleh dipakai."
   start=$(date +%s)
