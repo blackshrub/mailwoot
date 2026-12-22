@@ -112,6 +112,17 @@ define_class!(
             true
         }
 
+        /// AppKit would draw several windows ahead and keep all of it. Half a window on each side is enough, because a page is drawn in a few
+        /// milliseconds.
+        #[unsafe(method(prepareContentInRect:))]
+        fn prepare_content(&self, _area: NSRect) {
+            let seen = self.visibleRect();
+            let more = seen.size.height / 2.0;
+            let ready = rect(seen.origin.x, seen.origin.y - more, seen.size.width, seen.size.height + 2.0 * more);
+            // SAFETY: the method of the superclass takes the same rectangle.
+            unsafe { msg_send![super(self), prepareContentInRect: ready] }
+        }
+
         #[unsafe(method(drawRect:))]
         fn draw_rect(&self, dirty: NSRect) {
             if let Some(pen) = Pen::current() {

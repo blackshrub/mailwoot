@@ -62,6 +62,14 @@ mod tests {
     }
 
     #[test]
+    fn only_the_first_doctype_counts() {
+        let picture = "<img width=10 height=10 src=x>";
+        let high = |html: String| boxes(&html, 300.0, Tag::Img).0;
+        assert_eq!(high(format!("{NEW}{OLD}<table cellpadding=0 cellspacing=0><tr><td>{picture}</table>")), high(format!("{NEW}<table cellpadding=0 cellspacing=0><tr><td>{picture}</table>")));
+        assert_ne!(high(format!("{OLD}<table cellpadding=0 cellspacing=0><tr><td>{picture}</table>")), high(format!("{NEW}<table cellpadding=0 cellspacing=0><tr><td>{picture}</table>")));
+    }
+
+    #[test]
     fn text_breaks_between_words_and_margins_join() {
         // Ten letters fit in 100 px.
         assert_eq!(boxes(&format!("{NEW}<div class=a>empat enam satu</div>"), 100.0, Tag::Div).2[0].h, 40.0);

@@ -57,6 +57,8 @@ main() {
     crash=$(find "$HOME/Library/Logs/DiagnosticReports" -name 'email-*.ips' -mmin -5 2>/dev/null | tail -1)
     [ -z "$crash" ] || cp "$crash" "$dir/berhenti.ips"
   fi
+  # What the memory is made of, while the app is still open.
+  [ ! -f "$dir/hasil.json" ] || vmmap -summary "$(pgrep -f "$dir/Email.app/Contents/MacOS/email" | head -1)" >"$dir/memori.txt" 2>&1
   [ ! -f "$dir/hasil.json" ] || live
   sw_vers >"$dir/mac.txt" 2>&1
   COPYFILE_DISABLE=1 tar -czf - -C "$dir" --exclude Email.app --exclude data --exclude data2 --exclude WebKit . | ssh -T build-server "cat >$to/masuk && mv $to/masuk $to/hasil-\$(date +%H%M%S).tgz" || { echo "Gagal mengirim hasil."; return 1; }

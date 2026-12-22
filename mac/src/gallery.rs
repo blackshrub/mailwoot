@@ -60,7 +60,7 @@ define_class!(
                 this.shoot(loaded, high);
             });
             // SAFETY: the script is ours.
-            unsafe { web.evaluateJavaScript_completionHandler(&NSString::from_str("document.documentElement.offsetHeight"), Some(&sized)) };
+            unsafe { web.evaluateJavaScript_completionHandler(&NSString::from_str("Math.max(document.documentElement.offsetHeight, document.body.scrollHeight)"), Some(&sized)) };
         }
     }
 );

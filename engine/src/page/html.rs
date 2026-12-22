@@ -103,7 +103,7 @@ pub fn parse(src: &str) -> Dom<'_> {
     let html = d.add(NONE, Html, (0, 0), "");
     let body = d.add(html, Body, (0, 0), "");
     let mut stack = vec![body];
-    let mut p = 0;
+    let (mut p, mut told) = (0, false);
     while p < b.len() {
         let lt = memchr(b'<', &b[p..]).map_or(b.len(), |i| p + i);
         if lt > p {
@@ -131,7 +131,8 @@ pub fn parse(src: &str) -> Dom<'_> {
             }
             let end = memchr(b'>', &b[p..]).map_or(b.len(), |i| p + i + 1);
             let t = src[p..end].to_ascii_lowercase();
-            if t.starts_with("<!doctype html") {
+            // Only the first one counts. The pane writes its own, as Edison does, and the one of the mail comes too late.
+            if t.starts_with("<!doctype html") && !std::mem::replace(&mut told, true) {
                 let old = t.contains("transitional") || t.contains("frameset");
                 d.quirks = old && (t.contains("html 3") || t.contains("html 4") && !t.contains("http:"));
                 d.almost = old;

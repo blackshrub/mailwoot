@@ -94,8 +94,8 @@ pub struct Gmail {
     history: u64,
     /// Older records are gone.
     oldest: u64,
-    /// How often in a row, for each mail.
-    lied: HashMap<u64, u32>,
+    /// How often in a row, for each label of each mail.
+    lied: HashMap<(u64, String), u32>,
 }
 
 pub const OWN: [&str; 2] = ["Label_1", "Label_2"];
@@ -249,7 +249,7 @@ impl Gmail {
                 if ids.contains(&self.habits.fixed) || self.habits.strict && ids.iter().any(|id| self.labels(*id).is_none()) {
                     return no(400);
                 }
-                if self.lies(&ids) {
+                if self.lies(&ids, &[names("addLabelIds"), names("removeLabelIds")].concat()) {
                     return Reply::Answer(204, vec![]);
                 }
                 for id in &ids[..part.unwrap_or(ids.len()).min(ids.len())] {
@@ -265,7 +265,7 @@ impl Gmail {
                 if id == self.habits.fixed {
                     return no(400);
                 }
-                if !self.lies(&[id]) {
+                if !self.lies(&[id], &[names("addLabelIds"), names("removeLabelIds")].concat()) {
                     self.change(id, &names("addLabelIds"), &names("removeLabelIds"));
                 }
                 ok(json!({ "id": format!("{id:x}") }))
@@ -348,11 +348,12 @@ impl Gmail {
         }
     }
 
-    fn lies(&mut self, mails: &[u64]) -> bool {
-        // Not for ever: after two in a row about the same mail the next one is honest.
-        let lies = self.r.chance(self.habits.lies) && mails.iter().all(|mail| self.lied.get(mail).is_none_or(|lied| *lied < 2));
-        for mail in mails {
-            let lied = self.lied.entry(*mail).or_default();
+    fn lies(&mut self, mails: &[u64], labels: &[String]) -> bool {
+        let about: Vec<(u64, String)> = mails.iter().flat_map(|mail| labels.iter().map(|label| (*mail, label.clone()))).collect();
+        // Not for ever: after two in a row about the same label of a mail the next one is honest.
+        let lies = self.r.chance(self.habits.lies) && about.iter().all(|one| self.lied.get(one).is_none_or(|lied| *lied < 2));
+        for one in about {
+            let lied = self.lied.entry(one).or_default();
             *lied = if lies { *lied + 1 } else { 0 };
         }
         lies
