@@ -257,7 +257,7 @@ impl Store {
             "SELECT w.mail, h.sender, h.recipients, h.subject, h.files, b.packed FROM unread_words w JOIN heads h USING (mail) LEFT JOIN bodies b USING (mail)
              WHERE w.mail > ? ORDER BY w.mail LIMIT ?",
         )?;
-        let mut rows = waiting.query(params![*after, count])?;
+        let mut rows = waiting.query(params![*after, count as i64])?;
         let mut done = 0;
         while let Some(row) = rows.next()? {
             let text = |n: usize| row.get_ref(n).and_then(|t| Ok(t.as_str()?));

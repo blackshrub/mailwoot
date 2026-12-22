@@ -1,6 +1,9 @@
 //! A mail as the Gmail API gives it, turned into what the store keeps.
+use std::borrow::Cow;
+use std::sync::LazyLock;
+
 use base64::Engine;
-use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
+use base64::engine::{DecodePaddingMode, GeneralPurposeConfig, Simd};
 use encoding_rs::{Encoding, UTF_8, WINDOWS_1252};
 use serde::Deserialize;
 
@@ -10,44 +13,49 @@ use crate::compose::Origin;
 use crate::text::from_html;
 
 /// Gmail leaves the padding out, others put it in.
-const BASE64URL: GeneralPurpose =
-    GeneralPurpose::new(&base64::alphabet::URL_SAFE, GeneralPurposeConfig::new().with_decode_padding_mode(DecodePaddingMode::Indifferent));
-const BASE64: GeneralPurpose =
-    GeneralPurpose::new(&base64::alphabet::STANDARD, GeneralPurposeConfig::new().with_decode_padding_mode(DecodePaddingMode::Indifferent));
+const PADDING: GeneralPurposeConfig = GeneralPurposeConfig::new().with_decode_padding_mode(DecodePaddingMode::Indifferent);
+static BASE64URL: LazyLock<Simd> = LazyLock::new(|| Simd::url_safe(PADDING));
+static BASE64: LazyLock<Simd> = LazyLock::new(|| Simd::standard(PADDING));
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
-pub struct Message {
+pub struct Message<'a> {
     pub id: String,
     pub thread_id: String,
     pub label_ids: Vec<String>,
     pub history_id: String,
     pub internal_date: String,
     snippet: String,
-    payload: Part,
+    #[serde(borrow)]
+    payload: Part<'a>,
 }
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
-struct Part {
+struct Part<'a> {
     mime_type: String,
     filename: String,
-    headers: Vec<Header>,
-    body: Body,
-    parts: Vec<Part>,
+    #[serde(borrow)]
+    headers: Vec<Header<'a>>,
+    body: Body<'a>,
+    parts: Vec<Part<'a>>,
 }
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
-struct Header {
-    name: String,
-    value: String,
+struct Header<'a> {
+    #[serde(borrow)]
+    name: Cow<'a, str>,
+    #[serde(borrow)]
+    value: Cow<'a, str>,
 }
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
-struct Body {
-    data: String,
+struct Body<'a> {
+    /// Stays where it is in Gmail's answer, because it is by far the largest part of it.
+    #[serde(borrow)]
+    data: Cow<'a, str>,
     attachment_id: String,
     size: u32,
 }
@@ -60,7 +68,7 @@ pub enum Picture {
 
 /// The bytes in Gmail's answer about an attachment.
 pub fn attached(answer: &[u8]) -> Option<Vec<u8>> {
-    BASE64URL.decode(&serde_json::from_slice::<Body>(answer).ok()?.data).ok()
+    BASE64URL.decode(&*serde_json::from_slice::<Body>(answer).ok()?.data).ok()
 }
 
 /// Gmail writes the numbers of mails and conversations in base 16.
@@ -68,7 +76,7 @@ pub fn number(id: &str) -> Option<u64> {
     u64::from_str_radix(id, 16).ok()
 }
 
-impl Part {
+impl Part<'_> {
     fn header(&self, name: &str) -> &str {
         self.headers.iter().find(|h| h.name.eq_ignore_ascii_case(name)).map_or("", |h| &h.value)
     }
@@ -83,7 +91,7 @@ impl Part {
     }
 
     fn text(&self) -> String {
-        let bytes = BASE64URL.decode(&self.body.data).unwrap_or_default();
+        let bytes = BASE64URL.decode(&*self.body.data).unwrap_or_default();
         let kind = self.header("Content-Type");
         let named = kind.to_ascii_lowercase().find("charset=").map(|at| kind[at + 8..].trim_matches(['"', '\'', ' ']));
         decode(&bytes, named.and_then(|name| name.split([';', '"', ' ']).next()).unwrap_or_default())
@@ -168,7 +176,7 @@ pub struct Attached {
     pub at: String,
 }
 
-impl Message {
+impl Message<'_> {
     /// What an answer or a forwarded copy has to know about this mail.
     pub fn origin(&self) -> Origin {
         let line = |name: &str| words(self.payload.header(name));
@@ -197,7 +205,7 @@ impl Message {
         self.payload.all(&mut parts);
         let part = parts.into_iter().find(|part| part.header("Content-ID").trim().trim_matches(['<', '>']) == name)?;
         let at = &part.body.attachment_id;
-        let picture = if at.is_empty() { Picture::Here(BASE64URL.decode(&part.body.data).ok()?) } else { Picture::There(at.clone()) };
+        let picture = if at.is_empty() { Picture::Here(BASE64URL.decode(&*part.body.data).ok()?) } else { Picture::There(at.clone()) };
         Some((part.mime_type.clone(), picture))
     }
 

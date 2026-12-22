@@ -140,33 +140,37 @@ struct Compare {
 
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
-struct Page {
-    messages: Vec<Message>,
+struct Page<'a> {
+    #[serde(borrow)]
+    messages: Vec<Message<'a>>,
     next_page_token: Option<String>,
 }
 
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
-struct Changes {
-    history: Vec<Record>,
+struct Changes<'a> {
+    #[serde(borrow)]
+    history: Vec<Record<'a>>,
     next_page_token: Option<String>,
     history_id: String,
 }
 
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
-struct Record {
+struct Record<'a> {
     id: String,
-    messages_added: Vec<Entry>,
-    messages_deleted: Vec<Entry>,
-    labels_added: Vec<Entry>,
-    labels_removed: Vec<Entry>,
+    #[serde(borrow)]
+    messages_added: Vec<Entry<'a>>,
+    messages_deleted: Vec<Entry<'a>>,
+    labels_added: Vec<Entry<'a>>,
+    labels_removed: Vec<Entry<'a>>,
 }
 
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
-struct Entry {
-    message: Message,
+struct Entry<'a> {
+    #[serde(borrow)]
+    message: Message<'a>,
     label_ids: Vec<String>,
 }
 

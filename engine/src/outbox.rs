@@ -66,21 +66,24 @@ pub(crate) struct Out {
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
-struct Draft {
+struct Draft<'a> {
     id: String,
-    message: Message,
+    #[serde(borrow)]
+    message: Message<'a>,
 }
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
-struct Drafts {
-    drafts: Vec<Draft>,
+struct Drafts<'a> {
+    #[serde(borrow)]
+    drafts: Vec<Draft<'a>>,
 }
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
-struct Thread {
-    messages: Vec<Message>,
+struct Thread<'a> {
+    #[serde(borrow)]
+    messages: Vec<Message<'a>>,
 }
 
 impl Store {
@@ -108,7 +111,7 @@ pub(crate) fn next(step: &Transaction, account: u16, busy: &[i64], now: i64) -> 
     let mut rows = all.query([account])?;
     while let Some(row) = rows.next()? {
         let out = Out {
-            id: row.get(0)?, marker: row.get(1)?, thread: row.get(2)?, draft: row.get(3)?, step: STEPS[row.get::<_, usize>(4)?.min(6)],
+            id: row.get(0)?, marker: row.get(1)?, thread: row.get(2)?, draft: row.get(3)?, step: STEPS[usize::from(row.get::<_, u8>(4)?).min(6)],
             at: row.get(5)?, first: row.get(6)?, untidy: row.get(7)?,
         };
         let rested = |ms: i64| now >= out.at + ms;
