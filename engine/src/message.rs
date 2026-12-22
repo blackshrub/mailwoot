@@ -159,9 +159,19 @@ fn quoted(text: &str) -> Vec<u8> {
 }
 
 /// Plain text as a web page shows it.
-fn to_html(text: &str) -> String {
+pub(crate) fn to_html(text: &str) -> String {
     let safe = text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
     format!("<div style=\"white-space:pre-wrap\">{safe}</div>")
+}
+
+/// The mail as it went over the net, from Gmail's answer to `format=raw`.
+pub fn raw(answer: &[u8]) -> Option<Vec<u8>> {
+    #[derive(Deserialize)]
+    struct Raw<'a> {
+        #[serde(borrow)]
+        raw: Cow<'a, str>,
+    }
+    BASE64URL.decode(&*serde_json::from_slice::<Raw>(answer).ok()?.raw).ok()
 }
 
 /// A file that hangs on a mail or stands in its text.
@@ -256,6 +266,7 @@ impl Message<'_> {
             },
             head: Head { from: line("From"), to: to.join(", "), subject: line("Subject"), preview: preview.join(" "), files: files.join("\n") },
             body: Some(body),
+            leave: crate::leave::kept(self.payload.header("List-Unsubscribe"), self.payload.header("List-Unsubscribe-Post")),
         })
     }
 }

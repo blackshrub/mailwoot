@@ -19,6 +19,7 @@ pub enum Method {
     Get,
     Post,
     Put,
+    Patch,
     Delete,
 }
 
@@ -67,6 +68,8 @@ pub struct News {
     pub gone: Vec<u32>,
     pub told: Vec<Told>,
     pub posts: Vec<Post>,
+    /// The person's own labels have other names, or there are more or fewer of them.
+    pub labels: bool,
 }
 
 enum Job {
@@ -229,6 +232,11 @@ impl Sync {
     }
 
     /// Something may have changed: ask Gmail now. Also ends the wait after trouble, for when the Mac wakes up or the network comes back.
+    /// The labels are read again.
+    pub fn relabel(&mut self) {
+        self.labels_known = false;
+    }
+
     pub fn poke(&mut self) {
         (self.pass.due, self.quiet_until, self.troubles, self.idle) = (0, 0, 0, (0, 0));
     }
@@ -426,13 +434,24 @@ impl Sync {
             Job::Labels => match reply {
                 Reply::Answer(200, body) => {
                     let labels = read::<Labels>(body).unwrap_or_default().labels;
+                    let (mut relabelled, mut changed) = (false, vec![]);
                     store.step(|step| {
                         for label in labels.iter().filter(|label| !changes::FLAGS.iter().any(|(name, _)| *name == label.id)) {
                             let number = changes::label_number(step, self.account, &label.id)?;
-                            step.prepare_cached("UPDATE labels SET name = ? WHERE id = ?")?.execute(params![label.name, number])?;
+                            relabelled |= step.prepare_cached("UPDATE labels SET name = ?1 WHERE id = ?2 AND name != ?1")?.execute(params![label.name, number])? > 0;
+                        }
+                        // One that had a name and is no longer listed was deleted. One without a name came just now, maybe after this answer.
+                        let mut known = step.prepare_cached("SELECT id, gmail FROM labels WHERE account = ? AND name != ''")?;
+                        let known = known.query_map([self.account], |row| Ok((row.get::<_, u32>(0)?, row.get::<_, String>(1)?)))?.collect::<Result<Vec<_>>>()?;
+                        for (number, id) in known.into_iter().filter(|(_, id)| !labels.is_empty() && !labels.iter().any(|label| label.id == *id)) {
+                            relabelled = true;
+                            changed.extend(changes::forget(step, self.account, number, &id)?);
                         }
                         Ok(())
-                    })
+                    })?;
+                    self.news.changed.extend(changed);
+                    self.news.labels |= relabelled;
+                    Ok(())
                 }
                 _ => {
                     self.labels_known = false;

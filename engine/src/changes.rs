@@ -7,7 +7,7 @@ use std::collections::HashSet;
 
 use rusqlite::{OptionalExtension, Result, Row, Transaction, params};
 
-use crate::index::{DRAFT, FLAGGED, INBOX, Mail, SENT, SPAM, TRASH, UNREAD};
+use crate::index::{BACK, DRAFT, FLAGGED, INBOX, Mail, PINNED, SENT, SNOOZED, SPAM, TRASH, UNREAD};
 use crate::store::{Store, bytes, numbers};
 
 /// So long after a lost call, in milliseconds, its effect may still show up.
@@ -21,8 +21,11 @@ const TRIES: u32 = 4;
 pub(crate) const FLAGS: [(&str, u16); 7] =
     [("INBOX", INBOX), ("UNREAD", UNREAD), ("STARRED", FLAGGED), ("SENT", SENT), ("DRAFT", DRAFT), ("TRASH", TRASH), ("SPAM", SPAM)];
 
+/// What Gmail does not know. It is kept only here, so nothing is sent about it.
+const OWN: [(&str, u16); 3] = [("PINNED", PINNED), ("SNOOZED", SNOOZED), ("BACK", BACK)];
+
 fn bit(label: &str) -> Option<u16> {
-    FLAGS.iter().find(|(name, _)| *name == label).map(|(_, bit)| *bit)
+    FLAGS.iter().chain(&OWN).find(|(name, _)| *name == label).map(|(_, bit)| *bit)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -37,6 +40,12 @@ pub enum Action {
     Unflag,
     Label(u32),
     Unlabel(u32),
+    /// Into the place with this label, and out of the one with the other.
+    Move(u32, Option<u32>),
+    Pin,
+    Unpin,
+    /// Out of the Inbox until this second.
+    Snooze(u32),
 }
 
 /// What takes the last action back.
@@ -111,6 +120,22 @@ pub(crate) fn split(step: &Transaction, account: u16, labels: &[String]) -> Resu
     Ok((flags, own))
 }
 
+/// A label is gone at Gmail, so no mail has it any more. Gives the mails that had it.
+pub(crate) fn forget(step: &Transaction, account: u16, number: u32, label: &str) -> Result<Vec<Mail>> {
+    // The blob holds the numbers one after the other, so some of these only look as if they had it.
+    let mut had = step.prepare_cached(&format!("{SHOWN} account = ? AND instr(labels, ?)"))?;
+    let had = had.query_map(params![account, number.to_le_bytes()], shown)?.collect::<Result<Vec<_>>>()?;
+    let mut changed = vec![];
+    for mut mail in had.into_iter().filter(|mail| mail.mail.labels.contains(&number)) {
+        mail.mail.labels.retain(|own| *own != number);
+        mail.save(step)?;
+        changed.push(mail.mail);
+    }
+    step.execute("DELETE FROM changes WHERE label = ? AND mail IN (SELECT id FROM mails WHERE account = ?)", params![label, account])?;
+    step.execute("DELETE FROM labels WHERE id = ?", [number])?;
+    Ok(changed)
+}
+
 impl Shown {
     /// Its labels in Gmail's names, as the list shows them.
     pub fn names(&self, step: &Transaction) -> Result<Vec<String>> {
@@ -152,6 +177,9 @@ impl Shown {
     /// The person wants the label on or off. `unsure` when Gmail may have changed it by itself, as it does for mail in Trash.
     fn click(&mut self, step: &Transaction, label: &str, on: bool, unsure: bool) -> Result<()> {
         let is_on = self.has(step, label)?;
+        if OWN.iter().any(|(name, _)| *name == label) {
+            return self.show(step, label, on);
+        }
         let row = change(step, self.mail.id, label)?;
         // What Gmail shows next can be the trace of an earlier call, so it proves nothing about this click yet.
         let again = unsure || row.as_ref().is_some_and(|row| row.at > 0 || row.loose);
@@ -359,13 +387,32 @@ impl Store {
                 let was = mail.names(step)?;
                 let label = |number: u32| step.prepare_cached("SELECT gmail FROM labels WHERE id = ?")?.query_row([number], |row| row.get::<_, String>(0));
                 // Out of Trash and Spam, into the Inbox or not.
-                let place = |inbox| vec![("TRASH".into(), false), ("SPAM".into(), false), ("INBOX".into(), inbox)];
+                let own = [("SNOOZED".to_string(), false), ("BACK".to_string(), false)];
+                let to = |trash, spam, inbox| [vec![("TRASH".into(), trash), ("SPAM".into(), spam), ("INBOX".into(), inbox)], own.to_vec()].concat();
+                let place = |inbox| to(false, false, inbox);
                 let wants = match action {
                     Action::Archive => place(false),
                     Action::Inbox => place(true),
-                    Action::Trash => vec![("TRASH".into(), true), ("SPAM".into(), false), ("INBOX".into(), false)],
-                    Action::Spam => vec![("TRASH".into(), false), ("SPAM".into(), true), ("INBOX".into(), false)],
-                    Action::Read | Action::Unread => vec![("UNREAD".into(), action == Action::Unread)],
+                    Action::Trash => to(true, false, false),
+                    Action::Spam => to(false, true, false),
+                    Action::Read => vec![("UNREAD".into(), false), ("BACK".into(), false)],
+                    Action::Unread => vec![("UNREAD".into(), true)],
+                    Action::Pin | Action::Unpin => vec![("PINNED".into(), action == Action::Pin)],
+                    Action::Move(into, from) => {
+                        let mut wants = place(false);
+                        wants.push((label(into)?, true));
+                        if let Some(from) = from.filter(|from| *from != into) {
+                            wants.push((label(from)?, false));
+                        }
+                        wants
+                    }
+                    Action::Snooze(until) => {
+                        let last = Some(id) == mails.last();
+                        if last {
+                            step.prepare_cached("INSERT INTO later VALUES (?1, ?2) ON CONFLICT DO UPDATE SET until = ?2")?.execute(params![id, until])?;
+                        }
+                        vec![("INBOX".into(), false), ("BACK".into(), false), ("SNOOZED".into(), last)]
+                    }
                     Action::Flag | Action::Unflag => vec![("STARRED".into(), action == Action::Flag)],
                     Action::Label(number) => vec![(label(number)?, true)],
                     Action::Unlabel(number) => vec![(label(number)?, false)],
@@ -388,6 +435,31 @@ impl Store {
                 }
             }
             Ok((changed, undo))
+        })
+    }
+
+    /// What was put off until now or before comes back into the Inbox as unread mail. Also gives the time of the next one.
+    pub fn back(&mut self, now: u32) -> Result<(Vec<Mail>, Option<u32>)> {
+        let next = |step: &Transaction| step.prepare_cached("SELECT min(until) FROM later")?.query_row([], |row| row.get::<_, Option<u32>>(0));
+        // Asked on every round, and nearly always with nothing to do.
+        let first: Option<u32> = self.0.prepare_cached("SELECT min(until) FROM later")?.query_row([], |row| row.get(0))?;
+        if first.is_none_or(|first| first > now) {
+            return Ok((vec![], first));
+        }
+        self.step(|step| {
+            let due = step.prepare_cached("DELETE FROM later WHERE until <= ? RETURNING mail")?.query_map([now], |row| row.get::<_, u32>(0))?.collect::<Result<Vec<_>>>()?;
+            let mut back = vec![];
+            for id in due {
+                let Some(mut mail) = by_id(step, id)?.filter(|mail| mail.mail.flags & SNOOZED != 0) else { continue };
+                for (label, on) in [("SNOOZED", false), ("BACK", true), ("INBOX", true), ("UNREAD", true)] {
+                    if mail.has(step, label)? != on {
+                        mail.click(step, label, on, false)?;
+                    }
+                }
+                mail.save(step)?;
+                back.push(mail.mail);
+            }
+            Ok((back, next(step)?))
         })
     }
 

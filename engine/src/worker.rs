@@ -14,6 +14,7 @@ use crate::google::{Code, Google, Token, form};
 use crate::index::{INBOX, Mail, SENT, UNREAD};
 use crate::message::{Message, attached, number};
 use crate::outbox::{Post, Written};
+use crate::people::addresses;
 use crate::store::{Account, Store};
 use crate::sync::{Call, Method, News, Reply, Sync};
 use crate::words::Words;
@@ -59,6 +60,15 @@ pub enum Event {
     Parts(u16, u64, Reply),
     /// A file of this mail, by the name under which Gmail keeps it.
     Bytes(u32, String, GiveBytes),
+    /// The mail as it went over the net.
+    Raw(u32, GiveBytes),
+    /// A label of this account: a new one with a name, another name for the one that Gmail calls so, or none any more.
+    Label(u16, Option<String>, Option<String>),
+    Labelled(u16, Reply),
+    /// Mail from these, an address or `@` and a domain, goes to Trash if it is newer than the time beside it.
+    Blocked(Vec<(String, u32)>),
+    /// Leaves a list with one call. Says whether the sender took it.
+    Leave(String, Box<dyn FnOnce(bool) + Send>),
     /// The person looks for this in one account or in all. Without a text they no longer do.
     Search(String, Option<u16>),
     Found { account: u16, search: u64, before: usize, path: String, reply: Reply },
@@ -85,6 +95,10 @@ pub enum Tell {
     /// The person changed these mails. With `true` they were only read, and a list of unread mail keeps them for now.
     Acted(Vec<Mail>, bool),
     Accounts(Vec<Account>),
+    /// There are more or fewer of the person's own labels, or they have other names.
+    Labels,
+    /// Mails that were put off are back.
+    Back(Vec<Mail>),
     /// The mail with this marker went out.
     Sent(String),
     /// It did not, or nobody knows. With what Gmail says about it, which may be nothing.
@@ -143,6 +157,7 @@ pub struct Worker {
     gone: HashSet<(u16, String)>,
     /// The number of the latest search. Answers to earlier ones count no more.
     search: u64,
+    blocked: Vec<(String, u32)>,
 }
 
 /// So often Gmail is asked for changes while the person looks at the window, and while they do not, in milliseconds.
@@ -203,7 +218,7 @@ fn now() -> i64 {
 impl Worker {
     /// `back` leads to the receiver that `run` gets. Without `google` nothing goes out.
     pub fn new(store: Store, words: Arc<Words>, google: Option<Google>, keys: Keys, around: Around, back: Sender<Event>) -> Result<Self> {
-        let mut this = Self { store, words, fed: 0, google, keys, each: vec![], around, back, online: true, every: FRONT, told: String::new(), undo: None, waiting: BTreeMap::new(), gone: HashSet::new(), search: 0 };
+        let mut this = Self { store, words, fed: 0, google, keys, each: vec![], around, back, online: true, every: FRONT, told: String::new(), undo: None, waiting: BTreeMap::new(), gone: HashSet::new(), search: 0, blocked: vec![] };
         if this.words.is_new() {
             this.store.feed_all()?;
         }
@@ -292,6 +307,14 @@ impl Worker {
     /// Sends what is due and says when to come back.
     pub fn round(&mut self, now: i64) -> Result<i64> {
         let mut wake = now + HOUR;
+        let (back, next) = self.store.back((now / 1000) as u32)?;
+        if !back.is_empty() {
+            self.hurry(None);
+            (self.around.tell)(Tell::Back(back));
+        }
+        if let Some(next) = next {
+            wake = wake.min(i64::from(next) * 1000);
+        }
         let Some(google) = self.google.as_ref().filter(|_| self.online) else { return Ok(wake) };
         let mut questions = vec![];
         for own in self.each.iter_mut().filter(|own| !own.asking && !own.key.is_empty()) {
@@ -446,7 +469,7 @@ impl Worker {
                 if late || self.store.write(&Written { account, raw: &raw, marker: &marker, thread, old }, after)?.is_none() {
                     (self.around.tell)(Tell::Late(marker));
                 }
-                self.hurry(account);
+                self.hurry(Some(account));
             }
             Event::Hold(account, marker) => {
                 let held = match self.store.outgoing(account, &marker)? {
@@ -456,14 +479,14 @@ impl Worker {
                 if !held {
                     (self.around.tell)(Tell::Late(marker));
                 }
-                self.hurry(account);
+                self.hurry(Some(account));
             }
             Event::Away(account, marker) => {
                 if let Some(id) = self.store.outgoing(account, &marker)? {
                     self.store.throw_away(id)?;
                 }
                 self.gone.insert((account, marker));
-                self.hurry(account);
+                self.hurry(Some(account));
             }
             Event::Whole(mail, give) => {
                 let Ok((account, gmail)) = self.store.gmail(mail) else {
@@ -489,6 +512,40 @@ impl Worker {
                 })),
                 Err(_) => give(None),
             },
+            Event::Raw(mail, give) => match self.store.gmail(mail) {
+                Ok((account, gmail)) => self.get(account, &format!("messages/{gmail:x}?format=raw"), Box::new(move |reply| {
+                    give(if let Reply::Answer(200, body) = &reply { crate::message::raw(body) } else { None });
+                })),
+                Err(_) => give(None),
+            },
+            Event::Label(account, id, name) => {
+                let (method, path) = match (&id, &name) {
+                    (None, _) => (Method::Post, "labels".into()),
+                    (Some(id), Some(_)) => (Method::Patch, format!("labels/{id}")),
+                    (Some(id), None) => (Method::Delete, format!("labels/{id}")),
+                };
+                let body = name.map(|name| serde_json::json!({ "name": name }).to_string().into_bytes());
+                let back = self.back.clone();
+                self.call(account, method, &path, body, Box::new(move |reply| drop(back.send(Event::Labelled(account, reply)))));
+            }
+            Event::Labelled(account, reply) => {
+                match &reply {
+                    Reply::Answer(200..300, _) => {}
+                    Reply::Answer(_, body) => (self.around.tell)(Tell::Trouble(format!("Gmail did not change the label. {}", why(body)))),
+                    _ => (self.around.tell)(Tell::Trouble("The label could not be changed, because Gmail did not answer. Please try again when the Mac is online.".into())),
+                }
+                self.each.iter_mut().filter(|own| own.account.id == account).for_each(|own| own.sync.relabel());
+                self.hurry(Some(account));
+            }
+            Event::Blocked(all) => self.blocked = all,
+            Event::Leave(url, give) => {
+                if !self.online || !url.starts_with("https://") {
+                    give(false);
+                    return Ok(());
+                }
+                let request = Request { method: Method::Post, url, token: String::new(), kind: "application/x-www-form-urlencoded", body: Some(b"List-Unsubscribe=One-Click".to_vec()) };
+                (self.around.send)(request, Box::new(move |reply| give(matches!(reply, Reply::Answer(200..300, _)))));
+            }
             Event::Search(text, account) => {
                 self.search += 1;
                 self.store.calm()?;
@@ -517,9 +574,9 @@ impl Worker {
         Ok(())
     }
 
-    /// Something of this account may be due now.
-    fn hurry(&mut self, account: u16) {
-        self.each.iter_mut().filter(|own| own.account.id == account).for_each(|own| own.next = 0);
+    /// Something of this account, or of all, may be due now.
+    fn hurry(&mut self, account: Option<u16>) {
+        self.each.iter_mut().filter(|own| account.is_none_or(|account| own.account.id == account)).for_each(|own| own.next = 0);
     }
 
     /// Tells the window at once, and Gmail as soon as there is a way.
@@ -538,10 +595,14 @@ impl Worker {
 
     /// Reads something at Gmail that has nothing to do with what is kept here.
     fn get(&self, account: u16, path: &str, done: Done) {
+        self.call(account, Method::Get, path, None, done);
+    }
+
+    fn call(&self, account: u16, method: Method, path: &str, body: Option<Vec<u8>>, done: Done) {
         let own = self.each.iter().find(|own| own.account.id == account && !own.token.is_empty());
         let (Some(google), Some(own)) = (self.google.as_ref().filter(|_| self.online), own) else { return done(Reply::Unsent) };
         let url = format!("{}/gmail/v1/users/me/{path}", google.api_uri);
-        (self.around.send)(Request { method: Method::Get, url, token: own.token.clone(), kind: "", body: None }, done);
+        (self.around.send)(Request { method, url, token: own.token.clone(), kind: if body.is_some() { "application/json" } else { "" }, body }, done);
     }
 
     /// Asks all accounts for changes now.
@@ -560,7 +621,15 @@ impl Worker {
         own.next = 0;
         own.sync.answer(&mut self.store, number, reply, now)?;
         let mut news = std::mem::take(&mut own.sync.news);
-        let is_news = |mail: &Mail| mail.flags & (INBOX | UNREAD | SENT) == INBOX | UNREAD && i64::from(mail.date) * 1000 >= own.since;
+        let since = own.since;
+        let is_news = |mail: &Mail| mail.flags & (INBOX | UNREAD | SENT) == INBOX | UNREAD && i64::from(mail.date) * 1000 >= since;
+        let blocked: Vec<u32> = news.changed.iter().filter(|mail| news.new.contains(&mail.id) && self.is_blocked(mail)).map(|mail| mail.id).collect();
+        if !blocked.is_empty() {
+            for mail in self.store.act(&blocked, Action::Trash)?.0 {
+                news.changed.retain(|one| one.id != mail.id);
+                news.changed.push(mail);
+            }
+        }
         news.new.retain(|id| news.changed.iter().any(|mail| mail.id == *id && is_news(mail)));
         for post in std::mem::take(&mut news.posts) {
             (self.around.tell)(match post {
@@ -574,11 +643,23 @@ impl Worker {
         if news.told.iter().any(|told| told.label != "UNREAD") {
             self.trouble("Gmail did not accept a change. The list shows the mail as it is at Gmail.".into());
         }
+        if news.labels {
+            (self.around.tell)(Tell::Labels);
+        }
         if !news.changed.is_empty() || !news.gone.is_empty() {
             self.feed()?;
             (self.around.tell)(Tell::News(news));
         }
         Ok(())
+    }
+
+    fn is_blocked(&self, mail: &Mail) -> bool {
+        if self.blocked.is_empty() || mail.flags & INBOX == 0 || mail.flags & SENT != 0 {
+            return false;
+        }
+        let from = self.store.head(mail.id).map(|head| head.from).unwrap_or_default();
+        let Some((_, address)) = addresses(&from).into_iter().next() else { return false };
+        self.blocked.iter().any(|(who, since)| mail.date >= *since && fits(who, &address))
     }
 
     /// Hands the words of new mails to the search.
@@ -597,6 +678,14 @@ impl Worker {
             (self.around.tell)(Tell::Trouble(trouble.clone()));
             self.told = trouble;
         }
+    }
+}
+
+/// Whether an address is this one, or lies in the domain that follows the `@`, or in one under it.
+pub fn fits(who: &str, address: &str) -> bool {
+    match who.strip_prefix('@') {
+        Some(domain) => address.rsplit_once('@').is_some_and(|(_, own)| own == domain || own.strip_suffix(domain).is_some_and(|sub| sub.ends_with('.'))),
+        None => who == address,
     }
 }
 

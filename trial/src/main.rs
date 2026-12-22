@@ -90,6 +90,13 @@ fn expected(labels: &mut Labels, action: Action, label: &str) {
         Action::Flag | Action::Unflag => set("STARRED", action == Action::Flag),
         Action::Label(_) => set(label, true),
         Action::Unlabel(_) => set(label, false),
+        Action::Move(..) => {
+            ["INBOX", "TRASH", "SPAM"].iter().for_each(|place| set(place, false));
+            set(label, true);
+        }
+        // Gmail hears nothing of the pin. Mail that is put off for good is as good as archived.
+        Action::Pin | Action::Unpin => {}
+        Action::Snooze(_) => set("INBOX", false),
     }
 }
 
@@ -303,9 +310,9 @@ fn run(seed: u64, dir: &Path, trace: bool) -> Report {
                     chosen.dedup();
                     let own = *r.of(&OWN);
                     let label = rusqlite::Connection::open(&path).unwrap().query_row("SELECT id FROM labels WHERE gmail = ?", [own], |row| row.get(0));
-                    let mut actions = vec![Action::Archive, Action::Archive, Action::Trash, Action::Trash, Action::Inbox, Action::Inbox, Action::Spam, Action::Read, Action::Unread, Action::Flag, Action::Unflag];
+                    let mut actions = vec![Action::Archive, Action::Archive, Action::Trash, Action::Trash, Action::Inbox, Action::Inbox, Action::Spam, Action::Read, Action::Unread, Action::Flag, Action::Unflag, Action::Pin, Action::Unpin, Action::Snooze(u32::MAX)];
                     if let Ok(label) = label {
-                        actions.extend([Action::Label(label), Action::Label(label), Action::Unlabel(label)]);
+                        actions.extend([Action::Label(label), Action::Label(label), Action::Unlabel(label), Action::Move(label, None), Action::Move(label, Some(label))]);
                     }
                     let action = *r.of(&actions);
                     log(now, &format!("click {action:?} {chosen:x?}"));

@@ -86,6 +86,8 @@ pub struct Gmail {
     mails: BTreeMap<u64, Mail>,
     records: Vec<Record>,
     drafts: BTreeMap<String, u64>,
+    /// The person's own labels: Gmail's name and theirs.
+    pub own: BTreeMap<String, String>,
     /// How often each mail went out to its recipients.
     pub sent: HashMap<String, u32>,
     /// The texts of the drafts and of the sent mails, by their markers.
@@ -110,7 +112,7 @@ impl Gmail {
             lag: *r.of(&[0, 0, 300, 5_000, 20_000]), early: r.chance(50), drops: r.chance(50), two: r.chance(50), page: *r.of(&[1, 2, 3, 100]), strict: r.chance(50),
             lies: *r.of(&[0, 0, 20]), forgets: r.chance(20), fixed: 0,
         };
-        Self { r, now, address: String::new(), habits, mails: BTreeMap::new(), records: vec![], drafts: BTreeMap::new(), sent: HashMap::new(), said: HashMap::new(), next: 0x18f0_0000_0000, history: 1000, oldest: 0, lied: HashMap::new() }
+        Self { r, now, address: String::new(), habits, mails: BTreeMap::new(), records: vec![], drafts: BTreeMap::new(), own: OWN.map(|id| (id.into(), id.to_lowercase())).into(), sent: HashMap::new(), said: HashMap::new(), next: 0x18f0_0000_0000, history: 1000, oldest: 0, lied: HashMap::new() }
     }
 
     /// Without surprises, for trials of what is around the engine.
@@ -224,8 +226,26 @@ impl Gmail {
         match (call.method, &parts[..]) {
             (Method::Get, ["profile"]) => ok(json!({ "emailAddress": self.address, "historyId": self.top().to_string() })),
             (Method::Get, ["labels"]) => {
-                let labels = ["INBOX", "SENT", "Label_1", "Label_2"].map(|id| json!({ "id": id, "name": id.to_lowercase() }));
-                ok(json!({ "labels": labels }))
+                let all = ["INBOX", "SENT"].iter().map(|id| (*id, *id)).chain(self.own.iter().map(|(id, name)| (id.as_str(), name.as_str())));
+                ok(json!({ "labels": all.map(|(id, name)| json!({ "id": id, "name": name })).collect::<Vec<_>>() }))
+            }
+            (Method::Post, ["labels"]) => {
+                let (id, name) = (format!("Label_{}", self.own.len() + 1), body["name"].as_str().unwrap().to_string());
+                if self.own.values().any(|own| *own == name) {
+                    return Reply::Answer(409, br#"{"error":{"message":"Label name exists or conflicts"}}"#.to_vec());
+                }
+                self.own.insert(id.clone(), name);
+                ok(json!({ "id": id }))
+            }
+            (Method::Patch, ["labels", id]) => {
+                self.own.insert((*id).into(), body["name"].as_str().unwrap().into());
+                ok(json!({ "id": id }))
+            }
+            // Its mails lose it without a record of that, which is the worse of the two things that Gmail may do.
+            (Method::Delete, ["labels", id]) => {
+                self.own.remove(*id);
+                self.mails.values_mut().flat_map(|mail| &mut mail.states).filter_map(|state| state.labels.as_mut()).for_each(|labels| _ = labels.remove(*id));
+                Reply::Answer(204, vec![])
             }
             (Method::Get, ["messages"]) => {
                 if ask("pageToken").is_some() && self.habits.forgets && self.r.chance(10) {

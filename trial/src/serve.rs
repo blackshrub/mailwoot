@@ -142,6 +142,7 @@ fn serve(mut stream: &TcpStream, server: &Mutex<Server>) -> Option<()> {
         "GET" => Method::Get,
         "POST" => Method::Post,
         "PUT" => Method::Put,
+        "PATCH" => Method::Patch,
         _ => Method::Delete,
     };
     let mut body = vec![0; of("Content-Length").parse().unwrap_or(0)];
@@ -163,6 +164,7 @@ mod tests {
     use engine::bits::Bits;
     use engine::google::Google;
     use engine::changes::Action;
+    use engine::index::{BACK, INBOX, SNOOZED, UNREAD};
     use engine::store::Store;
     use engine::words::{ANYWHERE, Words};
     use engine::worker::{Around, Done, Event, Keys, Paper, Request, Tell, Worker};
@@ -217,7 +219,8 @@ mod tests {
                         mails += news.changed.len();
                         self.new.set(self.new.get() + news.new.len());
                     }
-                    Tell::Acted(changed, _) => mails += changed.len(),
+                    Tell::Acted(changed, _) | Tell::Back(changed) => mails += changed.len(),
+                    Tell::Labels => {}
                     Tell::Sent(marker) => rest.push(format!("sent {marker}")),
                     Tell::Unsent(marker, why) => rest.push(format!("unsent {marker}: {why}")),
                     Tell::Late(marker) => rest.push(format!("late {marker}")),
@@ -290,6 +293,47 @@ mod tests {
         back.send(Event::Whole(mail, Box::new(move |mail| give.send(mail.is_some_and(|mail| mail.picture("x@y").is_none())).unwrap()))).unwrap();
         world.pass(100);
         assert!(got.try_recv().unwrap());
+        world.told();
+
+        // Labels are made, named again and taken away, and the mails that had them lose them. A name that is taken is told.
+        let seven = store.gmail(mail).unwrap().0;
+        let names = || store.labels(seven).unwrap().into_iter().map(|(_, id, name)| format!("{id} {name}")).collect::<Vec<_>>();
+        assert_eq!(names().len(), 2);
+        for (id, name, want) in [(None, Some("Bills"), "Label_3 Bills"), (Some("Label_3"), Some("Paid"), "Label_3 Paid")] {
+            back.send(Event::Label(seven, id.map(str::to_string), name.map(str::to_string))).unwrap();
+            world.pass(6_000);
+            assert!(names().contains(&want.to_string()), "{:?}", names());
+        }
+        let label = store.labels(seven).unwrap().into_iter().find(|label| label.2 == "Paid").unwrap().0;
+        back.send(Event::Act(vec![mail], Action::Move(label, None))).unwrap();
+        world.pass(8_000);
+        assert_eq!((world.server.accounts[7].gmail.labels(gmail).unwrap().iter().cloned().collect::<Vec<_>>(), store.labels_of(mail).unwrap()), (vec!["Label_3".to_string()], vec![label]));
+        back.send(Event::Label(seven, Some("Label_3".into()), None)).unwrap();
+        world.pass(6_000);
+        assert_eq!((names().len(), store.labels_of(mail).unwrap()), (2, vec![]));
+        world.told();
+        back.send(Event::Label(seven, None, Some("label_1".into()))).unwrap();
+        world.pass(6_000);
+        assert_eq!(world.told().1, ["Gmail did not change the label. Label name exists or conflicts"]);
+
+        // Put off for a minute: out of the Inbox at once, and back in it as unread mail when the time is over.
+        back.send(Event::Act(vec![mail], Action::Inbox)).unwrap();
+        let until = (world.now / 1000) as u32 + 60;
+        back.send(Event::Act(vec![mail], Action::Snooze(until))).unwrap();
+        world.pass(50_000);
+        assert_eq!((world.server.accounts[7].gmail.labels(gmail).unwrap().len(), store.mail(mail).unwrap().flags), (0, SNOOZED));
+        world.pass(20_000);
+        assert_eq!((world.server.accounts[7].gmail.labels(gmail).unwrap().len(), store.mail(mail).unwrap().flags), (2, INBOX | UNREAD | BACK));
+
+        // Mail from someone who is blocked goes to Trash without a word, and older mail stays.
+        back.send(Event::Blocked(vec![("@example".into(), u32::MAX), ("@mail.example".into(), (world.now / 1000) as u32)])).unwrap();
+        world.pass(1_000);
+        world.told();
+        let blocked = world.server.accounts[7].gmail.arrive(&["INBOX", "UNREAD"], "", None);
+        world.pass(20_000);
+        assert!(world.server.accounts[7].gmail.labels(blocked).unwrap().contains("TRASH"));
+        assert_eq!((world.told().1, world.new.get()), (vec![], 0));
+        back.send(Event::Blocked(vec![])).unwrap();
         world.told();
 
         // A mail that is written: a draft that follows every change, a send that is taken back in time, and one that is not.

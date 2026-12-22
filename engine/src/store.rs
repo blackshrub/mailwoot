@@ -42,6 +42,8 @@ pub struct New {
     pub head: Head,
     /// Always HTML. A plain text is made into HTML when it comes in.
     pub body: Option<String>,
+    /// How to leave the list that it came from, as `leave::kept` gives it.
+    pub leave: String,
 }
 
 pub struct Store(pub(crate) Connection);
@@ -127,15 +129,24 @@ const TABLES: &str = "
     );
     -- Whom the person deals with, counted when a mail comes in.
     CREATE TABLE people (address TEXT PRIMARY KEY, name TEXT NOT NULL, sent INTEGER NOT NULL, received INTEGER NOT NULL, last INTEGER NOT NULL) WITHOUT ROWID;
+    -- When a mail that was put off comes back, in seconds since 1970. It counts for as long as the mail has the flag.
+    CREATE TABLE later (mail INTEGER PRIMARY KEY REFERENCES mails (id) ON DELETE CASCADE, until INTEGER NOT NULL);
+    -- How to leave the list that a mail came from.
+    CREATE TABLE leave (mail INTEGER PRIMARY KEY REFERENCES mails (id) ON DELETE CASCADE, how TEXT NOT NULL);
     -- Mails whose words are not safely in the word index yet.
     CREATE TABLE unread_words (mail INTEGER PRIMARY KEY REFERENCES mails (id) ON DELETE CASCADE);
-    PRAGMA user_version = 2;";
+    PRAGMA user_version = 3;";
 
 /// From the first version to the second: mails that are still being written.
 const DRAFTS: &str = "ALTER TABLE outbox ADD COLUMN wish INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE outbox ADD COLUMN version INTEGER NOT NULL DEFAULT 1;
     ALTER TABLE outbox ADD COLUMN known INTEGER NOT NULL DEFAULT 0;
     PRAGMA user_version = 2;";
+
+/// To the third: putting mail off, and leaving lists.
+const LATER: &str = "CREATE TABLE later (mail INTEGER PRIMARY KEY REFERENCES mails (id) ON DELETE CASCADE, until INTEGER NOT NULL);
+    CREATE TABLE leave (mail INTEGER PRIMARY KEY REFERENCES mails (id) ON DELETE CASCADE, how TEXT NOT NULL);
+    PRAGMA user_version = 3;";
 
 /// Mails that a search found are fetched after new mail, which has far lower ranks, and before all others.
 const WANTED: i64 = 1_000_000;
@@ -146,8 +157,9 @@ impl Store {
         db.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON; PRAGMA mmap_size = 268435456;")?;
         match db.pragma_query_value(None, "user_version", |row| row.get(0))? {
             0 => db.execute_batch(&format!("BEGIN; {TABLES} COMMIT;"))?,
-            1 => db.execute_batch(&format!("BEGIN; {DRAFTS} COMMIT;"))?,
-            2 => {}
+            1 => db.execute_batch(&format!("BEGIN; {DRAFTS} {LATER} COMMIT;"))?,
+            2 => db.execute_batch(&format!("BEGIN; {LATER} COMMIT;"))?,
+            3 => {}
             newer => return Err(rusqlite::Error::IntegralValueOutOfRange(0, newer)),
         }
         Ok(Self(db))
@@ -166,6 +178,22 @@ impl Store {
 
     pub fn add_account(&self, account: &Account) -> Result<()> {
         self.0.execute("INSERT INTO accounts (id, name, address, color) VALUES (?, ?, ?, ?)", params![account.id, account.name, account.address, account.color]).map(|_| ())
+    }
+
+    /// The person's own labels of one account, by name: number, Gmail's name for it, and the name.
+    pub fn labels(&self, account: u16) -> Result<Vec<(u32, String, String)>> {
+        let mut all = self.0.prepare_cached("SELECT id, gmail, name FROM labels WHERE account = ? AND gmail LIKE 'Label!_%' ESCAPE '!' AND name != '' ORDER BY name COLLATE NOCASE")?;
+        all.query_map([account], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?.collect()
+    }
+
+    /// The numbers of the labels on a mail.
+    pub fn labels_of(&self, mail: u32) -> Result<Vec<u32>> {
+        self.0.prepare_cached("SELECT labels FROM mails WHERE id = ?")?.query_row([mail], |row| Ok(numbers(row.get_ref(0)?.as_blob()?)))
+    }
+
+    /// How to leave the list that a mail came from. Empty when it does not say.
+    pub fn leave(&self, mail: u32) -> Result<String> {
+        self.0.prepare_cached("SELECT how FROM leave WHERE mail = ?")?.query_row([mail], |row| row.get(0)).optional().map(Option::unwrap_or_default)
     }
 
     pub fn load(&self) -> Result<Index> {
@@ -309,6 +337,9 @@ pub(crate) fn add(step: &Transaction, new: &mut New) -> Result<bool> {
     if let Some(text) = &new.body {
         step.prepare_cached("INSERT INTO bodies VALUES (?, ?)")?.execute(params![m.id, pack(text)])?;
     }
+    if !new.leave.is_empty() {
+        step.prepare_cached("INSERT INTO leave VALUES (?, ?)")?.execute(params![m.id, new.leave])?;
+    }
     step.prepare_cached("INSERT INTO unread_words VALUES (?)")?.execute([m.id])?;
     if m.flags & (DRAFT | SPAM | TRASH) == 0 {
         let sent = m.flags & SENT != 0;
@@ -353,7 +384,7 @@ mod tests {
 
     fn new(gmail: u64, subject: &str, body: &str) -> New {
         let mail = Mail { id: 0, account: 2, thread: u64::MAX - gmail / 2, date: 1000 + (gmail % 100) as u32, flags: INBOX | UNREAD, labels: vec![4, 9] };
-        New { gmail, mail, history: 0, head: Head { subject: subject.into(), from: if gmail < 9 { "Shop <Shop@mail.example>" } else { "" }.into(), ..Head::default() }, body: Some(body.into()) }
+        New { gmail, mail, history: 0, head: Head { subject: subject.into(), from: if gmail < 9 { "Shop <Shop@mail.example>" } else { "" }.into(), ..Head::default() }, body: Some(body.into()), leave: String::new() }
     }
 
     #[test]
@@ -414,6 +445,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("email-older-{}.db", std::process::id()));
         let store = Store::open(&path).unwrap();
         store.0.execute_batch("ALTER TABLE outbox DROP COLUMN wish; ALTER TABLE outbox DROP COLUMN version; ALTER TABLE outbox DROP COLUMN known; PRAGMA user_version = 1;
+            DROP TABLE later; DROP TABLE leave;
             INSERT INTO outbox (account, after, marker, raw, thread) VALUES (1, 0, 'old@mail.example', x'41', '');").unwrap();
         drop(store);
         let mut store = Store::open(&path).unwrap();

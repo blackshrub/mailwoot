@@ -9,6 +9,7 @@ pub mod google;
 mod hash;
 pub mod heights;
 pub mod index;
+pub mod leave;
 pub mod line;
 pub mod message;
 pub mod names;

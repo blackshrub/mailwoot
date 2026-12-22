@@ -1,5 +1,5 @@
 //! The places in the sidebar and what belongs to each.
-use crate::index::{DRAFT, FLAGGED, Filter, GONE, INBOX, PINNED, Row, SENT, SNOOZED, SPAM, TRASH, UNREAD};
+use crate::index::{BACK, DRAFT, FLAGGED, Filter, GONE, INBOX, PINNED, Row, SENT, SNOOZED, SPAM, TRASH, UNREAD};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Folder {
@@ -13,6 +13,8 @@ pub enum Folder {
     Spam,
     Trash,
     Sent,
+    /// One of the person's own labels, by its number.
+    Label(u32),
 }
 
 impl Folder {
@@ -32,6 +34,8 @@ impl Folder {
             Self::Spam => "Spam",
             Self::Trash => "Trash",
             Self::Sent => "Sent",
+            // Its name is in the store.
+            Self::Label(_) => "Label",
         }
     }
 
@@ -61,6 +65,7 @@ impl Folder {
             Self::Sent => Filter { all: SENT, ..usual },
             Self::Spam => Filter { all: SPAM, none: GONE | TRASH, ..usual },
             Self::Trash => Filter { all: TRASH, none: GONE, ..usual },
+            Self::Label(label) => Filter { label: Some(label), ..usual },
         }
     }
 
@@ -70,9 +75,27 @@ impl Folder {
     }
 }
 
+/// What the person pinned stands at the top of every place, and under it what is back after it was put off. `risen` names more of these: the
+/// ones that were read since, which stay where they are until the person leaves the list.
+pub fn first(rows: &mut [Row], risen: impl Fn(u32) -> bool) {
+    let rank = |row: &Row| if row.flags & PINNED != 0 { 0 } else if row.flags & BACK != 0 || risen(row.thread) { 1 } else { 2 };
+    // Nearly always there is none, and then this only looks.
+    if rows.iter().any(|row| rank(row) < 2) {
+        rows.sort_by_key(rank);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn puts_what_counts_first() {
+        let row = |mail, flags| Row { mail, count: 1, flags, thread: mail };
+        let mut rows = vec![row(1, 0), row(2, BACK), row(3, 0), row(4, PINNED), row(5, 0)];
+        first(&mut rows, |thread| thread == 5);
+        assert_eq!(rows.iter().map(|row| row.mail).collect::<Vec<_>>(), [4, 2, 5, 1, 3]);
+    }
 
     #[test]
     fn names_and_counts() {

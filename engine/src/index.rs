@@ -17,6 +17,8 @@ pub const TRASH: u16 = 64;
 pub const SPAM: u16 = 128;
 pub const PINNED: u16 = 256;
 pub const SNOOZED: u16 = 512;
+/// The time for which it was put off is over, and nobody has looked at it since.
+pub const BACK: u16 = 1024;
 /// Deleted for good. Its number is never used again.
 pub const GONE: u16 = 1 << 15;
 
