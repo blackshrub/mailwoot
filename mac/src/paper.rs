@@ -663,7 +663,9 @@ impl Paper {
                 return;
             }
             let subject = state.subject.borrow();
-            pen.paragraph(&t.subject, &t.text, &subject, SIDE, TOP, 22.0, wide - 2.0 * SIDE, 4);
+            if dirty.origin.y < TOP + 4.0 * 22.0 {
+                pen.paragraph(&t.subject, &t.text, &subject, SIDE, TOP, 22.0, wide - 2.0 * SIDE, 4);
+            }
             let press = state.press.borrow();
             let place = |wanted: Press| press.iter().position(|(_, one)| *one == wanted);
             if state.aside.get() > 0

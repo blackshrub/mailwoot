@@ -146,7 +146,7 @@ define_class!(
 
         #[unsafe(method(updateLayer))]
         fn update_layer(&self) {
-            crate::with_mails(|mails| tiles::show(self, self.bounds(), true, &|pen, _| self.draw(pen, &mails.accounts.borrow())));
+            crate::with_mails(|mails| tiles::show(self, self.bounds(), true, &|pen, dirty| self.draw(pen, dirty, &mails.accounts.borrow())));
         }
 
         #[unsafe(method(mouseMoved:))]
@@ -262,7 +262,7 @@ impl Places {
         self.setNeedsDisplay(true);
     }
 
-    fn draw(&self, pen: &Pen, accounts: &[Account]) {
+    fn draw(&self, pen: &Pen, dirty: NSRect, accounts: &[Account]) {
         let counts = self.ivars().counts.borrow();
         themed(|t| {
             pen.fill(self.bounds(), &t.white);
@@ -276,6 +276,9 @@ impl Places {
             // An open account shows its Inbox as a line of its own, and that one is marked.
             let open = self.ivars().open.get();
             for (n, (item, y)) in self.rows().into_iter().enumerate() {
+                if y + ROW <= dirty.origin.y || y >= dirty.origin.y + dirty.size.height {
+                    continue;
+                }
                 let mine = chosen == Some(item.place()) && !matches!(item, Item::Account(id) if open == Some(id));
                 let behind = rect(8.0, y + 2.0, WIDTH - 16.0, ROW - 4.0);
                 if mine {

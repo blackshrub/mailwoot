@@ -16,7 +16,7 @@ use objc2_quartz_core::{CALayer, CATransaction};
 
 use crate::draw::{Pen, rect, rgb};
 
-/// The height of a band.
+/// The height of a band. A view that is hardly higher is one band, so that nothing in it is drawn twice.
 const BAND: f64 = 128.0;
 const NAME: &str = "band ";
 
@@ -24,9 +24,10 @@ const NAME: &str = "band ";
 pub fn show(view: &NSView, area: CGRect, again: bool, paint: &dyn Fn(&mut Pen, CGRect)) {
     let (Some(layer), size) = (view.layer(), view.bounds().size) else { return };
     let scale = view.window().map_or(2.0, |window| window.backingScaleFactor());
-    let (wide, high) = ((size.width * scale).round() as usize, (BAND * scale) as usize);
+    let band = if size.height <= 2.0 * BAND { size.height.ceil().max(1.0) } else { BAND };
+    let (wide, high) = ((size.width * scale).round() as usize, (band * scale) as usize);
     let end = (area.origin.y + area.size.height).min(size.height);
-    let wanted = (area.origin.y.max(0.0) / BAND) as usize..if wide == 0 { 0 } else { (end.max(0.0) / BAND).ceil() as usize };
+    let wanted = (area.origin.y.max(0.0) / band) as usize..if wide == 0 { 0 } else { (end.max(0.0) / band).ceil() as usize };
     CATransaction::begin();
     // Otherwise every new picture would fade in.
     CATransaction::setDisableActions(true);
@@ -38,14 +39,14 @@ pub fn show(view: &NSView, area: CGRect, again: bool, paint: &dyn Fn(&mut Pen, C
     for n in wanted.filter(|n| !there.contains(n)) {
         pixels.clear();
         pixels.resize(wide * high, 0_u32);
-        let top = n as f64 * BAND;
+        let top = n as f64 * band;
         // SAFETY: the memory is as large as the numbers say and outlives the context.
         let Some(to) = (unsafe {
             let how = CGImageAlphaInfo::PremultipliedFirst.0 | 2 << 12;
             CGBitmapContextCreate(pixels.as_mut_ptr().cast(), wide, high, 8, wide * 4, CGColorSpace::with_name(Some(kCGColorSpaceSRGB)).as_deref(), how)
         }) else { continue };
         CGContext::concat_ctm(Some(&to), CGAffineTransform { a: scale, b: 0.0, c: 0.0, d: -scale, tx: 0.0, ty: high as f64 + top * scale });
-        paint(&mut Pen::on(to), rect(0.0, top, size.width, BAND));
+        paint(&mut Pen::on(to), rect(0.0, top, size.width, band));
         let rows = high.min(((size.height - top) * scale).ceil() as usize);
         let (ground, runs) = split(&pixels[..wide * rows], wide);
         let name = NSString::from_str(&format!("{NAME}{n}"));
