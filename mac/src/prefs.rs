@@ -25,7 +25,7 @@ use crate::editor::{Editor, Format, Given};
 use crate::forms::{Form, LEFT, Page, STEP, put, right};
 use crate::keys::{self, KEYS};
 use crate::settings::{self, Own, Settings, Text};
-use crate::sidebar::{Shadow, delete_label, make_label, rename_label};
+use crate::sidebar::{delete_label, make_label, rename_label};
 use crate::touch::{Touch, fade};
 use crate::with_mails;
 
@@ -65,7 +65,7 @@ const HIGH: f64 = 672.0;
 /// The part with the pages, and the one with the title.
 const SIDE: f64 = 250.0;
 const TOP: f64 = 73.0;
-const ROW: f64 = 36.0;
+const ROW: f64 = 32.0;
 /// The field for the search, and where the right half of a page with a list begins.
 const FIELD: (f64, f64) = (705.0, 380.0);
 const HALF: f64 = 320.0;
@@ -139,22 +139,23 @@ define_class!(
             let (wide, high) = (self.bounds().size.width, self.bounds().size.height);
             themed(|t| {
                 pen.fill(self.bounds(), &t.white);
+                pen.fill(rect(0.0, 0.0, SIDE, high), &t.field);
                 for (row, (tab, name, icon)) in prefs.tabs().into_iter().enumerate() {
                     let (y, mine) = (TOP + row as f64 * ROW, tab == prefs.tab.get());
-                    let area = rect(0.0, y, SIDE, ROW);
+                    let area = rect(10.0, y, SIDE - 20.0, ROW);
                     if mine {
-                        pen.fill(area, &t.field);
+                        pen.round(area, 9.0, &t.idle);
                     }
-                    self.ivars().touch.draw(&pen, t, row, area, 0.0);
-                    pen.icon(icon(&t.icons), 20.0, y + 10.0, 16.0, if mine { &t.text } else { &t.place });
-                    pen.text(if mine { &t.chosen } else { &t.side }, if mine { &t.text } else { &t.place }, name, 48.0, y, ROW, SIDE - 60.0);
+                    self.ivars().touch.draw(&pen, t, row, area, 9.0);
+                    pen.icon(icon(&t.icons), 20.0, y + 7.0, 18.0, &t.accent);
+                    pen.text(if mine { &t.chosen } else { &t.side }, &t.text, name, 46.0, y, ROW, SIDE - 60.0);
                 }
                 let title = TABS.iter().find(|tab| tab.0 == prefs.tab.get()).map_or("", |tab| tab.1);
                 pen.text(&t.title, &t.text, title, SIDE + 20.0, 16.0, 40.0, FIELD.0 - SIDE - 30.0);
                 pen.fill(rect(SIDE, TOP - 1.0, wide - SIDE, 1.0), &t.line);
-                pen.round(rect(wide - WIDE + FIELD.0, 17.0, FIELD.1, 38.0), 8.0, &t.field);
-                pen.icon(&t.icons.search, wide - WIDE + FIELD.0 + 9.0, 27.0, 18.0, &t.light);
-                pen.fill(rect(SIDE, 0.0, 1.0, high), &t.field);
+                pen.round(rect(wide - WIDE + FIELD.0, 17.0, FIELD.1, 38.0), 19.0, &t.field);
+                pen.icon(&t.icons.search, wide - WIDE + FIELD.0 + 12.0, 27.0, 18.0, &t.light);
+                pen.fill(rect(SIDE, 0.0, 1.0, high), &t.line);
             });
         }
 
@@ -322,10 +323,7 @@ impl Prefs {
         scroll.setAutoresizingMask(Fit::ViewWidthSizable | Fit::ViewHeightSizable);
         scroll.setDocumentView(Some(&page));
         board.addSubview(&scroll);
-        let shadow = Shadow::new(mtm, rect(SIDE, 0.0, 10.0, HIGH));
-        shadow.setAutoresizingMask(Fit::ViewHeightSizable);
-        board.addSubview(&shadow);
-        let search = NSTextField::initWithFrame(NSTextField::alloc(mtm), rect(FIELD.0 + 34.0, 27.0, FIELD.1 - 44.0, 18.0));
+        let search = NSTextField::initWithFrame(NSTextField::alloc(mtm), rect(FIELD.0 + 36.0, 27.0, FIELD.1 - 52.0, 18.0));
         search.setFont(Some(&NSFont::systemFontOfSize(14.0)));
         search.setPlaceholderString(Some(&NSString::from_str("Search settings")));
         search.setAccessibilityLabel(Some(&NSString::from_str("Search settings")));

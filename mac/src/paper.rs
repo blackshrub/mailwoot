@@ -31,7 +31,7 @@ const TOP: f64 = 21.0;
 const STEP: f64 = 66.0;
 /// From the top of an open mail to its text.
 const HEAD: f64 = 74.0;
-const BUTTON: (f64, f64) = (150.0, 45.0);
+const BUTTON: (f64, f64) = (116.0, 36.0);
 /// How high an open mail is thought to be until it is laid out.
 const GUESS: f64 = 200.0;
 /// A card for a file, and the least width of one.
@@ -641,7 +641,7 @@ impl Paper {
                     press.push((area, Press::Edit(id)));
                 } else {
                     press.push((area, Press::Reply(id)));
-                    press.push((rect(SIDE + BUTTON.0 + 20.0, y, BUTTON.0, BUTTON.1), Press::Forward(id)));
+                    press.push((rect(SIDE + BUTTON.0 + 10.0, y, BUTTON.0, BUTTON.1), Press::Forward(id)));
                 }
                 y += BUTTON.1 + 30.0;
             }
@@ -1084,10 +1084,10 @@ impl Paper {
                     Press::Reply(_) => ("Reply", &t.icons.reply),
                     _ => ("Forward", &t.icons.forward),
                 };
-                state.touch.draw(pen, t, n, area, 5.0);
-                pen.border(area, 5.0, &t.line);
-                pen.icon(icon, area.origin.x + 21.0, area.origin.y + 10.5, 24.0, &t.light);
-                pen.text(&t.answer, &t.grey, name, area.origin.x + 60.0, area.origin.y, area.size.height, area.size.width - 60.0);
+                state.touch.draw(pen, t, n, area, area.size.height / 2.0);
+                pen.border(area, area.size.height / 2.0, &t.line);
+                pen.icon(icon, area.origin.x + 14.0, area.origin.y + 9.0, 18.0, &t.text);
+                pen.text(&t.answer, &t.text, name, area.origin.x + 41.0, area.origin.y, area.size.height, area.size.width - 50.0);
             }
         });
     }

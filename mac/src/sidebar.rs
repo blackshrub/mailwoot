@@ -1,4 +1,4 @@
-//! The column on the left: new mail and refresh, which stay in place, and under them every account with its unread count.
+//! The column on the left: the places of all accounts together, and under them every account, each with its unread count.
 use std::cell::{Cell, RefCell};
 
 use engine::changes::Action;
@@ -9,7 +9,7 @@ use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{NSAutoresizingMaskOptions, NSDragOperation, NSDraggingInfo, NSEvent, NSMenu, NSMenuItem, NSScrollView, NSScrollerStyle, NSView};
-use objc2_foundation::{NSArray, NSPoint, NSRect, NSSize, NSString};
+use objc2_foundation::{NSArray, NSRect, NSSize, NSString};
 
 use crate::deed::{self, Deed};
 use crate::draw::{Pen, rect, rgb, themed};
@@ -17,109 +17,11 @@ use crate::mails::{Counts, Place, START};
 use crate::{settings, tiles};
 use crate::touch::{Touch, fade};
 
-pub const WIDTH: f64 = 250.0;
-/// Everything above "All Inboxes" stays when the accounts scroll.
-const TOP: f64 = 74.0;
-const ROW: f64 = 36.0;
-const ALL: f64 = 78.0 - TOP;
-/// The line between what gathers all accounts and the accounts.
-const LINE: f64 = ALL + ROW * (1 + Folder::GATHERED.len()) as f64 + 10.0;
-
-define_class!(
-    // SAFETY: NSView may be subclassed, and only methods meant for it are overridden.
-    #[unsafe(super(NSView))]
-    #[name = "EmailSidebar"]
-    #[ivars = Touch]
-    pub struct Sidebar;
-
-    impl Sidebar {
-        #[unsafe(method(isFlipped))]
-        fn is_flipped(&self) -> bool {
-            true
-        }
-
-        #[unsafe(method(wantsUpdateLayer))]
-        fn wants_layer(&self) -> bool {
-            true
-        }
-
-        #[unsafe(method(updateLayer))]
-        fn update_layer(&self) {
-            tiles::show(self, self.bounds(), true, &|pen, _| {
-                themed(|t| {
-                    pen.fill(self.bounds(), &t.white);
-                    let pill = rect(13.0, 30.0, 116.0, 33.0);
-                    pen.shadowed(1.0, 5.0, &t.pill_shade, || pen.round(pill, 16.5, if t.dark { &t.pill } else { &t.white }));
-                    self.ivars().draw(pen, t, COMPOSE, pill, 16.5);
-                    self.ivars().draw(pen, t, REFRESH, rect(206.0, 31.0, 32.0, 32.0), 8.0);
-                    pen.icon(&t.icons.pencil, 26.0, 36.5, 20.0, &t.accent);
-                    pen.text(&t.compose, &t.accent, "Compose", 53.0, 39.0, 15.0, 70.0);
-                    pen.icon(&t.icons.refresh, 210.0, 35.0, 24.0, &t.light);
-                });
-            });
-        }
-
-        #[unsafe(method(mouseMoved:))]
-        fn mouse_moved(&self, event: &NSEvent) {
-            self.ivars().over(self, self.at(event));
-        }
-
-        #[unsafe(method(mouseExited:))]
-        fn mouse_exited(&self, _event: &NSEvent) {
-            self.ivars().over(self, None);
-        }
-
-        #[unsafe(method(mouseDown:))]
-        fn mouse_down(&self, event: &NSEvent) {
-            self.ivars().down(self, self.at(event));
-        }
-
-        #[unsafe(method(mouseUp:))]
-        fn mouse_up(&self, event: &NSEvent) {
-            match self.ivars().up(self, self.at(event)) {
-                Some(COMPOSE) => crate::composer::open(crate::composer::Start::New),
-                // The same as coming back to the window: all accounts are asked now.
-                Some(REFRESH) => crate::with_mails(|mails| mails.tell(Event::Front(true))),
-                _ => {}
-            }
-        }
-    }
-);
-
-const COMPOSE: usize = 0;
-const REFRESH: usize = 1;
-
-impl Sidebar {
-    pub fn new(mtm: MainThreadMarker, frame: NSRect) -> (Retained<Self>, Retained<Places>) {
-        // SAFETY: the usual way to make a view.
-        let this: Retained<Self> = unsafe {
-            msg_send![super(Self::alloc(mtm).set_ivars(Touch::default())), initWithFrame: rect(frame.origin.x, frame.origin.y, WIDTH, frame.size.height)]
-        };
-        Touch::watch(&this);
-        let places = Places::new(mtm);
-        let scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), rect(0.0, TOP, WIDTH, frame.size.height - TOP));
-        scroll.setAutomaticallyAdjustsContentInsets(false);
-        scroll.setHasVerticalScroller(true);
-        scroll.setScrollerStyle(NSScrollerStyle::Overlay);
-        scroll.setDrawsBackground(false);
-        scroll.setAutoresizingMask(NSAutoresizingMaskOptions::ViewHeightSizable);
-        scroll.setDocumentView(Some(&places));
-        this.addSubview(&scroll);
-        (this, places)
-    }
-}
-
-impl Sidebar {
-    fn at(&self, event: &NSEvent) -> Option<usize> {
-        let at = self.convertPoint_fromView(event.locationInWindow(), None);
-        match at.x {
-            _ if !(28.0..66.0).contains(&at.y) => None,
-            13.0..129.0 => Some(COMPOSE),
-            204.0..240.0 => Some(REFRESH),
-            _ => None,
-        }
-    }
-}
+pub const WIDTH: f64 = 232.0;
+const ROW: f64 = 32.0;
+/// Where the rows start, and where the heading over the accounts stands.
+const ALL: f64 = 4.0;
+const HEADING: f64 = ALL + ROW * (1 + Folder::GATHERED.len()) as f64 + 14.0;
 
 #[derive(Default)]
 pub struct PlacesState {
@@ -304,14 +206,22 @@ impl Places {
         self.rows().iter().position(|(_, y)| (*y..y + ROW).contains(&at.y))
     }
 
-    fn new(mtm: MainThreadMarker) -> Retained<Self> {
+    /// The places in a view that scrolls. macOS puts the material of a sidebar behind them.
+    pub fn new(mtm: MainThreadMarker, frame: NSRect) -> (Retained<NSScrollView>, Retained<Self>) {
         let this = Self::alloc(mtm).set_ivars(PlacesState { chosen: Cell::new(Some(START)), ..PlacesState::default() });
         // SAFETY: the usual way to make a view.
-        let this: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: rect(0.0, 0.0, WIDTH, ROW)] };
+        let this: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: rect(0.0, 0.0, frame.size.width, ROW)] };
         Touch::watch(&this);
         this.registerForDraggedTypes(&NSArray::from_retained_slice(&[NSString::from_str(crate::list::DRAG)]));
+        this.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
         this.fit();
-        this
+        let scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), frame);
+        scroll.setAutomaticallyAdjustsContentInsets(false);
+        scroll.setHasVerticalScroller(true);
+        scroll.setScrollerStyle(NSScrollerStyle::Overlay);
+        scroll.setDrawsBackground(false);
+        scroll.setDocumentView(Some(&this));
+        (scroll, this)
     }
 
     fn menu_at(&self, event: &NSEvent) -> Option<Retained<NSMenu>> {
@@ -387,7 +297,7 @@ impl Places {
         if next != now {
             self.choose(places[next]);
             if let Some((_, y)) = self.rows().iter().find(|(item, _)| item.place() == places[next]) {
-                self.scrollRectToVisible(rect(0.0, *y, WIDTH, ROW));
+                self.scrollRectToVisible(rect(0.0, *y, 1.0, ROW));
             }
         }
     }
@@ -396,7 +306,7 @@ impl Places {
     fn rows(&self) -> Vec<(Item, f64)> {
         let mut rows = vec![(Item::All, ALL)];
         rows.extend((1..).zip(Folder::GATHERED).map(|(n, folder)| (Item::Folder(None, folder), ALL + ROW * f64::from(n))));
-        let mut y = LINE + 11.0;
+        let mut y = HEADING + 20.0;
         let mut add = |item| {
             rows.push((item, y));
             y += ROW;
@@ -417,7 +327,7 @@ impl Places {
 
     pub fn fit(&self) {
         let end = self.rows().last().map_or(0.0, |(_, y)| y + ROW + 10.0);
-        self.setFrameSize(NSSize::new(WIDTH, end));
+        self.setFrameSize(NSSize::new(self.frame().size.width, end));
         self.setNeedsDisplay(true);
     }
 
@@ -445,20 +355,33 @@ impl Places {
         }
     }
 
+    /// How much is unread in an Inbox, or in all of them.
+    pub fn unread(&self, place: Place) -> Option<u32> {
+        let counts = self.ivars().counts.borrow();
+        match (place.folder, place.account) {
+            (Folder::Inbox | Folder::Unread, None) => Some(counts.unread.iter().sum()),
+            (Folder::Inbox, Some(account)) => counts.unread.get(usize::from(account)).copied(),
+            _ => None,
+        }
+    }
+
     pub fn count(&self, counts: Counts) {
         *self.ivars().counts.borrow_mut() = counts;
         self.setNeedsDisplay(true);
     }
 
+    /// Nothing is drawn behind the rows, so that the material of the sidebar shows.
     fn draw(&self, pen: &Pen, dirty: NSRect, accounts: &[Account]) {
         let counts = self.ivars().counts.borrow();
         let (icons, all_counts) = settings::with(|settings| (settings.sidebar_icons, settings.show_unread_for_all));
+        let wide = self.bounds().size.width;
         themed(|t| {
-            pen.fill(self.bounds(), &t.white);
-            pen.fill(rect(30.0, LINE, 220.0, 1.0), &t.line);
+            if !accounts.is_empty() {
+                pen.text(&t.tag, &t.grey, "Accounts", 20.0, HEADING, 14.0, wide - 40.0);
+            }
             let count = |n: Option<&u32>, y: f64| {
                 if let Some(n) = n.filter(|n| **n > 0) {
-                    pen.text_right(&t.count, &t.light, &n.to_string(), 234.0, y + 12.0, 14.0);
+                    pen.text_right(&t.count, &t.grey, &n.to_string(), wide - 20.0, y + 9.0, 14.0);
                 }
             };
             let chosen = self.ivars().chosen.get();
@@ -469,29 +392,24 @@ impl Places {
                     continue;
                 }
                 let mine = chosen == Some(item.place()) && !matches!(item, Item::Account(id) if open == Some(id));
-                let behind = rect(8.0, y + 2.0, WIDTH - 16.0, ROW - 4.0);
+                let behind = rect(10.0, y, wide - 20.0, ROW);
                 if mine {
-                    pen.round(behind, 8.0, &t.selected);
+                    pen.round(behind, 9.0, &t.idle);
                 } else {
-                    self.ivars().touch.draw(pen, t, n, behind, 8.0);
+                    self.ivars().touch.draw(pen, t, n, behind, 9.0);
                 }
-                let (font, color) = if mine { (&t.chosen, &t.text) } else { (&t.side, &t.grey) };
+                let font = if mine { &t.chosen } else { &t.side };
                 match item {
                     Item::All => {
-                        pen.disc(rect(19.0, y + 10.0, 18.0, 18.0), &t.accent);
-                        pen.icon(&t.icons.email, 22.0, y + 13.0, 12.0, &t.on_accent);
-                        pen.text(font, color, "All Inboxes", 49.0, y + 9.0, 17.0, 160.0);
+                        pen.icon(&t.icons.inboxes, 20.0, y + 7.0, 18.0, &t.accent);
+                        pen.text(font, &t.text, "All Inboxes", 46.0, y + 7.5, 17.0, wide - 100.0);
                         count(Some(&counts.unread.iter().sum()), y);
                     }
                     Item::Account(id) => {
                         let Some(account) = accounts.iter().find(|a| a.id == id) else { continue };
-                        if account.color != settings::NO_COLOR {
-                            pen.fill(rect(12.0, y + 8.0, 2.0, 22.0), &rgb(account.color));
-                        }
-                        pen.disc(rect(19.0, y + 10.0, 18.0, 18.0), &rgb(0xa0c3ff));
-                        pen.disc(rect(24.5, y + 13.0, 7.0, 7.0), &rgb(0x4374e0));
-                        pen.round(rect(22.0, y + 21.0, 12.0, 6.0), 3.0, &rgb(0x4374e0));
-                        pen.text(font, color, &account.name, 49.0, y + 9.0, 17.0, 168.0);
+                        let own = if account.color == settings::NO_COLOR { t.accent.clone() } else { rgb(account.color) };
+                        pen.icon(&t.icons.person, 20.0, y + 7.0, 18.0, &own);
+                        pen.text(font, &t.text, &account.name, 46.0, y + 7.5, 17.0, wide - 100.0);
                         count(counts.unread.get(usize::from(id)), y);
                     }
                     Item::Folder(account, folder) => {
@@ -511,14 +429,14 @@ impl Places {
                         };
                         // The folders of an account are set in under its name.
                         let (x, listed, numbers): (_, &[Folder], _) =
-                            if account.is_some() { (31.0, &Folder::LISTED, &counts.open) } else { (19.0, &Folder::GATHERED, &counts.gathered) };
+                            if account.is_some() { (38.0, &Folder::LISTED, &counts.open) } else { (20.0, &Folder::GATHERED, &counts.gathered) };
                         let mut left = x;
                         if icons {
-                            pen.icon(icon, x, y + 10.0, 18.0, if mine { &t.accent } else { &t.place });
-                            left += 30.0;
+                            pen.icon(icon, x, y + 7.0, 18.0, &t.accent);
+                            left += 26.0;
                         }
                         let name = if let (Folder::Label(number), Some(account)) = (folder, account) { label(account, number).map(|label| label.1).unwrap_or_default() } else { folder.name().into() };
-                        pen.text(font, color, &name, left, y + 9.0, 17.0, 205.0 - left);
+                        pen.text(font, &t.text, &name, left, y + 7.5, 17.0, wide - 54.0 - left);
                         if !all_counts && folder != Folder::Inbox {
                             continue;
                         }
@@ -527,34 +445,5 @@ impl Places {
                 }
             }
         });
-    }
-}
-
-define_class!(
-    // SAFETY: NSView may be subclassed, and only methods meant for it are overridden.
-    #[unsafe(super(NSView))]
-    #[name = "EmailSidebarShadow"]
-    pub struct Shadow;
-
-    impl Shadow {
-        #[unsafe(method(drawRect:))]
-        fn draw_rect(&self, _dirty: NSRect) {
-            if let Some(pen) = Pen::current() {
-                pen.gradient(self.bounds(), 0, (0, 0.0), false, true, 0.07);
-            }
-        }
-
-        /// Clicks go to the list underneath.
-        #[unsafe(method_id(hitTest:))]
-        fn hit_test(&self, _at: NSPoint) -> Option<Retained<NSView>> {
-            None
-        }
-    }
-);
-
-impl Shadow {
-    pub fn new(mtm: MainThreadMarker, frame: NSRect) -> Retained<Self> {
-        // SAFETY: the usual way to make a view.
-        unsafe { msg_send![Self::alloc(mtm), initWithFrame: frame] }
     }
 }

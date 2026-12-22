@@ -49,18 +49,18 @@ use objc2::rc::Retained;
 use objc2::runtime::{ProtocolObject, Sel};
 use objc2::{MainThreadMarker, MainThreadOnly, Message, class, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSAlert, NSAlertFirstButtonReturn, NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSApplicationTerminateReply, NSApplicationDidHideNotification, NSApplicationDidUnhideNotification, NSAutoresizingMaskOptions as Fit, NSBackingStoreType, NSEventModifierFlags as Held, NSMenu,
-    NSMenuItem, NSModalResponse, NSScreen, NSText, NSTextField, NSView, NSWindow, NSWindowButton, NSWindowDidChangeOcclusionStateNotification, NSWindowDidDeminiaturizeNotification,
-    NSWindowDidMiniaturizeNotification, NSWindowOcclusionState, NSWindowStyleMask, NSWindowWillCloseNotification, NSWindowTitleVisibility,
+    NSAlert, NSAlertFirstButtonReturn, NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSApplicationTerminateReply, NSApplicationDidHideNotification, NSApplicationDidUnhideNotification, NSAutoresizingMaskOptions as Fit, NSBackingStoreType, NSEventModifierFlags as Held, NSLayoutConstraint, NSMenu,
+    NSMenuItem, NSModalResponse, NSScreen, NSSplitViewController, NSSplitViewItem, NSSystemColorsDidChangeNotification, NSText, NSTextField, NSTitlebarSeparatorStyle, NSView, NSViewController, NSWindow, NSWindowDidBecomeKeyNotification, NSWindowDidResignKeyNotification, NSWindowDidChangeOcclusionStateNotification, NSWindowDidDeminiaturizeNotification,
+    NSWindowDidMiniaturizeNotification, NSWindowOcclusionState, NSWindowStyleMask, NSWindowWillCloseNotification,
 };
-use objc2_foundation::{NSArray, NSNotification, NSNotificationCenter, NSObject, NSObjectProtocol, NSPoint, NSSize, NSString};
+use objc2_foundation::{NSArray, NSNotification, NSNotificationCenter, NSObject, NSObjectProtocol, NSSize, NSString, NSUserDefaults};
 
 use crate::draw::rect;
 use crate::header::Header;
 use crate::list::{List, Shown};
 use crate::mails::{Answer, Found, Mails, Place, START};
 use crate::reader::Reader;
-use crate::sidebar::{Places, Shadow, Sidebar};
+use crate::sidebar::Places;
 
 pub struct Window {
     pub window: Retained<NSWindow>,
@@ -82,6 +82,17 @@ impl Window {
         self.place.get()
     }
 
+    /// What we draw ourselves: the places, the list and the mail. The toolbar and what lies behind the places belong to macOS.
+    fn panes(&self) -> Vec<Retained<NSView>> {
+        [&**self.places as &NSView, &self.list, &self.reader.scroll].into_iter().filter_map(ground).collect()
+    }
+
+    /// The small line under the name of the place says how much of it is unread.
+    fn tell(&self) {
+        let unread = self.places.unread(self.place()).filter(|n| *n > 0 && self.header.typed().trim().is_empty());
+        self.header.tell(&unread.map(|n| format!("{n} unread")).unwrap_or_default());
+    }
+
     pub fn go(&self, place: Place) {
         self.place.set(place);
         self.header.write("");
@@ -89,6 +100,7 @@ impl Window {
             self.header.name(&mails.title(place));
             mails.list(place, "");
         });
+        self.tell();
     }
 
     /// Shows what fits the text. Without a text the place from before comes back.
@@ -101,6 +113,7 @@ impl Window {
             let named = named.map_or("", |rest| rest.split(['"', ' ', ')']).next().unwrap_or_default());
             self.header.name(&format!("Searching {}", if named.is_empty() && place.account.is_none() { "All" } else { named }));
         }
+        self.tell();
         let text = text.trim().to_string();
         with_mails(|mails| mails.list(place, &text));
         // What is on this Mac shows at once. Gmail is asked about the rest when the person stops typing for a moment.
@@ -224,7 +237,10 @@ fn take_answer(wait: Duration) -> bool {
         Some(Answer::List(found)) => with_window(|w| w.listed(found)),
         Some(Answer::Counts(counts)) => {
             badge(counts.unread.iter().sum());
-            with_window(|w| w.places.count(counts));
+            with_window(|w| {
+                w.places.count(counts);
+                w.tell();
+            });
         }
         Some(Answer::Accounts(mut accounts)) => {
             prefs::left(&accounts);
@@ -444,6 +460,21 @@ define_class!(
             DispatchQueue::main().exec_async(front);
         }
 
+        /// Another window, or another app, has the keyboard now.
+        #[unsafe(method(keyed:))]
+        fn keyed(&self, _note: &NSNotification) {
+            with_window(|w| {
+                let there = w.window.firstResponder().is_some_and(|there| std::ptr::eq(Retained::as_ptr(&there).cast::<List>(), &*w.list));
+                w.list.has_keys(there && w.window.isKeyWindow());
+            });
+        }
+
+        /// The person has chosen another accent colour for their Mac.
+        #[unsafe(method(recoloured:))]
+        fn recoloured(&self, _note: &NSNotification) {
+            DispatchQueue::main().exec_async(dress);
+        }
+
         #[unsafe(method(addAccount:))]
         fn add_account(&self, _sender: Option<&NSObject>) {
             bring();
@@ -568,7 +599,7 @@ fn look(seen: bool) {
     SIGHT.set((turn + 1, rests && !seen));
     if seen && rests {
         with_window(|w| {
-            w.window.contentView().inspect(|root| each(root, &|view| view.setNeedsDisplay(true)));
+            w.panes().iter().for_each(|pane| each(pane, &|view| view.setNeedsDisplay(true)));
             w.reader.wake();
         });
     } else if !seen && !rests {
@@ -582,7 +613,7 @@ fn look(seen: bool) {
             with_window(|w| {
                 w.reader.rest();
                 // SAFETY: a layer may lose its picture at any time.
-                w.window.contentView().inspect(|root| each(root, &|view| {
+                w.panes().iter().for_each(|pane| each(pane, &|view| {
                     tiles::drop_all(view);
                     view.layer().inspect(|layer| unsafe { layer.setContents(None) });
                 }));
@@ -662,7 +693,9 @@ pub fn redraw() {
     let ground = draw::themed(|t| t.ground());
     for window in NSApplication::sharedApplication(mtm).windows().to_vec() {
         let Some(root) = window.contentView() else { continue };
-        if root.downcast_ref::<Root>().is_some() || composer::is_ground(&root) || prefs::is_board(&root) {
+        let mut mail = root.downcast_ref::<Root>().is_some();
+        with_window(|w| mail |= w.window == window);
+        if mail || composer::is_ground(&root) || prefs::is_board(&root) {
             window.setBackgroundColor(Some(&ground));
         }
         each(&root, &|view| {
@@ -671,7 +704,6 @@ pub fn redraw() {
         });
     }
     with_window(|w| {
-        w.header.redress();
         w.list.redraw();
         w.places.fit();
     });
@@ -691,6 +723,7 @@ fn show(mtm: MainThreadMarker) {
         with_window(|w| {
             w.list.show(found);
             w.places.count(counts);
+            w.tell();
         });
     } else {
         let (since, mut empty) = (std::time::Instant::now(), true);
@@ -772,6 +805,34 @@ pub fn prompt(title: &str, value: &str, button: &str, then: impl Fn(String) + 's
     with_front_window(|window| alert.beginSheetModalForWindow_completionHandler(window, Some(&chosen)));
 }
 
+/// The ground that a view of ours stands on, inside whatever AppKit has put around it.
+pub fn ground(view: &NSView) -> Option<Retained<NSView>> {
+    // SAFETY: the views above it stay for as long as this one is in them.
+    let mut at = unsafe { view.superview() };
+    while let Some(up) = at.take_if(|up| up.downcast_ref::<Root>().is_none()) {
+        // SAFETY: as above.
+        at = unsafe { up.superview() };
+    }
+    at
+}
+
+/// One of the panes side by side, with a ground that ends under the toolbar.
+fn pane(mtm: MainThreadMarker, wide: f64, high: f64) -> (Retained<NSViewController>, Retained<Root>) {
+    let (whole, ground) = (NSView::initWithFrame(NSView::alloc(mtm), rect(0.0, 0.0, wide, high)), root(mtm, wide, high));
+    ground.setTranslatesAutoresizingMaskIntoConstraints(false);
+    whole.addSubview(&ground);
+    let free = whole.safeAreaLayoutGuide();
+    NSLayoutConstraint::activateConstraints(&NSArray::from_retained_slice(&[
+        ground.topAnchor().constraintEqualToAnchor(&free.topAnchor()),
+        ground.bottomAnchor().constraintEqualToAnchor(&whole.bottomAnchor()),
+        ground.leadingAnchor().constraintEqualToAnchor(&whole.leadingAnchor()),
+        ground.trailingAnchor().constraintEqualToAnchor(&whole.trailingAnchor()),
+    ]));
+    let keeper = NSViewController::new(mtm);
+    keeper.setView(&whole);
+    (keeper, ground)
+}
+
 fn build(mtm: MainThreadMarker) -> Window {
     let area = NSScreen::mainScreen(mtm).map_or(rect(0.0, 0.0, 1440.0, 900.0), |s| s.visibleFrame());
     let style = NSWindowStyleMask::Titled
@@ -785,43 +846,52 @@ fn build(mtm: MainThreadMarker) -> Window {
         window.setReleasedWhenClosed(false);
         window
     };
-    // Not in the window itself, but Mission Control and the Dock show it.
-    window.setTitle(&NSString::from_str("Pulse Mail"));
-    window.setTitlebarAppearsTransparent(true);
-    window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
     window.setBackgroundColor(Some(&draw::themed(|t| t.ground())));
-    window.setMinSize(NSSize::new(1100.0, 500.0));
+    window.setMinSize(NSSize::new(900.0, 500.0));
 
-    let (wide, high) = (area.size.width, area.size.height);
-    let root = root(mtm, wide, high);
-    window.setContentView(Some(&root));
-
-    let top = header::HEIGHT;
-    let middle = sidebar::WIDTH + list::WIDTH;
-    let add = |view: &NSView, fit: Fit| {
-        view.setAutoresizingMask(fit);
-        root.addSubview(view);
+    let (high, rest) = (area.size.height, (area.size.width - sidebar::WIDTH - list::WIDTH).max(300.0));
+    let ((side, at_side), (middle, at_list), (right, at_mail)) = (pane(mtm, sidebar::WIDTH, high), pane(mtm, list::WIDTH, high), pane(mtm, rest, high));
+    let all = Fit::ViewWidthSizable | Fit::ViewHeightSizable;
+    let add = |ground: &Root, view: &NSView| {
+        view.setAutoresizingMask(all);
+        ground.addSubview(view);
     };
-    let (scroll, list) = List::new(mtm, rect(sidebar::WIDTH, top, list::WIDTH, high - top));
-    add(&scroll, Fit::ViewHeightSizable);
-    add(&header::Line::new(mtm, rect(middle, top, 1.0, high - top)), Fit::ViewHeightSizable);
+    let (scroll, places) = Places::new(mtm, rect(0.0, 0.0, sidebar::WIDTH, high));
+    add(&at_side, &scroll);
+    let (scroll, list) = List::new(mtm, rect(0.0, 0.0, list::WIDTH, high));
+    add(&at_list, &scroll);
     let mut data = PathBuf::new();
     with_mails(|mails| data = mails.dir().into());
-    let reader = Rc::new(Reader::new(mtm, rect(middle + 1.0, top, wide - middle - 1.0, high - top), data));
-    add(&reader.bar, Fit::ViewWidthSizable);
-    add(&reader.scroll, Fit::ViewWidthSizable | Fit::ViewHeightSizable);
-    let header = Header::new(mtm, rect(sidebar::WIDTH, 0.0, wide - sidebar::WIDTH, top));
-    add(&header, Fit::ViewWidthSizable);
-    let (sidebar, places) = Sidebar::new(mtm, rect(0.0, 0.0, sidebar::WIDTH, high));
-    add(&sidebar, Fit::ViewHeightSizable);
-    add(&Shadow::new(mtm, rect(sidebar::WIDTH, 0.0, 14.0, high)), Fit::ViewHeightSizable);
+    let reader = Rc::new(Reader::new(mtm, rect(0.0, 0.0, rest, high), data));
+    add(&at_mail, &reader.scroll);
 
-    let buttons = [NSWindowButton::CloseButton, NSWindowButton::MiniaturizeButton, NSWindowButton::ZoomButton];
-    for (n, button) in buttons.into_iter().enumerate() {
-        if let Some(button) = window.standardWindowButton(button) {
-            button.setFrameOrigin(NSPoint::new(9.0 + 20.0 * n as f64, button.frame().origin.y));
+    let panes = NSSplitViewController::new(mtm);
+    let items = [
+        (NSSplitViewItem::sidebarWithViewController(&side), 200.0, Some(340.0)),
+        (NSSplitViewItem::contentListWithViewController(&middle), 320.0, Some(640.0)),
+        (NSSplitViewItem::splitViewItemWithViewController(&right), 340.0, None),
+    ];
+    for (item, least, most) in &items {
+        item.setMinimumThickness(*least);
+        if let Some(most) = most {
+            item.setMaximumThickness(*most);
         }
+        item.setTitlebarSeparatorStyle(if most == &Some(340.0) { NSTitlebarSeparatorStyle::None } else { NSTitlebarSeparatorStyle::Line });
+        panes.addSplitViewItem(item);
     }
+    let split = panes.splitView();
+    window.setContentViewController(Some(&panes));
+    let header = Header::new(&window, Some(split.clone()));
+    // The window takes the size of what it holds, and here it is the other way round.
+    window.setFrame_display(area, false);
+    // As wide as the person left them, and the first time as we think best.
+    let kept = "NSSplitView Subview Frames mail";
+    if NSUserDefaults::standardUserDefaults().objectForKey(&NSString::from_str(kept)).is_none() {
+        window.layoutIfNeeded();
+        split.setPosition_ofDividerAtIndex(sidebar::WIDTH, 0);
+        split.setPosition_ofDividerAtIndex(sidebar::WIDTH + list::WIDTH, 1);
+    }
+    split.setAutosaveName(Some(&NSString::from_str("mail")));
     Window { window, header, places, list, reader, place: Cell::new(START), wanted: RefCell::default(), searches: Cell::new(0), acting: Cell::new(false) }
 }
 
@@ -864,16 +934,16 @@ pub fn menu() {
         ("Edit", vec![
             Do("Undo", sel!(undo:), "z", cmd), Do("Redo", sel!(redo:), "z", more(Held::Shift)), Line, Do("Cut", sel!(cut:), "x", cmd), Do("Copy", sel!(copy:), "c", cmd),
             Do("Paste", sel!(paste:), "v", cmd), Do("Paste without Style", sel!(pasteAsPlainText:), "v", more(Held::Option | Held::Shift)), Do("Select All", sel!(selectAll:), "a", cmd), Line,
-            Entry::Deed(Deed::Find),
+            Entry::Deed(Deed::Find), Key("Search All Emails", What::Search),
         ]),
         ("View", vec![
             Key("Previous Message", What::Step(-1)), Key("Next Message", What::Step(1)), Line, Key("Go to All Inbox", What::Go(Folder::Inbox)), Key("Go to Unread", What::Go(Folder::Unread)),
-            Key("Go to Sent", What::Go(Folder::Sent)), Line, Do("Enter Full Screen", sel!(toggleFullScreen:), "f", more(Held::Control)),
+            Key("Go to Sent", What::Go(Folder::Sent)), Line, Do("Toggle Sidebar", sel!(toggleSidebar:), "s", more(Held::Control)), Do("Enter Full Screen", sel!(toggleFullScreen:), "f", more(Held::Control)),
         ]),
         ("Thread", vec![
             Entry::Deed(Deed::Reply), Entry::Deed(Deed::ReplyAll), Entry::Deed(Deed::Forward), Line, Entry::Deed(Deed::Archive), Entry::Deed(Deed::Flag), Entry::Deed(Deed::Trash), Entry::Deed(Deed::Move),
             Entry::Deed(Deed::Labels), Entry::Deed(Deed::Snooze), Entry::Deed(Deed::Pin), Line, Entry::Deed(Deed::Read), Entry::Deed(Deed::Spam), Entry::Deed(Deed::Block), Entry::Deed(Deed::Leave), Line,
-            Entry::Deed(Deed::CopyLink), Entry::Deed(Deed::Pdf), Entry::Deed(Deed::Original),
+            Entry::Deed(Deed::Popout), Entry::Deed(Deed::CopyLink), Entry::Deed(Deed::Pdf), Entry::Deed(Deed::Original),
         ]),
         ("Window", vec![
             Do("Minimize", sel!(performMiniaturize:), "m", cmd), Do("Zoom", sel!(performZoom:), "m", more(Held::Control | Held::Option)), Line, Do("Message Viewer", sel!(messageViewer:), "0", cmd), Line,
@@ -988,7 +1058,7 @@ fn main() {
     } else {
         show(mtm);
     }
-    // SAFETY: `covered:` exists above and takes a notification. The delegate lives as long as the program.
+    // SAFETY: `covered:`, `keyed:` and `recoloured:` exist above and take a notification. The delegate lives as long as the program.
     unsafe {
         for change in [
             NSWindowDidChangeOcclusionStateNotification, NSWindowWillCloseNotification, NSWindowDidMiniaturizeNotification, NSWindowDidDeminiaturizeNotification,
@@ -996,6 +1066,10 @@ fn main() {
         ] {
             NSNotificationCenter::defaultCenter().addObserver_selector_name_object(&delegate, sel!(covered:), Some(change), None);
         }
+        for change in [NSWindowDidBecomeKeyNotification, NSWindowDidResignKeyNotification] {
+            NSNotificationCenter::defaultCenter().addObserver_selector_name_object(&delegate, sel!(keyed:), Some(change), None);
+        }
+        NSNotificationCenter::defaultCenter().addObserver_selector_name_object(&delegate, sel!(recoloured:), Some(NSSystemColorsDidChangeNotification), None);
     }
     app.run();
 }

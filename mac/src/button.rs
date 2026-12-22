@@ -170,14 +170,14 @@ impl Button {
                 pen.round(area, high / 2.0, if state.off.get() { &t.light } else { &t.accent });
             } else {
                 if state.on.get() {
-                    pen.round(area, 6.0, &t.selected);
+                    pen.round(area, high / 2.0, &t.selected);
                 }
                 if state.style != Style::Toast {
-                    state.touch.draw(pen, t, 0, area, 6.0);
+                    state.touch.draw(pen, t, 0, area, high / 2.0);
                 }
             }
             if state.style == Style::Framed {
-                pen.border(area, 5.0, &t.line);
+                pen.border(area, high / 2.0, &t.line);
             }
             let color = match state.style {
                 _ if state.off.get() && !full => &t.light,

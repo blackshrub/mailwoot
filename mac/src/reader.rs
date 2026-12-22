@@ -1,4 +1,4 @@
-//! The pane on the right: its bar of buttons, and the conversation under it. Our own engine lays the mails out and the pane draws them, so no
+//! The pane on the right: the conversation. Our own engine lays the mails out and the pane draws them, so no
 //! browser is needed, and the neighbours of the open mail are laid out before anybody asks for them.
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -9,126 +9,25 @@ use std::time::Duration;
 use engine::changes::Action;
 use engine::page::layout::Sizes;
 use objc2::rc::Retained;
-use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
-use objc2_app_kit::{NSAutoresizingMaskOptions as Fit, NSBackingStoreType, NSEvent, NSScrollView, NSView, NSWindow, NSWindowStyleMask};
+use objc2::{MainThreadMarker, MainThreadOnly};
+use objc2_app_kit::{NSAutoresizingMaskOptions as Fit, NSBackingStoreType, NSScrollView, NSView, NSWindow, NSWindowStyleMask};
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 
 use crate::composer::{self, Start};
-use crate::deed::{self, Deed};
-use crate::draw::{rect, themed};
+use crate::draw::rect;
 use crate::find::{self, Finder};
+use crate::header::Header;
 use crate::pages::Pages;
 use crate::paper::{BASE, Paper};
 use crate::pictures::Pictures;
 use crate::settings;
 use crate::stack::Stack;
-use crate::tiles;
-use crate::touch::{Touch, fade};
+use crate::touch::fade;
 
-const BAR: f64 = 40.0;
 /// So long the window waits for a page before it shows the head of the mail without it. Nearly every page takes less than one.
 const PATIENCE: Duration = Duration::from_millis(12);
 
-/// The middle of each button on the bar, from the right: spam, unread, trash, more and a window of its own.
-const BUTTONS: [f64; 5] = [237.0, 187.0, 137.0, 87.0, 36.0];
-const HINTS: [&str; 5] = ["Mark as Spam", "Mark as Unread", "Trash", "More", "Open in New Window"];
-
-#[derive(Default)]
-pub struct BarState {
-    touch: Touch,
-    /// It stands in a window of its own, which cannot be opened once more.
-    popped: bool,
-}
-
-define_class!(
-    // SAFETY: NSView may be subclassed, and only methods meant for it are overridden.
-    #[unsafe(super(NSView))]
-    #[name = "EmailReaderBar"]
-    #[ivars = BarState]
-    pub struct Bar;
-
-    impl Bar {
-        #[unsafe(method(isFlipped))]
-        fn is_flipped(&self) -> bool {
-            true
-        }
-
-        #[unsafe(method(wantsUpdateLayer))]
-        fn wants_layer(&self) -> bool {
-            true
-        }
-
-        #[unsafe(method(updateLayer))]
-        fn update_layer(&self) {
-            tiles::show(self, self.bounds(), true, &|pen, _| {
-                let wide = self.bounds().size.width;
-                themed(|t| {
-                    pen.fill(self.bounds(), &t.white);
-                    let icons = [&t.icons.spam, &t.icons.unread, &t.icons.trash, &t.icons.more, &t.icons.popout];
-                    for (n, (from_right, icon)) in BUTTONS.into_iter().zip(icons).enumerate().take(self.count()) {
-                        self.ivars().touch.draw(pen, t, n, rect(wide - from_right - 16.0, 4.0, 32.0, 32.0), 8.0);
-                        pen.icon(icon, wide - from_right - 12.0, 8.0, 24.0, &t.light);
-                    }
-                    if !self.ivars().popped {
-                        pen.fill(rect(wide - 62.0, 5.0, 1.0, 30.0), &t.line);
-                    }
-                });
-            });
-        }
-
-        #[unsafe(method(mouseMoved:))]
-        fn mouse_moved(&self, event: &NSEvent) {
-            let at = self.at(event);
-            self.ivars().touch.over(self, at);
-            self.setToolTip(at.map(|at| NSString::from_str(HINTS[at])).as_deref());
-        }
-
-        #[unsafe(method(mouseExited:))]
-        fn mouse_exited(&self, _event: &NSEvent) {
-            self.ivars().touch.over(self, None);
-        }
-
-        #[unsafe(method(mouseDown:))]
-        fn mouse_down(&self, event: &NSEvent) {
-            self.ivars().touch.down(self, self.at(event));
-        }
-
-        #[unsafe(method(mouseUp:))]
-        fn mouse_up(&self, event: &NSEvent) {
-            let button = self.ivars().touch.up(self, self.at(event));
-            let mut open = None;
-            of(self, |reader| open = reader.open.get());
-            let (Some(button), Some(mail)) = (button, open) else { return };
-            // In Spam and in Trash the same button takes it out again.
-            match button {
-                0 => deed::run(Deed::Spam, &[mail]),
-                1 => deed::run(Deed::Read, &[mail]),
-                2 => deed::run(Deed::Trash, &[mail]),
-                3 => {
-                    let menu = deed::menu(self.mtm(), &[mail], true);
-                    let foot = NSPoint::new(self.bounds().size.width - BUTTONS[3] - 16.0, BAR);
-                    menu.popUpMenuPositioningItem_atLocation_inView(None, foot, Some(self));
-                }
-                _ => popout(mail),
-            }
-        }
-    }
-);
-
-impl Bar {
-    fn count(&self) -> usize {
-        BUTTONS.len() - usize::from(self.ivars().popped)
-    }
-
-    fn at(&self, event: &NSEvent) -> Option<usize> {
-        let at = self.convertPoint_fromView(event.locationInWindow(), None);
-        let from_right = self.bounds().size.width - at.x;
-        BUTTONS.iter().position(|middle| (middle - from_right).abs() <= 18.0).filter(|at_| (0.0..BAR).contains(&at.y) && *at_ < self.count())
-    }
-}
-
 pub struct Reader {
-    pub bar: Retained<Bar>,
     pub scroll: Retained<NSScrollView>,
     pub paper: Retained<Paper>,
     /// One set for all readers, so that a mail that opens in a window of its own is laid out already.
@@ -136,6 +35,8 @@ pub struct Reader {
     pages: Rc<Pages>,
     /// The window of its own, if this is not the pane beside the list.
     window: Option<Retained<NSWindow>>,
+    /// The toolbar of that window. The one of the window with the list belongs to that window.
+    header: Option<Retained<Header>>,
     finder: RefCell<Option<Retained<Finder>>>,
     stack: RefCell<Option<Retained<Stack>>>,
     open: Cell<Option<u32>>,
@@ -159,13 +60,18 @@ pub fn all() -> Vec<Rc<Reader>> {
 
 /// The reader that a view belongs to.
 pub fn of(view: &NSView, f: impl FnOnce(&Reader)) {
-    if let Some(reader) = all().into_iter().find(|reader| view.isDescendantOf(&reader.paper) || view.isDescendantOf(&reader.bar) || reader.finder.borrow().as_ref().is_some_and(|finder| view.isDescendantOf(finder))) {
+    if let Some(reader) = all().into_iter().find(|reader| view.isDescendantOf(&reader.paper) || reader.finder.borrow().as_ref().is_some_and(|finder| view.isDescendantOf(finder))) {
         f(&reader);
     }
 }
 
 fn popped_front() -> Option<Rc<Reader>> {
     POPPED.with_borrow(|all| all.iter().find(|reader| reader.window.as_ref().is_some_and(|window| window.isKeyWindow())).cloned())
+}
+
+/// The mail that is open in this window.
+pub fn open_in(window: &NSWindow) -> Option<u32> {
+    all().iter().find(|reader| reader.paper.window().is_some_and(|own| std::ptr::eq(&*own, window)))?.open.get()
 }
 
 /// The mail in the window in front, if that one has a conversation of its own.
@@ -215,9 +121,9 @@ pub fn popout(mail: u32) {
         let root = crate::root(mtm, wide, high);
         window.setContentView(Some(&root));
         let reader = Rc::new(Reader::beside(mtm, rect(0.0, 0.0, wide, high), w.reader.pictures.clone(), w.reader.pages.clone(), Some(window)));
-        reader.bar.setAutoresizingMask(Fit::ViewWidthSizable);
         reader.scroll.setAutoresizingMask(Fit::ViewWidthSizable | Fit::ViewHeightSizable);
-        root.addSubview(&reader.bar);
+        // The toolbar has taken its part of the window by now.
+        reader.scroll.setFrame(root.bounds());
         root.addSubview(&reader.scroll);
         made = Some(reader);
     });
@@ -265,18 +171,22 @@ impl Reader {
     }
 
     fn beside(mtm: MainThreadMarker, area: NSRect, pictures: Rc<Pictures>, pages: Rc<Pages>, window: Option<Retained<NSWindow>>) -> Self {
-        let (x, y, wide) = (area.origin.x, area.origin.y, area.size.width);
-        // SAFETY: the usual way to make a view.
-        let bar: Retained<Bar> = unsafe { msg_send![super(Bar::alloc(mtm).set_ivars(BarState { popped: window.is_some(), touch: Touch::default() })), initWithFrame: rect(x, y, wide, BAR)] };
-        Touch::watch(&bar);
-        bar.setHidden(true);
-        let (scroll, paper) = Paper::new(mtm, rect(x, y + BAR, wide, area.size.height - BAR));
+        let header = window.as_deref().map(|window| Header::new(window, None));
+        let (scroll, paper) = Paper::new(mtm, area);
         let room = Cell::new(paper.room());
-        Self { bar, scroll, paper, pictures, pages, window, finder: RefCell::default(), stack: RefCell::default(), open: Cell::new(None), room, asked: RefCell::default() }
+        Self { scroll, paper, pictures, pages, window, header, finder: RefCell::default(), stack: RefCell::default(), open: Cell::new(None), room, asked: RefCell::default() }
+    }
+
+    /// The buttons of the toolbar need a conversation to work on.
+    fn has_mail(&self, open: bool) {
+        match &self.header {
+            Some(header) => header.opened(open),
+            None => crate::with_window(|w| w.header.opened(open)),
+        }
     }
 
     pub fn open(&self, mail: u32) {
-        self.bar.setHidden(false);
+        self.has_mail(true);
         self.open.set(Some(mail));
         self.stop_seeking();
         self.pictures.retry();
@@ -293,7 +203,7 @@ impl Reader {
     pub fn close(&self, next: Option<u32>) {
         self.open.set(None);
         self.stop_seeking();
-        self.bar.setHidden(true);
+        self.has_mail(false);
         self.paper.show(None, None);
         self.paper.place(true);
         next.into_iter().for_each(|mail| self.prepare(mail));
@@ -436,27 +346,28 @@ impl Reader {
         if count == 0 {
             if let Some(stack) = self.stack.take() {
                 stack.removeFromSuperview();
+                self.has_mail(self.open.get().is_some());
             }
             return;
         }
         // SAFETY: the pane has been in its window since it was made.
-        let Some(root) = (unsafe { self.bar.superview() }) else { return };
+        let Some(root) = (unsafe { self.scroll.superview() }) else { return };
         let stack = self.stack.borrow_mut().get_or_insert_with(|| {
-            let (bar, pane) = (self.bar.frame(), self.scroll.frame());
-            let stack = Stack::new(self.bar.mtm(), rect(bar.origin.x, bar.origin.y, bar.size.width, bar.size.height + pane.size.height));
+            let stack = Stack::new(self.scroll.mtm(), self.scroll.frame());
             root.addSubview_positioned_relativeTo(&stack, objc2_app_kit::NSWindowOrderingMode::Above, Some(&self.scroll));
             stack
         }).clone();
         crate::with_window(|w| stack.show(count, &w.list.meant()));
+        self.has_mail(true);
     }
 
     /// Opens the field that looks for words in the conversation.
     pub fn find(&self) {
         // SAFETY: the pane has been in its window since it was made.
-        let Some(root) = (unsafe { self.bar.superview() }).filter(|_| self.open.get().is_some()) else { return };
+        let Some(root) = (unsafe { self.scroll.superview() }).filter(|_| self.open.get().is_some()) else { return };
         let finder = self.finder.borrow_mut().get_or_insert_with(|| {
             let pane = self.scroll.frame();
-            let finder = Finder::new(self.bar.mtm(), NSPoint::new(pane.origin.x + pane.size.width - find::WIDE - 16.0, pane.origin.y + 4.0));
+            let finder = Finder::new(self.scroll.mtm(), NSPoint::new(pane.origin.x + pane.size.width - find::WIDE - 16.0, pane.origin.y + 4.0));
             root.addSubview(&finder);
             finder
         }).clone();
@@ -491,7 +402,6 @@ impl Reader {
 
     /// Everything looks different now.
     pub fn redress(&self) {
-        self.bar.setNeedsDisplay(true);
         self.paper.redress();
         if let Some(stack) = &*self.stack.borrow() {
             stack.setNeedsDisplay(true);

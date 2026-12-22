@@ -1,85 +1,131 @@
-//! The strip over list and reader: the name of the open place and the search field.
-use std::cell::{OnceCell, RefCell};
+//! The toolbar of a window with mail: the name of the open place, the buttons for its conversations, and the search field. All of it is AppKit's
+//! own, so that it takes on the glass, the sizes and the motion of each macOS.
+use std::cell::{Cell, OnceCell, RefCell};
 
-use objc2::rc::Retained;
-use objc2::runtime::{ProtocolObject, Sel};
-use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2::rc::{Retained, Weak};
+use objc2::runtime::{AnyObject, ProtocolObject, Sel};
+use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSAutoresizingMaskOptions, NSControl, NSControlTextEditingDelegate, NSEvent, NSFocusRingType, NSFont, NSFontAttributeName, NSFontWeightRegular,
-    NSForegroundColorAttributeName, NSKernAttributeName, NSTextField, NSTextFieldDelegate, NSTextView, NSView,
+    NSControl, NSControlTextEditingDelegate, NSImage, NSMenu, NSMenuDelegate, NSMenuToolbarItem, NSSearchFieldDelegate, NSSearchToolbarItem, NSSplitView,
+    NSTextFieldDelegate, NSTextView, NSToolbar, NSToolbarDelegate, NSToolbarDisplayMode, NSToolbarFlexibleSpaceItemIdentifier, NSToolbarItem, NSToolbarItemIdentifier,
+    NSToolbarSidebarTrackingSeparatorItemIdentifier, NSToolbarSpaceItemIdentifier, NSToolbarToggleSidebarItemIdentifier, NSTrackingSeparatorToolbarItem, NSWindow,
+    NSWindowToolbarStyle,
 };
-use objc2_foundation::{NSAttributedString, NSDictionary, NSNotification, NSNumber, NSObjectProtocol, NSRect, NSString};
+use objc2_foundation::{NSArray, NSNotification, NSObject, NSObjectProtocol, NSString};
 
-use crate::draw::{Pen, native, rect, themed};
-use crate::tiles;
+use crate::composer::{self, Start};
+use crate::deed::{self, Deed};
+use crate::reader;
 
-pub const HEIGHT: f64 = 68.0;
-/// From the left edge of the search field to the right edge of the window, and how wide the field is.
-const FROM_RIGHT: f64 = 400.0;
-const WIDE: f64 = 380.0;
+/// A button by its name, what it does, and its symbol.
+const BUTTONS: [(&str, Do, &str); 9] = [
+    ("Refresh", Do::Refresh, "arrow.clockwise"),
+    ("Compose", Do::Compose, "square.and.pencil"),
+    ("Mark as Spam", Do::Deed(Deed::Spam), "exclamationmark.octagon"),
+    ("Mark as Unread", Do::Deed(Deed::Read), "envelope.badge"),
+    ("Trash", Do::Deed(Deed::Trash), "trash"),
+    ("Reply", Do::Deed(Deed::Reply), "arrowshape.turn.up.left"),
+    ("Forward", Do::Deed(Deed::Forward), "arrowshape.turn.up.right"),
+    (MORE, Do::Nothing, "ellipsis"),
+    ("Open in New Window", Do::Deed(Deed::Popout), "arrow.up.forward.square"),
+];
+const MORE: &str = "More";
+const SEARCH: &str = "Search";
+/// The line between the list and the mail goes on through the toolbar.
+const BETWEEN: &str = "Between";
+
+#[derive(Clone, Copy, PartialEq)]
+enum Do {
+    Refresh,
+    Compose,
+    Deed(Deed),
+    Nothing,
+}
 
 #[derive(Default)]
 pub struct HeaderState {
-    title: RefCell<String>,
-    field: OnceCell<Retained<NSTextField>>,
+    window: OnceCell<Weak<NSWindow>>,
+    /// The panes of the window with the list. A conversation in a window of its own has none.
+    split: Option<Retained<NSSplitView>>,
+    /// What works on a conversation, and so only while there is one.
+    needs_mail: RefCell<Vec<Retained<NSToolbarItem>>>,
+    open: Cell<bool>,
+    search: OnceCell<Retained<NSSearchToolbarItem>>,
+    /// The field was emptied by its own button if this says otherwise.
+    searched: Cell<bool>,
 }
 
 define_class!(
-    // SAFETY: NSView may be subclassed, and only methods meant for it are overridden.
-    #[unsafe(super(NSView))]
+    // SAFETY: NSObject has no conditions for subclasses.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
     #[name = "EmailHeader"]
     #[ivars = HeaderState]
     pub struct Header;
-
-    impl Header {
-        #[unsafe(method(isFlipped))]
-        fn is_flipped(&self) -> bool {
-            true
-        }
-
-        #[unsafe(method(wantsUpdateLayer))]
-        fn wants_layer(&self) -> bool {
-            true
-        }
-
-        #[unsafe(method(updateLayer))]
-        fn update_layer(&self) {
-            tiles::show(self, self.bounds(), true, &|pen, _| {
-                let wide = self.bounds().size.width;
-                themed(|t| {
-                    pen.fill(self.bounds(), &t.white);
-                    pen.fill(rect(0.0, HEIGHT - 1.0, wide, 1.0), &t.line);
-                    pen.text(&t.title, &t.text, &self.ivars().title.borrow(), 20.0, 14.0, 38.0, wide - FROM_RIGHT - 40.0);
-                    let x = wide - FROM_RIGHT;
-                    pen.round(rect(x, 14.0, WIDE, 40.0), 6.0, &t.field);
-                    pen.icon(&t.icons.search, x + 7.0, 24.0, 20.0, &t.light);
-                    if !self.typed().is_empty() {
-                        pen.icon(&t.icons.close, x + 355.0, 24.0, 20.0, &t.light);
-                    }
-                });
-            });
-        }
-
-        /// The magnifier starts typing, the x empties the field.
-        #[unsafe(method(mouseDown:))]
-        fn mouse_down(&self, event: &NSEvent) {
-            let x = self.convertPoint_fromView(event.locationInWindow(), None).x - (self.bounds().size.width - FROM_RIGHT);
-            if (350.0..WIDE).contains(&x) && !self.typed().is_empty() {
-                self.search("");
-            } else if (0.0..WIDE).contains(&x) {
-                self.focus();
-            }
-        }
-    }
 
     // SAFETY: the protocol has no extra conditions.
     unsafe impl NSObjectProtocol for Header {}
 
     // SAFETY: the methods have the signatures that AppKit calls.
+    unsafe impl NSToolbarDelegate for Header {
+        #[unsafe(method_id(toolbar:itemForItemIdentifier:willBeInsertedIntoToolbar:))]
+        fn item(&self, _bar: &NSToolbar, name: &NSToolbarItemIdentifier, _now: bool) -> Option<Retained<NSToolbarItem>> {
+            self.make(name)
+        }
+
+        #[unsafe(method_id(toolbarDefaultItemIdentifiers:))]
+        fn usual(&self, _bar: &NSToolbar) -> Retained<NSArray<NSToolbarItemIdentifier>> {
+            self.names()
+        }
+
+        #[unsafe(method_id(toolbarAllowedItemIdentifiers:))]
+        fn allowed(&self, _bar: &NSToolbar) -> Retained<NSArray<NSToolbarItemIdentifier>> {
+            self.names()
+        }
+    }
+
+    impl Header {
+        #[unsafe(method(pressed:))]
+        fn pressed(&self, item: &NSToolbarItem) {
+            match BUTTONS.get(item.tag() as usize).map(|button| button.1) {
+                Some(Do::Compose) => composer::open(Start::New),
+                // The same as coming back to the window: all accounts are asked now.
+                Some(Do::Refresh) => crate::with_mails(|mails| mails.tell(engine::worker::Event::Front(true))),
+                Some(Do::Deed(deed)) => deed::run(deed, &self.mails()),
+                _ => {}
+            }
+        }
+
+        /// The x in the field. While somebody types, the field tells its delegate.
+        #[unsafe(method(emptied:))]
+        fn emptied(&self, _sender: Option<&AnyObject>) {
+            if self.typed().is_empty() && self.ivars().searched.get() {
+                self.search("");
+            }
+        }
+    }
+
+    // SAFETY: the method has the signature that AppKit calls.
+    unsafe impl NSMenuDelegate for Header {
+        /// What More offers depends on the conversation, so it is put together when somebody looks.
+        #[unsafe(method(menuNeedsUpdate:))]
+        fn fill(&self, menu: &NSMenu) {
+            menu.removeAllItems();
+            let fresh = deed::menu(self.mtm(), &self.mails(), true);
+            for item in fresh.itemArray().to_vec() {
+                fresh.removeItem(&item);
+                menu.addItem(&item);
+            }
+        }
+    }
+
+    // SAFETY: the methods have the signatures that AppKit calls.
     unsafe impl NSControlTextEditingDelegate for Header {
         #[unsafe(method(controlTextDidChange:))]
         fn changed(&self, _note: &NSNotification) {
-            crate::with_window(|w| w.search(&self.typed()));
+            let typed = self.typed();
+            self.ivars().searched.set(!typed.is_empty());
+            crate::with_window(|w| w.search(&typed));
         }
 
         /// Escape empties the field, or leaves it when it is empty. Return and the arrow down go to the list.
@@ -99,62 +145,149 @@ define_class!(
 
     // SAFETY: the protocol has no extra conditions.
     unsafe impl NSTextFieldDelegate for Header {}
+    // SAFETY: the protocol has no extra conditions.
+    unsafe impl NSSearchFieldDelegate for Header {}
 );
 
+/// One of the symbols of macOS, with the words for who cannot see it.
+fn symbol(name: &str, says: &str) -> Option<Retained<NSImage>> {
+    NSImage::imageWithSystemSymbolName_accessibilityDescription(&NSString::from_str(name), Some(&NSString::from_str(says)))
+}
+
 impl Header {
-    pub fn new(mtm: MainThreadMarker, frame: NSRect) -> Retained<Self> {
-        let this = Self::alloc(mtm).set_ivars(HeaderState::default());
-        // SAFETY: the usual way to make a view.
-        let this: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: frame] };
-        let field = NSTextField::initWithFrame(NSTextField::alloc(mtm), rect(frame.size.width - FROM_RIGHT + 30.0, 25.0, WIDE - 60.0, 18.0));
-        // SAFETY: a constant exported by AppKit.
-        let font = NSFont::systemFontOfSize_weight(14.0, unsafe { NSFontWeightRegular });
-        field.setFont(Some(&font));
-        field.setBezeled(false);
-        field.setDrawsBackground(false);
-        field.setFocusRingType(NSFocusRingType::None);
-        field.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinXMargin);
-        if let Some(cell) = field.cell() {
-            // One line that moves along with the cursor.
-            cell.setScrollable(true);
-        }
-        this.addSubview(&field);
-        // SAFETY: the header lives as long as the program, and so does its field.
-        unsafe { field.setDelegate(Some(ProtocolObject::from_ref(&*this))) };
-        this.ivars().field.set(field).ok();
-        this.redress();
+    /// Gives a window its toolbar. `split` holds the panes of the window with the list.
+    pub fn new(window: &NSWindow, split: Option<Retained<NSSplitView>>) -> Retained<Self> {
+        let mtm = window.mtm();
+        let name = if split.is_some() { "mail" } else { "conversation" };
+        let state = HeaderState { split, ..HeaderState::default() };
+        state.window.set(Weak::new(window)).ok();
+        // SAFETY: the usual way to make an object.
+        let this: Retained<Self> = unsafe { msg_send![super(Self::alloc(mtm).set_ivars(state)), init] };
+        let bar = NSToolbar::initWithIdentifier(NSToolbar::alloc(mtm), &NSString::from_str(name));
+        // The toolbar does not hold on to it. Whoever has the window does.
+        bar.setDelegate(Some(ProtocolObject::from_ref(&*this)));
+        bar.setDisplayMode(NSToolbarDisplayMode::IconOnly);
+        bar.setAllowsUserCustomization(false);
+        window.setToolbarStyle(NSWindowToolbarStyle::Unified);
+        window.setToolbar(Some(&bar));
         this
     }
 
-    /// Takes the colours of now.
-    pub fn redress(&self) {
-        let Some(field) = self.ivars().field.get() else { return };
-        let Some(font) = field.font() else { return };
-        let light = themed(|t| native(t.light_hex));
-        // SAFETY: the keys hold the type of object that AppKit expects.
-        let place = unsafe {
-            let kern = NSNumber::new_f64(-0.47);
-            let looks = NSDictionary::from_slices(
-                &[NSFontAttributeName, NSForegroundColorAttributeName, NSKernAttributeName], &[font.as_ref(), light.as_ref(), kern.as_ref()],
-            );
-            NSAttributedString::new_with_attributes(&NSString::from_str("Search all emails"), &looks)
+    fn names(&self) -> Retained<NSArray<NSToolbarItemIdentifier>> {
+        // SAFETY: names that AppKit exports.
+        let (space, stretch, toggle, side) = unsafe {
+            (NSToolbarSpaceItemIdentifier, NSToolbarFlexibleSpaceItemIdentifier, NSToolbarToggleSidebarItemIdentifier, NSToolbarSidebarTrackingSeparatorItemIdentifier)
         };
-        field.setPlaceholderAttributedString(Some(&place));
-        self.setNeedsDisplay(true);
+        let own: Vec<_> = BUTTONS.iter().map(|button| NSString::from_str(button.0)).collect();
+        let (between, search) = (NSString::from_str(BETWEEN), NSString::from_str(SEARCH));
+        // Buttons side by side share one piece of glass, and a space parts them.
+        let deeds = [&own[2], &own[3], &own[4], space, &own[5], &own[6], space, &own[7]];
+        let mut names: Vec<&NSString> = vec![];
+        if self.ivars().split.is_some() {
+            names.extend([toggle, side, stretch, &own[0], &own[1], &between]);
+            names.extend(deeds);
+            names.extend([&*own[8], stretch, &search]);
+        } else {
+            names.push(stretch);
+            names.extend(deeds);
+        }
+        NSArray::from_slice(&names)
+    }
+
+    fn make(&self, name: &NSToolbarItemIdentifier) -> Option<Retained<NSToolbarItem>> {
+        let (mtm, state, called) = (self.mtm(), self.ivars(), name.to_string());
+        if called == BETWEEN {
+            let split = state.split.as_deref()?;
+            return Some(NSTrackingSeparatorToolbarItem::trackingSeparatorToolbarItemWithIdentifier_splitView_dividerIndex(name, split, 1).into_super());
+        }
+        if called == SEARCH {
+            let item = NSSearchToolbarItem::initWithItemIdentifier(NSSearchToolbarItem::alloc(mtm), name);
+            let field = item.searchField();
+            field.setPlaceholderString(Some(&NSString::from_str("Search all emails")));
+            // SAFETY: the toolbar lives as long as this object does, and `emptied:` exists above.
+            unsafe {
+                field.setDelegate(Some(ProtocolObject::from_ref(self)));
+                field.setTarget(Some(self));
+                field.setAction(Some(sel!(emptied:)));
+            }
+            item.setPreferredWidthForSearchField(260.0);
+            state.search.set(item.clone()).ok();
+            return Some(item.into_super());
+        }
+        let n = BUTTONS.iter().position(|button| button.0 == called)?;
+        let (_, does, icon) = BUTTONS[n];
+        let item = if called == MORE {
+            let item = NSMenuToolbarItem::initWithItemIdentifier(NSMenuToolbarItem::alloc(mtm), name);
+            let menu = NSMenu::new(mtm);
+            menu.setDelegate(Some(ProtocolObject::from_ref(self)));
+            item.setMenu(&menu);
+            item.setShowsIndicator(false);
+            item.into_super()
+        } else {
+            let item = NSToolbarItem::initWithItemIdentifier(NSToolbarItem::alloc(mtm), name);
+            // SAFETY: `pressed:` exists above, and the item goes with this object.
+            unsafe {
+                item.setTarget(Some(self));
+                item.setAction(Some(sel!(pressed:)));
+            }
+            item
+        };
+        item.setTag(n as isize);
+        item.setLabel(name);
+        item.setToolTip(Some(name));
+        item.setImage(symbol(icon, &called).as_deref());
+        item.setBordered(true);
+        item.setAutovalidates(false);
+        if !matches!(does, Do::Compose | Do::Refresh) {
+            item.setEnabled(state.open.get());
+            state.needs_mail.borrow_mut().push(item.clone());
+        }
+        Some(item)
+    }
+
+    fn window(&self) -> Option<Retained<NSWindow>> {
+        self.ivars().window.get()?.load()
+    }
+
+    /// The conversations that the buttons work on: the picked ones, or the open one.
+    fn mails(&self) -> Vec<u32> {
+        let mut mails = vec![];
+        if self.ivars().split.is_some() {
+            crate::with_window(|w| mails = w.list.meant());
+        }
+        if mails.is_empty() && let Some(window) = self.window() {
+            mails.extend(reader::open_in(&window));
+        }
+        mails
+    }
+
+    /// Whether there is a conversation to work on.
+    pub fn opened(&self, open: bool) {
+        if self.ivars().open.replace(open) != open {
+            self.ivars().needs_mail.borrow().iter().for_each(|item| item.setEnabled(open));
+        }
     }
 
     pub fn typed(&self) -> String {
-        self.ivars().field.get().map(|field| field.stringValue().to_string()).unwrap_or_default()
+        self.ivars().search.get().map(|item| item.searchField().stringValue().to_string()).unwrap_or_default()
     }
 
     pub fn name(&self, title: &str) {
-        *self.ivars().title.borrow_mut() = title.into();
-        self.setNeedsDisplay(true);
+        if let Some(window) = self.window() {
+            window.setTitle(&NSString::from_str(title));
+        }
+    }
+
+    /// The small line under the name.
+    pub fn tell(&self, words: &str) {
+        if let Some(window) = self.window().filter(|window| window.subtitle().to_string() != words) {
+            window.setSubtitle(&NSString::from_str(words));
+        }
     }
 
     pub fn focus(&self) {
-        if let (Some(field), Some(window)) = (self.ivars().field.get(), self.window()) {
-            window.makeFirstResponder(Some(field));
+        if let Some(item) = self.ivars().search.get() {
+            item.beginSearchInteraction();
         }
     }
 
@@ -165,32 +298,9 @@ impl Header {
     }
 
     pub fn write(&self, text: &str) {
-        if let Some(field) = self.ivars().field.get() {
-            field.setStringValue(&NSString::from_str(text));
+        self.ivars().searched.set(!text.is_empty());
+        if let Some(item) = self.ivars().search.get() {
+            item.searchField().setStringValue(&NSString::from_str(text));
         }
-        self.setNeedsDisplay(true);
-    }
-}
-
-define_class!(
-    // SAFETY: NSView may be subclassed, and only methods meant for it are overridden.
-    #[unsafe(super(NSView))]
-    #[name = "EmailLine"]
-    pub struct Line;
-
-    impl Line {
-        #[unsafe(method(drawRect:))]
-        fn draw_rect(&self, _dirty: NSRect) {
-            if let Some(pen) = Pen::current() {
-                themed(|t| pen.fill(self.bounds(), &t.line));
-            }
-        }
-    }
-);
-
-impl Line {
-    pub fn new(mtm: MainThreadMarker, frame: NSRect) -> Retained<Self> {
-        // SAFETY: the usual way to make a view.
-        unsafe { msg_send![Self::alloc(mtm), initWithFrame: frame] }
     }
 }

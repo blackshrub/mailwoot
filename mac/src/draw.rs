@@ -1,17 +1,22 @@
 //! Colours, fonts and drawing with Core Graphics and Core Text. Every view that uses this has its y axis pointing down.
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::ptr::null;
 use std::rc::Rc;
 
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::Bool;
-use objc2_app_kit::{NSColor, NSFont, NSFontWeightBold, NSFontWeightRegular, NSFontWeightSemibold, NSGraphicsContext, NSImage};
-use objc2_foundation::{NSRect, NSSize};
+use objc2_app_kit::{
+    NSColor, NSColorSpace, NSFont, NSFontWeightBold, NSFontWeightRegular, NSFontWeightSemibold, NSGraphicsContext, NSImage, NSImageSymbolConfiguration,
+};
+use objc2_foundation::{NSRect, NSSize, NSString};
 use objc2_core_foundation::{
     CFAttributedString, CFDictionary, CFNumber, CFRange, CFRetained, CFString, CFType, CGAffineTransform, CGPoint, CGRect, CGSize, kCFBooleanTrue,
 };
-use objc2_core_graphics::{CGColor, CGColorSpace, CGContext, CGGradient, CGGradientDrawingOptions, CGPath};
+use objc2_core_graphics::{
+    CGBitmapContextCreate, CGBitmapContextCreateImage, CGColor, CGColorSpace, CGContext, CGGradient, CGGradientDrawingOptions, CGImage, CGImageAlphaInfo, CGPath, kCGColorSpaceSRGB,
+};
 use objc2_core_text::{
     CTLine, CTLineTruncationType, CTTypesetter, kCTFontAttributeName, kCTForegroundColorFromContextAttributeName, kCTKernAttributeName,
 };
@@ -49,11 +54,12 @@ pub struct Theme {
     pub text_hex: u32,
     pub accent_hex: u32,
     pub white_hex: u32,
-    pub light_hex: u32,
     pub grey: Color,
     pub light: Color,
     pub line: Color,
     pub selected: Color,
+    /// The chosen row of the list while another part of the window has the keyboard, and the chosen place beside it.
+    pub idle: Color,
     pub mark: Color,
     /// What Gmail thinks matters.
     pub important: Color,
@@ -77,8 +83,6 @@ pub struct Theme {
     pub toast: Color,
     pub on_toast: Color,
     pub shade: Color,
-    /// Under the button for a new mail.
-    pub pill_shade: Color,
     pub title: Font,
     pub strong: Font,
     pub plain: Font,
@@ -88,7 +92,6 @@ pub struct Theme {
     pub side: Font,
     pub chosen: Font,
     pub swipe: Font,
-    pub compose: Font,
     pub time: Font,
     pub count: Font,
     pub initial: Font,
@@ -113,7 +116,7 @@ pub fn themed<R>(f: impl FnOnce(&Theme) -> R) -> R {
 
 /// From now on everything is drawn like this. Says whether that is a change.
 pub fn dress(dark: bool, adapts: bool) -> bool {
-    let other = themed(|t| (t.dark, t.adapts) != (dark, adapts));
+    let other = themed(|t| (t.dark, t.adapts, t.accent_hex) != (dark, adapts, accent()));
     if other {
         THEME.set(Rc::new(Theme::new(dark, adapts)));
     }
@@ -132,6 +135,13 @@ pub fn on_paper<R>(f: impl FnOnce() -> R) -> R {
     out
 }
 
+/// The colour that the person has chosen for their Mac.
+fn accent() -> u32 {
+    let Some(color) = NSColor::controlAccentColor().colorUsingColorSpace(&NSColorSpace::sRGBColorSpace()) else { return 0x007aff };
+    let part = |value: f64| (value.clamp(0.0, 1.0) * 255.0).round() as u32;
+    part(color.redComponent()) << 16 | part(color.greenComponent()) << 8 | part(color.blueComponent())
+}
+
 /// One of the colours above for AppKit's own views.
 pub fn native(hex: u32) -> Retained<NSColor> {
     let part = |shift: u32| f64::from(hex >> shift & 255) / 255.0;
@@ -146,7 +156,10 @@ impl Theme {
 
     fn new(dark: bool, adapts: bool) -> Self {
         let pick = |light: u32, night: u32| if dark { night } else { light };
+        let accent_hex = accent();
+        let accent = rgb(accent_hex);
         let rgb = |light: u32, night: u32| rgb(pick(light, night));
+        let veil = |light: f64, night: f64| if dark { rgba(0xffffff, night) } else { rgba(0x000000, light) };
         // SAFETY: these statics are plain numbers that AppKit exports.
         let (regular, half, bold) = unsafe { (NSFontWeightRegular, NSFontWeightSemibold, NSFontWeightBold) };
         Self {
@@ -154,16 +167,16 @@ impl Theme {
             adapts,
             white: rgb(0xffffff, 0x1e1e1f),
             text: rgb(0x000000, 0xffffff),
-            accent: rgb(0x1293fd, 0x1f9aff),
+            accent,
             on_accent: rgb(0xffffff, 0xffffff),
             text_hex: pick(0x000000, 0xffffff),
-            accent_hex: pick(0x1293fd, 0x1f9aff),
+            accent_hex,
             white_hex: pick(0xffffff, 0x1e1e1f),
-            light_hex: pick(0xb6bdc2, 0x7d8287),
-            grey: rgb(0x797d80, 0xa3a7aa),
-            light: rgb(0xb6bdc2, 0x7d8287),
+            grey: rgb(0x676c72, 0xa9adb1),
+            light: rgb(0x868c93, 0x8b9096),
             line: rgb(0xe8ebed, 0x363738),
             selected: rgb(0xdfedf9, 0x24374a),
+            idle: veil(0.08, 0.13),
             mark: rgb(0xffd41a, 0x7a6200),
             important: rgb(0xffd41a, 0xffd41a),
             chosen_text: rgb(0xb3d7ff, 0x3f638b),
@@ -175,27 +188,25 @@ impl Theme {
             draft: rgb(0xff485f, 0xff6b7d),
             field: rgb(0xf8f8fa, 0x2a2a2c),
             place: rgb(0x59656f, 0xa3abb2),
-            over: rgb(0xf3f4f5, 0x2b2b2c),
-            down: rgb(0xe3e6e8, 0x3a3b3d),
+            over: veil(0.045, 0.06),
+            down: veil(0.1, 0.13),
             file: rgb(0x606060, 0xc4c6c8),
             toast: rgb(0x2b3034, 0x46494d),
             on_toast: rgb(0xffffff, 0xffffff),
             shade: rgba(0x000000, if dark { 0.6 } else { 0.25 }),
-            pill_shade: rgba(0x000000, if dark { 0.5 } else { 0.2 }),
-            title: Font::system(32.0, bold, 0.0),
-            strong: Font::system(15.0, bold, 0.25),
-            plain: Font::system(15.0, regular, 0.24),
+            title: Font::system(26.0, bold, 0.0),
+            strong: Font::system(14.0, half, 0.0),
+            plain: Font::system(14.0, regular, 0.0),
             plain_small: Font::system(13.0, regular, 0.0),
-            preview: Font::system(14.0, regular, 0.18),
-            side: Font::system(14.0, regular, -0.25),
-            chosen: Font::system(14.0, half, -0.25),
+            preview: Font::system(13.0, regular, 0.0),
+            side: Font::system(13.0, regular, 0.0),
+            chosen: Font::system(13.0, half, 0.0),
             swipe: Font::system(12.0, regular, 0.0),
-            compose: Font::system(13.0, bold, -0.44),
             time: Font::system(12.0, regular, 0.0),
-            count: Font::system(11.0, regular, 0.0),
-            initial: Font::system(20.0, regular, 0.0),
-            subject: Font::system(18.0, bold, -0.3),
-            answer: Font::system(15.0, bold, -0.2),
+            count: Font::system(12.0, regular, 0.0),
+            initial: Font::system(17.0, half, 0.0),
+            subject: Font::system(20.0, bold, 0.0),
+            answer: Font::system(13.0, half, 0.0),
             tag: Font::system(11.0, bold, 0.1),
             note: Font::system(14.0, regular, 0.0),
             label: Font::system(13.0, half, 0.0),
@@ -444,15 +455,64 @@ impl Pen {
         }
     }
 
+    /// The symbol in the middle of this square, or the outline that fills it.
     pub fn icon(&self, icon: &Icon, x: f64, y: f64, size: f64, color: &CGColor) {
+        if let Some((mask, wide, high)) = symbol(icon.symbol, size) {
+            // On whole points of light, or its lines would blur.
+            let whole = |at: f64| (at * 2.0).round() / 2.0;
+            CGContext::save_g_state(Some(&self.0));
+            CGContext::translate_ctm(Some(&self.0), whole(x + (size - wide) / 2.0), whole(y + (size - high) / 2.0) + high);
+            CGContext::scale_ctm(Some(&self.0), 1.0, -1.0);
+            CGContext::clip_to_mask(Some(&self.0), rect(0.0, 0.0, wide, high), Some(&mask));
+            self.fill(rect(0.0, 0.0, wide, high), color);
+            return CGContext::restore_g_state(Some(&self.0));
+        }
         CGContext::save_g_state(Some(&self.0));
         CGContext::translate_ctm(Some(&self.0), x, y);
         CGContext::scale_ctm(Some(&self.0), size / Icon::BOX, size / Icon::BOX);
         self.color(color);
-        CGContext::add_path(Some(&self.0), Some(&icon.0));
+        CGContext::add_path(Some(&self.0), Some(&icon.path));
         CGContext::fill_path(Some(&self.0));
         CGContext::restore_g_state(Some(&self.0));
     }
+}
+
+/// How much of each point a symbol covers, and its size.
+type Mask = (CFRetained<CGImage>, f64, f64);
+
+/// A symbol of macOS at this size. It is drawn once and then only coloured, because the system takes far longer for it than we do for a row.
+fn symbol(name: &'static str, size: f64) -> Option<Mask> {
+    thread_local! {
+        static DRAWN: RefCell<HashMap<(&'static str, u64), Option<Mask>>> = RefCell::default();
+    }
+    if name.is_empty() {
+        return None;
+    }
+    DRAWN.with_borrow_mut(|all| all.entry((name, size.to_bits())).or_insert_with(|| draw_symbol(name, size)).clone())
+}
+
+fn draw_symbol(name: &str, size: f64) -> Option<Mask> {
+    // SAFETY: a plain number that AppKit exports.
+    let how = NSImageSymbolConfiguration::configurationWithPointSize_weight(size * 0.8, unsafe { NSFontWeightRegular });
+    let image = NSImage::imageWithSystemSymbolName_accessibilityDescription(&NSString::from_str(name), None)?.imageWithSymbolConfiguration(&how)?;
+    let (wide, high) = ((image.size().width * 2.0).ceil() as usize, (image.size().height * 2.0).ceil() as usize);
+    let mut pixels = vec![0_u8; wide * high * 4];
+    // SAFETY: the memory is as large as the numbers say and outlives the context.
+    let to = unsafe {
+        CGBitmapContextCreate(pixels.as_mut_ptr().cast(), wide, high, 8, wide * 4, CGColorSpace::with_name(Some(kCGColorSpaceSRGB)).as_deref(), CGImageAlphaInfo::PremultipliedLast.0)
+    }?;
+    CGContext::scale_ctm(Some(&to), 2.0, 2.0);
+    NSGraphicsContext::saveGraphicsState_class();
+    NSGraphicsContext::setCurrentContext(Some(&NSGraphicsContext::graphicsContextWithCGContext_flipped(&to, false)));
+    image.drawInRect(rect(0.0, 0.0, image.size().width, image.size().height));
+    NSGraphicsContext::restoreGraphicsState_class();
+    drop(to);
+    let mut cover: Vec<u8> = pixels.iter().skip(3).step_by(4).copied().collect();
+    // SAFETY: as above. The picture made from it has a copy of its own.
+    let mask = unsafe {
+        CGBitmapContextCreate(cover.as_mut_ptr().cast(), wide, high, 8, wide, CGColorSpace::new_device_gray().as_deref(), CGImageAlphaInfo::None.0)
+    }?;
+    Some((CGBitmapContextCreateImage(Some(&mask))?, wide as f64 / 2.0, high as f64 / 2.0))
 }
 
 /// A picture of one's own, for whatever AppKit wants one for. It is drawn when it is shown, sharp on every screen.

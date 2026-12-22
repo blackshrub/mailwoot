@@ -52,11 +52,11 @@ pub fn show(text: &str, back: Option<Back>, seconds: f64) {
     hide();
     let turn = TURN.get();
     crate::with_window(|w| {
-        let Some(root) = w.window.contentView() else { return };
+        let Some(root) = crate::ground(&w.list) else { return };
         let words = themed(|t| t.side.width(text));
         let button = back.as_ref().map_or(0.0, |(name, _)| themed(|t| t.side.width(name)) + 26.0);
-        let wide = (words + button + 52.0).min(560.0);
-        let frame = rect(crate::sidebar::WIDTH + 12.0, root.bounds().size.height - HIGH - 10.0, wide, HIGH);
+        let wide = (words + button + 52.0).min(root.bounds().size.width - 24.0);
+        let frame = rect(12.0, root.bounds().size.height - HIGH - 10.0, wide, HIGH);
         // SAFETY: the usual way to make a view.
         let toast: Retained<Toast> = unsafe { msg_send![super(Toast::alloc(mtm).set_ivars(text.into())), initWithFrame: frame] };
         toast.setWantsLayer(true);

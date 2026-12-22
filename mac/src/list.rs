@@ -16,20 +16,21 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSAnimatablePropertyContainer, NSDragOperation, NSDraggingContext, NSDraggingItem, NSDraggingSession, NSDraggingSource, NSEvent, NSEventMask, NSEventModifierFlags, NSEventPhase,
+    NSAnimatablePropertyContainer, NSAutoresizingMaskOptions, NSDragOperation, NSDraggingContext, NSDraggingItem, NSDraggingSession, NSDraggingSource, NSEvent, NSEventMask, NSEventModifierFlags, NSEventPhase,
     NSMenu, NSPasteboardItem, NSScrollElasticity, NSScrollView, NSScrollerStyle, NSView, NSViewBoundsDidChangeNotification,
     NSViewFrameDidChangeNotification, NSViewLayerContentsRedrawPolicy, NSWindowOrderingMode,
 };
 use objc2_foundation::{NSArray, NSNotification, NSNotificationCenter, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString};
 
 use crate::deed::{self, Deed};
-use crate::draw::{Pen, rect, rgb, themed};
+use crate::draw::{Pen, rect, rgb, rgba, themed};
 use crate::mails::Found;
 use crate::settings;
 use crate::tiles;
 use crate::touch::{Touch, fade, glide};
 
-pub const WIDTH: f64 = 542.0;
+/// So wide the list is until the person moves its edge.
+pub const WIDTH: f64 = 420.0;
 /// A row until it is laid out.
 const ROW: f64 = 126.0;
 /// Rows kept ready above and below the part that is visible.
@@ -53,15 +54,23 @@ pub struct RowState {
 /// The parts of a row: its quick buttons from the left, the ring that picks it, and all the rest.
 const RING: usize = 8;
 const REST: usize = 9;
-/// The middles of the four quick buttons.
-const QUICK: [f64; 4] = [403.0, 438.0, 473.0, 508.0];
+/// The middles of the four quick buttons, from the right edge.
+const QUICK: [f64; 4] = [136.0, 101.0, 66.0, 31.0];
+/// Between the edges of the list and the coloured ground of a chosen row, and where the words start.
+const EDGE: f64 = 8.0;
+const TEXT: f64 = 70.0;
 /// What a row carries while it is dragged.
 pub const DRAG: &str = "local.email.conversations";
 
+thread_local! {
+    /// The keys go to the list, so that its chosen row stands out more than when they go elsewhere.
+    static KEYS: Cell<bool> = const { Cell::new(true) };
+}
+
 /// The quick buttons that a row has now, with their middles. One that cannot be done has no place in between.
-fn quick(flags: u16) -> Vec<(Deed, f64)> {
+fn quick(flags: u16, wide: f64) -> Vec<(Deed, f64)> {
     let named = settings::with(|settings| if settings.quick_actions { settings.quick.clone() } else { Default::default() });
-    QUICK.iter().zip(&named).filter_map(|(x, name)| Some((Deed::named(name)?, *x))).filter(|(deed, _)| deed.fits(&[0], flags, flags, Some(0))).collect()
+    QUICK.iter().zip(&named).filter_map(|(x, name)| Some((Deed::named(name)?, wide - x))).filter(|(deed, _)| deed.fits(&[0], flags, flags, Some(0))).collect()
 }
 
 define_class!(
@@ -89,7 +98,7 @@ define_class!(
 
         #[unsafe(method(updateLayer))]
         fn update_layer(&self) {
-            tiles::show(self, self.bounds(), true, &|pen, _| draw_row(pen, self.ivars(), self.frame().size.height));
+            tiles::show(self, self.bounds(), true, &|pen, _| draw_row(pen, self.ivars(), self.frame().size));
         }
     }
 );
@@ -103,114 +112,126 @@ impl Row {
         this
     }
 
-    /// Shows whether the pointer is on it. As in Edison it then stands out a little from the rows around it.
+    /// Shows whether the pointer is on it.
     fn point(&self, over: Option<usize>, down: bool) {
         let state = self.ivars();
         let (was, held) = (state.over.replace(over), state.down.replace(down));
         if (was, held) == (over, down) {
             return;
         }
-        if was.is_some() != over.is_some() {
-            // SAFETY: the types are the ones in Apple's documentation, and a view without a layer gives null, which takes any message.
-            unsafe {
-                let layer: *mut AnyObject = msg_send![self, layer];
-                let () = msg_send![layer, setZPosition: if over.is_some() { 1.0_f64 } else { 0.0 }];
-                let () = msg_send![layer, setShadowOffset: NSSize::new(0.0, 0.0)];
-                let () = msg_send![layer, setShadowRadius: 3.0_f64];
-                let () = msg_send![layer, setShadowOpacity: if over.is_some() { 0.18_f32 } else { 0.0 }];
-            }
-        }
         self.setNeedsDisplay(true);
     }
 }
 
-fn draw_row(pen: &mut Pen, state: &RowState, height: f64) {
+fn draw_row(pen: &mut Pen, state: &RowState, size: NSSize) {
     let (mail, selected, over) = (&*state.line.borrow(), state.selected.get() || state.picked.get(), state.over.get());
     let (lines, bars, cards) = settings::with(|settings| (settings.preview_lines, settings.account_colors, settings.attachment_cards));
     let pictures = settings::with(|settings| settings.profile_pictures);
+    let (wide, height) = (size.width, size.height);
+    let text = if pictures { TEXT } else { 28.0 };
     themed(|t| {
-        pen.fill(rect(0.0, 0.0, WIDTH, height), if selected { &t.selected } else { &t.white });
+        pen.fill(rect(0.0, 0.0, wide, height), &t.white);
+        let ground = rect(EDGE, 1.0, wide - 2.0 * EDGE, height - 3.0);
+        // On the accent colour everything is white, and a little less so what matters less.
+        let bright = selected && KEYS.get();
+        let soft = rgba(0xffffff, 0.85);
+        let (ink, grey, light, accent) = if bright { (&t.on_accent, &soft, &soft, &t.on_accent) } else { (&t.text, &t.grey, &t.light, &t.accent) };
+        if selected {
+            pen.round(ground, 12.0, if bright { &t.accent } else { &t.idle });
+        } else {
+            if over.is_some() {
+                pen.round(ground, 12.0, &t.over);
+            }
+            pen.fill(rect(text, height - 1.0, wide - text - 2.0 * EDGE, 1.0), &t.line);
+        }
         if pictures {
-            let disc = rect(15.0, 13.0, 36.0, 36.0);
+            let disc = rect(22.0, 12.0, 38.0, 38.0);
             pen.gradient(disc, mail.colors.0, (mail.colors.1, 1.0), true, false, 1.0);
-            pen.text(&t.initial, &t.on_accent, &mail.letter, 33.0 - t.initial.width(&mail.letter) / 2.0, 12.0, 38.0, 38.0);
+            pen.text(&t.initial, &t.on_accent, &mail.letter, 41.0 - t.initial.width(&mail.letter) / 2.0, 12.0, 38.0, 38.0);
         }
         if over.is_some() || state.picked.get() {
-            let ring = rect(24.0, if pictures && height >= 80.0 { 57.0 } else if pictures { 52.0 } else { 14.0 }, 18.0, 18.0);
+            let ring = rect(if pictures { 32.0 } else { 10.0 }, if pictures && height >= 80.0 { 58.0 } else if pictures { 52.0 } else { 36.0 }, 18.0, 18.0);
             if state.picked.get() {
-                pen.disc(ring, &t.accent);
-                pen.icon(&t.icons.check, ring.origin.x + 3.0, ring.origin.y + 3.0, 12.0, &t.on_accent);
+                pen.disc(ring, accent);
+                pen.icon(&t.icons.check, ring.origin.x + 3.0, ring.origin.y + 3.0, 12.0, if bright { &t.accent } else { &t.on_accent });
             } else {
                 if over == Some(RING) {
                     pen.disc(ring, &t.down);
                 }
-                pen.border(ring, 9.0, &t.light);
+                pen.border(ring, 9.0, light);
             }
         }
-
-        if let Some(color) = state.bar.get().filter(|color| bars && *color != settings::NO_COLOR) {
-            pen.round(rect(530.0, 10.0, 4.0, 24.0), 2.0, &crate::draw::rgb(color));
+        // What nobody has read yet, and what has a flag, shows at the very edge.
+        if mail.unread || mail.flagged {
+            pen.disc(rect(EDGE + 3.0, if pictures { 27.0 } else { 16.0 }, 8.0, 8.0), if mail.flagged { &t.flagged } else { accent });
         }
-        let mut right = 523.0;
+
+        let mut right = wide - 2.0 * EDGE;
+        if let Some(color) = state.bar.get().filter(|color| bars && *color != settings::NO_COLOR) {
+            pen.round(rect(right - 3.0, 11.0, 3.0, 18.0), 1.5, &rgb(color));
+            right -= 9.0;
+        }
         if mail.pinned && over.is_none() {
-            right -= 26.0;
-            pen.icon(&t.icons.pin, right, 12.0, 16.0, &t.accent);
+            right -= 16.0;
+            pen.icon(&t.icons.pin, right, 12.0, 15.0, accent);
+            right -= 6.0;
         }
         if over.is_some() {
             // The time gives way to the buttons.
-            for (n, (deed, x)) in quick(mail.flags).into_iter().enumerate() {
+            for (n, (deed, x)) in quick(mail.flags, wide).into_iter().enumerate() {
                 if over == Some(n) {
                     pen.disc(rect(x - 16.0, 4.0, 32.0, 32.0), if state.down.get() || selected { &t.down } else { &t.over });
                 }
-                pen.icon(deed.icon(mail.flags)(&t.icons), x - 10.0, 10.0, 20.0, &t.grey);
+                pen.icon(deed.icon(mail.flags)(&t.icons), x - 9.0, 11.0, 18.0, grey);
                 right = right.min(x - 20.0);
             }
         } else {
-            right -= pen.text_right(&t.time, &t.grey, &when::in_list(mail.date, when::now()), right, 13.0, 14.0) + 12.0;
+            right -= pen.text_right(&t.time, grey, &when::in_list(mail.date, when::now()), right, 13.0, 14.0) + 12.0;
         }
         let head = if mail.unread { &t.strong } else { &t.plain };
-        let mut x = 66.0;
-        if mail.unread || mail.flagged {
-            pen.disc(rect(67.0, 17.0, 10.0, 10.0), if mail.flagged { &t.flagged } else { &t.accent });
-            x = 85.0;
-        }
+        let mut x = text;
         for (text, font) in [(mail.count.as_str(), &t.plain), (if mail.draft { "Draft" } else { "" }, &t.preview)] {
             right -= if text.is_empty() { 0.0 } else { font.width(text) + 4.0 };
         }
-        x += pen.text(head, &t.text, &mail.names, x, 11.5, 18.0, right - x);
+        x += pen.text(head, ink, &mail.names, x, 11.5, 18.0, right - x);
         if !mail.count.is_empty() {
-            x += 4.0 + pen.text(&t.plain, &t.text, &mail.count, x + 4.0, 11.5, 18.0, 60.0);
+            x += 4.0 + pen.text(&t.plain, grey, &mail.count, x + 4.0, 11.5, 18.0, 60.0);
         }
         if mail.draft {
-            pen.text(&t.preview, &t.draft, "Draft", x + 4.0, 11.5, 18.0, 60.0);
+            pen.text(&t.preview, if bright { ink } else { &t.draft }, "Draft", x + 4.0, 11.5, 18.0, 60.0);
         }
 
-        let clip = !mail.files.is_empty();
-        pen.1.clone_from(&state.marks.borrow());
+        let (clip, right) = (!mail.files.is_empty(), wide - 2.0 * EDGE);
+        // The marks of a search are made for dark words.
+        if !bright {
+            pen.1.clone_from(&state.marks.borrow());
+        }
         let ahead = if mail.important { 22.0 } else { 0.0 };
         if mail.important {
-            pen.icon(&t.icons.important, 65.0, 37.0, 18.0, &t.important);
+            pen.icon(&t.icons.important, text - 1.0, 36.0, 18.0, &t.important);
         }
-        pen.text(head, &t.text, &mail.subject, 66.0 + ahead, 36.5, 18.0, if clip { 436.0 } else { 469.0 } - ahead);
+        pen.text(if mail.unread { &t.chosen } else { &t.side }, ink, &mail.subject, text + ahead, 35.5, 18.0, right - text - ahead - if clip { 24.0 } else { 0.0 });
         if clip {
-            pen.icon(&t.icons.clip, 512.0, 37.0, 18.0, &t.light);
+            pen.icon(&t.icons.clip, right - 16.0, 36.0, 16.0, light);
         }
         if lines > 0 {
-            pen.paragraph(&t.preview, &t.grey, &mail.preview, 66.0, 59.5, LINE, 469.0, lines.into());
+            pen.paragraph(&t.preview, grey, &mail.preview, text, 57.5, LINE, right - text, lines.into());
         }
         pen.1.clear();
         if !cards {
             return;
         }
-        let top = 67.0 + LINE * f64::from(lines);
-
-        let mut x = 66.0;
-        for (name, kind) in &mail.files {
-            let wide = t.preview.width(name) + 50.0;
-            pen.border(rect(x, top, wide, 32.0), 8.0, &t.line);
-            pen.icon(t.icons.of_file(kind), x + 11.0, top + 7.0, 18.0, &t.light);
-            pen.text(&t.preview, &t.file, name, x + 39.0, top + 7.0, 18.0, 150.0);
-            x += wide + 13.0;
+        let (top, mut x) = (65.0 + LINE * f64::from(lines), text);
+        for (n, (name, kind)) in mail.files.iter().enumerate() {
+            let card = t.preview.width(name) + 42.0;
+            // One card always shows, and more of them as long as there is room.
+            if n > 0 && x + card > right {
+                break;
+            }
+            pen.border(rect(x, top, card.min(right - x), 28.0), 14.0, if bright { light } else { &t.line });
+            pen.icon(t.icons.of_file(kind), x + 11.0, top + 6.0, 16.0, light);
+            pen.text(&t.preview, if bright { ink } else { &t.file }, name, x + 32.0, top + 5.0, 18.0, right - x - 44.0);
+            x += card + 8.0;
         }
     });
 }
@@ -300,6 +321,8 @@ pub enum Shown {
 pub struct ListState {
     found: RefCell<Found>,
     rows: RefCell<Vec<Retained<Row>>>,
+    /// The width that the rows were laid out for.
+    wide: Cell<f64>,
     selected: Cell<Option<usize>>,
     swipe: Cell<Option<Swipe>>,
     /// The fingers on the trackpad move sideways, so nothing scrolls until they are back.
@@ -335,6 +358,18 @@ define_class!(
 
         #[unsafe(method(acceptsFirstResponder))]
         fn accepts_first_responder(&self) -> bool {
+            true
+        }
+
+        #[unsafe(method(becomeFirstResponder))]
+        fn gets_keys(&self) -> bool {
+            self.has_keys(true);
+            true
+        }
+
+        #[unsafe(method(resignFirstResponder))]
+        fn loses_keys(&self) -> bool {
+            self.has_keys(false);
             true
         }
 
@@ -421,7 +456,7 @@ define_class!(
                 REST => {}
                 button => {
                     let row = state.found.borrow().rows.get(n).copied();
-                    if let Some(row) = row && let Some((deed, _)) = quick(row.flags).get(button) {
+                    if let Some(row) = row && let Some((deed, _)) = quick(row.flags, 0.0).get(button) {
                         deed::run(*deed, &[row.mail]);
                     }
                 }
@@ -462,6 +497,17 @@ define_class!(
 );
 
 impl List {
+    /// Whether what is typed goes to the list.
+    pub fn has_keys(&self, yes: bool) {
+        if KEYS.replace(yes) != yes {
+            self.ivars().rows.borrow().iter().filter(|row| row.ivars().selected.get() || row.ivars().picked.get()).for_each(|row| row.setNeedsDisplay(true));
+        }
+    }
+
+    fn wide(&self) -> f64 {
+        self.frame().size.width
+    }
+
     fn menu_at(&self, event: &NSEvent) -> Option<Retained<NSMenu>> {
         let (n, _) = self.under(event)?;
         // As in the Finder: the picked ones when it is one of them, else this one alone.
@@ -479,11 +525,11 @@ impl List {
         let n = found.heights.at(at.y);
         let row = found.rows.get(n)?;
         let y = at.y - found.heights.top(n);
-        if !(0.0..WIDTH).contains(&at.x) || y < 0.0 || y >= found.heights.top(n + 1) - found.heights.top(n) {
+        if !(0.0..self.wide()).contains(&at.x) || y < 0.0 || y >= found.heights.top(n + 1) - found.heights.top(n) {
             return None;
         }
-        let part = if (4.0..36.0).contains(&y) { quick(row.flags).iter().position(|(_, x)| (at.x - x).abs() <= 17.0) } else { None };
-        let ring = (15.0..52.0).contains(&at.x) && (50.0..80.0).contains(&y);
+        let part = if (4.0..36.0).contains(&y) { quick(row.flags, self.wide()).iter().position(|(_, x)| (at.x - x).abs() <= 17.0) } else { None };
+        let ring = if settings::with(|settings| settings.profile_pictures) { (22.0..60.0).contains(&at.x) && (50.0..80.0).contains(&y) } else { (4.0..26.0).contains(&at.x) && (30.0..60.0).contains(&y) };
         Some((n, part.unwrap_or(if ring { RING } else { REST })))
     }
 
@@ -510,7 +556,7 @@ impl List {
         if let Some(row) = self.row(n) {
             row.point(Some(part), down);
             let flags = row.ivars().line.borrow().flags;
-            let hint = quick(flags).get(part).map(|(deed, _)| NSString::from_str(deed.name(flags, flags)));
+            let hint = quick(flags, 0.0).get(part).map(|(deed, _)| NSString::from_str(deed.name(flags, flags)));
             self.setToolTip(hint.as_deref());
         }
     }
@@ -652,7 +698,7 @@ impl List {
             found.heights = Heights::new(&found.rows, lines, cards);
         }
         let end = self.ivars().found.borrow().heights.top(self.len()).max(1.0);
-        self.setFrameSize(NSSize::new(WIDTH, end));
+        self.setFrameSize(NSSize::new(self.wide(), end));
         for row in self.ivars().rows.borrow().iter() {
             row.ivars().n.set(usize::MAX);
         }
@@ -665,13 +711,14 @@ impl List {
     pub fn new(mtm: MainThreadMarker, frame: NSRect) -> (Retained<NSScrollView>, Retained<Self>) {
         let this = Self::alloc(mtm).set_ivars(ListState::default());
         // SAFETY: the usual way to make a view.
-        let this: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: rect(0.0, 0.0, WIDTH, 1.0)] };
+        let this: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: rect(0.0, 0.0, frame.size.width, 1.0)] };
         let scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), frame);
         scroll.setAutomaticallyAdjustsContentInsets(false);
         scroll.setHasVerticalScroller(true);
         scroll.setScrollerStyle(NSScrollerStyle::Overlay);
         scroll.setVerticalScrollElasticity(NSScrollElasticity::Allowed);
         scroll.setDrawsBackground(false);
+        this.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
         scroll.setDocumentView(Some(&this));
         let clip = scroll.contentView();
         clip.setPostsBoundsChangedNotifications(true);
@@ -737,7 +784,7 @@ impl List {
         let state = self.ivars();
         let (Some(row), Some(under)) = (self.row(swipe.n), state.under.get()) else { return };
         let slack = |x: f64| (x.abs() - SLACK).max(0.0).copysign(x);
-        swipe.x = (swipe.x + speed).clamp(-WIDTH - SLACK, WIDTH + SLACK);
+        swipe.x = (swipe.x + speed).clamp(-self.wide() - SLACK, self.wide() + SLACK);
         let (x, ahead) = (slack(swipe.x), slack(swipe.x) + speed * 8.0);
         let right = x > 0.0;
         let flags = state.found.borrow().rows[swipe.n].flags;
@@ -759,7 +806,7 @@ impl List {
         row.setFrameOrigin(NSPoint::new(x, place.origin.y));
         let shown = action.filter(|_| x != 0.0).map(|action| (action, sure, right));
         if under.ivars().0.replace(shown) != shown {
-            under.setFrame(rect(0.0, place.origin.y, WIDTH, place.size.height));
+            under.setFrame(rect(0.0, place.origin.y, self.wide(), place.size.height));
             fade(under);
         }
         under.setHidden(shown.is_none());
@@ -770,7 +817,7 @@ impl List {
         let Some(swipe) = self.ivars().swipe.take() else { return };
         let Some(row) = self.row(swipe.n) else { return };
         let leaves = matches!(swipe.does, Some(Action::Archive | Action::Trash));
-        let to = NSPoint::new(if leaves { WIDTH.copysign(swipe.x) } else { 0.0 }, row.frame().origin.y);
+        let to = NSPoint::new(if leaves { self.wide().copysign(swipe.x) } else { 0.0 }, row.frame().origin.y);
         glide(0.18, move || row.animator().setFrameOrigin(to), move || {
             crate::with_window(|w| {
                 if let Some(action) = swipe.does {
@@ -806,7 +853,7 @@ impl List {
             }
             same
         };
-        self.setFrameSize(NSSize::new(WIDTH, found.heights.top(found.rows.len()).max(1.0)));
+        self.setFrameSize(NSSize::new(self.wide(), found.heights.top(found.rows.len()).max(1.0)));
         *state.found.borrow_mut() = found;
         for row in state.rows.borrow().iter() {
             row.ivars().n.set(usize::MAX);
@@ -841,7 +888,11 @@ impl List {
 
     /// Gives every place near the screen a row and returns the part that is ready.
     pub fn lay_out(&self) -> NSRect {
-        let state = self.ivars();
+        let (state, wide) = (self.ivars(), self.wide());
+        if state.wide.replace(wide) != wide {
+            // The person has moved the line between the panes.
+            state.rows.borrow().iter().for_each(|row| row.ivars().n.set(usize::MAX));
+        }
         let found = state.found.borrow();
         let seen = self.visibleRect();
         let first = found.heights.at((seen.origin.y - AHEAD).max(0.0));
@@ -870,7 +921,7 @@ impl List {
                 shown.bar.set(found.place.account.is_none().then(|| mails.color(line.account)));
                 *shown.line.borrow_mut() = line;
                 shown.marks.borrow_mut().clone_from(&found.marks);
-                row.setFrame(rect(0.0, top, WIDTH, found.heights.top(n + 1) - top));
+                row.setFrame(rect(0.0, top, wide, found.heights.top(n + 1) - top));
                 row.setHidden(false);
                 row.setNeedsDisplay(true);
             }
@@ -881,7 +932,7 @@ impl List {
             rows[slot].setHidden(true);
         }
         let top = found.heights.top(first);
-        rect(0.0, top, WIDTH, found.heights.top(last) - top)
+        rect(0.0, top, wide, found.heights.top(last) - top)
     }
 
     fn contains(&self, n: usize, y: f64) -> bool {
@@ -934,7 +985,7 @@ impl List {
             let found = self.ivars().found.borrow();
             (found.heights.top(n), found.heights.top(n + 1))
         };
-        self.scrollRectToVisible(rect(0.0, top, WIDTH, bottom - top));
+        self.scrollRectToVisible(rect(0.0, top, 1.0, bottom - top));
     }
 
     pub fn show_from(&self, n: usize) {
