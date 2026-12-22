@@ -1,0 +1,23 @@
+<!doctype html>
+<!-- One mail of the race, drawn by four engines. docs/art/make.sh turns it into docs/images/likeness-*.webp. -->
+<meta charset="utf-8">
+<style>
+  @font-face { font-family: Funnel; src: url(funnel-display.woff2); font-weight: 300 800 }
+  :root { --ground: #f9e6dc; --ink: #2b1310; --soft: #85493d; --under: #7a1d1a40; --mark: #d61f31 }
+  :root.dark { --ground: #2a1312; --ink: #fff4ee; --soft: #e9b3a4; --under: #00000090; --mark: #ff6a68 }
+  body { margin: 0; width: 1792px; height: 1040px; overflow: hidden; position: relative; background: var(--ground); font-family: Funnel; color: var(--ink) }
+  figure { position: absolute; top: 56px; width: 380px; margin: 0 }
+  figcaption { height: 92px; font-size: 34px; line-height: 40px; font-weight: 580; letter-spacing: -.015em }
+  small { display: block; font-size: 27px; font-weight: 400; letter-spacing: -.005em; color: var(--soft) }
+  .ours { color: var(--mark) }
+  div { overflow: hidden; border-radius: 10px; box-shadow: 0 20px 44px var(--under) }
+  img { display: block; width: 100% }
+  .narrow body { width: 1080px; height: 1990px }
+  .narrow figure { width: 460px; margin-left: 0 } .narrow figcaption { height: 116px; font-size: 48px; line-height: 50px } .narrow small { font-size: 36px }
+  .narrow figure:nth-of-type(odd) { left: 60px !important } .narrow figure:nth-of-type(even) { left: 560px !important } .narrow figure:nth-of-type(n+3) { top: 1010px }
+  .narrow figure:nth-of-type(-n+2) div { height: 790px }
+</style>
+<figure style="left:64px"><figcaption>WebKit<small>the measure</small></figcaption><div><img src="webkit.png" alt=""></div></figure>
+<figure style="left:492px"><figcaption class="ours">Pulse Mail<small>the same</small></figcaption><div><img src="ours.png" alt=""></div></figure>
+<figure style="left:920px"><figcaption>litehtml<small>pictures slide to the left</small></figcaption><div><img src="litehtml.png" alt=""></div></figure>
+<figure style="left:1348px"><figcaption>Blitz<small>the row of four breaks</small></figcaption><div><img src="blitz.png" alt=""></div></figure>

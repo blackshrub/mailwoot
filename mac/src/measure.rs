@@ -105,7 +105,7 @@ define_class!(
 );
 
 pub fn on() -> bool {
-    ["--measure", "--memory"].iter().any(|name| crate::option(name).is_some())
+    ["--measure", "--memory", "--shots"].iter().any(|name| crate::option(name).is_some())
 }
 
 /// When a step of the start was done, in milliseconds since the system started this process.
@@ -227,7 +227,31 @@ fn memory(out: String) {
     });
 }
 
+/// `--shots <folder>`: the pictures of the window for the README. A mail that is open, a newsletter, and a search. Ends by itself.
+fn shots(folder: String) {
+    std::thread::spawn(move || {
+        let steps: [(&str, fn(&crate::Window)); 6] = [
+            ("", |w| w.list.step(1)), ("mail", |_| ()),
+            ("", |w| w.search("weekly newsletter")), ("newsletter", |w| w.list.step(1)),
+            ("", |w| w.search("invoice december")), ("search", |w| w.list.step(1)),
+        ];
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        for (name, act) in steps {
+            dispatch2::DispatchQueue::main().exec_sync(move || crate::with_window(act));
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+            if !name.is_empty() {
+                let path = format!("{folder}/{name}.png");
+                dispatch2::DispatchQueue::main().exec_sync(move || crate::with_window(|w| shoot(&w.window, &path)));
+            }
+        }
+        std::process::exit(0);
+    });
+}
+
 pub fn start(mtm: MainThreadMarker) {
+    if let Some(folder) = crate::option("--shots") {
+        shots(folder);
+    }
     if let Some(out) = crate::option("--memory") {
         memory(out);
     }

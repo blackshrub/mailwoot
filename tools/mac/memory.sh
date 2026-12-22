@@ -22,13 +22,17 @@ main() {
   ssh -T build-server "cat /scratch/work/mail_app-out/PulseMail.tgz" </dev/null | tar -xzf - -C "$dir" || { echo "The test app could not be fetched from the server."; return 1; }
   plutil -replace CFBundleIdentifier -string local.email.trial "$dir/Pulse Mail.app/Contents/Info.plist"
   codesign --force -s - "$dir/Pulse Mail.app" 2>/dev/null
-  echo "Filling in invented mail. Then a test window opens and closes by itself ten times. About 4 minutes."
+  echo "Filling in invented mail. Then a test window opens and closes by itself eleven times. About 4 minutes."
   "$dir/Pulse Mail.app/Contents/MacOS/email" --sample "$dir/data" --count 60000 2>"$dir/results/fill.txt" || return 1
   for i in 1 2 3 4 5 6 7 8; do
     open -n "$dir/Pulse Mail.app" --args --data "$dir/data" --measure "$dir/results/start-$i.json" --start-only; n=0
     while [ ! -f "$dir/results/start-$i.json" ] && [ $n -lt 40 ]; do sleep 0.25; n=$((n + 1)); done
     sleep 1
   done
+  mkdir -p "$dir/results/shots"
+  open -n "$dir/Pulse Mail.app" --args --data "$dir/data" --shots "$dir/results/shots"; n=0
+  while [ ! -f "$dir/results/shots/search.png" ] && [ $n -lt 20 ]; do sleep 1; n=$((n + 1)); done
+  sleep 1
   pass memory
   pass kinds --kinds "$dir/results/kinds.png"
   pass quiet --quiet

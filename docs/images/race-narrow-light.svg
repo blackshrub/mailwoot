@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 404 330" role="img" aria-label="HTML to finished layout, median: Pulse Mail 0.37 ms, PlutoBook 1.74 ms, Blitz 2.4 ms, Blitz in Flectar 2.94 ms, Chromium 3.42 ms, WebKit 3.67 ms, Gecko 4.33 ms, litehtml 9.65 ms" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif">
+<style>@media (prefers-reduced-motion:no-preference){@keyframes run0{0%{stroke-dashoffset:1}2.36%,100%{stroke-dashoffset:0}}@keyframes end0{0%,2.36%{opacity:0}2.96%,100%{opacity:1}}.run0{animation:run0 15.65s linear 3}.end0{animation:end0 15.65s linear 3}@keyframes run1{0%{stroke-dashoffset:1}11.12%,100%{stroke-dashoffset:0}}@keyframes end1{0%,11.12%{opacity:0}11.72%,100%{opacity:1}}.run1{animation:run1 15.65s linear 3}.end1{animation:end1 15.65s linear 3}@keyframes run2{0%{stroke-dashoffset:1}15.34%,100%{stroke-dashoffset:0}}@keyframes end2{0%,15.34%{opacity:0}15.94%,100%{opacity:1}}.run2{animation:run2 15.65s linear 3}.end2{animation:end2 15.65s linear 3}@keyframes run3{0%{stroke-dashoffset:1}18.79%,100%{stroke-dashoffset:0}}@keyframes end3{0%,18.79%{opacity:0}19.39%,100%{opacity:1}}.run3{animation:run3 15.65s linear 3}.end3{animation:end3 15.65s linear 3}@keyframes run4{0%{stroke-dashoffset:1}21.85%,100%{stroke-dashoffset:0}}@keyframes end4{0%,21.85%{opacity:0}22.45%,100%{opacity:1}}.run4{animation:run4 15.65s linear 3}.end4{animation:end4 15.65s linear 3}@keyframes run5{0%{stroke-dashoffset:1}23.45%,100%{stroke-dashoffset:0}}@keyframes end5{0%,23.45%{opacity:0}24.05%,100%{opacity:1}}.run5{animation:run5 15.65s linear 3}.end5{animation:end5 15.65s linear 3}@keyframes run6{0%{stroke-dashoffset:1}27.67%,100%{stroke-dashoffset:0}}@keyframes end6{0%,27.67%{opacity:0}28.27%,100%{opacity:1}}.run6{animation:run6 15.65s linear 3}.end6{animation:end6 15.65s linear 3}@keyframes run7{0%{stroke-dashoffset:1}61.66%,100%{stroke-dashoffset:0}}@keyframes end7{0%,61.66%{opacity:0}62.26%,100%{opacity:1}}.run7{animation:run7 15.65s linear 3}.end7{animation:end7 15.65s linear 3}}</style>
+<rect width="100%" height="100%" fill="#ffffff"/>
+<path d="M112.0 10V296" stroke="#59636e" stroke-opacity=".22"/>
+<text x="112.0" y="318" text-anchor="middle" fill="#59636e" font-size="11">0</text>
+<path d="M163.2 10V296" stroke="#59636e" stroke-opacity=".22"/>
+<text x="163.2" y="318" text-anchor="middle" fill="#59636e" font-size="11">2</text>
+<path d="M214.4 10V296" stroke="#59636e" stroke-opacity=".22"/>
+<text x="214.4" y="318" text-anchor="middle" fill="#59636e" font-size="11">4</text>
+<path d="M265.6 10V296" stroke="#59636e" stroke-opacity=".22"/>
+<text x="265.6" y="318" text-anchor="middle" fill="#59636e" font-size="11">6</text>
+<path d="M316.8 10V296" stroke="#59636e" stroke-opacity=".22"/>
+<text x="316.8" y="318" text-anchor="middle" fill="#59636e" font-size="11">8</text>
+<path d="M368.0 10V296" stroke="#59636e" stroke-opacity=".22"/>
+<text x="368.0" y="318" text-anchor="middle" fill="#59636e" font-size="11">10 ms</text>
+<text x="98" y="39" text-anchor="end" fill="#1f2328" font-size="13" font-weight="600">Pulse Mail</text>
+<path class="run0" d="M112 34H121.5" pathLength="1" stroke-dasharray="1" stroke="#d61f31" stroke-width="14"/>
+<text class="end0" x="130.5" y="39" fill="#1f2328" font-size="13" font-weight="600">0.37</text>
+<text x="98" y="73" text-anchor="end" fill="#1f2328" font-size="13">PlutoBook</text>
+<path class="run1" d="M112 68H156.5" pathLength="1" stroke-dasharray="1" stroke="#8c959f" stroke-width="14"/>
+<text class="end1" x="165.5" y="73" fill="#1f2328" font-size="13">1.74</text>
+<text x="98" y="107" text-anchor="end" fill="#1f2328" font-size="13">Blitz</text>
+<path class="run2" d="M112 102H173.4" pathLength="1" stroke-dasharray="1" stroke="#8c959f" stroke-width="14"/>
+<text class="end2" x="182.4" y="107" fill="#1f2328" font-size="13">2.4</text>
+<text x="98" y="141" text-anchor="end" fill="#1f2328" font-size="13">Blitz in Flectar</text>
+<path class="run3" d="M112 136H187.3" pathLength="1" stroke-dasharray="1" stroke="#8c959f" stroke-width="14"/>
+<text class="end3" x="196.3" y="141" fill="#1f2328" font-size="13">2.94</text>
+<text x="98" y="175" text-anchor="end" fill="#1f2328" font-size="13">Chromium</text>
+<path class="run4" d="M112 170H199.6" pathLength="1" stroke-dasharray="1" stroke="#8c959f" stroke-width="14"/>
+<text class="end4" x="208.6" y="175" fill="#1f2328" font-size="13">3.42</text>
+<text x="98" y="209" text-anchor="end" fill="#1f2328" font-size="13">WebKit</text>
+<path class="run5" d="M112 204H206.0" pathLength="1" stroke-dasharray="1" stroke="#8c959f" stroke-width="14"/>
+<text class="end5" x="215.0" y="209" fill="#1f2328" font-size="13">3.67</text>
+<text x="98" y="243" text-anchor="end" fill="#1f2328" font-size="13">Gecko</text>
+<path class="run6" d="M112 238H222.8" pathLength="1" stroke-dasharray="1" stroke="#8c959f" stroke-width="14"/>
+<text class="end6" x="231.8" y="243" fill="#1f2328" font-size="13">4.33</text>
+<text x="98" y="277" text-anchor="end" fill="#1f2328" font-size="13">litehtml</text>
+<path class="run7" d="M112 272H359.0" pathLength="1" stroke-dasharray="1" stroke="#8c959f" stroke-width="14"/>
+<text class="end7" x="368.0" y="277" fill="#1f2328" font-size="13">9.65</text>
+</svg>

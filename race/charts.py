@@ -1,4 +1,4 @@
-"""Draws the bar charts of docs/benchmarks.md from docs/benchmarks.json, one picture for light pages and one for dark.
+"""Draws the bar charts of docs/benchmarks.md from docs/benchmarks.json, for light and dark pages, and once more for narrow screens.
 usage: python3 race/charts.py"""
 import json
 from html import escape
@@ -29,16 +29,41 @@ def panel(chart, ours, look, x, y):
     return out
 
 
-def draw(charts, ours, look):
-    rows = [charts[n:n + 2] for n in range(0, len(charts), 2)]
+def draw(charts, ours, look, across):
+    rows = [charts[n:n + across] for n in range(0, len(charts), across)]
     out, y = [], 12
     for pair in rows:
         for n, chart in enumerate(pair):
-            out += panel(chart, ours, look, 16 + n * WIDE, y)
+            out += panel(chart, ours, look, (16 if across > 1 else 2) + n * WIDE, y)
         y += 46 + ROW * max(len(c['rows']) for c in pair) + 24
     told = '. '.join(f'{c["title"]}: ' + ', '.join(f'{k} {v:g} {c["unit"]}'.strip() for k, v in c['rows'].items()) for c in charts)
-    return '\n'.join([f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {2 * WIDE + 16} {y - 8}" role="img" aria-label="{escape(told)}" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif">',
+    return '\n'.join([f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {across * WIDE + 16 if across > 1 else WIDE - 26} {y - 8}" role="img" aria-label="{escape(told)}" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif">',
                       f'<rect width="100%" height="100%" fill="{look["ground"]}"/>', *out, '</svg>', ''])
+
+
+def slowed(chart, ours, look, wide):
+    """The race itself: a millisecond takes a second. It runs three times and then stands still. Without motion it is a plain bar chart."""
+    left, lane, row, first, size = (150, 660, 40, 26, 15) if wide else (112, 256, 34, 20, 13)
+    hold = 6.0
+    rows, whole = chart['rows'], max(chart['rows'].values()) + hold
+    each = lane / 10
+    low = first + row * len(rows) + 4
+    style, out = [], []
+    for ms in range(11):
+        x = left + ms * each
+        out += [f'<path d="M{x:.1f} {first - 10}V{low}" stroke="{look["soft"]}" stroke-opacity=".22"/>',
+                f'<text x="{x:.1f}" y="{low + 22}" text-anchor="middle" fill="{look["soft"]}" font-size="{size - 2}">{ms}{" ms" if ms == 10 else ""}</text>'] if wide or ms % 2 == 0 else []
+    for n, (name, value) in enumerate(rows.items()):
+        y, end, done, mine = first + n * row + 14, left + value * each, value / whole * 100, name == ours
+        weight = ' font-weight="600"' if mine else ''
+        style += [f'@keyframes run{n}{{0%{{stroke-dashoffset:1}}{done:.2f}%,100%{{stroke-dashoffset:0}}}}@keyframes end{n}{{0%,{done:.2f}%{{opacity:0}}{done + .6:.2f}%,100%{{opacity:1}}}}',
+                  f'.run{n}{{animation:run{n} {whole:.2f}s linear 3}}.end{n}{{animation:end{n} {whole:.2f}s linear 3}}']
+        out += [f'<text x="{left - 14}" y="{y + 5}" text-anchor="end" fill="{look["ink"]}" font-size="{size}"{weight}>{escape(name)}</text>',
+                f'<path class="run{n}" d="M{left} {y}H{end:.1f}" pathLength="1" stroke-dasharray="1" stroke="{look["ours"] if mine else look["other"]}" stroke-width="{size + 1}"/>',
+                f'<text class="end{n}" x="{end + 9:.1f}" y="{y + 5}" fill="{look["ink"]}" font-size="{size}"{weight}>{value:g}</text>']
+    told = ', '.join(f'{k} {v:g} ms' for k, v in rows.items())
+    return '\n'.join([f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {876 if wide else 404} {low + 34}" role="img" aria-label="{escape(chart["title"])}: {escape(told)}" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif">',
+                      f'<style>@media (prefers-reduced-motion:no-preference){{{"".join(style)}}}</style>', f'<rect width="100%" height="100%" fill="{look["ground"]}"/>', *out, '</svg>', ''])
 
 
 data = json.loads((DOCS / 'benchmarks.json').read_text())
@@ -47,5 +72,8 @@ for name, charts in data.items():
     for chart in charts:
         ranked = sorted(chart['rows'].values(), reverse=bool(chart.get('more')))
         assert list(chart['rows'].values()) == ranked, f'{chart["title"]}: the best one stands first'
-    for mode, look in LOOKS.items():
-        (DOCS / 'images' / f'race-{name}-{mode}.svg').write_text(draw(charts, ours, look))
+for mode, look in LOOKS.items():
+    for shape, wide in (('', True), ('-narrow', False)):
+        (DOCS / 'images' / f'race{shape}-{mode}.svg').write_text(slowed(data['layout'][0], ours, look, wide))
+        for name, charts in data.items():
+            (DOCS / 'images' / f'race-{name}{shape}-{mode}.svg').write_text(draw(charts, ours, look, 2 if wide else 1))

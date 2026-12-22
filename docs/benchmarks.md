@@ -26,7 +26,7 @@ Read from the public source of each app on 22 December 2026. The window toolkits
 
 ## Showing a mail
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="images/race-layout-dark.svg"><img alt="Bar charts of eight layout engines: median time, slowest 5 %, likeness to WebKit and memory" src="images/race-layout-light.svg"></picture>
+<picture><source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="images/race-layout-narrow-dark.svg"><source media="(max-width: 600px)" srcset="images/race-layout-narrow-light.svg"><source media="(prefers-color-scheme: dark)" srcset="images/race-layout-dark.svg"><img alt="Bar charts of eight layout engines: median time, slowest 5 %, likeness to WebKit and memory" src="images/race-layout-light.svg"></picture>
 
 125 public newsletter and receipt templates, 700 points wide, the same fonts for every engine, pictures replaced by boxes of the same size. The time runs from the HTML text to the finished layout.
 
@@ -40,7 +40,7 @@ A browser engine is built for any web page: scripts, live changes to the page, s
 
 ## Searching
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="images/race-search-dark.svg"><img alt="Bar charts of five word indexes: median and slowest 5 % per key, size on disk and time to build" src="images/race-search-light.svg"></picture>
+<picture><source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="images/race-search-narrow-dark.svg"><source media="(max-width: 600px)" srcset="images/race-search-narrow-light.svg"><source media="(prefers-color-scheme: dark)" srcset="images/race-search-dark.svg"><img alt="Bar charts of five word indexes: median and slowest 5 % per key, size on disk and time to build" src="images/race-search-light.svg"></picture>
 
 230,000 invented mails with 303 MB of text. 76 inputs, typed key by key, and every engine returns every mail that fits: 6,390,283 hits in all, the same number for each.
 
@@ -52,7 +52,7 @@ While you type, the last word is unfinished, so "s" has to find every mail with 
 
 ## Listing
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="images/race-lists-dark.svg"><img alt="Bar charts: listing an inbox and counting unread conversations, our index against SQLite" src="images/race-lists-light.svg"></picture>
+<picture><source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="images/race-lists-narrow-dark.svg"><source media="(max-width: 600px)" srcset="images/race-lists-narrow-light.svg"><source media="(prefers-color-scheme: dark)" srcset="images/race-lists-dark.svg"><img alt="Bar charts: listing an inbox and counting unread conversations, our index against SQLite" src="images/race-lists-light.svg"></picture>
 
 The same 230,000 mails in 21 accounts. SQLite had an index that covers the whole question. Ours keeps the few fields that a list needs side by side in one file, so a list is one pass through memory.
 

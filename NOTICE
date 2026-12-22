@@ -13,3 +13,7 @@ Taken from Edison Mail 1.24.886:
 
 Changed on 22 December 2026: everything else is written anew in Rust for AppKit. Nothing from Edison's mail engine, name, logo,
 app icon, servers or keys is in this program, and it has no connection with the makers of Edison Mail, Mailspring or Nylas Mail.
+
+In the pictures of the documents:
+- the letters are Funnel Display (docs/art/funnel-display.woff2), Copyright 2023 The Funnel Project Authors, SIL Open Font License 1.1
+- the newsletter in docs/images/likeness-* is a template of Sendwithus, Apache License 2.0, with its photos replaced by boxes
