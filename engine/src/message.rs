@@ -1,0 +1,302 @@
+//! A mail as the Gmail API gives it, turned into what the store keeps.
+use std::borrow::Cow;
+use std::sync::LazyLock;
+
+use base64::Engine;
+use base64::engine::{DecodePaddingMode, GeneralPurposeConfig, Simd};
+use encoding_rs::{Encoding, UTF_8, WINDOWS_1252};
+use serde::Deserialize;
+
+use crate::index::{FILES, Mail};
+use crate::store::{Head, New};
+use crate::compose::Origin;
+use crate::text::from_html;
+
+/// Gmail leaves the padding out, others put it in.
+const PADDING: GeneralPurposeConfig = GeneralPurposeConfig::new().with_decode_padding_mode(DecodePaddingMode::Indifferent);
+static BASE64URL: LazyLock<Simd> = LazyLock::new(|| Simd::url_safe(PADDING));
+static BASE64: LazyLock<Simd> = LazyLock::new(|| Simd::standard(PADDING));
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Message<'a> {
+    pub id: String,
+    pub thread_id: String,
+    pub label_ids: Vec<String>,
+    pub history_id: String,
+    pub internal_date: String,
+    snippet: String,
+    #[serde(borrow)]
+    payload: Part<'a>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct Part<'a> {
+    mime_type: String,
+    filename: String,
+    #[serde(borrow)]
+    headers: Vec<Header<'a>>,
+    body: Body<'a>,
+    parts: Vec<Part<'a>>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct Header<'a> {
+    #[serde(borrow)]
+    name: Cow<'a, str>,
+    #[serde(borrow)]
+    value: Cow<'a, str>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct Body<'a> {
+    /// Stays where it is in Gmail's answer, because it is by far the largest part of it.
+    #[serde(borrow)]
+    data: Cow<'a, str>,
+    attachment_id: String,
+    size: u32,
+}
+
+/// A picture that came with a mail: its bytes, or the name under which Gmail keeps them.
+pub enum Picture {
+    Here(Vec<u8>),
+    There(String),
+}
+
+/// The bytes in Gmail's answer about an attachment.
+pub fn attached(answer: &[u8]) -> Option<Vec<u8>> {
+    BASE64URL.decode(&*serde_json::from_slice::<Body>(answer).ok()?.data).ok()
+}
+
+/// Gmail writes the numbers of mails and conversations in base 16.
+pub fn number(id: &str) -> Option<u64> {
+    u64::from_str_radix(id, 16).ok()
+}
+
+impl Part<'_> {
+    fn header(&self, name: &str) -> &str {
+        self.headers.iter().find(|h| h.name.eq_ignore_ascii_case(name)).map_or("", |h| &h.value)
+    }
+
+    fn all<'a>(&'a self, into: &mut Vec<&'a Self>) {
+        into.push(self);
+        self.parts.iter().for_each(|part| part.all(into));
+    }
+
+    fn is_file(&self) -> bool {
+        !self.filename.is_empty() || self.header("Content-Disposition").trim_start().to_ascii_lowercase().starts_with("attachment")
+    }
+
+    fn text(&self) -> String {
+        let bytes = BASE64URL.decode(&*self.body.data).unwrap_or_default();
+        let kind = self.header("Content-Type");
+        let named = kind.to_ascii_lowercase().find("charset=").map(|at| kind[at + 8..].trim_matches(['"', '\'', ' ']));
+        decode(&bytes, named.and_then(|name| name.split([';', '"', ' ']).next()).unwrap_or_default())
+    }
+}
+
+/// Reads UTF-8 where it is UTF-8, whatever the mail says, because much mail names the wrong letters.
+fn decode(bytes: &[u8], named: &str) -> String {
+    let named = Encoding::for_label(named.as_bytes()).unwrap_or(WINDOWS_1252);
+    // Japanese mail can look like plain ASCII, so there the name counts.
+    let escaped = !named.is_ascii_compatible() || bytes.contains(&0x1b);
+    match std::str::from_utf8(bytes) {
+        Ok(text) if !escaped => text.into(),
+        _ => (if named == UTF_8 && !escaped { WINDOWS_1252 } else { named }).decode(bytes).0.into_owned(),
+    }
+}
+
+/// `=?UTF-8?B?...?=` in a header. Text without such words stays as it is.
+fn words(value: &str) -> String {
+    let mut out = String::new();
+    let mut rest = value;
+    let mut after_word = false;
+    while let Some(at) = rest.find("=?") {
+        let before = &rest[..at];
+        let mut parts = rest[at + 2..].splitn(4, '?');
+        let word = (parts.next(), parts.next(), parts.next(), parts.next());
+        let (Some(letters), Some(how), Some(text), Some(end)) = word else { break };
+        let bytes = match how {
+            "B" | "b" => BASE64.decode(text).ok(),
+            "Q" | "q" => Some(quoted(text)),
+            _ => None,
+        };
+        let (Some(bytes), Some(end)) = (bytes, end.strip_prefix('=')) else {
+            out.push_str(&rest[..at + 2]);
+            rest = &rest[at + 2..];
+            after_word = false;
+            continue;
+        };
+        // Space between two such words is not part of the text.
+        if !after_word || !before.trim().is_empty() {
+            out.push_str(before);
+        }
+        out.push_str(&decode(&bytes, letters.split('*').next().unwrap_or_default()));
+        rest = end;
+        after_word = true;
+    }
+    out.push_str(rest);
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn quoted(text: &str) -> Vec<u8> {
+    let mut out = vec![];
+    let mut bytes = text.bytes();
+    while let Some(byte) = bytes.next() {
+        out.push(match byte {
+            b'_' => b' ',
+            b'=' => {
+                let code = [bytes.next().unwrap_or(b'?'), bytes.next().unwrap_or(b'?')];
+                std::str::from_utf8(&code).ok().and_then(|code| u8::from_str_radix(code, 16).ok()).unwrap_or(b'?')
+            }
+            other => other,
+        });
+    }
+    out
+}
+
+/// Plain text as a web page shows it.
+fn to_html(text: &str) -> String {
+    let safe = text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    format!("<div style=\"white-space:pre-wrap\">{safe}</div>")
+}
+
+/// A file that hangs on a mail or stands in its text.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Attached {
+    pub name: String,
+    pub kind: String,
+    pub size: u32,
+    /// What the text calls it after `cid:`. Empty for a file that the person sees as an attachment.
+    pub id: String,
+    /// The name under which Gmail keeps it.
+    pub at: String,
+}
+
+impl Message<'_> {
+    /// What an answer or a forwarded copy has to know about this mail.
+    pub fn origin(&self) -> Origin {
+        let line = |name: &str| words(self.payload.header(name));
+        Origin {
+            id: line("Message-ID"), references: line("References"), reply_to: line("Reply-To"), from: line("From"), to: line("To"), cc: line("Cc"), date: line("Date"), subject: line("Subject"),
+        }
+    }
+
+    pub fn files(&self) -> Vec<Attached> {
+        let mut parts = vec![];
+        self.payload.all(&mut parts);
+        let files = parts.into_iter().filter(|part| !part.body.attachment_id.is_empty());
+        files.map(|part| {
+            let beside = part.header("Content-Disposition").trim_start().to_ascii_lowercase().starts_with("attachment");
+            let id = part.header("Content-ID").trim().trim_matches(['<', '>']);
+            Attached {
+                name: words(&part.filename), kind: part.mime_type.clone(), size: part.body.size,
+                id: if beside { String::new() } else { id.into() }, at: part.body.attachment_id.clone(),
+            }
+        }).collect()
+    }
+
+    /// The kind and the content of the picture that the text calls `cid:` and this name.
+    pub fn picture(&self, name: &str) -> Option<(String, Picture)> {
+        let mut parts = vec![];
+        self.payload.all(&mut parts);
+        let part = parts.into_iter().find(|part| part.header("Content-ID").trim().trim_matches(['<', '>']) == name)?;
+        let at = &part.body.attachment_id;
+        let picture = if at.is_empty() { Picture::Here(BASE64URL.decode(&*part.body.data).ok()?) } else { Picture::There(at.clone()) };
+        Some((part.mime_type.clone(), picture))
+    }
+
+    /// `flags` and `labels` are what `label_ids` mean in this account.
+    pub fn read(&self, account: u16, flags: u16, labels: Vec<u32>) -> Option<New> {
+        let mut parts = vec![];
+        self.payload.all(&mut parts);
+        let text = |kind: &str| parts.iter().find(|part| part.mime_type.eq_ignore_ascii_case(kind) && !part.is_file()).map(|part| part.text());
+        let body = text("text/html").or_else(|| text("text/plain").map(|text| to_html(&text))).unwrap_or_default();
+        // Pictures inside the text are not files to a person, and an invitation shows as one of its own.
+        let files: Vec<String> = parts.iter()
+            .filter(|part| part.is_file() && !part.mime_type.eq_ignore_ascii_case("text/calendar"))
+            .filter(|part| part.header("Content-ID").is_empty() || part.header("Content-Disposition").trim_start().to_ascii_lowercase().starts_with("attachment"))
+            .map(|part| words(&part.filename).replace('\n', " "))
+            .filter(|name| !name.is_empty())
+            .collect();
+        let line = |name: &str| words(self.payload.header(name));
+        let to: Vec<String> = ["To", "Cc", "Bcc"].map(line).into_iter().filter(|line| !line.is_empty()).collect();
+        let mut preview: Vec<&str> = vec![];
+        let snippet = from_html(if self.snippet.is_empty() { &body } else { &self.snippet });
+        preview.extend(snippet.split_whitespace().take(80));
+        Some(New {
+            gmail: number(&self.id)?,
+            history: self.history_id.parse().unwrap_or(0),
+            mail: Mail {
+                id: 0, account, thread: number(&self.thread_id)?,
+                date: (self.internal_date.parse::<u64>().unwrap_or(0) / 1000).try_into().unwrap_or(u32::MAX),
+                flags: flags | if files.is_empty() { 0 } else { FILES }, labels,
+            },
+            head: Head { from: line("From"), to: to.join(", "), subject: line("Subject"), preview: preview.join(" "), files: files.join("\n") },
+            body: Some(body),
+        })
+    }
+}
+
+/// For the raw text of a mail that is sent.
+pub fn encode(raw: &[u8]) -> String {
+    BASE64URL.encode(raw)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_the_pictures_in_a_mail() {
+        let mail = r#"{"payload":{"mimeType":"multipart/related","parts":[
+            {"mimeType":"image/png","headers":[{"name":"Content-Id","value":"<a@b>"}],"body":{"data":"AQI"}},
+            {"mimeType":"image/jpeg","headers":[{"name":"Content-ID","value":"ii_1"}],"body":{"attachmentId":"X1"}}]}}"#;
+        let mail: Message = serde_json::from_str(mail).unwrap();
+        assert!(matches!(mail.picture("a@b"), Some((kind, Picture::Here(bytes))) if kind == "image/png" && bytes == [1, 2]));
+        assert!(matches!(mail.picture("ii_1"), Some((_, Picture::There(at))) if at == "X1"));
+        assert!(mail.picture("ii_2").is_none());
+        assert_eq!(attached(br#"{"size":2,"data":"AQI"}"#), Some(vec![1, 2]));
+    }
+
+    #[test]
+    fn reads_headers_of_every_kind() {
+        for (from, want) in [
+            ("Halo dunia", "Halo dunia"),
+            ("=?UTF-8?B?UMOpbmF3YXJhbg==?= harga", "Pénawaran harga"),
+            ("=?utf-8?Q?Stok_=E2=82=AC5?=\r\n =?utf-8?Q?_lagi?=", "Stok €5 lagi"),
+            ("=?gb2312?B?xOO6ww==?= <a@contoh.example>", "你好 <a@contoh.example>"),
+            ("=?iso-2022-jp?B?GyRCRnxLXBsoQg==?=", "日本"),
+            ("1 =?2 =?x?y", "1 =?2 =?x?y"),
+            ("=?UTF-8?Q?100=?=", "100?"),
+        ] {
+            assert_eq!(words(from), want, "{from}");
+        }
+    }
+
+    #[test]
+    fn reads_a_mail_with_files() {
+        let part = |kind: &str, name: &str, headers: &str, text: &[u8]| {
+            format!(r#"{{"mimeType":"{kind}","filename":"{name}","headers":[{headers}],"body":{{"size":1,"data":"{}"}}}}"#, encode(text))
+        };
+        let json = format!(
+            r#"{{"id":"18f","threadId":"18e","labelIds":["INBOX"],"historyId":"77","internalDate":"1797897600123","snippet":"Halo &amp; salam","new":1,
+            "payload":{{"mimeType":"multipart/mixed","headers":[{{"name":"SUBJECT","value":"Uji"}},{{"name":"From","value":"A <a@b.example>"}},{{"name":"to","value":"c@d.example"}},
+            {{"name":"Cc","value":"e@f.example"}}],"parts":[{{"mimeType":"multipart/alternative","parts":[{},{}]}},{},{},{}]}}}}"#,
+            part("text/plain", "", "", b"polos"),
+            part("text/html", "", r#"{"name":"Content-Type","value":"text/html; charset=\"windows-1252\"; x=1"}"#, b"<p>caf\xe9</p>"),
+            part("image/png", "logo.png", r#"{"name":"Content-ID","value":"<x>"}"#, b""),
+            part("application/pdf", "Harga.pdf", "", b""),
+            part("text/calendar", "invite.ics", "", b""),
+        );
+        let message: Message = serde_json::from_str(&json).unwrap();
+        let new = message.read(3, 8, vec![5]).unwrap();
+        assert_eq!((new.gmail, new.mail.thread, new.history, new.mail.date, new.mail.flags), (0x18f, 0x18e, 77, 1_797_897_600, 8 | FILES));
+        assert_eq!(new.head, Head { from: "A <a@b.example>".into(), to: "c@d.example, e@f.example".into(), subject: "Uji".into(), preview: "Halo & salam".into(), files: "Harga.pdf".into() });
+        assert_eq!(new.body.unwrap(), "<p>café</p>");
+        assert!(serde_json::from_str::<Message>("{}").unwrap().read(0, 0, vec![]).is_none());
+    }
+}

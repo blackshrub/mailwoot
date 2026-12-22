@@ -1,0 +1,412 @@
+//! The window's side of the engine. Lists and searches are worked out on a thread of their own, so typing and scrolling never wait for
+//! them. The texts of the few mails on the screen are read directly, which takes a tenth of a millisecond.
+use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
+use std::error::Error;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::time::{Duration, Instant};
+
+use dispatch2::DispatchQueue;
+use engine::changes::Action;
+use engine::first;
+use engine::google::Google;
+use engine::heights::Heights;
+use engine::index::{Mail, Row, SPAM, TRASH, UNREAD, place_of};
+use engine::line::{Line, line};
+use engine::names::{picture, shown};
+use engine::people::addresses;
+use engine::place::Folder;
+use engine::query::{Context, marks, search};
+use engine::store::{Account, Store};
+use engine::when;
+use engine::words::Words;
+use engine::worker::{Around, Event, Tell, Worker};
+use objc2_app_kit::NSWorkspace;
+use objc2_foundation::{NSString, NSURL};
+
+use crate::{net, settings};
+
+/// Where the person is: a folder of one account or of all of them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Place {
+    pub account: Option<u16>,
+    pub folder: Folder,
+}
+
+/// Everything in the Inboxes of all accounts, which is where the window starts.
+pub const START: Place = Place { account: None, folder: Folder::Inbox };
+
+impl Default for Place {
+    fn default() -> Self {
+        START
+    }
+}
+
+pub enum Ask {
+    /// The conversations of a place, or those that fit the text.
+    List { number: u64, place: Place, text: String },
+    /// The numbers in the sidebar, with those of the folders of the open account.
+    Counts { open: Option<u16> },
+    /// The program is up. Before that nothing may take time from it.
+    Gmail,
+    /// From the thread that keeps the accounts the same as Gmail.
+    Tell(Tell),
+}
+
+#[derive(Default)]
+pub struct Found {
+    pub number: u64,
+    pub place: Place,
+    pub rows: Arc<Vec<Row>>,
+    pub heights: Heights,
+    pub marks: Vec<String>,
+    /// How long the engine took, in milliseconds.
+    pub took: f64,
+}
+
+pub enum Answer {
+    List(Found),
+    Counts(Counts),
+    Accounts(Vec<Account>),
+    /// Mails that just came into an Inbox.
+    New(Vec<u32>),
+    /// Google wants the person to sign in to this address again.
+    SignIn(String),
+    Trouble(String),
+}
+
+/// The numbers in the sidebar.
+#[derive(Clone, Default, PartialEq)]
+pub struct Counts {
+    /// Unread conversations in the Inbox of each account.
+    pub unread: Vec<u32>,
+    /// For the folders that gather all accounts, and for the folders of the open account.
+    pub gathered: Vec<u32>,
+    pub open: Vec<u32>,
+}
+
+pub struct Mails {
+    pub accounts: RefCell<Vec<Account>>,
+    dir: PathBuf,
+    store: Store,
+    ask: Sender<Ask>,
+    events: Sender<Event>,
+    answers: Receiver<Answer>,
+    /// The latest question about a list. Answers to older ones are dropped.
+    number: Cell<u64>,
+    /// What the first list looked like when the program last ran.
+    first: Cell<Option<(Found, Counts)>>,
+}
+
+/// The top of an open mail.
+pub struct Opened {
+    pub from: String,
+    pub subject: String,
+    pub time: String,
+    pub letter: String,
+    pub disc: (u32, u32),
+    pub body: String,
+    /// Its pictures may be fetched.
+    pub pictures: bool,
+}
+
+impl Mails {
+    /// Opens the mail in `dir` and starts working out the first list at once.
+    pub fn open(dir: PathBuf, first: Place) -> Result<Self, Box<dyn Error>> {
+        std::fs::create_dir_all(&dir)?;
+        let store = Store::open(&dir.join("mail.db"))?;
+        let accounts = store.accounts()?;
+        let kept = first::read(&dir.join(FIRST)).map(|(rows, mut counts)| {
+            let unread = counts.split_off(counts.len().min(Folder::GATHERED.len()));
+            (Found { heights: Heights::new(&rows), rows: rows.into(), ..Found::default() }, Counts { unread, gathered: counts, open: vec![] })
+        });
+        let (ask, asked) = channel();
+        let (answer, answers) = channel();
+        ask.send(Ask::List { number: 0, place: first, text: String::new() })?;
+        ask.send(Ask::Counts { open: None })?;
+        let (events, come) = channel();
+        let gmail = Gmail { ask: ask.clone(), events: events.clone(), come };
+        let folder = dir.clone();
+        std::thread::Builder::new().name("engine".into())
+            // shortcut: a disk that cannot be read ends the program. One that cannot be written to is told and tried again.
+            .spawn(move || work(&folder, &asked, &answer, gmail).expect("the mail on this Mac can be read"))?;
+        Ok(Self { accounts: RefCell::new(accounts), dir, store, ask, events, answers, number: Cell::new(0), first: Cell::new(kept) })
+    }
+
+    /// Lets the person sign in with Google in their browser. The account comes by itself after that.
+    pub fn sign_in(&self) -> Result<(), String> {
+        let google = Google::read(&self.dir.join("google.json"))
+            .ok_or_else(|| format!("Email needs the file from Google's console for this. Save it as {}", self.dir.join("google.json").display()))?;
+        let mut random = [0; 48];
+        // SAFETY: the system fills as many bytes as it is told.
+        if unsafe { libc::getentropy(random.as_mut_ptr().cast(), random.len()) } != 0 {
+            return Err("macOS gave no random numbers.".into());
+        }
+        let door = google.door(&random, net::sha256).map_err(|e| e.to_string())?;
+        let page = NSURL::URLWithString(&NSString::from_str(&door.page)).ok_or("The address of Google's page is not valid.")?;
+        if !NSWorkspace::sharedWorkspace().openURL(&page) {
+            return Err("The browser did not open.".into());
+        }
+        let events = self.events.clone();
+        std::thread::spawn(move || {
+            if let Ok(Some(code)) = door.wait() {
+                let _ = events.send(Event::Code(google, code));
+            }
+        });
+        Ok(())
+    }
+
+    /// Starts asking Gmail.
+    pub fn go_online(&self) {
+        self.send(Ask::Gmail);
+    }
+
+    /// Does something with the conversation of a mail. In Trash and Spam that means the mails that lie there, elsewhere all the others.
+    pub fn act(&self, mail: u32, action: Action) {
+        let Ok(all) = self.store.conversation(mail) else { return };
+        let mut mails: Vec<_> = all.into_iter().map(|(mail, _)| mail).collect();
+        let aside = |mail: &Mail| mail.flags & (TRASH | SPAM) != 0;
+        let here = mails.iter().find(|one| one.id == mail).is_some_and(aside);
+        mails.retain(|mail| aside(mail) == here);
+        // A star belongs to one mail. Edison and Gmail put it on the newest.
+        if action == Action::Flag {
+            mails.drain(..mails.len().saturating_sub(1));
+        }
+        self.tell(Event::Act(mails.iter().map(|mail| mail.id).collect(), action));
+    }
+
+    /// For the thread that asks Gmail.
+    pub fn tell(&self, event: Event) {
+        let _ = self.events.send(event);
+    }
+
+    pub fn first(&self) -> Option<(Found, Counts)> {
+        self.first.take()
+    }
+
+    /// Returns at once. The answer comes through `answered`.
+    pub fn list(&self, place: Place, text: &str) {
+        self.number.set(self.number.get() + 1);
+        self.send(Ask::List { number: self.number.get(), place, text: text.into() });
+    }
+
+    pub fn counts(&self, open: Option<u16>) {
+        self.send(Ask::Counts { open });
+    }
+
+    fn send(&self, ask: Ask) {
+        self.ask.send(ask).expect("the engine runs as long as the program");
+    }
+
+    /// The next answer that still matters. Waits for it up to `wait`.
+    pub fn answered(&self, wait: Duration) -> Option<Answer> {
+        loop {
+            match self.answers.recv_timeout(wait).ok()? {
+                Answer::List(found) if found.number != self.number.get() => {}
+                answer => return Some(answer),
+            }
+        }
+    }
+
+    pub fn line(&self, row: Row) -> Line {
+        line(row, &self.store.conversation(row.mail).unwrap_or_default(), &self.accounts.borrow())
+    }
+
+    pub fn color(&self, account: u16) -> u32 {
+        self.accounts.borrow().iter().find(|own| own.id == account).map_or(0xb0bec5, |own| own.color)
+    }
+
+    /// Who wrote a mail, its subject and how it begins. `None` when it is gone again.
+    pub fn brief(&self, mail: u32) -> Option<(String, String, String)> {
+        let (head, about) = (self.store.head(mail).ok()?, self.store.mail(mail).ok()?);
+        let (name, address) = addresses(&head.from).into_iter().next().unwrap_or_default();
+        Some((shown(&name, &address, false, about.account, &self.accounts.borrow()), head.subject, head.preview))
+    }
+
+    /// The account of a mail, and all mails of its conversation.
+    pub fn conversation(&self, mail: u32) -> Option<(u16, Vec<u32>)> {
+        let mails = self.store.conversation(mail).ok()?;
+        Some((mails.first()?.0.account, mails.iter().map(|(mail, _)| mail.id).collect()))
+    }
+
+    pub fn mail(&self, mail: u32) -> Opened {
+        let head = self.store.head(mail).unwrap_or_default();
+        let about = self.store.mail(mail).ok();
+        let (name, address) = addresses(&head.from).into_iter().next().unwrap_or_default();
+        let (letter, disc) = picture(&name, &address);
+        let flags = about.as_ref().map_or(0, |mail| mail.flags);
+        Opened {
+            from: shown(&name, &address, false, about.as_ref().map_or(u16::MAX, |mail| mail.account), &self.accounts.borrow()),
+            subject: head.subject,
+            time: about.map(|mail| when::in_mail(mail.date, when::now())).unwrap_or_default(),
+            letter,
+            disc,
+            body: self.store.body(mail).ok().flatten().unwrap_or_default(),
+            pictures: flags & SPAM == 0 && settings::with(|settings| settings.autoload_images),
+        }
+    }
+}
+
+/// The file with the top of the first list.
+const FIRST: &str = "first";
+
+/// While mail streams in, the window gets a new picture at most this often.
+const PAUSE: Duration = Duration::from_millis(500);
+
+/// What the thread that asks Gmail starts with.
+struct Gmail {
+    ask: Sender<Ask>,
+    events: Sender<Event>,
+    come: Receiver<Event>,
+}
+
+/// The thread of the engine. While a person types, only the last question gets an answer.
+fn work(dir: &Path, asked: &Receiver<Ask>, answer: &Sender<Answer>, gmail: Gmail) -> Result<(), Box<dyn Error>> {
+    let store = Store::open(&dir.join("mail.db"))?;
+    let mut index = store.load()?;
+    let mut words = None;
+    let mut gmail = Some(gmail);
+    let (mut number, mut place, mut text) = (0, START, String::new());
+    let (mut shown, mut counted, mut open) = (Arc::<Vec<Row>>::default(), Counts::default(), None);
+    let mut top = vec![];
+    // Conversations that were read while the list was open.
+    let mut read = HashSet::new();
+    let (mut stale, mut refreshed, mut up) = (false, Instant::now(), false);
+    loop {
+        let next = if stale { asked.recv_timeout(PAUSE.saturating_sub(refreshed.elapsed())) } else { asked.recv().map_err(|_| RecvTimeoutError::Disconnected) };
+        if matches!(next, Err(RecvTimeoutError::Disconnected)) {
+            return Ok(());
+        }
+        let (mut list, mut counts) = (false, false);
+        for ask in next.into_iter().chain(asked.try_iter()) {
+            match ask {
+                Ask::List { number: n, place: p, text: t } => {
+                    if (p, &t) != (place, &text) {
+                        read.clear();
+                    }
+                    (list, number, place, text) = (true, n, p, t);
+                }
+                Ask::Counts { open: account } => (counts, open) = (true, account),
+                Ask::Gmail => up = true,
+                Ask::Tell(Tell::News(news)) => {
+                    news.changed.iter().for_each(|mail| index.put(mail));
+                    news.gone.iter().for_each(|mail| index.remove(*mail));
+                    if !news.new.is_empty() {
+                        answer.send(Answer::New(news.new))?;
+                    }
+                    stale = true;
+                }
+                Ask::Tell(Tell::Acted(mails, only_read)) => {
+                    for mail in &mails {
+                        index.put(mail);
+                        if only_read { read.insert(index.thread(mail.id)) } else { read.remove(&index.thread(mail.id)) };
+                    }
+                    (list, counts) = (true, true);
+                }
+                Ask::Tell(Tell::Accounts(accounts)) => {
+                    answer.send(Answer::Accounts(accounts))?;
+                    (list, counts) = (true, true);
+                }
+                Ask::Tell(Tell::SignIn(address)) => answer.send(Answer::SignIn(address))?,
+                Ask::Tell(Tell::Trouble(trouble)) => answer.send(Answer::Trouble(trouble))?,
+                Ask::Tell(Tell::Disk(trouble)) => {
+                    // What came just before may not have been saved.
+                    index = store.load()?;
+                    stale = true;
+                    answer.send(Answer::Trouble(format!("Mail cannot be saved on this Mac right now. Email tries again every ten seconds. ({trouble})")))?;
+                }
+            }
+        }
+        let refresh = stale && refreshed.elapsed() >= PAUSE;
+        let today = when::midnight(when::now(), 0);
+        if list || refresh {
+            let since = Instant::now();
+            let context = Context {
+                now: when::now(), offset: when::offset(when::now()), account: place.account,
+                place: &|name| Folder::named(name).map(|folder| folder.filter(place.account, today)),
+            };
+            let rows = if text.is_empty() { None } else { search(&text, &mut index, open_words(&mut words, dir)?, &context) };
+            let marks = marks(&text, &context);
+            let mut rows = rows.unwrap_or_else(|| index.place(&place.folder.filter(place.account, today)));
+            // As in Edison, a mail that was just read stays among the unread ones until the person leaves the list.
+            for row in shown.iter().filter(|row| read.contains(&row.thread)) {
+                if place_of(*row, &rows).is_none() {
+                    let at = rows.partition_point(|other| index.date(other.mail) > index.date(row.mail));
+                    rows.insert(at, Row { flags: row.flags & !UNREAD, ..*row });
+                }
+            }
+            let rows = Arc::new(rows);
+            if place == START && text.is_empty() {
+                top = rows[..rows.len().min(100)].to_vec();
+            }
+            // Mail that this list does not show changes nothing in the window.
+            if list || rows != shown {
+                shown = rows.clone();
+                let heights = Heights::new(&rows);
+                answer.send(Answer::List(Found { number, place, rows, heights, marks, took: since.elapsed().as_secs_f64() * 1000.0 }))?;
+            }
+        }
+        // The list is in the window while the numbers are worked out.
+        tell_window();
+        if counts || refresh {
+            let mut number = |account, folder: Folder| folder.count(&index.place(&folder.filter(account, today)));
+            let listed = if open.is_some() { Folder::LISTED.map(|folder| number(open, folder)).to_vec() } else { vec![] };
+            let gathered = Folder::GATHERED.map(|folder| number(None, folder)).to_vec();
+            let now = Counts { unread: index.unread(), gathered, open: listed };
+            first::save(&dir.join(FIRST), &top, &[&now.gathered[..], &now.unread].concat())?;
+            if counts || now != counted {
+                counted = now.clone();
+                answer.send(Answer::Counts(now))?;
+                tell_window();
+            }
+        }
+        if refresh {
+            (stale, refreshed) = (false, Instant::now());
+        }
+        // The first list is out. Now there is time to get the search ready, and then to ask Gmail.
+        let words = open_words(&mut words, dir)?;
+        if up && let Some(gmail) = gmail.take() {
+            let (dir, words) = (dir.to_path_buf(), words.clone());
+            std::thread::Builder::new().name("gmail".into()).spawn(move || ask_gmail(&dir, words, &gmail))?;
+        }
+    }
+}
+
+fn open_words<'a>(words: &'a mut Option<Arc<Words>>, dir: &Path) -> std::io::Result<&'a Arc<Words>> {
+    if words.is_none() {
+        *words = Some(Arc::new(Words::open(&dir.join("words"))?));
+    }
+    Ok(words.as_ref().expect("opened above"))
+}
+
+/// The thread that keeps the accounts the same as Gmail. Only this one writes to the disk.
+fn ask_gmail(dir: &Path, words: Arc<Words>, gmail: &Gmail) {
+    let ask = gmail.ask.clone();
+    let tell = move |tell| drop(ask.send(Ask::Tell(tell)));
+    let mut google = Google::read(&dir.join("google.json"));
+    // Trials have the keys in a file and never touch the Keychain.
+    let trial = crate::option("--kunci");
+    let keys = match &trial {
+        Some(file) => std::fs::read(file).ok().and_then(|keys| serde_json::from_slice(&keys).ok()),
+        None if google.is_some() => net::keys(),
+        None => Some(Default::default()),
+    };
+    if keys.is_none() {
+        google = None;
+        tell(Tell::Trouble("Email may not read its accounts from the Keychain, so no new mail comes. Please open Email again and choose Always Allow.".into()));
+    }
+    let around = Around { send: Box::new(net::sender()), tell: Box::new(tell), keep: Box::new(move |keys| trial.is_some() || net::keep(keys)) };
+    let store = Store::open(&dir.join("mail.db")).expect("it was open a moment ago");
+    Worker::new(store, words, google, keys.unwrap_or_default(), around, gmail.events.clone()).expect("the accounts can be read").run(&gmail.come);
+}
+
+fn tell_window() {
+    DispatchQueue::main().exec_async(|| crate::with_window(crate::Window::take_answers));
+}
+
+/// The heading over the list.
+pub fn title(place: Place) -> &'static str {
+    if place == START { "All Inboxes" } else { place.folder.name() }
+}

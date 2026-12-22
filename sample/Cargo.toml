@@ -1,0 +1,9 @@
+[package]
+name = "sample"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+description = "Invented mail to try and measure the app with"
+
+[dependencies]
+engine = { path = "../engine" }

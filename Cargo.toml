@@ -1,0 +1,8 @@
+[workspace]
+resolver = "3"
+members = ["race", "engine", "mac", "sample", "trial"]
+
+[profile.release]
+lto = "thin"
+panic = "abort"
+strip = "none"

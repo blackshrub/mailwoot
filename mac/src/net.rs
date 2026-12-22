@@ -1,0 +1,146 @@
+//! What the engine needs from macOS: requests through the system's own network code, which speaks HTTP/2 and HTTP/3 over one shared
+//! connection, a word when the network comes and goes, and the Keychain.
+use std::ffi::c_int;
+use std::ptr::null_mut;
+
+use block2::{Block, RcBlock};
+use dispatch2::DispatchQueue;
+use engine::sync::{Method, Reply};
+use engine::worker::{Done, Keys, Request};
+use objc2::rc::Retained;
+use objc2::runtime::AnyObject;
+use objc2_foundation::{
+    NSData, NSDictionary, NSError, NSHTTPURLResponse, NSMutableURLRequest, NSNumber, NSString, NSURL, NSURLResponse, NSURLSession, NSURLSessionConfiguration,
+};
+
+#[link(name = "Network", kind = "framework")]
+unsafe extern "C" {
+    fn nw_path_monitor_create() -> *mut AnyObject;
+    fn nw_path_monitor_set_update_handler(monitor: *mut AnyObject, handler: &Block<dyn Fn(*mut AnyObject)>);
+    fn nw_path_monitor_set_queue(monitor: *mut AnyObject, queue: &DispatchQueue);
+    fn nw_path_monitor_start(monitor: *mut AnyObject);
+    fn nw_path_get_status(path: *mut AnyObject) -> c_int;
+}
+
+#[link(name = "Security", kind = "framework")]
+unsafe extern "C" {
+    static kSecClass: &'static NSString;
+    static kSecClassGenericPassword: &'static NSString;
+    static kSecAttrService: &'static NSString;
+    static kSecReturnData: &'static NSString;
+    static kSecValueData: &'static NSString;
+    fn SecItemCopyMatching(query: &NSDictionary<NSString, AnyObject>, result: *mut *mut NSData) -> i32;
+    fn SecItemAdd(item: &NSDictionary<NSString, AnyObject>, result: *mut *mut AnyObject) -> i32;
+    fn SecItemUpdate(query: &NSDictionary<NSString, AnyObject>, change: &NSDictionary<NSString, AnyObject>) -> i32;
+}
+
+unsafe extern "C" {
+    fn CC_SHA256(data: *const u8, length: u32, digest: *mut u8) -> *mut u8;
+}
+
+pub fn sha256(data: &[u8]) -> [u8; 32] {
+    let mut digest = [0; 32];
+    // SAFETY: the system writes 32 bytes and reads as many as it is told.
+    unsafe { CC_SHA256(data.as_ptr(), data.len() as u32, digest.as_mut_ptr()) };
+    digest
+}
+
+/// Carries the requests of all accounts. Nothing is kept on disk: no cookies, no cache.
+pub fn sender() -> impl Fn(Request, Done) {
+    let how = NSURLSessionConfiguration::ephemeralSessionConfiguration();
+    how.setURLCache(None);
+    how.setHTTPCookieStorage(None);
+    how.setHTTPShouldSetCookies(false);
+    // A minute without a single byte. The whole of a large mail may take longer.
+    how.setTimeoutIntervalForRequest(60.0);
+    how.setTimeoutIntervalForResource(900.0);
+    let session = NSURLSession::sessionWithConfiguration(&how);
+    move |request, done| {
+        let Some(url) = NSURL::URLWithString(&NSString::from_str(&request.url)) else { return done(Reply::Unsent) };
+        let asked = NSMutableURLRequest::requestWithURL(&url);
+        asked.setHTTPMethod(&NSString::from_str(match request.method {
+            Method::Get => "GET",
+            Method::Post => "POST",
+            Method::Delete => "DELETE",
+        }));
+        let head = |name: &str, value: &str| asked.setValue_forHTTPHeaderField(Some(&NSString::from_str(value)), &NSString::from_str(name));
+        if !request.token.is_empty() {
+            head("Authorization", &format!("Bearer {}", request.token));
+        }
+        let harmless = request.method == Method::Get;
+        if let Some(body) = request.body {
+            head("Content-Type", request.kind);
+            asked.setHTTPBody(Some(&NSData::with_bytes(&body)));
+        }
+        let done = std::cell::Cell::new(Some(done));
+        let block = RcBlock::new(move |data: *mut NSData, response: *mut NSURLResponse, error: *mut NSError| {
+            // SAFETY: the system hands over valid objects or nothing.
+            let (data, response, error) = unsafe { (data.as_ref(), response.as_ref(), error.as_ref()) };
+            let reply = match (response.and_then(|response| response.downcast_ref::<NSHTTPURLResponse>()), error) {
+                (Some(response), None) => Reply::Answer(response.statusCode() as u16, data.map(NSData::to_vec).unwrap_or_default()),
+                // No such host, no way to it, no network, or no safe connection: Gmail never saw it.
+                (_, Some(error)) if harmless || matches!(error.code(), -1003 | -1004 | -1006 | -1206..=-1200) => Reply::Unsent,
+                _ => Reply::Lost,
+            };
+            if let Some(done) = done.take() {
+                done(reply);
+            }
+        });
+        // SAFETY: the block takes what the system hands over, and `Done` may run on any thread.
+        unsafe { session.dataTaskWithRequest_completionHandler(&asked, &block) }.resume();
+    }
+}
+
+/// Says whether there is a network, now and after each change, for as long as the program runs.
+pub fn watch(tell: impl Fn(bool) + 'static) {
+    const NONE: c_int = 2;
+    // SAFETY: as Apple's documentation shows it. The monitor is never given back, so it stays valid.
+    unsafe {
+        let monitor = nw_path_monitor_create();
+        nw_path_monitor_set_update_handler(monitor, &RcBlock::new(move |path: *mut AnyObject| tell(nw_path_get_status(path) != NONE)));
+        nw_path_monitor_set_queue(monitor, DispatchQueue::main());
+        nw_path_monitor_start(monitor);
+    }
+}
+
+/// All keys are one entry, so macOS asks for permission at most once.
+fn entry() -> (Vec<&'static NSString>, Vec<Retained<AnyObject>>) {
+    // SAFETY: the names are there as long as the program runs.
+    unsafe { (vec![kSecClass, kSecAttrService], vec![kSecClassGenericPassword.into(), NSString::from_str("local.email accounts").into()]) }
+}
+
+fn with(name: &'static NSString, value: Retained<AnyObject>) -> Retained<NSDictionary<NSString, AnyObject>> {
+    let (mut names, mut values) = entry();
+    names.push(name);
+    values.push(value);
+    NSDictionary::from_retained_objects(&names, &values)
+}
+
+/// `None` when macOS or the person does not let us read them.
+pub fn keys() -> Option<Keys> {
+    const NOT_THERE: i32 = -25300;
+    let mut found = null_mut();
+    // SAFETY: the entry holds data, and what comes back belongs to us.
+    let (code, data) = unsafe {
+        let code = SecItemCopyMatching(&with(kSecReturnData, NSNumber::new_bool(true).into()), &mut found);
+        (code, Retained::from_raw(found))
+    };
+    match data {
+        Some(data) if code == 0 => serde_json::from_slice(&data.to_vec()).ok(),
+        _ => (code == NOT_THERE).then(Keys::new),
+    }
+}
+
+/// Adds these to the ones that are kept already. Says no when macOS did not take them.
+pub fn keep(more: &Keys) -> bool {
+    // Never over keys that could not be read: every one of them would mean signing in again.
+    let Some(mut keys) = keys() else { return false };
+    keys.extend(more.clone());
+    let data = NSData::with_bytes(&serde_json::to_vec(&keys).expect("text can be written as JSON"));
+    let (names, values) = entry();
+    // SAFETY: both hold what their names say.
+    unsafe {
+        let change = NSDictionary::from_retained_objects(&[kSecValueData], &[data.clone().into()]);
+        SecItemUpdate(&NSDictionary::from_retained_objects(&names, &values), &change) == 0 || SecItemAdd(&with(kSecValueData, data.into()), null_mut()) == 0
+    }
+}

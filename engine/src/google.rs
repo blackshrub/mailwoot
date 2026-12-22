@@ -1,0 +1,194 @@
+//! Signing in with Google the way it is meant for programs on a computer: the person agrees in their own browser, which then hands a code to
+//! an address on this computer. The password never comes here.
+use std::fmt::Write as _;
+use std::io::{self, Read, Write};
+use std::net::{Ipv4Addr, TcpListener};
+use std::path::Path;
+use std::time::Duration;
+
+use base64::Engine;
+use base64::prelude::BASE64_URL_SAFE_NO_PAD;
+use serde::Deserialize;
+
+use crate::sync::Method;
+use crate::worker::Request;
+
+/// All of the mail, and the filters behind "unsubscribe" and "block".
+const MAIL: &str = "https://mail.google.com/";
+const SCOPES: &str = "https://mail.google.com/ https://www.googleapis.com/auth/gmail.settings.basic";
+
+/// The file that Google's console gives for a client of the kind "Desktop app". It is not part of the program.
+#[derive(Clone, Deserialize)]
+pub struct Google {
+    client_id: String,
+    client_secret: String,
+    auth_uri: String,
+    token_uri: String,
+    /// Only trials have another one.
+    #[serde(default = "gmail")]
+    pub api_uri: String,
+}
+
+fn gmail() -> String {
+    "https://gmail.googleapis.com".into()
+}
+
+#[derive(Deserialize)]
+struct File {
+    installed: Google,
+}
+
+/// What Google gives for a code or a key.
+#[derive(Debug, Deserialize)]
+pub struct Token {
+    pub access_token: String,
+    /// In seconds.
+    pub expires_in: i64,
+    /// The key that stays. Only the first answer has it.
+    #[serde(default)]
+    pub refresh_token: String,
+    #[serde(default)]
+    scope: String,
+}
+
+impl Token {
+    /// The person can leave out a permission on Google's page.
+    pub fn is_enough(&self) -> bool {
+        self.scope.split(' ').any(|scope| scope == MAIL) && !self.refresh_token.is_empty()
+    }
+}
+
+/// What the browser brought back.
+#[derive(Debug)]
+pub struct Code {
+    code: String,
+    verifier: String,
+    door: String,
+}
+
+/// The address on this computer where the browser brings the code.
+pub struct Door {
+    listener: TcpListener,
+    state: String,
+    verifier: String,
+    door: String,
+    /// The page to show to the person.
+    pub page: String,
+}
+
+impl Google {
+    pub fn read(path: &Path) -> Option<Self> {
+        serde_json::from_slice::<File>(&std::fs::read(path).ok()?).ok().map(|file| file.installed)
+    }
+
+    /// `random` must be new each time. `sha256` comes from the system.
+    pub fn door(&self, random: &[u8; 48], sha256: impl Fn(&[u8]) -> [u8; 32]) -> io::Result<Door> {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let door = format!("http://127.0.0.1:{}", listener.local_addr()?.port());
+        let (state, verifier) = (BASE64_URL_SAFE_NO_PAD.encode(&random[..16]), BASE64_URL_SAFE_NO_PAD.encode(&random[16..]));
+        let challenge = BASE64_URL_SAFE_NO_PAD.encode(sha256(verifier.as_bytes()));
+        let asked = form(&[
+            ("client_id", &self.client_id), ("redirect_uri", &door), ("response_type", "code"), ("scope", SCOPES), ("state", &state), ("code_challenge", &challenge),
+            ("code_challenge_method", "S256"), ("access_type", "offline"), ("prompt", "select_account consent"),
+        ]);
+        Ok(Door { listener, state, verifier, page: format!("{}?{asked}", self.auth_uri), door })
+    }
+
+    pub fn exchange(&self, code: &Code) -> Request {
+        self.token(&[("grant_type", "authorization_code"), ("code", &code.code), ("code_verifier", &code.verifier), ("redirect_uri", &code.door)])
+    }
+
+    /// A new access token, which is good for an hour.
+    pub fn refresh(&self, key: &str) -> Request {
+        self.token(&[("grant_type", "refresh_token"), ("refresh_token", key)])
+    }
+
+    fn token(&self, asked: &[(&str, &str)]) -> Request {
+        let body = form(&[asked, &[("client_id", &self.client_id), ("client_secret", &self.client_secret)]].concat());
+        Request { method: Method::Post, url: self.token_uri.clone(), token: String::new(), kind: "application/x-www-form-urlencoded", body: Some(body.into_bytes()) }
+    }
+}
+
+impl Door {
+    /// Waits for the browser. `None` when the person said no.
+    pub fn wait(self) -> io::Result<Option<Code>> {
+        loop {
+            let (mut browser, _) = self.listener.accept()?;
+            browser.set_read_timeout(Some(Duration::from_secs(5)))?;
+            let (mut asked, mut part) = (vec![], [0; 2048]);
+            while !asked.windows(4).any(|end| end == b"\r\n\r\n") && asked.len() < 16_384 {
+                match browser.read(&mut part) {
+                    Ok(count @ 1..) => asked.extend(&part[..count]),
+                    _ => break,
+                }
+            }
+            let asked = String::from_utf8_lossy(&asked);
+            let query = asked.split(' ').nth(1).and_then(|path| path.split_once('?')).map_or("", |(_, query)| query);
+            let of = |name: &str| query.split('&').find_map(|pair| pair.strip_prefix(name)?.strip_prefix('=')).map(plain);
+            // Browsers also ask for an icon, and anyone on this computer can knock.
+            let ours = of("state").as_deref() == Some(&self.state);
+            let text = if ours { "<!DOCTYPE html><title>Email</title><p style=\"font:16px system-ui;margin:40px\">You can close this tab and go back to Email." } else { "" };
+            let _ = write!(browser, "HTTP/1.1 {}\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}", if ours { "200 OK" } else { "404 Not Found" }, text.len());
+            if ours {
+                return Ok(of("code").map(|code| Code { code, verifier: self.verifier, door: self.door }));
+            }
+        }
+    }
+}
+
+pub(crate) fn form(pairs: &[(&str, &str)]) -> String {
+    let mut out = String::new();
+    for (name, value) in pairs {
+        let _ = write!(out, "{}{name}=", if out.is_empty() { "" } else { "&" });
+        for byte in value.bytes() {
+            let _ = if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) { write!(out, "{}", byte as char) } else { write!(out, "%{byte:02X}") };
+        }
+    }
+    out
+}
+
+/// A value from an address, without its percent signs.
+fn plain(text: &str) -> String {
+    let mut parts = text.split('%');
+    let mut out = parts.next().unwrap_or_default().as_bytes().to_vec();
+    for part in parts {
+        match part.get(..2).and_then(|two| u8::from_str_radix(two, 16).ok()) {
+            Some(byte) => {
+                out.push(byte);
+                out.extend(&part.as_bytes()[2..]);
+            }
+            None => out.extend([b"%", part.as_bytes()].concat()),
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpStream;
+
+    #[test]
+    fn takes_only_the_answer_it_asked_for() {
+        let file = r#"{"installed":{"client_id":"kita.apps","client_secret":"rahasia","auth_uri":"https://masuk.example/a","token_uri":"https://masuk.example/t","project_id":"x"}}"#;
+        let google = serde_json::from_str::<File>(file).unwrap().installed;
+        assert_eq!(google.api_uri, "https://gmail.googleapis.com");
+        let door = google.door(&[7; 48], |_| [0; 32]).unwrap();
+        assert!(door.page.starts_with("https://masuk.example/a?client_id=kita.apps&redirect_uri=http%3A%2F%2F127.0.0.1%3A"), "{}", door.page);
+        let (address, state) = (door.door.strip_prefix("http://").unwrap().to_string(), door.state.clone());
+        let knock = move |path: String| {
+            let mut browser = TcpStream::connect(&address).unwrap();
+            write!(browser, "GET {path} HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+            let mut answer = String::new();
+            browser.read_to_string(&mut answer).unwrap();
+            answer[9..12].to_string()
+        };
+        let browser = std::thread::spawn(move || {
+            [knock("/favicon.ico".into()), knock("/?state=lain&code=palsu".into()), knock(format!("/?state={state}&code=4%2F0Abc&scope=x"))]
+        });
+        let code = door.wait().unwrap().unwrap();
+        assert_eq!(browser.join().unwrap(), ["404", "404", "200"]);
+        let asked = String::from_utf8(google.exchange(&code).body.unwrap()).unwrap();
+        assert!(asked.contains("&code=4%2F0Abc&code_verifier=") && asked.ends_with("&client_id=kita.apps&client_secret=rahasia"), "{asked}");
+    }
+}

@@ -1,0 +1,333 @@
+//! Everything a list needs to know about every mail, in memory: sixteen bytes and a few links each.
+//!
+//! There are no lists kept per folder that could fall out of step. A list is worked out from the mails when it is shown, which takes
+//! about a millisecond for 230,000 of them.
+use std::collections::HashMap;
+
+use crate::bits::Bits;
+use crate::hash::Quick;
+
+pub const UNREAD: u16 = 1;
+pub const FLAGGED: u16 = 2;
+pub const FILES: u16 = 4;
+pub const INBOX: u16 = 8;
+pub const SENT: u16 = 16;
+pub const DRAFT: u16 = 32;
+pub const TRASH: u16 = 64;
+pub const SPAM: u16 = 128;
+pub const PINNED: u16 = 256;
+pub const SNOOZED: u16 = 512;
+/// Deleted for good. Its number is never used again.
+pub const GONE: u16 = 1 << 15;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Mail {
+    pub id: u32,
+    pub account: u16,
+    /// The conversation, as Gmail numbers it within the account.
+    pub thread: u64,
+    /// Seconds since 1970.
+    pub date: u32,
+    pub flags: u16,
+    /// Numbers of the person's own labels, rising.
+    pub labels: Vec<u32>,
+}
+
+/// Which mails belong to a place, such as the Inbox of one account.
+#[derive(Clone, Copy, Debug)]
+pub struct Filter {
+    pub account: Option<u16>,
+    pub label: Option<u32>,
+    pub all: u16,
+    pub none: u16,
+    /// From this second on, and up to but not including the other.
+    pub since: u32,
+    pub before: u32,
+}
+
+impl Default for Filter {
+    fn default() -> Self {
+        Self { account: None, label: None, all: 0, none: GONE | TRASH | SPAM, since: 0, before: u32::MAX }
+    }
+}
+
+/// One line of a list: a conversation, shown by its newest mail.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Row {
+    pub mail: u32,
+    pub count: u16,
+    /// What any of its mails has.
+    pub flags: u16,
+    /// The number of the conversation. It stays when a newer mail comes, but may be another one after a restart.
+    pub thread: u32,
+}
+
+/// Where the conversation of `was`, a row of an earlier list, is in `rows`.
+pub fn place_of(was: Row, rows: &[Row]) -> Option<usize> {
+    rows.iter().position(|row| row.mail == was.mail).or_else(|| rows.iter().position(|row| row.thread == was.thread))
+}
+
+pub(crate) const NONE: u32 = u32::MAX;
+
+#[derive(Default)]
+pub struct Index {
+    account: Vec<u16>,
+    date: Vec<u32>,
+    flags: Vec<u16>,
+    set: Vec<u32>,
+    thread: Vec<u32>,
+    /// The next older mail of the same conversation.
+    older: Vec<u32>,
+    /// The newest mail of each conversation.
+    newest: Vec<u32>,
+    threads: HashMap<(u16, u64), u32, Quick>,
+    /// All mails, oldest first.
+    order: Vec<u32>,
+    unsorted: bool,
+    /// Each combination of labels is kept once. Mails have its number.
+    sets: Vec<Vec<u32>>,
+    set_numbers: HashMap<Vec<u32>, u32, Quick>,
+}
+
+impl Index {
+    /// How many numbers are in use, which is the length that `Bits` need.
+    pub fn len(&self) -> usize {
+        self.flags.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.flags.is_empty()
+    }
+
+    /// Adds a mail, or changes the flags and labels of one that is known. Date and conversation of a mail never change.
+    pub fn put(&mut self, mail: &Mail) {
+        let n = mail.id as usize;
+        let set = self.set_number(&mail.labels);
+        if n < self.len() && self.thread[n] != NONE {
+            (self.flags[n], self.set[n]) = (mail.flags, set);
+            return;
+        }
+        if n >= self.len() {
+            self.account.resize(n + 1, 0);
+            self.date.resize(n + 1, 0);
+            self.flags.resize(n + 1, GONE);
+            self.set.resize(n + 1, 0);
+            self.thread.resize(n + 1, NONE);
+            self.older.resize(n + 1, NONE);
+        }
+        let next = self.newest.len() as u32;
+        let thread = *self.threads.entry((mail.account, mail.thread)).or_insert(next);
+        if thread == next {
+            self.newest.push(NONE);
+        }
+        (self.account[n], self.date[n], self.flags[n], self.set[n], self.thread[n]) = (mail.account, mail.date, mail.flags, set, thread);
+
+        let key = |id: u32| (self.date[id as usize], id);
+        let mut newer = NONE;
+        let mut at = self.newest[thread as usize];
+        while at != NONE && key(at) > key(mail.id) {
+            newer = at;
+            at = self.older[at as usize];
+        }
+        self.older[n] = at;
+        if newer == NONE { self.newest[thread as usize] = mail.id } else { self.older[newer as usize] = mail.id }
+
+        self.unsorted |= self.order.last().is_some_and(|last| key(*last) > key(mail.id));
+        self.order.push(mail.id);
+    }
+
+    pub fn remove(&mut self, id: u32) {
+        if let Some(flags) = self.flags.get_mut(id as usize) {
+            *flags = GONE;
+        }
+    }
+
+    pub fn flags(&self, id: u32) -> u16 {
+        self.flags.get(id as usize).copied().unwrap_or(GONE)
+    }
+
+    pub fn account(&self, id: u32) -> u16 {
+        self.account[id as usize]
+    }
+
+    /// The number that `Row::thread` has for the conversation of a mail.
+    pub fn thread(&self, id: u32) -> u32 {
+        self.thread[id as usize]
+    }
+
+    pub fn date(&self, id: u32) -> u32 {
+        self.date[id as usize]
+    }
+
+    fn set_number(&mut self, labels: &[u32]) -> u32 {
+        if let Some(n) = self.set_numbers.get(labels) {
+            return *n;
+        }
+        let n = self.sets.len() as u32;
+        self.sets.push(labels.into());
+        self.set_numbers.insert(labels.into(), n);
+        n
+    }
+
+    pub fn select(&self, filter: &Filter) -> Bits {
+        let holds: Vec<bool> = self.sets.iter().map(|set| filter.label.is_none_or(|label| set.contains(&label))).collect();
+        let mut found = Bits::new(self.len());
+        for (n, flags) in self.flags.iter().enumerate() {
+            if flags & filter.none == 0
+                && flags & filter.all == filter.all
+                && filter.account.is_none_or(|account| account == self.account[n])
+                && (filter.since..filter.before).contains(&self.date[n])
+                && (filter.label.is_none() || holds[self.set[n] as usize])
+            {
+                found.set(n as u32);
+            }
+        }
+        found
+    }
+
+    /// The conversations that have a mail in `found`, the one with the newest mail first. Only mails in `shown` count towards a line:
+    /// for a place those are all mails outside Trash and Spam, for Trash itself only the ones in it.
+    pub fn rows(&mut self, found: &Bits, shown: &Bits) -> Vec<Row> {
+        if self.unsorted {
+            let date = &self.date;
+            // The order is nearly right already, which is when this sort is quick.
+            self.order.sort_by_key(|id| (date[*id as usize], *id));
+            self.unsorted = false;
+        }
+        const WANTED: u32 = u32::MAX - 1;
+        let mut line = vec![NONE; self.newest.len()];
+        for id in &self.order {
+            if found.has(*id) {
+                line[self.thread[*id as usize] as usize] = WANTED;
+            }
+        }
+        let mut rows: Vec<Row> = vec![];
+        for id in self.order.iter().rev().filter(|id| shown.has(**id)) {
+            let flags = self.flags[*id as usize];
+            match &mut line[self.thread[*id as usize] as usize] {
+                &mut NONE => {}
+                at if *at == WANTED => {
+                    *at = rows.len() as u32;
+                    rows.push(Row { mail: *id, count: 1, flags, thread: self.thread[*id as usize] });
+                }
+                at => {
+                    let row = &mut rows[*at as usize];
+                    row.count = row.count.saturating_add(1);
+                    row.flags |= flags;
+                }
+            }
+        }
+        rows
+    }
+
+    /// A place in one step.
+    pub fn place(&mut self, filter: &Filter) -> Vec<Row> {
+        let found = self.select(filter);
+        let shown = if filter.none & (TRASH | SPAM) == TRASH | SPAM { self.select(&Filter::default()) } else { found.clone() };
+        self.rows(&found, &shown)
+    }
+
+    /// How many conversations in the Inbox of each account have an unread mail.
+    pub fn unread(&self) -> Vec<u32> {
+        let mut counts = vec![0; self.account.iter().max().map_or(0, |last| usize::from(*last) + 1)];
+        for newest in &self.newest {
+            let (mut at, mut flags, mut account) = (*newest, 0, 0);
+            while at != NONE {
+                let of_mail = self.flags[at as usize];
+                if of_mail & Filter::default().none == 0 {
+                    flags |= of_mail;
+                }
+                account = usize::from(self.account[at as usize]);
+                at = self.older[at as usize];
+            }
+            if flags & (INBOX | UNREAD) == INBOX | UNREAD {
+                counts[account] += 1;
+            }
+        }
+        counts
+    }
+
+    /// All mails of the conversation that `id` is part of, newest first, the ones in Trash and Spam too.
+    pub fn conversation(&self, id: u32) -> Vec<u32> {
+        let mut mails = vec![];
+        let mut at = self.newest[self.thread[id as usize] as usize];
+        while at != NONE {
+            if self.flags[at as usize] & GONE == 0 {
+                mails.push(at);
+            }
+            at = self.older[at as usize];
+        }
+        mails
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Random mails and changes in random order, against lists worked out in the slowest and plainest way.
+    #[test]
+    fn lists_what_a_plain_look_lists() {
+        for seed in 0..30u64 {
+            let mut state = seed * 104_729 + 11;
+            let mut random = |n: u64| {
+                state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+                (state >> 33) % n
+            };
+            let mut index = Index::default();
+            let mut real: Vec<Option<Mail>> = vec![None; 300];
+            for step in 0..900 {
+                let id = random(300) as usize;
+                let labels = [vec![], vec![3], vec![3, 8], vec![8]][random(4) as usize].clone();
+                let flags = random(512) as u16;
+                match &mut real[id] {
+                    Some(_) if random(12) == 0 => {
+                        real[id] = None;
+                        index.remove(id as u32);
+                        continue;
+                    }
+                    Some(mail) => (mail.flags, mail.labels) = (flags, labels),
+                    // A number is used once, so a mail that is gone stays gone.
+                    None if id < index.len() && index.thread[id] != NONE => continue,
+                    empty => *empty = Some(Mail { id: id as u32, account: random(3) as u16, thread: random(60), date: 1000 + random(50) as u32, flags, labels }),
+                }
+                index.put(real[id].as_ref().unwrap());
+                if step % 60 != 0 {
+                    continue;
+                }
+                let filter = Filter {
+                    account: [None, Some(1)][random(2) as usize],
+                    label: [None, None, Some(8)][random(3) as usize],
+                    all: [0, INBOX, UNREAD | INBOX, TRASH][random(4) as usize],
+                    since: [0, 1020][random(2) as usize],
+                    ..Filter::default()
+                };
+                let filter = if filter.all == TRASH { Filter { none: GONE | SPAM, ..filter } } else { filter };
+                let fits = |m: &&Mail, f: &Filter| {
+                    m.flags & f.none == 0 && m.flags & f.all == f.all && f.account.is_none_or(|a| a == m.account)
+                        && f.label.is_none_or(|l| m.labels.contains(&l)) && m.date >= f.since
+                };
+                let shown = if filter.all == TRASH { filter } else { Filter::default() };
+                let mut want: Vec<Row> = vec![];
+                let mut seen = std::collections::HashSet::new();
+                for hit in real.iter().flatten().filter(|m| fits(m, &filter)) {
+                    if seen.insert((hit.account, hit.thread)) {
+                        let all: Vec<&Mail> = real.iter().flatten().filter(|m| (m.account, m.thread) == (hit.account, hit.thread) && fits(m, &shown)).collect();
+                        let newest = all.iter().max_by_key(|m| (m.date, m.id)).unwrap();
+                        want.push(Row { mail: newest.id, count: all.len() as u16, flags: all.iter().fold(0, |f, m| f | m.flags), thread: index.thread[newest.id as usize] });
+                    }
+                }
+                want.sort_by_key(|r| std::cmp::Reverse((real[r.mail as usize].as_ref().unwrap().date, r.mail)));
+                assert_eq!(index.place(&filter), want, "seed {seed} step {step} {filter:?}");
+                let unread: Vec<u32> = (0..3).map(|a| index.place(&Filter { account: Some(a), all: INBOX, ..Filter::default() }).iter().filter(|r| r.flags & UNREAD != 0).count() as u32).collect();
+                assert_eq!(index.unread(), unread[..index.unread().len()]);
+                if let Some(row) = want.first() {
+                    let first = real[row.mail as usize].as_ref().unwrap();
+                    let mut mails: Vec<&Mail> = real.iter().flatten().filter(|m| (m.account, m.thread) == (first.account, first.thread)).collect();
+                    mails.sort_by_key(|m| std::cmp::Reverse((m.date, m.id)));
+                    assert_eq!(index.conversation(row.mail), mails.iter().map(|m| m.id).collect::<Vec<_>>());
+                }
+            }
+        }
+    }
+}

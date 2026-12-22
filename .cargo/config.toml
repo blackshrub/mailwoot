@@ -1,0 +1,3 @@
+# What a build leaves behind goes to the scratch disk, because this folder is backed up.
+[build]
+target-dir = "/scratch/work/mail_app-target/dev"

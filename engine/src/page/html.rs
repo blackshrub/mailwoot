@@ -1,0 +1,408 @@
+//! Mail HTML into one flat list of nodes. Text and attributes stay slices of the source.
+use memchr::{memchr, memmem};
+
+macro_rules! tags { ($($id:ident $name:literal),* $(,)?) => {
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)] #[repr(u8)] #[allow(clippy::upper_case_acronyms)] pub enum Tag { Text, Other, $($id),* }
+    impl Tag { pub fn of(name: &[u8]) -> Tag { let mut b = [0u8; 12]; if name.len() > 12 { return Tag::Other; } for (i, c) in name.iter().enumerate() { b[i] = c.to_ascii_lowercase(); } match &b[..name.len()] { $($name => Tag::$id,)* _ => Tag::Other } } }
+} }
+tags! { Html b"html", Head b"head", Body b"body", Div b"div", P b"p", Span b"span", A b"a", B b"b", Strong b"strong", I b"i", Em b"em", U b"u", S b"s", Strike b"strike", Del b"del", Font b"font", Br b"br", Hr b"hr", Img b"img", Table b"table",
+Tbody b"tbody", Thead b"thead", Tfoot b"tfoot", Tr b"tr", Td b"td", Th b"th", Caption b"caption", Colgroup b"colgroup", Col b"col", Center b"center", Ul b"ul", Ol b"ol", Li b"li", Dl b"dl", Dt b"dt", Dd b"dd", H1 b"h1", H2 b"h2", H3 b"h3", H4 b"h4", H5 b"h5", H6 b"h6",
+Blockquote b"blockquote", Pre b"pre", Code b"code", Small b"small", Big b"big", Sub b"sub", Sup b"sup", Style b"style", Script b"script", Title b"title", Meta b"meta", Link b"link", Base b"base", Input b"input", Button b"button", Section b"section", Article b"article", Header b"header",
+Footer b"footer", Main b"main", Nav b"nav", Aside b"aside", Address b"address", Figure b"figure", Figcaption b"figcaption", Tt b"tt", Kbd b"kbd", Samp b"samp", Cite b"cite", Var b"var", Dfn b"dfn", Ins b"ins", Svg b"svg", Template b"template", Noscript b"noscript", Textarea b"textarea", Wbr b"wbr", Area b"area", Source b"source", Param b"param", Embed b"embed", Track b"track", Details b"details", Summary b"summary", Form b"form", Fieldset b"fieldset", Q b"q", Iframe b"iframe", Object b"object", Video b"video" }
+
+pub const NONE: u32 = u32::MAX;
+#[derive(Clone, Copy)]
+pub struct Node<'a> {
+    pub tag: Tag,
+    pub parent: u32,
+    pub first: u32,
+    pub last: u32,
+    pub next: u32,
+    pub prev: u32,
+    pub attrs: (u32, u32),
+    pub text: &'a str,
+}
+pub struct Dom<'a> {
+    pub nodes: Vec<Node<'a>>,
+    pub attrs: Vec<(&'a str, &'a str)>,
+    pub css: Vec<&'a str>,
+    pub quirks: bool,
+    pub almost: bool,
+}
+
+impl<'a> Dom<'a> {
+    pub fn attr(&self, n: u32, name: &str) -> Option<&'a str> {
+        let (a, b) = self.nodes[n as usize].attrs;
+        self.attrs[a as usize..b as usize].iter().find(|x| x.0.eq_ignore_ascii_case(name)).map(|x| x.1)
+    }
+    fn add(&mut self, parent: u32, tag: Tag, attrs: (u32, u32), text: &'a str) -> u32 {
+        let id = self.nodes.len() as u32;
+        let prev = if parent == NONE { NONE } else { self.nodes[parent as usize].last };
+        self.nodes.push(Node { tag, parent, first: NONE, last: NONE, next: NONE, prev, attrs, text });
+        if parent != NONE {
+            if prev == NONE {
+                self.nodes[parent as usize].first = id
+            } else {
+                self.nodes[prev as usize].next = id
+            }
+            self.nodes[parent as usize].last = id;
+        }
+        id
+    }
+}
+fn is_void(t: Tag) -> bool {
+    use Tag::*;
+    matches!(t, Br | Hr | Img | Meta | Link | Base | Input | Col | Wbr | Area | Source | Param | Embed | Track)
+}
+fn closes_p(t: Tag) -> bool {
+    use Tag::*;
+    matches!(
+        t,
+        Div | P
+            | Table
+            | Center
+            | Ul
+            | Ol
+            | Dl
+            | H1
+            | H2
+            | H3
+            | H4
+            | H5
+            | H6
+            | Blockquote
+            | Pre
+            | Hr
+            | Section
+            | Article
+            | Header
+            | Footer
+            | Main
+            | Nav
+            | Aside
+            | Address
+            | Figure
+            | Figcaption
+            | Form
+            | Fieldset
+            | Details
+            | Li
+            | Dt
+            | Dd
+    )
+}
+fn is_format(t: Tag) -> bool {
+    use Tag::*;
+    matches!(t, A | B | Strong | I | Em | U | S | Strike | Font | Small | Big | Code | Tt)
+}
+
+pub fn parse(src: &str) -> Dom<'_> {
+    use Tag::*;
+    let b = src.as_bytes();
+    let mut d = Dom { nodes: Vec::with_capacity(src.len() / 24), attrs: Vec::with_capacity(src.len() / 30), css: vec![], quirks: true, almost: true };
+    let html = d.add(NONE, Html, (0, 0), "");
+    let body = d.add(html, Body, (0, 0), "");
+    let mut stack = vec![body];
+    let mut p = 0;
+    while p < b.len() {
+        let lt = memchr(b'<', &b[p..]).map_or(b.len(), |i| p + i);
+        if lt > p {
+            let t = &src[p..lt];
+            let top = *stack.last().unwrap();
+            let in_table = matches!(d.nodes[top as usize].tag, Table | Tbody | Thead | Tfoot | Tr);
+            if !in_table {
+                d.add(top, Text, (0, 0), t);
+            } else if t.bytes().any(|c| !c.is_ascii_whitespace()) {
+                // Text between cells belongs in front of the table.
+                let table = stack.iter().rposition(|n| d.nodes[*n as usize].tag == Table).unwrap();
+                let before = d.nodes[stack[table] as usize].parent;
+                d.add(before, Text, (0, 0), t);
+            }
+            p = lt;
+            if p >= b.len() {
+                break;
+            }
+        }
+        let c = *b.get(p + 1).unwrap_or(&b' ');
+        if c == b'!' || c == b'?' {
+            if b[p..].starts_with(b"<!--") {
+                p = memmem::find(&b[p + 4..], b"-->").map_or(b.len(), |i| p + 4 + i + 3);
+                continue;
+            }
+            let end = memchr(b'>', &b[p..]).map_or(b.len(), |i| p + i + 1);
+            let t = src[p..end].to_ascii_lowercase();
+            if t.starts_with("<!doctype html") {
+                let old = t.contains("transitional") || t.contains("frameset");
+                d.quirks = old && (t.contains("html 3") || t.contains("html 4") && !t.contains("http:"));
+                d.almost = old;
+            }
+            p = end;
+            continue;
+        }
+        let close = c == b'/';
+        let mut q = p + 1 + close as usize;
+        if !b.get(q).is_some_and(|c| c.is_ascii_alphabetic()) {
+            if close {
+                p = memchr(b'>', &b[p..]).map_or(b.len(), |i| p + i + 1);
+            } else {
+                let top = *stack.last().unwrap();
+                d.add(top, Text, (0, 0), &src[p..p + 1]);
+                p += 1;
+            }
+            continue;
+        }
+        let s = q;
+        while q < b.len() && !matches!(b[q], b' ' | b'>' | b'/' | b'\n' | b'\t' | b'\r') {
+            q += 1;
+        }
+        let tag = Tag::of(&b[s..q]);
+        let from = d.attrs.len() as u32;
+        loop {
+            while q < b.len() && matches!(b[q], b' ' | b'\n' | b'\t' | b'\r' | b'/') {
+                q += 1;
+            }
+            if q >= b.len() || b[q] == b'>' {
+                q += 1;
+                break;
+            }
+            let s = q;
+            while q < b.len() && !matches!(b[q], b' ' | b'>' | b'=' | b'\n' | b'\t' | b'\r' | b'/') {
+                q += 1;
+            }
+            if q == s {
+                q += 1;
+            }
+            let name = src.get(s..q).unwrap_or("");
+            let mut e = q;
+            while e < b.len() && b[e].is_ascii_whitespace() {
+                e += 1;
+            }
+            let mut value = "";
+            if e < b.len() && b[e] == b'=' {
+                e += 1;
+                while e < b.len() && b[e].is_ascii_whitespace() {
+                    e += 1;
+                }
+                if e < b.len() && (b[e] == b'"' || b[e] == b'\'') {
+                    let end = memchr(b[e], &b[e + 1..]).map_or(b.len(), |i| e + 1 + i);
+                    value = &src[e + 1..end];
+                    q = end + 1;
+                } else {
+                    let s = e;
+                    while e < b.len() && !b[e].is_ascii_whitespace() && b[e] != b'>' {
+                        e += 1;
+                    }
+                    value = &src[s..e];
+                    q = e;
+                }
+            }
+            if !close {
+                d.attrs.push((name, value));
+            }
+        }
+        p = q.min(b.len());
+        while !src.is_char_boundary(p) {
+            p += 1;
+        }
+        let attrs = (from, d.attrs.len() as u32);
+        let tag_at = |d: &Dom, n: u32| d.nodes[n as usize].tag;
+        if close {
+            if matches!(tag, Html | Body | Head) {
+                continue;
+            }
+            if tag == P && !stack.iter().any(|n| tag_at(&d, *n) == P) {
+                let top = *stack.last().unwrap();
+                d.add(top, P, (0, 0), "");
+                continue;
+            }
+            if tag == Br {
+                let top = *stack.last().unwrap();
+                d.add(top, Br, (0, 0), "");
+                continue;
+            }
+            let wall = if matches!(tag, Table | Tbody | Thead | Tfoot | Tr | Td | Th) {
+                0
+            } else {
+                stack.iter().rposition(|n| matches!(tag_at(&d, *n), Td | Th | Table)).map_or(0, |i| i + 1)
+            };
+            let Some(at) = stack.iter().rposition(|n| tag_at(&d, *n) == tag).filter(|i| *i >= wall.max(1)) else { continue };
+            // A format that closes around blocks goes on after them, as </b> in the middle of a cell does in browsers.
+            stack.truncate(at);
+            continue;
+        }
+        match tag {
+            Style => {
+                let end = memmem::find(&b[p..], b"</style").or_else(|| memmem::find(&b[p..], b"</STYLE")).map_or(b.len(), |i| p + i);
+                d.css.push(&src[p..end]);
+                p = memchr(b'>', &b[end..]).map_or(b.len(), |i| end + i + 1);
+                continue;
+            }
+            Script | Title | Textarea | Template | Noscript | Svg | Iframe | Object | Video => {
+                let name = &src[s..s + b[s..].iter().take_while(|c| c.is_ascii_alphanumeric()).count()];
+                let lower =
+                    b[p..].windows(name.len() + 2).position(|w| w[0] == b'<' && w[1] == b'/' && w[2..].eq_ignore_ascii_case(name.as_bytes())).map_or(b.len(), |i| p + i);
+                p = memchr(b'>', &b[lower..]).map_or(b.len(), |i| lower + i + 1);
+                continue;
+            }
+            Html | Body => {
+                let n = if tag == Html { html } else { body };
+                if d.nodes[n as usize].attrs == (0, 0) {
+                    d.nodes[n as usize].attrs = attrs;
+                }
+                continue;
+            }
+            Head | Meta | Link | Base => continue,
+            _ => {}
+        }
+        // What a new element ends.
+        let pop_to = |d: &Dom, stack: &mut Vec<u32>, want: &[Tag], wall: &[Tag]| {
+            if let Some(i) = stack.iter().rposition(|n| want.contains(&tag_at(d, *n)) || wall.contains(&tag_at(d, *n)))
+                && want.contains(&tag_at(d, stack[i]))
+            {
+                stack.truncate(i);
+            }
+        };
+        if closes_p(tag) && !(tag == Table && d.quirks) {
+            pop_to(&d, &mut stack, &[P], &[Td, Th, Table, Div, Li, Center]);
+        }
+        match tag {
+            Li => pop_to(&d, &mut stack, &[Li], &[Ul, Ol, Td, Th, Table]),
+            Dt | Dd => pop_to(&d, &mut stack, &[Dt, Dd], &[Dl, Td, Th, Table]),
+            A => pop_to(&d, &mut stack, &[A], &[Td, Th, Table]),
+            Td | Th => pop_to(&d, &mut stack, &[Td, Th], &[Tr, Table]),
+            Tr => pop_to(&d, &mut stack, &[Tr], &[Table]),
+            Tbody | Thead | Tfoot => pop_to(&d, &mut stack, &[Tbody, Thead, Tfoot], &[Table]),
+            _ => {}
+        }
+        if matches!(tag, Td | Th) && !matches!(tag_at(&d, *stack.last().unwrap()), Tr) {
+            match tag_at(&d, *stack.last().unwrap()) {
+                Table | Tbody | Thead | Tfoot => {
+                    let top = *stack.last().unwrap();
+                    let n = d.add(top, Tr, (0, 0), "");
+                    stack.push(n);
+                }
+                _ => continue,
+            }
+        }
+        if matches!(tag, Tr | Tbody | Thead | Tfoot) && !matches!(tag_at(&d, *stack.last().unwrap()), Table | Tbody | Thead | Tfoot) {
+            continue;
+        }
+        let top = *stack.last().unwrap();
+        let n = d.add(
+            top,
+            tag,
+            attrs,
+            if tag == Other { &src[s..s + b[s..].iter().take_while(|c| !c.is_ascii_whitespace() && **c != b'>' && **c != b'/').count()] } else { "" },
+        );
+        // Nobody nests this deep but somebody who wants to break the program: further ones stand beside each other.
+        if !is_void(tag) && stack.len() < 400 {
+            stack.push(n);
+        }
+        let _ = is_format;
+    }
+    d
+}
+
+/// Appends text with its entities read and white space as it stands.
+pub fn decode(t: &str, out: &mut String) {
+    let mut rest = t;
+    while let Some(i) = memchr(b'&', rest.as_bytes()) {
+        out.push_str(&rest[..i]);
+        rest = &rest[i..];
+        let end = rest.bytes().skip(1).take(10).position(|c| !c.is_ascii_alphanumeric() && c != b'#').map_or(rest.len().min(11), |i| i + 1);
+        let name = rest.get(1..end).unwrap_or("");
+        let c = if let Some(num) = name.strip_prefix('#') {
+            let v = if let Some(h) = num.strip_prefix(['x', 'X']) { u32::from_str_radix(h, 16).ok() } else { num.parse().ok() };
+            v.and_then(|v| {
+                char::from_u32(match v {
+                    0x80 => 0x20AC,
+                    0x91 => 0x2018,
+                    0x92 => 0x2019,
+                    0x93 => 0x201C,
+                    0x94 => 0x201D,
+                    0x95 => 0x2022,
+                    0x96 => 0x2013,
+                    0x97 => 0x2014,
+                    0x99 => 0x2122,
+                    v => v,
+                })
+            })
+        } else {
+            Some(match name {
+                "nbsp" => '\u{a0}',
+                "amp" => '&',
+                "lt" => '<',
+                "gt" => '>',
+                "quot" => '"',
+                "apos" => '\'',
+                "copy" => '©',
+                "reg" => '®',
+                "trade" => '™',
+                "zwnj" => '\u{200c}',
+                "zwj" => '\u{200d}',
+                "shy" => '\u{ad}',
+                "mdash" => '—',
+                "ndash" => '–',
+                "hellip" => '…',
+                "bull" => '•',
+                "middot" => '·',
+                "rsquo" => '’',
+                "lsquo" => '‘',
+                "rdquo" => '”',
+                "ldquo" => '“',
+                "laquo" => '«',
+                "raquo" => '»',
+                "euro" => '€',
+                "pound" => '£',
+                "yen" => '¥',
+                "cent" => '¢',
+                "times" => '×',
+                "rarr" => '→',
+                "larr" => '←',
+                "uarr" => '↑',
+                "darr" => '↓',
+                "rsaquo" => '›',
+                "lsaquo" => '‹',
+                "ensp" => '\u{2002}',
+                "emsp" => '\u{2003}',
+                "thinsp" => '\u{2009}',
+                "deg" => '°',
+                "eacute" => 'é',
+                "egrave" => 'è',
+                "agrave" => 'à',
+                "aacute" => 'á',
+                "ouml" => 'ö',
+                "uuml" => 'ü',
+                "auml" => 'ä',
+                "ntilde" => 'ñ',
+                "ccedil" => 'ç',
+                "oacute" => 'ó',
+                "iacute" => 'í',
+                "uacute" => 'ú',
+                "szlig" => 'ß',
+                "frac12" => '½',
+                "hearts" => '♥',
+                "check" => '✓',
+                _ => {
+                    out.push('&');
+                    rest = &rest[1..];
+                    continue;
+                }
+            })
+        };
+        match c {
+            Some(c) => {
+                out.push(c);
+                rest = &rest[end..];
+                if rest.starts_with(';') {
+                    rest = &rest[1..];
+                }
+            }
+            None => {
+                out.push('&');
+                rest = &rest[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+}
