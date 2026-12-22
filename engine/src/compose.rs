@@ -22,6 +22,7 @@ pub struct Origin {
     pub subject: String,
 }
 
+#[derive(Clone)]
 pub struct File {
     pub name: String,
     pub kind: String,
@@ -85,6 +86,67 @@ pub fn person(name: &str, address: &str) -> String {
 pub fn prefixed(subject: &str, prefix: &str) -> String {
     let start = subject.trim_start().get(..prefix.len()).unwrap_or_default();
     if start.eq_ignore_ascii_case(prefix) { subject.into() } else { format!("{prefix} {subject}") }
+}
+
+/// Whether something that stands for one person can be written to.
+pub fn is_address(text: &str) -> bool {
+    let all = addresses(text);
+    all.len() == 1 && all[0].1.split_once('@').is_some_and(|(name, place)| {
+        !name.is_empty() && place.contains('.') && !place.starts_with('.') && !place.ends_with('.') && !all[0].1.contains(|c: char| c.is_whitespace() || "<>,;\"()".contains(c)) && !place.contains('@')
+    })
+}
+
+/// What a person types as the goal of a link, as an address that a browser takes. Empty when nothing may be opened by it.
+pub fn address_of(typed: &str) -> String {
+    let typed = typed.trim();
+    let small = typed.to_ascii_lowercase();
+    if typed.is_empty() || ["javascript:", "data:", "file:", "vbscript:"].iter().any(|bad| small.starts_with(bad)) {
+        String::new()
+    } else if ["http://", "https://", "mailto:", "tel:"].iter().any(|good| small.starts_with(good)) {
+        typed.into()
+    } else if is_address(typed) {
+        format!("mailto:{typed}")
+    } else {
+        format!("https://{typed}")
+    }
+}
+
+/// How large a file is, as the Finder says it.
+pub fn size(bytes: usize) -> String {
+    match bytes {
+        0..1_000 => format!("{bytes} bytes"),
+        1_000..1_000_000 => format!("{} KB", (bytes as f64 / 1e3).round()),
+        _ => format!("{:.1} MB", bytes as f64 / 1e6),
+    }
+}
+
+/// The kind of a file by its name.
+pub fn kind_of(name: &str) -> &'static str {
+    match name.rsplit_once('.').map(|(_, end)| end.to_ascii_lowercase()).as_deref().unwrap_or_default() {
+        "pdf" => "application/pdf",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "heic" => "image/heic",
+        "svg" => "image/svg+xml",
+        "txt" | "log" | "md" => "text/plain",
+        "csv" => "text/csv",
+        "html" | "htm" => "text/html",
+        "ics" => "text/calendar",
+        "zip" => "application/zip",
+        "doc" => "application/msword",
+        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "xls" => "application/vnd.ms-excel",
+        "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "ppt" => "application/vnd.ms-powerpoint",
+        "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        "mp3" => "audio/mpeg",
+        "m4a" => "audio/mp4",
+        "mp4" => "video/mp4",
+        "mov" => "video/quicktime",
+        _ => "application/octet-stream",
+    }
 }
 
 /// Nothing that a person types may start another header.
@@ -271,6 +333,18 @@ mod tests {
         assert_eq!(list.answer(&mine, false), ("group@mail.example".into(), String::new()));
         assert!(list.answer(&mine, true).1.ends_with("r@mail.example"));
         assert_eq!((prefixed("re: a", "Re:"), prefixed("a", "Fwd:")), ("re: a".into(), "Fwd: a".into()));
+    }
+
+    #[test]
+    fn knows_addresses_links_and_files() {
+        for (text, good) in [("a@b.example", true), ("Ana <a@b.example>", true), ("Ana", false), ("a@b", false), ("a@b.example, c@d.example", false), ("a b@c.example", false), ("a@.example", false), ("a@@b.example", false)] {
+            assert_eq!(is_address(text), good, "{text}");
+        }
+        for (typed, want) in [("a.example/x", "https://a.example/x"), (" HTTPS://a.example", "HTTPS://a.example"), ("a@b.example", "mailto:a@b.example"), ("JavaScript:alert(1)", ""), ("", "")] {
+            assert_eq!(address_of(typed), want, "{typed}");
+        }
+        assert_eq!((size(12), size(2_400), size(3_250_000)), ("12 bytes".into(), "2 KB".into(), "3.2 MB".into()));
+        assert_eq!((kind_of("A.PDF"), kind_of("a"), kind_of("a.jpeg")), ("application/pdf", "application/octet-stream", "image/jpeg"));
     }
 
     #[test]

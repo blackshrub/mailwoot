@@ -9,7 +9,7 @@ use serde::Deserialize;
 
 use crate::index::{FILES, Mail};
 use crate::store::{Head, New};
-use crate::compose::Origin;
+use crate::compose::{Letter, Origin};
 use crate::text::from_html;
 
 /// Gmail leaves the padding out, others put it in.
@@ -174,6 +174,8 @@ pub struct Attached {
     pub id: String,
     /// The name under which Gmail keeps it.
     pub at: String,
+    /// The file itself, if it is small enough that Gmail sent it along.
+    pub here: Vec<u8>,
 }
 
 impl Message<'_> {
@@ -185,16 +187,34 @@ impl Message<'_> {
         }
     }
 
+    /// A mail that is still being written: its marker, and what was written so far, without its files.
+    pub fn letter(&self) -> (String, Letter) {
+        let line = |name: &str| words(self.payload.header(name));
+        let answers = line("In-Reply-To");
+        let origin = (!answers.is_empty()).then(|| Origin { id: answers, references: line("References"), ..Origin::default() });
+        let letter = Letter { from: line("From"), to: line("To"), cc: line("Cc"), bcc: line("Bcc"), subject: line("Subject"), html: self.html(), files: vec![], origin };
+        (line("Message-ID").trim_matches(['<', '>']).into(), letter)
+    }
+
+    /// The text of the mail. A plain one is made into HTML.
+    pub fn html(&self) -> String {
+        let mut parts = vec![];
+        self.payload.all(&mut parts);
+        let text = |kind: &str| parts.iter().find(|part| part.mime_type.eq_ignore_ascii_case(kind) && !part.is_file()).map(|part| part.text());
+        text("text/html").or_else(|| text("text/plain").map(|text| to_html(&text))).unwrap_or_default()
+    }
+
     pub fn files(&self) -> Vec<Attached> {
         let mut parts = vec![];
         self.payload.all(&mut parts);
-        let files = parts.into_iter().filter(|part| !part.body.attachment_id.is_empty());
+        let files = parts.into_iter().filter(|part| !part.body.attachment_id.is_empty() || part.is_file());
         files.map(|part| {
             let beside = part.header("Content-Disposition").trim_start().to_ascii_lowercase().starts_with("attachment");
             let id = part.header("Content-ID").trim().trim_matches(['<', '>']);
             Attached {
                 name: words(&part.filename), kind: part.mime_type.clone(), size: part.body.size,
                 id: if beside { String::new() } else { id.into() }, at: part.body.attachment_id.clone(),
+                here: if part.body.attachment_id.is_empty() { BASE64URL.decode(&*part.body.data).unwrap_or_default() } else { vec![] },
             }
         }).collect()
     }
@@ -213,8 +233,7 @@ impl Message<'_> {
     pub fn read(&self, account: u16, flags: u16, labels: Vec<u32>) -> Option<New> {
         let mut parts = vec![];
         self.payload.all(&mut parts);
-        let text = |kind: &str| parts.iter().find(|part| part.mime_type.eq_ignore_ascii_case(kind) && !part.is_file()).map(|part| part.text());
-        let body = text("text/html").or_else(|| text("text/plain").map(|text| to_html(&text))).unwrap_or_default();
+        let body = self.html();
         // Pictures inside the text are not files to a person, and an invitation shows as one of its own.
         let files: Vec<String> = parts.iter()
             .filter(|part| part.is_file() && !part.mime_type.eq_ignore_ascii_case("text/calendar"))

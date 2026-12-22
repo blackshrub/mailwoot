@@ -35,6 +35,10 @@ pub struct Theme {
     pub white: Color,
     pub text: Color,
     pub accent: Color,
+    pub on_accent: Color,
+    /// For AppKit's own views.
+    pub text_hex: u32,
+    pub accent_hex: u32,
     pub grey: Color,
     pub light: Color,
     pub line: Color,
@@ -56,6 +60,10 @@ pub struct Theme {
     pub over: Color,
     pub down: Color,
     pub file: Color,
+    /// A word at the bottom of the window, what is written on it, and its shadow.
+    pub toast: Color,
+    pub on_toast: Color,
+    pub shade: Color,
     pub title: Font,
     pub strong: Font,
     pub plain: Font,
@@ -71,6 +79,8 @@ pub struct Theme {
     pub answer: Font,
     pub tag: Font,
     pub note: Font,
+    /// What stands before a field.
+    pub label: Font,
     pub icons: Icons,
 }
 
@@ -90,6 +100,9 @@ impl Theme {
             white: rgb(0xffffff),
             text: rgb(0x000000),
             accent: rgb(0x1293fd),
+            on_accent: rgb(0xffffff),
+            text_hex: 0x000000,
+            accent_hex: 0x1293fd,
             grey: rgb(0x797d80),
             light: rgb(0xb6bdc2),
             line: rgb(0xe8ebed),
@@ -107,6 +120,9 @@ impl Theme {
             over: rgb(0xf3f4f5),
             down: rgb(0xe3e6e8),
             file: rgb(0x606060),
+            toast: rgb(0x2b3034),
+            on_toast: rgb(0xffffff),
+            shade: rgba(0x000000, 0.25),
             title: Font::system(32.0, bold, 0.0),
             strong: Font::system(15.0, bold, 0.25),
             plain: Font::system(15.0, regular, 0.24),
@@ -122,6 +138,7 @@ impl Theme {
             answer: Font::system(15.0, bold, -0.2),
             tag: Font::system(10.0, regular, -0.1),
             note: Font::system(14.0, regular, 0.0),
+            label: Font::system(13.0, half, 0.0),
             icons: Icons::load(),
         }
     }

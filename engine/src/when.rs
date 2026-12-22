@@ -51,6 +51,8 @@ pub fn in_mail(time: u32, now: u32) -> String {
         "Today".into()
     } else if (midnight(now, 1)..midnight(now, 0)).contains(&time) {
         "Yesterday".into()
+    } else if (midnight(now, -1)..midnight(now, -2)).contains(&time) {
+        "Tomorrow".into()
     } else if t.tm_year == today.tm_year {
         format!("{} {}", &month[..3], t.tm_mday)
     } else {
@@ -59,9 +61,52 @@ pub fn in_mail(time: u32, now: u32) -> String {
     format!("{day}, {:02}:{:02}", t.tm_hour, t.tm_min)
 }
 
+/// What the clock of this Mac is called now, such as "WIB".
+pub fn zone(time: u32) -> String {
+    let name = local(time).tm_zone;
+    if name.is_null() {
+        return String::new();
+    }
+    // SAFETY: the system gives a string that stays for as long as the program runs.
+    unsafe { std::ffi::CStr::from_ptr(name) }.to_string_lossy().into_owned()
+}
+
+/// Edison's three times to put something off to, with their words. `at` has the minutes after midnight for today, for tomorrow and for Monday.
+/// Today is left out when its time is over.
+pub fn choices(now: u32, at: [u16; 3]) -> Vec<(String, String, u32)> {
+    // Monday of next week is eight days off on a Sunday, because the week of tomorrow is this one to a person who begins it with Monday.
+    let monday = (8 - local(now).tm_wday) % 7;
+    let days = [0, 1, if monday < 2 { monday + 7 } else { monday }];
+    let words = [("Later today", ""), ("Tomorrow", ""), ("Next week", "Monday at ")];
+    let all = words.into_iter().zip(days).zip(at).map(|(((name, day), days), minutes)| {
+        // By the hands of the clock, also on a day when the clock changes.
+        let mut time = local(midnight(now, -days));
+        (time.tm_hour, time.tm_min, time.tm_isdst) = (i32::from(minutes) / 60, i32::from(minutes) % 60, -1);
+        // SAFETY: the pointer is valid.
+        let when = (unsafe { libc::mktime(&raw mut time) }) as u32;
+        (name.to_string(), format!("{day}{}:{:02}", minutes / 60, minutes % 60), when)
+    });
+    all.filter(|(_, _, when)| *when > now + 60).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn puts_off_to_the_right_day() {
+        let noon = midnight(1_797_897_600, 0) + 12 * 3600;
+        for day in 0..14 {
+            let now = midnight(noon, -day) + 12 * 3600;
+            let all = choices(now, [1080, 540, 545]);
+            assert_eq!(all.iter().map(|one| one.1.as_str()).collect::<Vec<_>>(), ["18:00", "9:00", "Monday at 9:05"]);
+            assert_eq!(all[0].2, midnight(now, 0) + 18 * 3600);
+            assert!(in_mail(all[1].2, now) == "Tomorrow, 09:00", "{}", in_mail(all[1].2, now));
+            assert_eq!(local(all[2].2).tm_wday, 1);
+            assert!(all[2].2 > midnight(now, -2) && all[2].2 < midnight(now, -9), "day {day}");
+            assert_eq!(choices(midnight(now, 0) + 19 * 3600, [1080, 540, 545]).len(), 2);
+        }
+    }
 
     #[test]
     fn writes_dates_as_edison_does() {

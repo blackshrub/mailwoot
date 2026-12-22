@@ -16,7 +16,8 @@ use engine::heights::Heights;
 use engine::index::{Mail, Row, SPAM, TRASH, UNREAD, place_of};
 use engine::line::{Line, line};
 use engine::names::{picture, shown};
-use engine::people::addresses;
+use engine::compose::Origin;
+use engine::people::{People, addresses};
 use engine::place::Folder;
 use engine::query::{Context, marks, search};
 use engine::store::{Account, Store};
@@ -72,6 +73,10 @@ pub enum Answer {
     Accounts(Vec<Account>),
     /// Mails that just came into an Inbox.
     New(Vec<u32>),
+    /// The mail with this marker has left, or could not be taken back any more.
+    Sent(String),
+    /// It has not, with what Gmail says about it.
+    Unsent(String, String),
     /// Google wants the person to sign in to this address again.
     SignIn(String),
     Trouble(String),
@@ -278,6 +283,24 @@ impl Mails {
         Talk { subject, mails, aside: if here { 0 } else { found.len() - shown_ones } }
     }
 
+    /// What an answer to a mail starts with: its account, its conversation at Gmail, its date, its head and its text.
+    pub fn about(&self, mail: u32) -> Option<(u16, u64, u32, Origin, String)> {
+        let (one, head) = (self.store.mail(mail).ok()?, self.store.head(mail).ok()?);
+        let origin = Origin { from: head.from, to: head.to, subject: head.subject, ..Origin::default() };
+        Some((one.account, one.thread, one.date, origin, self.body(mail)))
+    }
+
+    /// Everybody the person ever wrote to or heard from.
+    pub fn people(&self) -> People {
+        self.store.people().unwrap_or_default()
+    }
+
+    /// When the mail with this marker leaves, if it was scheduled.
+    pub fn scheduled(&self, marker: &str) -> Option<i64> {
+        let now = i64::from(when::now()) * 1000;
+        self.store.scheduled(now).ok()?.into_iter().find(|one| one.1 == marker).map(|one| one.2)
+    }
+
     pub fn body(&self, mail: u32) -> String {
         self.store.body(mail).ok().flatten().unwrap_or_default()
     }
@@ -348,8 +371,8 @@ fn work(dir: &Path, asked: &Receiver<Ask>, answer: &Sender<Answer>, gmail: Gmail
                     answer.send(Answer::Accounts(accounts))?;
                     (list, counts) = (true, true);
                 }
-                Ask::Tell(Tell::Unsent(_, why)) => answer.send(Answer::Trouble(format!("A mail was not sent. {why}")))?,
-                Ask::Tell(Tell::Sent(_) | Tell::Late(_)) => {}
+                Ask::Tell(Tell::Unsent(marker, why)) => answer.send(Answer::Unsent(marker, why))?,
+                Ask::Tell(Tell::Sent(marker) | Tell::Late(marker)) => answer.send(Answer::Sent(marker))?,
                 Ask::Tell(Tell::SignIn(address)) => answer.send(Answer::SignIn(address))?,
                 Ask::Tell(Tell::Trouble(trouble)) => answer.send(Answer::Trouble(trouble))?,
                 Ask::Tell(Tell::Disk(trouble)) => {

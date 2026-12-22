@@ -57,7 +57,7 @@ fn alone() -> bool {
     let app = NSApplication::sharedApplication(mtm);
     let mut had = false;
     with_window(|_| had = true);
-    had && !app.isActive() && !app.isHidden() && app.windows().to_vec().iter().all(|window| !window.isVisible() && !window.isMiniaturized())
+    had && !crate::composer::busy() && !app.isActive() && !app.isHidden() && app.windows().to_vec().iter().all(|window| !window.isVisible() && !window.isMiniaturized())
 }
 
 /// Puts a fresh copy of the program in the place of this one. The mail is safe at any moment, so nothing has to be finished first.

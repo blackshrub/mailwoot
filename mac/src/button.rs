@@ -1,0 +1,215 @@
+//! One kind of button for every window: an icon, words or both, that answers the pointer, the keyboard's press and VoiceOver.
+use std::cell::{Cell, RefCell};
+
+use objc2::rc::Retained;
+use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
+use objc2_app_kit::{NSEvent, NSView};
+use objc2_foundation::{NSPoint, NSRect, NSString};
+
+use crate::draw::{Pen, rect, themed};
+use crate::icons::{Icon, Icons};
+use crate::touch::{Touch, fade};
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Style {
+    /// Grey, and lit up while it is on.
+    Quiet,
+    /// The main thing to do here, in the accent colour.
+    Main,
+    /// White words on the accent colour.
+    Full,
+    /// With a thin line around it.
+    Framed,
+    /// On the dark ground of a toast.
+    Toast,
+}
+
+pub type Pick = fn(&Icons) -> &Icon;
+
+pub struct State {
+    icon: Option<(Pick, f64)>,
+    text: RefCell<String>,
+    style: Style,
+    act: Box<dyn Fn()>,
+    touch: Touch,
+    on: Cell<bool>,
+    off: Cell<bool>,
+    /// A small arrow after it: it opens a menu.
+    menu: bool,
+}
+
+define_class!(
+    // SAFETY: NSView may be subclassed, and only methods meant for it are overridden.
+    #[unsafe(super(NSView))]
+    #[name = "EmailButton"]
+    #[ivars = State]
+    pub struct Button;
+
+    impl Button {
+        #[unsafe(method(isFlipped))]
+        fn is_flipped(&self) -> bool {
+            true
+        }
+
+        #[unsafe(method(acceptsFirstMouse:))]
+        fn first_mouse(&self, _event: Option<&NSEvent>) -> bool {
+            true
+        }
+
+        #[unsafe(method(drawRect:))]
+        fn draw_rect(&self, _dirty: NSRect) {
+            if let Some(pen) = Pen::current() {
+                self.paint(&pen);
+            }
+        }
+
+        #[unsafe(method(mouseEntered:))]
+        fn entered(&self, _event: &NSEvent) {
+            if !self.ivars().off.get() {
+                self.ivars().touch.over(self, Some(0));
+            }
+        }
+
+        #[unsafe(method(mouseExited:))]
+        fn exited(&self, _event: &NSEvent) {
+            self.ivars().touch.over(self, None);
+        }
+
+        #[unsafe(method(mouseDown:))]
+        fn mouse_down(&self, _event: &NSEvent) {
+            if !self.ivars().off.get() {
+                self.ivars().touch.down(self, Some(0));
+            }
+        }
+
+        #[unsafe(method(mouseUp:))]
+        fn mouse_up(&self, event: &NSEvent) {
+            let at = self.convertPoint_fromView(event.locationInWindow(), None);
+            let size = self.bounds().size;
+            let inside = (0.0..size.width).contains(&at.x) && (0.0..size.height).contains(&at.y);
+            if self.ivars().touch.up(self, inside.then_some(0)).is_some() {
+                (self.ivars().act)();
+            }
+        }
+
+        #[unsafe(method(isAccessibilityElement))]
+        fn is_element(&self) -> bool {
+            true
+        }
+
+        #[unsafe(method_id(accessibilityRole))]
+        fn role(&self) -> Retained<NSString> {
+            NSString::from_str(if self.ivars().menu { "AXPopUpButton" } else { "AXButton" })
+        }
+
+        #[unsafe(method_id(accessibilityLabel))]
+        fn label(&self) -> Option<Retained<NSString>> {
+            let text = self.ivars().text.borrow();
+            if text.is_empty() { self.toolTip() } else { Some(NSString::from_str(&text)) }
+        }
+
+        #[unsafe(method(isAccessibilityEnabled))]
+        fn is_enabled(&self) -> bool {
+            !self.ivars().off.get()
+        }
+
+        #[unsafe(method(accessibilityPerformPress))]
+        fn press(&self) -> bool {
+            if !self.ivars().off.get() {
+                (self.ivars().act)();
+            }
+            !self.ivars().off.get()
+        }
+    }
+);
+
+impl Button {
+    #[expect(clippy::too_many_arguments)]
+    pub fn new(mtm: MainThreadMarker, frame: NSRect, icon: Option<(Pick, f64)>, text: &str, hint: &str, style: Style, menu: bool, act: impl Fn() + 'static) -> Retained<Self> {
+        let state = State { icon, text: RefCell::new(text.into()), style, act: Box::new(act), touch: Touch::default(), on: Cell::new(false), off: Cell::new(false), menu };
+        // SAFETY: the usual way to make a view.
+        let this: Retained<Self> = unsafe { msg_send![super(Self::alloc(mtm).set_ivars(state)), initWithFrame: frame] };
+        this.setWantsLayer(true);
+        Touch::watch(&this);
+        if !hint.is_empty() {
+            this.setToolTip(Some(&NSString::from_str(hint)));
+        }
+        this
+    }
+
+    /// An icon in the middle of a square.
+    pub fn icon(mtm: MainThreadMarker, (x, y): (f64, f64), icon: Pick, size: f64, hint: &str, act: impl Fn() + 'static) -> Retained<Self> {
+        Self::new(mtm, rect(x - 15.0, y - 15.0, 30.0, 30.0), Some((icon, size)), "", hint, Style::Quiet, false, act)
+    }
+
+    pub fn is_on(&self, on: bool) {
+        if self.ivars().on.replace(on) != on {
+            fade(self);
+        }
+    }
+
+    pub fn is_off(&self, off: bool) {
+        if self.ivars().off.replace(off) != off {
+            fade(self);
+        }
+    }
+
+    pub fn says(&self, text: &str) {
+        if *self.ivars().text.borrow() != text {
+            *self.ivars().text.borrow_mut() = text.into();
+            fade(self);
+        }
+    }
+
+    fn paint(&self, pen: &Pen) {
+        let (state, area) = (self.ivars(), self.bounds());
+        let (wide, high) = (area.size.width, area.size.height);
+        themed(|t| {
+            let full = state.style == Style::Full;
+            if full {
+                pen.round(area, high / 2.0, if state.off.get() { &t.light } else { &t.accent });
+            } else {
+                if state.on.get() {
+                    pen.round(area, 6.0, &t.selected);
+                }
+                if state.style != Style::Toast {
+                    state.touch.draw(pen, t, 0, area, 6.0);
+                }
+            }
+            if state.style == Style::Framed {
+                pen.border(area, 5.0, &t.line);
+            }
+            let color = match state.style {
+                _ if state.off.get() && !full => &t.light,
+                Style::Full => &t.on_accent,
+                Style::Main | Style::Toast => &t.accent,
+                _ if state.on.get() => &t.accent,
+                Style::Framed => &t.text,
+                Style::Quiet => &t.grey,
+            };
+            let text = state.text.borrow();
+            let font = if matches!(state.style, Style::Main | Style::Full) { &t.answer } else { &t.side };
+            let words = if text.is_empty() { 0.0 } else { font.width(&text) };
+            let arrow = if state.menu { 12.0 } else { 0.0 };
+            let size = state.icon.map_or(0.0, |(_, size)| size);
+            let gap = if size > 0.0 && words > 0.0 { 8.0 } else { 0.0 };
+            let mut x = ((wide - size - gap - words - arrow) / 2.0).max(4.0);
+            if let Some((icon, size)) = state.icon {
+                pen.icon(icon(&t.icons), x, (high - size) / 2.0, size, color);
+                x += size + gap;
+            }
+            if words > 0.0 {
+                pen.text(font, color, &text, x, 0.0, high, wide - x - arrow);
+                x += words;
+            }
+            if state.menu {
+                pen.icon(&t.icons.below, x.min(wide - 14.0), (high - 14.0) / 2.0, 14.0, color);
+            }
+        });
+    }
+
+    /// Where a menu under it starts.
+    pub fn foot(&self) -> NSPoint {
+        NSPoint::new(0.0, self.bounds().size.height + 4.0)
+    }
+}

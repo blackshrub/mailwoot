@@ -24,7 +24,7 @@ serde_json = "1"
 [dependencies.objc2-app-kit]
 version = "0.3.2"
 default-features = false
-features = ["std", "NSAlert", "NSAnimation", "NSAnimationContext", "NSApplication", "NSAttributedString", "NSBitmapImageRep", "NSButton", "NSCell", "NSClipView", "NSColor", "NSControl", "NSCursor", "NSDockTile", "NSEvent", "NSFont", "NSFontDescriptor", "NSGraphics", "NSGraphicsContext", "NSImage", "NSImageRep", "NSMenu", "NSMenuItem", "NSPasteboard", "NSResponder", "NSRunningApplication", "NSScreen", "NSScrollView", "NSScroller", "NSText", "NSTextField", "NSTextView", "NSTrackingArea", "NSView", "NSWindow", "NSWorkspace", "block2", "objc2-core-foundation", "objc2-core-graphics", "objc2-quartz-core"]
+features = ["std", "NSAccessibility", "NSAccessibilityProtocols", "NSAlert", "NSAnimation", "NSAnimationContext", "NSApplication", "NSAttributedString", "NSBitmapImageRep", "NSButton", "NSCell", "NSClipView", "NSColor", "NSColorPanel", "NSColorSpace", "NSDatePicker", "NSDatePickerCell", "NSDragging", "NSControl", "NSCursor", "NSDockTile", "NSEvent", "NSFont", "NSFontDescriptor", "NSFontManager", "NSGraphics", "NSGraphicsContext", "NSImage", "NSImageRep", "NSLayoutManager", "NSMenu", "NSMenuItem", "NSOpenPanel", "NSPanel", "NSParagraphStyle", "NSPasteboard", "NSPasteboardItem", "NSPopUpButton", "NSPrintInfo", "NSPrintOperation", "NSSavePanel", "NSSound", "NSResponder", "NSRunningApplication", "NSScreen", "NSScrollView", "NSScroller", "NSText", "NSTextAttachment", "NSTextContainer", "NSTextField", "NSTextList", "NSTextStorage", "NSTextTable", "NSTextView", "NSTokenField", "NSTokenFieldCell", "NSTrackingArea", "NSView", "NSWindow", "NSWorkspace", "block2", "objc2-core-foundation", "objc2-core-graphics", "objc2-quartz-core"]
 
 [dependencies.objc2-core-foundation]
 version = "0.3.2"
@@ -44,7 +44,7 @@ features = ["std", "CTFont", "CTFontDescriptor", "CTFontTraits", "CTLine", "CTSt
 [dependencies.objc2-foundation]
 version = "0.3.2"
 default-features = false
-features = ["std", "NSAttributedString", "NSData", "NSDictionary", "NSError", "NSGeometry", "NSNotification", "NSObjCRuntime", "NSRunLoop", "NSString", "NSUndoManager", "NSURL", "NSURLCache", "NSHTTPCookieStorage", "NSURLRequest", "NSURLResponse", "NSURLSession", "NSValue", "block2", "objc2-core-foundation"]
+features = ["std", "NSArray", "NSAttributedString", "NSCharacterSet", "NSData", "NSDate", "NSDictionary", "NSError", "NSGeometry", "NSNotification", "NSObjCRuntime", "NSRange", "NSRunLoop", "NSString", "NSUndoManager", "NSURL", "NSURLCache", "NSHTTPCookieStorage", "NSURLRequest", "NSURLResponse", "NSURLSession", "NSValue", "block2", "objc2-core-foundation"]
 
 [dependencies.objc2-image-io]
 version = "0.3.2"

@@ -254,7 +254,7 @@ fn run(seed: u64, dir: &Path, trace: bool) -> Report {
                     let send = r.chance(50);
                     let text = format!("{marker}#0");
                     let written = Written { account: 1, raw: text.as_bytes(), marker: &marker, thread, old: false };
-                    let id = a.store.write(&written, send.then_some(now + 5_000)).unwrap().expect("a new marker is free");
+                    let id = a.store.write(&written, send.then_some(now + *r.of(&[5_000, 5_000, 200_000]))).unwrap().expect("a new marker is free");
                     log(now, &format!("write {text} {thread:?}, send {send}"));
                     posts.insert(marker, (id, if send { Fate::Sent } else { Fate::Kept }, 0));
                     report.posts += 1;
@@ -279,7 +279,7 @@ fn run(seed: u64, dir: &Path, trace: bool) -> Report {
                             let send = r.chance(40);
                             let text = format!("{marker}#{}", version + 1);
                             log(now, &format!("change {text}, old {old}, send {send}"));
-                            let id = a.store.write(&Written { account: 1, raw: text.as_bytes(), marker: &marker, thread: None, old }, send.then_some(now + 5_000)).unwrap().expect("a draft can be changed");
+                            let id = a.store.write(&Written { account: 1, raw: text.as_bytes(), marker: &marker, thread: None, old }, send.then_some(now + *r.of(&[5_000, 5_000, 200_000]))).unwrap().expect("a draft can be changed");
                             posts.insert(marker, (id, if send { Fate::Sent } else { Fate::Kept }, version + 1));
                         }
                         Fate::Away => {}

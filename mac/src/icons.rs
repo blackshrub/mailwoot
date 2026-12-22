@@ -56,4 +56,8 @@ icons! {
     picture "attachment-img" other "attachment-other" spam "junk" unread "unread" trash "trash" more "more"
     popout "popout" inbox "inbox" today "today" flag "flag" pin "pin" snoozed "snoozed" drafts "drafts"
     search "search" read "read" archive "archive" email "email" close "close" sent "sent" reply "reply" forward "forward"
+    bold "bold" italic "italic" underline "underline" strike "strikethrough" clear "clear-formatting" deeper "increase-indent" higher "decrease-indent"
+    left "format-align-left" center "format-align-center" right "format-align-right" quote "quote" code "code-block" numbers "num-list" bullets "bull-list"
+    link "link" emoji "emoji" signature "signature" below "arrow-dropdown" inline "inline-image" reply_all "reply-all" folder "folder" label "label"
+    print "print" download "download" block "block" check "check-alone" clock "clock" plus "add" square "square"
 }

@@ -1,12 +1,48 @@
 //! What the person chose in Preferences. The names and the defaults are Edison's (`config-schema.es6`).
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Text {
+    pub title: String,
+    /// Only a template has one.
+    pub subject: String,
+    pub html: String,
+}
+
+/// What belongs to one account, by its address.
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Own {
+    /// The name that others see. Without one, the name of the account if it is no address.
+    pub sender: String,
+    /// People who get a copy of everything that is sent from here.
+    pub cc: String,
+    pub bcc: String,
+    /// The signature, counted from one. Zero for none.
+    pub signature: usize,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
+    pub accounts: BTreeMap<String, Own>,
+    pub signatures: Vec<Text>,
+    pub templates: Vec<Text>,
+    /// Where a new mail leaves from when the list shows all accounts. Empty for the first one.
+    pub default_account: String,
+    /// The usual answer goes to everybody.
+    pub reply_all: bool,
+    /// The older mail stands under an answer.
+    pub include_original: bool,
+    /// Seconds in which a sent mail can be taken back.
+    pub undo_send_delay: i64,
+    /// Minutes after midnight for later today, tomorrow and next Monday.
+    pub later: [u16; 3],
     /// Milliseconds. Below zero a mail stays unread until the person says so.
     pub mark_as_read_delay: i64,
     pub autoload_images: bool,
@@ -26,6 +62,14 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            accounts: BTreeMap::new(),
+            signatures: vec![],
+            templates: vec![],
+            default_account: String::new(),
+            reply_all: true,
+            include_original: true,
+            undo_send_delay: 5,
+            later: [18 * 60, 9 * 60, 9 * 60],
             mark_as_read_delay: 0,
             autoload_images: true,
             action_after_remove: "next".into(),
@@ -37,6 +81,22 @@ impl Default for Settings {
             count_badge: "unread".into(),
             knows_silence: false,
         }
+    }
+}
+
+impl Settings {
+    /// The name that stands before this address in a mail from it.
+    pub fn sender(&self, address: &str) -> String {
+        self.accounts.get(address).map(|own| own.sender.clone()).unwrap_or_default()
+    }
+
+    /// Who gets a copy of a mail from this address: lines for Cc and Bcc.
+    pub fn copies(&self, address: &str) -> (String, String) {
+        self.accounts.get(address).map(|own| (own.cc.clone(), own.bcc.clone())).unwrap_or_default()
+    }
+
+    pub fn signature_of(&self, address: &str) -> Option<usize> {
+        self.accounts.get(address)?.signature.checked_sub(1).filter(|n| *n < self.signatures.len())
     }
 }
 

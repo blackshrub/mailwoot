@@ -13,6 +13,7 @@ use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_se
 use objc2_app_kit::{NSEvent, NSScrollView, NSView};
 use objc2_foundation::NSRect;
 
+use crate::composer::{self, Start};
 use crate::draw::{rect, themed};
 use crate::pages::Pages;
 use crate::paper::{BASE, Paper};
@@ -226,6 +227,7 @@ impl Reader {
             self.paper.place(false);
         }
         fade(&self.paper);
+        composer::pictured();
     }
 
     /// The pane has another width.
@@ -257,7 +259,7 @@ impl Reader {
 
     /// Starts an answer to a mail, or hands it on.
     pub fn answer(&self, mail: u32, forward: bool) {
-        let _ = (mail, forward);
+        composer::open(if forward { Start::Forward(mail) } else { Start::Answer(mail, settings::with(|settings| settings.reply_all)) });
     }
 
     /// The window is out of sight for a while, or back in it.

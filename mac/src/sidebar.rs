@@ -74,6 +74,7 @@ define_class!(
         #[unsafe(method(mouseUp:))]
         fn mouse_up(&self, event: &NSEvent) {
             match self.ivars().up(self, self.at(event)) {
+                Some(COMPOSE) => crate::composer::open(crate::composer::Start::New),
                 // The same as coming back to the window: all accounts are asked now.
                 Some(REFRESH) => crate::with_mails(|mails| mails.tell(Event::Front(true))),
                 _ => {}

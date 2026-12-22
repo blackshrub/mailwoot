@@ -21,13 +21,16 @@ const SEARCH: i64 = 300_000;
 /// So long the draft of a mail is remembered. After that it is looked for again, which takes one more call.
 const REMEMBERED: i64 = 86_400_000;
 
+/// A mail that leaves later than this is a draft at Gmail until then, so the person sees it everywhere and it survives this Mac.
+const SOON: i64 = 60_000;
+
 /// What the person wants with a mail.
 const SEND: u8 = 0;
 const KEEP: u8 = 1;
 const AWAY: u8 = 2;
 
 /// The mails that have something to do before the time in the first parameter.
-pub(crate) const WAITING: &str = "(step != 4 OR wish = 2) AND NOT (step = 2 AND wish = 1 AND known = version AND untidy = 0) AND NOT (step IN (0, 2) AND wish = 0 AND after > ?1)";
+pub(crate) const WAITING: &str = "(step != 4 OR wish = 2) AND NOT (step = 2 AND wish = 1 AND known = version AND untidy = 0) AND NOT (step IN (0, 2) AND wish = 0 AND after > ?1 AND (after <= ?1 + 60000 OR step = 2 AND known = version))";
 
 /// A mail as the person has written it so far.
 pub struct Written<'a> {
@@ -154,6 +157,12 @@ impl Store {
         self.0.prepare_cached("SELECT id FROM outbox WHERE account = ? AND marker = ?")?.query_row(params![account, marker], |row| row.get(0)).optional()
     }
 
+    /// The mails that leave later: account, marker and when, in milliseconds.
+    pub fn scheduled(&self, now: i64) -> Result<Vec<(u16, String, i64)>> {
+        self.0.prepare_cached("SELECT account, marker, after FROM outbox WHERE wish = 0 AND step IN (0, 1, 2) AND after > ? ORDER BY after")?
+            .query_map([now], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?.collect()
+    }
+
     /// Stops a mail that was not sent yet, and keeps it as a draft. False when it is too late.
     pub fn take_back(&mut self, id: i64) -> Result<bool> {
         self.step(|step| Ok(step.execute("UPDATE outbox SET wish = 1 WHERE id = ? AND step IN (0, 1, 2) AND wish = 0", [id])? > 0))
@@ -187,10 +196,10 @@ pub(crate) fn next(step: &Transaction, account: u16, busy: &[i64], now: i64) -> 
         }
         let rested = |ms: i64| now >= out.at + ms;
         let ask = match out.step {
-            Step::New if wish == KEEP || now >= after => Ask::Make,
+            Step::New if wish == KEEP || now >= after || after > now + SOON => Ask::Make,
             Step::Making if rested(3_000) => Ask::Find,
             Step::Ready if wish == SEND && now >= after => Ask::Send,
-            Step::Ready if wish == KEEP && out.known != out.version && rested(3_000) => Ask::Change,
+            Step::Ready if (wish == KEEP || after > now + SOON) && out.known != out.version && rested(3_000) => Ask::Change,
             // A lost answer may have left a second draft of it, or an older text in this one.
             Step::Ready if wish == KEEP && out.untidy && now >= out.first + changes::LATE && rested(1_000) => Ask::Leftovers,
             Step::Ready if wish == KEEP && !out.untidy && out.known == out.version && rested(REMEMBERED) => {

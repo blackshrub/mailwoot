@@ -1,10 +1,14 @@
 //! A mail window for the Mac in one native program.
+mod button;
+mod composer;
 mod draw;
+mod editor;
 mod header;
 mod icons;
 mod list;
 mod measure;
 mod mails;
+mod moment;
 mod net;
 mod notify;
 mod gallery;
@@ -19,6 +23,7 @@ mod reader;
 mod settings;
 mod sidebar;
 mod tiles;
+mod toast;
 mod touch;
 
 use std::cell::{Cell, OnceCell, RefCell};
@@ -62,6 +67,10 @@ pub struct Window {
 }
 
 impl Window {
+    pub fn place(&self) -> Place {
+        self.place.get()
+    }
+
     pub fn go(&self, place: Place) {
         self.place.set(place);
         self.header.write("");
@@ -207,6 +216,13 @@ fn take_answer(wait: Duration) -> bool {
             notify::allow();
         }
         Some(Answer::New(mails)) => notify::came(mails),
+        Some(Answer::Sent(marker)) => composer::sent(&marker),
+        Some(Answer::Unsent(marker, why)) => {
+            if !composer::unsent(&marker, &why) {
+                let why = if why.is_empty() { "Nobody knows whether it went out. Look in Sent before you send it again." } else { &why };
+                say("A mail was not sent", &format!("{why} It is among the drafts."), None);
+            }
+        }
         // Edison's words.
         Some(Answer::SignIn(address)) => say(&format!("Cannot authenticate with {address}"), "", Some(("Reconnect", || with_window(Window::sign_in)))),
         Some(Answer::Trouble(trouble)) => say("Pulse Mail needs your attention", &trouble, None),
