@@ -432,6 +432,9 @@ fn look(seen: bool) {
                     view.layer().inspect(|layer| unsafe { layer.setContents(None) });
                 }));
             });
+            // Without this macOS holds on to the pictures until the window is seen again.
+            // SAFETY: the method takes nothing and gives nothing back.
+            let () = unsafe { msg_send![class!(CATransaction), flush] };
             engine::give_back();
         });
     }

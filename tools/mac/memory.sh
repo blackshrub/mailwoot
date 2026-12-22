@@ -2,6 +2,7 @@
 # MAIL_SERVER is the name in ~/.ssh/config of the machine that builds the app.
 # Runs on the test Mac for about 2 minutes: how long a start takes, what the app takes after the start, after 60 mails, out of sight and
 # without a window, what happens when it starts itself again without one, and how fast it opens mail and scrolls.
+# With SHORT=1 only the memory with a window, the start without one and the speed, in about a minute.
 # Invented mail only, in a cache folder of its own. No other app is touched, except that the Finder comes to the front once.
 email() { "$dir/Pulse Mail.app/Contents/MacOS/email" "$@"; }
 until_there() { n=0; while [ ! -f "$1" ] && [ $n -lt $(($2 * 4)) ]; do sleep 0.25; n=$((n + 1)); done; }
@@ -24,8 +25,11 @@ pass() {
 again() {
   log="$dir/results/again.log"
   open -n "$dir/Pulse Mail.app" --args --data "$dir/data" --log "$log" --leave 2
-  until_there "$log" 10; sleep 3; open -a Finder
-  n=0; while [ $n -lt 60 ]; do echo "$(perl -MTime::HiRes=time -e 'printf "%d", time*1000') $(lsappinfo find bundleid=local.email.trial | tr '\n' ' ')"; n=$((n + 1)); done >"$dir/results/again-apps.txt"
+  until_there "$log" 10; sleep 3
+  while [ ! -f "$dir/seen" ]; do echo "$(perl -MTime::HiRes=time -e 'printf "%d", time*1000') $(lsappinfo find bundleid=local.email.trial | tr '\n' ' ')"; done >"$dir/results/again-apps.txt" &
+  open -a Finder
+  n=0; while ! grep -q "runs without a window" "$log" && [ $n -lt 40 ]; do sleep 0.25; n=$((n + 1)); done
+  sleep 3; touch "$dir/seen"
   app=$(pgrep -f "$dir/Pulse Mail.app/Contents/MacOS/email" | head -1)
   lsappinfo info -app local.email.trial >"$dir/results/again-info.txt" 2>&1
   look "$app" again-quiet
@@ -45,14 +49,16 @@ main() {
   email --sample "$dir/data" --count 60000 2>"$dir/results/fill.txt" || return 1
   cp -Rc "$dir/data" "$dir/data2"
   echo "$(($(date +%s) - start)) seconds for 60000 mails" >>"$dir/results/fill.txt"
-  for i in 1 2 3 4 5 6; do
+  [ -n "$SHORT" ] || for i in 1 2 3 4 5 6; do
     open -n "$dir/Pulse Mail.app" --args --data "$dir/data" --measure "$dir/results/start-$i.json" --start-only
     until_there "$dir/results/start-$i.json" 10; sleep 0.5
   done
-  open -n "$dir/Pulse Mail.app" --args --data "$dir/data" --shots "$dir/results/shots"
-  until_there "$dir/results/shots/search.png" 15; sleep 0.5
-  # The one without a window takes no notice of the other, so both run at once.
-  pass quiet "$dir/data2" --quiet &
+  if [ -z "$SHORT" ]; then
+    open -n "$dir/Pulse Mail.app" --args --data "$dir/data" --shots "$dir/results/shots"
+    until_there "$dir/results/shots/search.png" 15; sleep 0.5
+    # The one without a window takes no notice of the other, so both run at once.
+    pass quiet "$dir/data2" --quiet &
+  fi
   pass memory "$dir/data" --unseen 3 --again "$dir/results/seen-again.png"
   wait
   again
