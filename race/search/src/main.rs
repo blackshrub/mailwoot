@@ -25,7 +25,7 @@ fn report(name: &str, queries: &[String], build: f64, size: f64, mut run: impl F
     let sum: usize = times.iter().map(|t| t.2).sum();
     times.sort_by(|a, b| a.0.total_cmp(&b.0));
     let at = |p: f64| times[((times.len() as f64 * p) as usize).min(times.len() - 1)].0;
-    println!("{name:22} built in {build:7.0} ms  disk {size:6.1} MB  per key: median {:7.2}  p95 {:7.2}  worst {:7.2} ms ('{}', {} found)  found in all {sum}", at(0.5), at(0.95), times.last().unwrap().0, times.last().unwrap().1, times.last().unwrap().2);
+    println!("{name:22} built in {build:7.0} ms  disk {size:6.1} MB  per key: median {:7.3}  p95 {:7.3}  worst {:7.3} ms ('{}', {} found)  found in all {sum}", at(0.5), at(0.95), times.last().unwrap().0, times.last().unwrap().1, times.last().unwrap().2);
 }
 
 fn main() {

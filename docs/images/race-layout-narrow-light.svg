@@ -3,7 +3,7 @@
 <text x="2" y="28" fill="#1f2328" font-size="14" font-weight="600">HTML to finished layout, median</text>
 <text x="2" y="46" fill="#59636e" font-size="12">ms, less is better</text>
 <text x="122" y="75" text-anchor="end" fill="#1f2328" font-size="13" font-weight="600">Pulse Mail</text>
-<path d="M130 65h4.1q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-4.1z" fill="#d61f31"><title>Pulse Mail: 0.37 ms</title></path>
+<path d="M130 65h4.1q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-4.1z" fill="#0a74ea"><title>Pulse Mail: 0.37 ms</title></path>
 <text x="145.1" y="75" fill="#1f2328" font-size="13" font-weight="600">0.37</text>
 <text x="122" y="101" text-anchor="end" fill="#1f2328" font-size="13">PlutoBook</text>
 <path d="M130 91h34.2q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-34.2z" fill="#8c959f"><title>PlutoBook: 1.74 ms</title></path>
@@ -29,7 +29,7 @@
 <text x="2" y="306" fill="#1f2328" font-size="14" font-weight="600">The slowest 5 % take at least</text>
 <text x="2" y="324" fill="#59636e" font-size="12">ms, less is better</text>
 <text x="122" y="353" text-anchor="end" fill="#1f2328" font-size="13" font-weight="600">Pulse Mail</text>
-<path d="M130 343h4.9q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-4.9z" fill="#d61f31"><title>Pulse Mail: 0.95 ms</title></path>
+<path d="M130 343h4.9q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-4.9z" fill="#0a74ea"><title>Pulse Mail: 0.95 ms</title></path>
 <text x="145.9" y="353" fill="#1f2328" font-size="13" font-weight="600">0.95</text>
 <text x="122" y="379" text-anchor="end" fill="#1f2328" font-size="13">PlutoBook</text>
 <path d="M130 369h49.9q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-49.9z" fill="#8c959f"><title>PlutoBook: 5.74 ms</title></path>
@@ -55,7 +55,7 @@
 <text x="2" y="584" fill="#1f2328" font-size="14" font-weight="600">Mails that look like WebKit&#x27;s, of 125</text>
 <text x="2" y="602" fill="#59636e" font-size="12">more is better</text>
 <text x="122" y="631" text-anchor="end" fill="#1f2328" font-size="13" font-weight="600">Pulse Mail</text>
-<path d="M130 621h208.0q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-208.0z" fill="#d61f31"><title>Pulse Mail: 125 </title></path>
+<path d="M130 621h208.0q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-208.0z" fill="#0a74ea"><title>Pulse Mail: 125 </title></path>
 <text x="349.0" y="631" fill="#1f2328" font-size="13" font-weight="600">125</text>
 <text x="122" y="657" text-anchor="end" fill="#1f2328" font-size="13">Chromium</text>
 <path d="M130 647h201.2q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-201.2z" fill="#8c959f"><title>Chromium: 121 </title></path>
@@ -78,7 +78,7 @@
 <text x="2" y="836" fill="#1f2328" font-size="14" font-weight="600">Most memory during the race</text>
 <text x="2" y="854" fill="#59636e" font-size="12">MB, less is better</text>
 <text x="122" y="883" text-anchor="end" fill="#1f2328" font-size="13" font-weight="600">Pulse Mail</text>
-<path d="M130 873h82.6q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-82.6z" fill="#d61f31"><title>Pulse Mail: 20.1 MB</title></path>
+<path d="M130 873h82.6q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-82.6z" fill="#0a74ea"><title>Pulse Mail: 20.1 MB</title></path>
 <text x="223.6" y="883" fill="#1f2328" font-size="13" font-weight="600">20.1</text>
 <text x="122" y="909" text-anchor="end" fill="#1f2328" font-size="13">Blitz in Flectar</text>
 <path d="M130 899h147.7q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-147.7z" fill="#8c959f"><title>Blitz in Flectar: 35.2 MB</title></path>

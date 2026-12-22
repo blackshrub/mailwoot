@@ -24,7 +24,7 @@
 <path d="M810.0 16V350" stroke="#59636e" stroke-opacity=".22"/>
 <text x="810.0" y="372" text-anchor="middle" fill="#59636e" font-size="13">10 ms</text>
 <text x="136" y="45" text-anchor="end" fill="#1f2328" font-size="15" font-weight="600">Pulse Mail</text>
-<path class="run0" d="M150 40H174.4" pathLength="1" stroke-dasharray="1" stroke="#d61f31" stroke-width="16"/>
+<path class="run0" d="M150 40H174.4" pathLength="1" stroke-dasharray="1" stroke="#0a74ea" stroke-width="16"/>
 <text class="end0" x="183.4" y="45" fill="#1f2328" font-size="15" font-weight="600">0.37</text>
 <text x="136" y="85" text-anchor="end" fill="#1f2328" font-size="15">PlutoBook</text>
 <path class="run1" d="M150 80H264.8" pathLength="1" stroke-dasharray="1" stroke="#8c959f" stroke-width="16"/>

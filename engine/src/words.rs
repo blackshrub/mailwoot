@@ -1,8 +1,8 @@
 //! Which mails hold a word that starts like this? Asked again at every key, so it has to be done within one picture of the screen.
 //!
 //! Sorted files that never change once written, plus the newest mails in memory. A file has the words in order and one list of mails
-//! for each. Everything here can be made again from the store. On 230,000 mails 95 of 100 keys were answered within 3.9 ms, against 73
-//! for SQLite's FTS5 and 147 for Tantivy, from a smaller file than theirs and with the same results (22 December 2026, `race/search`).
+//! for each. Everything here can be made again from the store. On 230,000 mails the median key took 0.04 ms and the slowest 1.1, against
+//! 1.3 and 64 for the quickest way to ask SQLite's FTS5, which then finds only the newest 50 (22 December 2026, `race/search`).
 use std::cmp::Ordering as Order;
 use std::fs::{self, File};
 use std::hash::Hasher;
@@ -242,68 +242,189 @@ fn pack(entries: &mut [u32], out: &mut Vec<u8>) {
     }
     let usual = (0..4).max_by_key(|at| of[1 << at]).expect("there are four parts");
     let same = of[1 << usual] == count;
+    if count >= LONG {
+        return split_up(entries, usual, same, out);
+    }
     let low = ((u64::from(last) + 1) * 7 / 10 / count as u64).max(1).ilog2();
     out.push((low | usual << 5 | u32::from(same) << 7) as u8);
-    // Not one byte at a time: this is where most of the time of building goes.
-    let (mut bits, mut full) = (0u64, 0);
-    let mut put = |value: u64, count: u32| {
-        bits |= value << full;
-        full += count;
-        if full >= 32 {
-            out.extend((bits as u32).to_le_bytes());
-            bits >>= 32;
-            full -= 32;
-        }
-    };
+    let mut to = Put { out, bits: 0, full: 0 };
     let mut next = 0;
     for entry in entries {
         let far = (entry >> 4) - next;
         next = (entry >> 4) + 1;
         let mut high = far >> low;
         while high > 31 {
-            put(0, 32);
+            to.put(0, 32);
             high -= 32;
         }
-        put(1 << high, high + 1);
+        to.put(1 << high, high + 1);
         let (rest, parts) = (u64::from(far) & ((1 << low) - 1), entry & 15);
         if same {
-            put(rest, low);
+            to.put(rest, low);
         } else if parts == 1 << usual {
-            put(rest | 1 << low, low + 1);
+            to.put(rest | 1 << low, low + 1);
         } else {
-            put(rest | u64::from(parts) << (low + 1), low + 5);
+            to.put(rest | u64::from(parts) << (low + 1), low + 5);
         }
     }
-    out.extend(&bits.to_le_bytes()[..full.div_ceil(8) as usize]);
+    to.end();
     // Three bytes mean something else.
     while out.len() < 4 {
         out.push(0);
     }
 }
 
+/// Bits behind each other. Not one byte at a time: this is where most of the time of building goes.
+struct Put<'a> {
+    out: &'a mut Vec<u8>,
+    bits: u64,
+    full: u32,
+}
+
+impl Put<'_> {
+    /// Up to 32 bits.
+    #[inline]
+    fn put(&mut self, value: u64, count: u32) {
+        self.bits |= value << self.full;
+        self.full += count;
+        if self.full >= 32 {
+            self.out.extend((self.bits as u32).to_le_bytes());
+            self.bits >>= 32;
+            self.full -= 32;
+        }
+    }
+
+    fn end(self) {
+        self.out.extend(&self.bits.to_le_bytes()[..self.full.div_ceil(8) as usize]);
+    }
+}
+
+/// From so many entries on, a list is written in three pieces: the low bits of all distances, the high bits of all distances, and the parts.
+/// It is as long as before, but the place of an entry no longer depends on the one before it, so it is read several times as fast.
+/// In a list with more than one mail in five there are no low bits. The high bits are then one bit for each mail there is, and a search
+/// takes them over 64 at a time.
+const LONG: usize = 256;
+/// In the place of the number of low bits: this list is in pieces. Then follow the number of low bits, of entries, and of bytes of high bits.
+const PIECES: u8 = 31;
+
+fn split_up(entries: &[u32], usual: u32, same: bool, out: &mut Vec<u8>) {
+    let (count, all) = (entries.len(), (entries[entries.len() - 1] as usize >> 4) + 1);
+    let low = if count * 5 >= all { 0 } else { (all * 7 / 10 / count).max(2).ilog2() };
+    out.extend([PIECES | (usual << 5) as u8 | u8::from(same) << 7, low as u8]);
+    out.extend((count as u32).to_le_bytes());
+    out.extend([0; 4]);
+    let far = || entries.iter().scan(0, |next, entry| Some((entry >> 4) - std::mem::replace(next, (entry >> 4) + 1)));
+    let mut to = Put { out, bits: 0, full: 0 };
+    if low > 0 {
+        far().for_each(|far| to.put(u64::from(far) & ((1 << low) - 1), low));
+    }
+    to.end();
+    let start = out.len();
+    let mut to = Put { out, bits: 0, full: 0 };
+    for far in far() {
+        let mut high = far >> low;
+        while high > 31 {
+            to.put(0, 32);
+            high -= 32;
+        }
+        to.put(1 << high, high + 1);
+    }
+    to.end();
+    let bytes = (out.len() - start) as u32;
+    out[6..10].copy_from_slice(&bytes.to_le_bytes());
+    if !same {
+        let mut to = Put { out, bits: 0, full: 0 };
+        for parts in entries.iter().map(|entry| entry & 15) {
+            if parts == 1 << usual { to.put(1, 1) } else { to.put(u64::from(parts) << 1, 5) }
+        }
+        to.end();
+    }
+}
+
+/// A list in pieces.
+struct Long<'a> {
+    low: usize,
+    usual: u32,
+    same: bool,
+    lows: &'a [u8],
+    highs: &'a [u8],
+    parts: &'a [u8],
+}
+
+impl<'a> Long<'a> {
+    fn of(list: &'a [u8]) -> Option<Self> {
+        let (head, rest) = list.split_at_checked(10).filter(|(head, _)| head[0] & 31 == PIECES)?;
+        let low = usize::from(head[1] & 31);
+        let (lows, rest) = rest.split_at_checked((four(&head[2..], 0) * low).div_ceil(8))?;
+        let (highs, parts) = rest.split_at_checked(four(&head[2..], 1))?;
+        Some(Self { low, usual: 1 << (head[0] >> 5 & 3), same: head[0] >> 7 == 1, lows, highs, parts })
+    }
+
+    #[inline]
+    fn mails(&self, mut each: impl FnMut(u32)) {
+        let (mut n, mut sum, keep) = (0, 0u32, (1 << self.low) - 1);
+        for (eight, at) in self.highs.chunks(8).zip((0u32..).step_by(64)) {
+            let mut ones = look(eight, 0);
+            while ones != 0 {
+                // Every one before this one is an entry, and everything else in between is a zero.
+                let high = (at + ones.trailing_zeros()).wrapping_sub(n as u32);
+                ones &= ones - 1;
+                sum = sum.wrapping_add(look(self.lows, n * self.low) as u32 & keep);
+                each((high << self.low).wrapping_add(sum).wrapping_add(n as u32));
+                n += 1;
+            }
+        }
+    }
+}
+
+/// At least 57 bits from bit `at` on, with zeros after the end.
+#[inline]
+fn look(bits: &[u8], at: usize) -> u64 {
+    let from = at >> 3;
+    let eight = match bits.get(from..from + 8) {
+        Some(eight) => eight.try_into().expect("eight bytes"),
+        None => {
+            let (mut eight, rest) = ([0; 8], bits.get(from..).unwrap_or_default());
+            eight[..rest.len()].copy_from_slice(rest);
+            eight
+        }
+    };
+    u64::from_le_bytes(eight) >> (at & 7)
+}
+
+/// Marks the mails of a list that have the word in one of `parts`.
+fn mark(list: &[u8], parts: u8, found: &mut Bits) {
+    match Long::of(list) {
+        Some(long) if long.same && long.usual & u32::from(parts) == 0 => {}
+        Some(long) if long.same || parts == ANYWHERE => {
+            if long.low == 0 { found.or_bytes(long.highs) } else { long.mails(|mail| found.set(mail)) }
+        }
+        _ => unpack(list, |entry| {
+            if entry & u32::from(parts) != 0 {
+                found.set(entry >> 4);
+            }
+        }),
+    }
+}
+
 #[inline]
 fn unpack(list: &[u8], mut each: impl FnMut(u32)) {
+    if let Some(long) = Long::of(list) {
+        let mut at = 0;
+        return long.mails(|mail| {
+            let seen = if long.same { 1 } else { look(long.parts, at) as u32 };
+            at += if seen & 1 == 1 { 1 } else { 5 };
+            each(mail << 4 | if seen & 1 == 1 { long.usual } else { seen >> 1 & 15 });
+        });
+    }
     if let [a, b, c] = *list {
         return each(u32::from_le_bytes([a, b, c, 0]) << 4 | u32::from(BODY));
     }
     let Some((&head, bits)) = list.split_first() else { return };
     let (low, usual, same) = (u32::from(head & 31), 1 << (head >> 5 & 3), head >> 7 == 1);
-    // At least 57 bits from `at` on, with zeros after the end.
-    let look = |at: usize| {
-        let from = at >> 3;
-        let eight = match bits.get(from..from + 8) {
-            Some(eight) => eight.try_into().expect("eight bytes"),
-            None => {
-                let (mut eight, rest) = ([0; 8], bits.get(from..).unwrap_or_default());
-                eight[..rest.len()].copy_from_slice(rest);
-                eight
-            }
-        };
-        u64::from_le_bytes(eight) >> (at & 7)
-    };
     let (mut at, mut next) = (0, 0u32);
     loop {
-        let (mut seen, mut high) = (look(at), 0);
+        let (mut seen, mut high) = (look(bits, at), 0);
         while seen == 0 {
             let zeros = 64 - (at & 7);
             at += zeros;
@@ -311,12 +432,12 @@ fn unpack(list: &[u8], mut each: impl FnMut(u32)) {
             if at >> 3 >= bits.len() {
                 return;
             }
-            seen = look(at);
+            seen = look(bits, at);
         }
         let zeros = seen.trailing_zeros();
         at += zeros as usize + 1;
         // Low bits and parts are 32 at most.
-        seen = if zeros < 24 { seen >> (zeros + 1) } else { look(at) };
+        seen = if zeros < 24 { seen >> (zeros + 1) } else { look(bits, at) };
         let mail = next.wrapping_add((high + zeros) << low | seen as u32 & ((1 << low) - 1));
         next = mail.wrapping_add(1);
         at += low as usize;
@@ -354,8 +475,7 @@ struct Writer<W> {
     last: Vec<u8>,
 }
 
-const MARK: &[u8; 4] = b"wrd2";
-const OLD: &[u8; 4] = b"wrd1";
+const MARK: &[u8; 4] = b"wrd3";
 const FOOT: usize = 16;
 
 fn small(n: usize) -> io::Result<[u8; 4]> {
@@ -626,18 +746,18 @@ impl Segment {
     fn open(path: PathBuf, span: (u32, u32)) -> io::Result<Option<Self>> {
         // SAFETY: only this program writes the file, and never again once it has this name.
         let map = unsafe { Mmap::map(&File::open(&path)?)? };
-        if map.ends_with(OLD) {
+        if map.last_chunk::<4>().is_some_and(|mark| mark.starts_with(b"wrd") && mark < MARK) {
             return Ok(None);
         }
         Ok(Some(Self { layout: Layout::of(&map)?, map, path, span }))
     }
 
-    fn find(&self, word: &[u8], whole: bool, mark: &mut impl FnMut(u32)) {
+    fn find(&self, word: &[u8], whole: bool, parts: u8, found: &mut Bits) {
         let start = four_letters(word);
         let mut wide = self.map[self.layout.wide..self.map.len() - FOOT].chunks_exact(12);
         match wide.find(|wide| !whole && word.len() < 4 && wide[..4] == start) {
-            Some(wide) => unpack(&self.map[four(wide, 1)..four(wide, 1) + four(wide, 2)], mark),
-            None => self.layout.blocks(&self.map).each(word, whole, |list| unpack(list, &mut *mark)),
+            Some(wide) => mark(&self.map[four(wide, 1)..four(wide, 1) + four(wide, 2)], parts, found),
+            None => self.layout.blocks(&self.map).each(word, whole, |list| mark(list, parts, found)),
         }
     }
 }
@@ -810,7 +930,7 @@ impl Words {
             (state.files.clone(), state.closing.clone())
         };
         closing.find(word, whole, &mut mark);
-        files.iter().for_each(|file| file.find(word, whole, &mut mark));
+        files.iter().for_each(|file| file.find(word, whole, parts, found));
     }
 
     /// Nothing is kept yet, or it was of an earlier version and is gone. The store then has to hand over all mails again.

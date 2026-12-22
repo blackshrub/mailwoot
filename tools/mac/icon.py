@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Draws the icon of Pulse Mail: an envelope whose fold is a heartbeat, and an M. usage: icon.py <PulseMail.icns> <icon.png> [preview.png]"""
+"""Draws the icon of Pulse Mail: a white envelope whose fold is a heartbeat, in the manner of the apps that come with the Mac. usage: icon.py <PulseMail.icns> <icon.png> [preview.png]"""
 import subprocess
 import sys
 import tempfile
@@ -23,17 +23,21 @@ def shape():
 
 
 def icon(wide):
-    """`wide` is the line. It is wider in small sizes, where a thin one would fade."""
-    beat = 'M40 420H218L286 330L512 700L738 330L806 420H984'
+    """A white envelope on the blue of the Mac's own apps. `wide` is the line. It is wider in small sizes, where a thin one would fade."""
+    left, right, top, low = 172, 852, 288, 750
+    paper = f'<rect x="{left}" y="{top}" width="{right - left}" height="{low - top}" rx="64"'
+    beat = f'M{left} {top + 104}H{left + 108}L{left + 156} {top + 50}L512 {top + 296}L{right - 156} {top + 50}L{right - 108} {top + 104}H{right}'
     return f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024"><defs>
-<clipPath id="shape"><path d="{shape()}"/></clipPath>
-<linearGradient id="flap" x2="0" y2="1"><stop stop-color="#ff7a5c"/><stop offset="1" stop-color="#ff3d43"/></linearGradient>
-<linearGradient id="body" x2="0" y2="1"><stop offset=".3" stop-color="#e8273a"/><stop offset="1" stop-color="#b80d2c"/></linearGradient>
-<filter id="fall" x="-10%" y="-10%" width="120%" height="130%"><feDropShadow dx="0" dy="14" stdDeviation="20" flood-color="#7d0716" flood-opacity=".5"/></filter>
+<clipPath id="shape"><path d="{shape()}"/></clipPath><clipPath id="paper">{paper}/></clipPath>
+<linearGradient id="sky" x2="0" y2="1"><stop offset=".08" stop-color="#4cc5ff"/><stop offset=".92" stop-color="#0b6cf4"/></linearGradient>
+<linearGradient id="white" x2="0" y2="1"><stop stop-color="#fff"/><stop offset="1" stop-color="#e6f1ff"/></linearGradient>
+<linearGradient id="ink" gradientUnits="userSpaceOnUse" x1="0" y1="{top}" x2="0" y2="{low}"><stop stop-color="#36adff"/><stop offset="1" stop-color="#0b6cf4"/></linearGradient>
+<linearGradient id="rim" x2="0" y2="1"><stop stop-color="#fff" stop-opacity=".75"/><stop offset=".35" stop-color="#fff" stop-opacity=".08"/><stop offset="1" stop-color="#fff" stop-opacity=".28"/></linearGradient>
+<filter id="lift" x="-20%" y="-20%" width="140%" height="150%"><feDropShadow dx="0" dy="16" stdDeviation="20" flood-color="#053a94" flood-opacity=".38"/></filter>
 <filter id="ground" x="-20%" y="-20%" width="140%" height="140%"><feDropShadow dx="0" dy="10" stdDeviation="12" flood-opacity=".28"/></filter></defs>
-<g filter="url(#ground)"><g clip-path="url(#shape)"><rect width="1024" height="1024" fill="url(#body)"/>
-<path d="{beat}V0H40Z" fill="url(#flap)" filter="url(#fall)"/><path d="{beat}" fill="none" stroke="#fff" stroke-width="{wide}" stroke-linejoin="round"/>
-<path d="{shape()}" fill="none" stroke="#fff" stroke-opacity=".2" stroke-width="5"/></g></g></svg>'''
+<g filter="url(#ground)"><g clip-path="url(#shape)"><rect width="1024" height="1024" fill="url(#sky)"/>{paper} fill="url(#white)" filter="url(#lift)"/>
+<path d="{beat}" clip-path="url(#paper)" fill="none" stroke="url(#ink)" stroke-width="{wide}" stroke-linejoin="round"/>
+<path d="{shape()}" fill="none" stroke="url(#rim)" stroke-width="7"/></g></g></svg>'''
 
 
 def draw(svg):
@@ -45,7 +49,7 @@ def draw(svg):
         return Image.open(shot).convert('RGBA')
 
 
-full, small = draw(icon(66)), draw(icon(92))
+full, small = draw(icon(33)), draw(icon(58))
 sizes = {n: (small if n <= 32 else full).resize((n, n), Image.LANCZOS) for n in (16, 32, 64, 128, 256, 512)}
 full.save(sys.argv[1], append_images=[sizes[n] for n in (32, 64, 128, 256, 512)])
 sizes[256].save(sys.argv[2])

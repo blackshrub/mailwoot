@@ -46,7 +46,15 @@ A browser engine is built for any web page: scripts, live changes to the page, s
 
 While you type, the last word is unfinished, so "s" has to find every mail with a word that begins with s. General search libraries look up each of those words and merge the lists. Our index keeps finished lists for beginnings of one to three letters, and packs its lists by how close together the mail numbers stand.
 
-- One case where we are behind: FTS5 with prefix lists that may stop after the newest 50 mails takes 1.31 ms in the median. We take 2.07 ms and return every hit. Its slowest 5 % take 50.85 ms or more, ours 4.86 ms.
+The same index went from 2.07 to 0.04 ms per key in one change, without keeping any answers. Every entry of a list used to be packed as one piece, so the place of an entry depended on all entries before it. Now the high bits of a list stand together and the low bits stand together. For a word that more than one mail in five holds, the high bits are one bit for each mail, and the search takes them over 64 mails at a time.
+
+| Our index | Median per key | Slowest 5 % | Slowest | On disk | Built in |
+| --- | --- | --- | --- | --- | --- |
+| First version | 1.33 ms | 20.5 ms | 24.8 ms | 91.0 MB | 40.7 s |
+| Packed lists, lists for beginnings | 2.07 ms | 4.86 ms | 5.91 ms | 54.1 MB | 17.4 s |
+| Lists in pieces | **0.04 ms** | **0.74 ms** | **1.11 ms** | 54.4 MB | 17.5 s |
+
+- "FTS5, newest 50" has prefix lists and may stop after the newest 50 mails. That is the quickest way to ask FTS5, and it finds 3,796 mails where the others find all of them. Our slowest input, 1.1 ms with every hit, is still below its median.
 - Building our index uses up to eight processor cores for the merge.
 - The apps set FTS5 up in their own ways. This race measures the library with one common setup.
 

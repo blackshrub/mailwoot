@@ -7,10 +7,10 @@
     { "title": "Most memory during the race", "unit": "MB", "rows": { "Pulse Mail": 20.1, "Blitz in Flectar": 35.2, "litehtml": 40.0, "Blitz": 42.3, "PlutoBook": 49.2 } }
   ],
   "search": [
-    { "title": "Per key typed, median", "unit": "ms", "rows": { "Pulse Mail": 2.07, "Tantivy": 12.85, "FTS5 + prefixes": 22.93, "Xapian": 34.15, "FTS5": 51.63 } },
-    { "title": "The slowest 5 % of keys take at least", "unit": "ms", "rows": { "Pulse Mail": 4.86, "FTS5 + prefixes": 67.74, "Tantivy": 130.98, "FTS5": 514.40, "Xapian": 1428.11 } },
-    { "title": "Index on disk", "unit": "MB", "rows": { "Pulse Mail": 54.1, "FTS5": 68.6, "Tantivy": 78.7, "FTS5 + prefixes": 113.8, "Xapian": 271.5 } },
-    { "title": "Building the index", "unit": "s", "rows": { "Pulse Mail": 17.4, "Tantivy": 18.3, "FTS5": 31.1, "FTS5 + prefixes": 48.6, "Xapian": 114.9 } }
+    { "title": "Per key typed, median", "unit": "ms", "rows": { "Pulse Mail": 0.04, "FTS5, newest 50": 1.31, "Tantivy": 12.85, "FTS5 + prefixes": 22.93, "Xapian": 34.15, "FTS5": 51.63 } },
+    { "title": "The slowest 5 % of keys take at least", "unit": "ms", "rows": { "Pulse Mail": 0.74, "FTS5, newest 50": 50.85, "FTS5 + prefixes": 67.74, "Tantivy": 130.98, "FTS5": 514.40, "Xapian": 1428.11 } },
+    { "title": "Index on disk", "unit": "MB", "rows": { "Pulse Mail": 54.4, "FTS5": 68.6, "Tantivy": 78.7, "FTS5 + prefixes": 113.8, "Xapian": 271.5 } },
+    { "title": "Building the index", "unit": "s", "rows": { "Pulse Mail": 17.5, "Tantivy": 18.3, "FTS5": 31.1, "FTS5 + prefixes": 48.6, "Xapian": 114.9 } }
   ],
   "lists": [
     { "title": "Inbox of 63,251 conversations", "unit": "ms", "rows": { "Pulse Mail": 5.97, "SQLite": 90.58 } },

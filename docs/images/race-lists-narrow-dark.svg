@@ -3,7 +3,7 @@
 <text x="2" y="28" fill="#f0f6fc" font-size="14" font-weight="600">Inbox of 63,251 conversations</text>
 <text x="2" y="46" fill="#9198a1" font-size="12">ms, less is better</text>
 <text x="122" y="75" text-anchor="end" fill="#f0f6fc" font-size="13" font-weight="600">Pulse Mail</text>
-<path d="M130 65h10.0q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-10.0z" fill="#ff5a68"><title>Pulse Mail: 5.97 ms</title></path>
+<path d="M130 65h10.0q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-10.0z" fill="#3ba4ff"><title>Pulse Mail: 5.97 ms</title></path>
 <text x="151.0" y="75" fill="#f0f6fc" font-size="13" font-weight="600">5.97</text>
 <text x="122" y="101" text-anchor="end" fill="#f0f6fc" font-size="13">SQLite</text>
 <path d="M130 91h208.0q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-208.0z" fill="#59626d"><title>SQLite: 90.58 ms</title></path>
@@ -11,7 +11,7 @@
 <text x="2" y="150" fill="#f0f6fc" font-size="14" font-weight="600">Unread counts of 21 accounts</text>
 <text x="2" y="168" fill="#9198a1" font-size="12">ms, less is better</text>
 <text x="122" y="197" text-anchor="end" fill="#f0f6fc" font-size="13" font-weight="600">Pulse Mail</text>
-<path d="M130 187h6.8q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-6.8z" fill="#ff5a68"><title>Pulse Mail: 2.74 ms</title></path>
+<path d="M130 187h6.8q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-6.8z" fill="#3ba4ff"><title>Pulse Mail: 2.74 ms</title></path>
 <text x="147.8" y="197" fill="#f0f6fc" font-size="13" font-weight="600">2.74</text>
 <text x="122" y="223" text-anchor="end" fill="#f0f6fc" font-size="13">SQLite</text>
 <path d="M130 213h208.0q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-208.0z" fill="#59626d"><title>SQLite: 53.93 ms</title></path>

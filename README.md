@@ -3,7 +3,7 @@
     <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/images/hero-narrow-dark.webp">
     <source media="(max-width: 600px)" srcset="docs/images/hero-narrow-light.webp">
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/hero-dark.webp">
-    <img src="docs/images/hero-light.webp" width="896" alt="Pulse Mail. Your mail is already open. The app window slides out of a red envelope whose fold is a heartbeat.">
+    <img src="docs/images/hero-light.webp" width="896" alt="Pulse Mail. Your mail is already open. The app window slides out of a blue envelope whose fold is a heartbeat.">
   </picture>
 </p>
 
@@ -49,10 +49,10 @@ While you read one mail, Pulse Mail lays out its neighbours in the list. Your cl
   <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/images/race-search-narrow-dark.svg">
   <source media="(max-width: 600px)" srcset="docs/images/race-search-narrow-light.svg">
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/race-search-dark.svg">
-  <img src="docs/images/race-search-light.svg" width="896" alt="Our word index against Tantivy, FTS5 and Xapian: 2.07 ms per key in the median, 4.86 ms for the slowest 5 %, 54.1 MB on disk, built in 17.4 s">
+  <img src="docs/images/race-search-light.svg" width="896" alt="Our word index against Tantivy, FTS5 and Xapian: 0.04 ms per key in the median, 0.74 ms for the slowest 5 %, 54.4 MB on disk, built in 17.5 s">
 </picture>
 
-In 230,000 mails, a key takes 2 ms and the slow ones 5. Half-typed words are the hard part: "s" fits tens of thousands of words. Our index has those lists ready, and still takes less room on disk than SQLite's FTS5, which most mail apps use.
+In 230,000 mails, a key takes 0.04 ms, and the slowest one 1.1. Half-typed words are the hard part: "s" fits tens of thousands of words. Our index has those lists ready, one bit for each mail, and still takes less room on disk than SQLite's FTS5, which most mail apps use. It took 2.07 ms before [one change in how the bits lie](docs/benchmarks.md#searching).
 
 ### An inbox is one pass through memory
 
@@ -97,7 +97,7 @@ Every change here is judged by a figure, so it is easy to see whether yours is a
 
 | Number | Now | Where | A way in |
 | --- | --- | --- | --- |
-| Search, median per key | 2.07 ms. FTS5 gets 1.31 when it may stop at the newest 50 | [`words.rs`](engine/src/words.rs) | Keep the list of the words that are already finished between two keys |
+| Building the word index | 17.5 s for 230,000 mails | [`words.rs`](engine/src/words.rs) | Cut the text into words on several cores |
 | Memory of the window | 8 bytes a pixel | [`draw.rs`](mac/src/draw.rs) | Draw into surfaces of our own: text on white needs one byte |
 | Memory of the list index | 6.6 MB for 100,000 mails | [`index.rs`](engine/src/index.rs) | Read it straight from the file |
 | Mails we hand to WebKit | right-to-left text | [`page`](engine/src/page) | Order the words of a line in both directions |

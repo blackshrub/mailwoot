@@ -1,5 +1,5 @@
-:root { color-scheme: light dark; --ink: #1d1b19; --soft: #5f5a55; --ground: #fff; --line: #e4e0db; --link: #b8330f }
-@media (prefers-color-scheme: dark) { :root { --ink: #f2efeb; --soft: #aaa39b; --ground: #1a1918; --line: #37332f; --link: #ff9a5c } }
+:root { color-scheme: light dark; --ink: #14202f; --soft: #536273; --ground: #fff; --line: #dce3ea; --link: #0a5fc9 }
+@media (prefers-color-scheme: dark) { :root { --ink: #ecf2f8; --soft: #9dacbc; --ground: #10161e; --line: #26313d; --link: #6db8ff } }
 * { box-sizing: border-box }
 body { margin: 0; padding: clamp(32px, 8vw, 88px) 24px; background: var(--ground); color: var(--ink); font: 17px/1.6 -apple-system, "Segoe UI", system-ui, sans-serif }
 main { max-width: 38rem; margin: 0 auto }

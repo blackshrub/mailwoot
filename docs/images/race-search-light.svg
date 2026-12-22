@@ -1,71 +1,77 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 876 404" role="img" aria-label="Per key typed, median: Pulse Mail 2.07 ms, Tantivy 12.85 ms, FTS5 + prefixes 22.93 ms, Xapian 34.15 ms, FTS5 51.63 ms. The slowest 5 % of keys take at least: Pulse Mail 4.86 ms, FTS5 + prefixes 67.74 ms, Tantivy 130.98 ms, FTS5 514.4 ms, Xapian 1428.11 ms. Index on disk: Pulse Mail 54.1 MB, FTS5 68.6 MB, Tantivy 78.7 MB, FTS5 + prefixes 113.8 MB, Xapian 271.5 MB. Building the index: Pulse Mail 17.4 s, Tantivy 18.3 s, FTS5 31.1 s, FTS5 + prefixes 48.6 s, Xapian 114.9 s" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 876 430" role="img" aria-label="Per key typed, median: Pulse Mail 0.04 ms, FTS5, newest 50 1.31 ms, Tantivy 12.85 ms, FTS5 + prefixes 22.93 ms, Xapian 34.15 ms, FTS5 51.63 ms. The slowest 5 % of keys take at least: Pulse Mail 0.74 ms, FTS5, newest 50 50.85 ms, FTS5 + prefixes 67.74 ms, Tantivy 130.98 ms, FTS5 514.4 ms, Xapian 1428.11 ms. Index on disk: Pulse Mail 54.4 MB, FTS5 68.6 MB, Tantivy 78.7 MB, FTS5 + prefixes 113.8 MB, Xapian 271.5 MB. Building the index: Pulse Mail 17.5 s, Tantivy 18.3 s, FTS5 31.1 s, FTS5 + prefixes 48.6 s, Xapian 114.9 s" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif">
 <rect width="100%" height="100%" fill="#ffffff"/>
 <text x="16" y="28" fill="#1f2328" font-size="14" font-weight="600">Per key typed, median</text>
 <text x="16" y="46" fill="#59636e" font-size="12">ms, less is better</text>
 <text x="136" y="75" text-anchor="end" fill="#1f2328" font-size="13" font-weight="600">Pulse Mail</text>
-<path d="M144 65h4.5q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-4.5z" fill="#d61f31"><title>Pulse Mail: 2.07 ms</title></path>
-<text x="159.5" y="75" fill="#1f2328" font-size="13" font-weight="600">2.07</text>
-<text x="136" y="101" text-anchor="end" fill="#1f2328" font-size="13">Tantivy</text>
-<path d="M144 91h48.8q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-48.8z" fill="#8c959f"><title>Tantivy: 12.85 ms</title></path>
-<text x="203.8" y="101" fill="#1f2328" font-size="13">12.85</text>
-<text x="136" y="127" text-anchor="end" fill="#1f2328" font-size="13">FTS5 + prefixes</text>
-<path d="M144 117h90.2q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-90.2z" fill="#8c959f"><title>FTS5 + prefixes: 22.93 ms</title></path>
-<text x="245.2" y="127" fill="#1f2328" font-size="13">22.93</text>
-<text x="136" y="153" text-anchor="end" fill="#1f2328" font-size="13">Xapian</text>
-<path d="M144 143h136.2q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-136.2z" fill="#8c959f"><title>Xapian: 34.15 ms</title></path>
-<text x="291.2" y="153" fill="#1f2328" font-size="13">34.15</text>
-<text x="136" y="179" text-anchor="end" fill="#1f2328" font-size="13">FTS5</text>
-<path d="M144 169h208.0q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-208.0z" fill="#8c959f"><title>FTS5: 51.63 ms</title></path>
-<text x="363.0" y="179" fill="#1f2328" font-size="13">51.63</text>
+<path d="M144 65h1.0q1.0 0 1.0 1.0v10.0q0 1.0 -1.0 1.0h-1.0z" fill="#0a74ea"><title>Pulse Mail: 0.04 ms</title></path>
+<text x="153.0" y="75" fill="#1f2328" font-size="13" font-weight="600">0.04</text>
+<text x="136" y="101" text-anchor="end" fill="#1f2328" font-size="13">FTS5, newest 50</text>
+<path d="M144 91h2.7q2.7 0 2.7 2.7v6.6q0 2.7 -2.7 2.7h-2.7z" fill="#8c959f"><title>FTS5, newest 50: 1.31 ms</title></path>
+<text x="156.4" y="101" fill="#1f2328" font-size="13">1.31</text>
+<text x="136" y="127" text-anchor="end" fill="#1f2328" font-size="13">Tantivy</text>
+<path d="M144 117h48.8q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-48.8z" fill="#8c959f"><title>Tantivy: 12.85 ms</title></path>
+<text x="203.8" y="127" fill="#1f2328" font-size="13">12.85</text>
+<text x="136" y="153" text-anchor="end" fill="#1f2328" font-size="13">FTS5 + prefixes</text>
+<path d="M144 143h90.2q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-90.2z" fill="#8c959f"><title>FTS5 + prefixes: 22.93 ms</title></path>
+<text x="245.2" y="153" fill="#1f2328" font-size="13">22.93</text>
+<text x="136" y="179" text-anchor="end" fill="#1f2328" font-size="13">Xapian</text>
+<path d="M144 169h136.2q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-136.2z" fill="#8c959f"><title>Xapian: 34.15 ms</title></path>
+<text x="291.2" y="179" fill="#1f2328" font-size="13">34.15</text>
+<text x="136" y="205" text-anchor="end" fill="#1f2328" font-size="13">FTS5</text>
+<path d="M144 195h208.0q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-208.0z" fill="#8c959f"><title>FTS5: 51.63 ms</title></path>
+<text x="363.0" y="205" fill="#1f2328" font-size="13">51.63</text>
 <text x="446" y="28" fill="#1f2328" font-size="14" font-weight="600">The slowest 5 % of keys take at least</text>
 <text x="446" y="46" fill="#59636e" font-size="12">ms, less is better</text>
 <text x="566" y="75" text-anchor="end" fill="#1f2328" font-size="13" font-weight="600">Pulse Mail</text>
-<path d="M574 65h1.0q1.0 0 1.0 1.0v10.0q0 1.0 -1.0 1.0h-1.0z" fill="#d61f31"><title>Pulse Mail: 4.86 ms</title></path>
-<text x="583.0" y="75" fill="#1f2328" font-size="13" font-weight="600">4.86</text>
-<text x="566" y="101" text-anchor="end" fill="#1f2328" font-size="13">FTS5 + prefixes</text>
-<path d="M574 91h6.1q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-6.1z" fill="#8c959f"><title>FTS5 + prefixes: 67.74 ms</title></path>
-<text x="591.1" y="101" fill="#1f2328" font-size="13">67.74</text>
-<text x="566" y="127" text-anchor="end" fill="#1f2328" font-size="13">Tantivy</text>
-<path d="M574 117h15.4q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-15.4z" fill="#8c959f"><title>Tantivy: 130.98 ms</title></path>
-<text x="600.4" y="127" fill="#1f2328" font-size="13">130.98</text>
-<text x="566" y="153" text-anchor="end" fill="#1f2328" font-size="13">FTS5</text>
-<path d="M574 143h72.4q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-72.4z" fill="#8c959f"><title>FTS5: 514.4 ms</title></path>
-<text x="657.4" y="153" fill="#1f2328" font-size="13">514.4</text>
-<text x="566" y="179" text-anchor="end" fill="#1f2328" font-size="13">Xapian</text>
-<path d="M574 169h208.0q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-208.0z" fill="#8c959f"><title>Xapian: 1,428 ms</title></path>
-<text x="793.0" y="179" fill="#1f2328" font-size="13">1,428</text>
-<text x="16" y="228" fill="#1f2328" font-size="14" font-weight="600">Index on disk</text>
-<text x="16" y="246" fill="#59636e" font-size="12">MB, less is better</text>
-<text x="136" y="275" text-anchor="end" fill="#1f2328" font-size="13" font-weight="600">Pulse Mail</text>
-<path d="M144 265h38.2q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-38.2z" fill="#d61f31"><title>Pulse Mail: 54.1 MB</title></path>
-<text x="193.2" y="275" fill="#1f2328" font-size="13" font-weight="600">54.1</text>
-<text x="136" y="301" text-anchor="end" fill="#1f2328" font-size="13">FTS5</text>
-<path d="M144 291h49.6q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-49.6z" fill="#8c959f"><title>FTS5: 68.6 MB</title></path>
-<text x="204.6" y="301" fill="#1f2328" font-size="13">68.6</text>
-<text x="136" y="327" text-anchor="end" fill="#1f2328" font-size="13">Tantivy</text>
-<path d="M144 317h57.5q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-57.5z" fill="#8c959f"><title>Tantivy: 78.7 MB</title></path>
-<text x="212.5" y="327" fill="#1f2328" font-size="13">78.7</text>
-<text x="136" y="353" text-anchor="end" fill="#1f2328" font-size="13">FTS5 + prefixes</text>
-<path d="M144 343h84.9q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-84.9z" fill="#8c959f"><title>FTS5 + prefixes: 113.8 MB</title></path>
-<text x="239.9" y="353" fill="#1f2328" font-size="13">113.8</text>
-<text x="136" y="379" text-anchor="end" fill="#1f2328" font-size="13">Xapian</text>
-<path d="M144 369h208.0q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-208.0z" fill="#8c959f"><title>Xapian: 271.5 MB</title></path>
-<text x="363.0" y="379" fill="#1f2328" font-size="13">271.5</text>
-<text x="446" y="228" fill="#1f2328" font-size="14" font-weight="600">Building the index</text>
-<text x="446" y="246" fill="#59636e" font-size="12">s, less is better</text>
-<text x="566" y="275" text-anchor="end" fill="#1f2328" font-size="13" font-weight="600">Pulse Mail</text>
-<path d="M574 265h28.1q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-28.1z" fill="#d61f31"><title>Pulse Mail: 17.4 s</title></path>
-<text x="613.1" y="275" fill="#1f2328" font-size="13" font-weight="600">17.4</text>
-<text x="566" y="301" text-anchor="end" fill="#1f2328" font-size="13">Tantivy</text>
-<path d="M574 291h29.8q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-29.8z" fill="#8c959f"><title>Tantivy: 18.3 s</title></path>
-<text x="614.8" y="301" fill="#1f2328" font-size="13">18.3</text>
-<text x="566" y="327" text-anchor="end" fill="#1f2328" font-size="13">FTS5</text>
-<path d="M574 317h53.4q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-53.4z" fill="#8c959f"><title>FTS5: 31.1 s</title></path>
-<text x="638.4" y="327" fill="#1f2328" font-size="13">31.1</text>
-<text x="566" y="353" text-anchor="end" fill="#1f2328" font-size="13">FTS5 + prefixes</text>
-<path d="M574 343h85.7q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-85.7z" fill="#8c959f"><title>FTS5 + prefixes: 48.6 s</title></path>
-<text x="670.7" y="353" fill="#1f2328" font-size="13">48.6</text>
-<text x="566" y="379" text-anchor="end" fill="#1f2328" font-size="13">Xapian</text>
-<path d="M574 369h208.0q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-208.0z" fill="#8c959f"><title>Xapian: 114.9 s</title></path>
-<text x="793.0" y="379" fill="#1f2328" font-size="13">114.9</text>
+<path d="M574 65h1.0q1.0 0 1.0 1.0v10.0q0 1.0 -1.0 1.0h-1.0z" fill="#0a74ea"><title>Pulse Mail: 0.74 ms</title></path>
+<text x="583.0" y="75" fill="#1f2328" font-size="13" font-weight="600">0.74</text>
+<text x="566" y="101" text-anchor="end" fill="#1f2328" font-size="13">FTS5, newest 50</text>
+<path d="M574 91h3.8q3.8 0 3.8 3.8v4.5q0 3.8 -3.8 3.8h-3.8z" fill="#8c959f"><title>FTS5, newest 50: 50.85 ms</title></path>
+<text x="588.5" y="101" fill="#1f2328" font-size="13">50.85</text>
+<text x="566" y="127" text-anchor="end" fill="#1f2328" font-size="13">FTS5 + prefixes</text>
+<path d="M574 117h6.1q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-6.1z" fill="#8c959f"><title>FTS5 + prefixes: 67.74 ms</title></path>
+<text x="591.1" y="127" fill="#1f2328" font-size="13">67.74</text>
+<text x="566" y="153" text-anchor="end" fill="#1f2328" font-size="13">Tantivy</text>
+<path d="M574 143h15.4q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-15.4z" fill="#8c959f"><title>Tantivy: 130.98 ms</title></path>
+<text x="600.4" y="153" fill="#1f2328" font-size="13">130.98</text>
+<text x="566" y="179" text-anchor="end" fill="#1f2328" font-size="13">FTS5</text>
+<path d="M574 169h72.4q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-72.4z" fill="#8c959f"><title>FTS5: 514.4 ms</title></path>
+<text x="657.4" y="179" fill="#1f2328" font-size="13">514.4</text>
+<text x="566" y="205" text-anchor="end" fill="#1f2328" font-size="13">Xapian</text>
+<path d="M574 195h208.0q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-208.0z" fill="#8c959f"><title>Xapian: 1,428 ms</title></path>
+<text x="793.0" y="205" fill="#1f2328" font-size="13">1,428</text>
+<text x="16" y="254" fill="#1f2328" font-size="14" font-weight="600">Index on disk</text>
+<text x="16" y="272" fill="#59636e" font-size="12">MB, less is better</text>
+<text x="136" y="301" text-anchor="end" fill="#1f2328" font-size="13" font-weight="600">Pulse Mail</text>
+<path d="M144 291h38.5q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-38.5z" fill="#0a74ea"><title>Pulse Mail: 54.4 MB</title></path>
+<text x="193.5" y="301" fill="#1f2328" font-size="13" font-weight="600">54.4</text>
+<text x="136" y="327" text-anchor="end" fill="#1f2328" font-size="13">FTS5</text>
+<path d="M144 317h49.6q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-49.6z" fill="#8c959f"><title>FTS5: 68.6 MB</title></path>
+<text x="204.6" y="327" fill="#1f2328" font-size="13">68.6</text>
+<text x="136" y="353" text-anchor="end" fill="#1f2328" font-size="13">Tantivy</text>
+<path d="M144 343h57.5q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-57.5z" fill="#8c959f"><title>Tantivy: 78.7 MB</title></path>
+<text x="212.5" y="353" fill="#1f2328" font-size="13">78.7</text>
+<text x="136" y="379" text-anchor="end" fill="#1f2328" font-size="13">FTS5 + prefixes</text>
+<path d="M144 369h84.9q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-84.9z" fill="#8c959f"><title>FTS5 + prefixes: 113.8 MB</title></path>
+<text x="239.9" y="379" fill="#1f2328" font-size="13">113.8</text>
+<text x="136" y="405" text-anchor="end" fill="#1f2328" font-size="13">Xapian</text>
+<path d="M144 395h208.0q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-208.0z" fill="#8c959f"><title>Xapian: 271.5 MB</title></path>
+<text x="363.0" y="405" fill="#1f2328" font-size="13">271.5</text>
+<text x="446" y="254" fill="#1f2328" font-size="14" font-weight="600">Building the index</text>
+<text x="446" y="272" fill="#59636e" font-size="12">s, less is better</text>
+<text x="566" y="301" text-anchor="end" fill="#1f2328" font-size="13" font-weight="600">Pulse Mail</text>
+<path d="M574 291h28.3q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-28.3z" fill="#0a74ea"><title>Pulse Mail: 17.5 s</title></path>
+<text x="613.3" y="301" fill="#1f2328" font-size="13" font-weight="600">17.5</text>
+<text x="566" y="327" text-anchor="end" fill="#1f2328" font-size="13">Tantivy</text>
+<path d="M574 317h29.8q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-29.8z" fill="#8c959f"><title>Tantivy: 18.3 s</title></path>
+<text x="614.8" y="327" fill="#1f2328" font-size="13">18.3</text>
+<text x="566" y="353" text-anchor="end" fill="#1f2328" font-size="13">FTS5</text>
+<path d="M574 343h53.4q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-53.4z" fill="#8c959f"><title>FTS5: 31.1 s</title></path>
+<text x="638.4" y="353" fill="#1f2328" font-size="13">31.1</text>
+<text x="566" y="379" text-anchor="end" fill="#1f2328" font-size="13">FTS5 + prefixes</text>
+<path d="M574 369h85.7q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-85.7z" fill="#8c959f"><title>FTS5 + prefixes: 48.6 s</title></path>
+<text x="670.7" y="379" fill="#1f2328" font-size="13">48.6</text>
+<text x="566" y="405" text-anchor="end" fill="#1f2328" font-size="13">Xapian</text>
+<path d="M574 395h208.0q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-208.0z" fill="#8c959f"><title>Xapian: 114.9 s</title></path>
+<text x="793.0" y="405" fill="#1f2328" font-size="13">114.9</text>
 </svg>

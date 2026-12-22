@@ -6,8 +6,8 @@ from pathlib import Path
 
 DOCS = Path(__file__).parent.parent / 'docs'
 LOOKS = {
-    'light': dict(ground='#ffffff', ink='#1f2328', soft='#59636e', ours='#d61f31', other='#8c959f'),
-    'dark': dict(ground='#0d1117', ink='#f0f6fc', soft='#9198a1', ours='#ff5a68', other='#59626d'),
+    'light': dict(ground='#ffffff', ink='#1f2328', soft='#59636e', ours='#0a74ea', other='#8c959f'),
+    'dark': dict(ground='#0d1117', ink='#f0f6fc', soft='#9198a1', ours='#3ba4ff', other='#59626d'),
 }
 WIDE, ROW, BAR, NAME, FULL = 430, 26, 12, 128, 212
 
