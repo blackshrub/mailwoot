@@ -72,7 +72,7 @@ mod tests {
     #[test]
     fn text_breaks_between_words_and_margins_join() {
         // Ten letters fit in 100 px.
-        assert_eq!(boxes(&format!("{NEW}<div class=a>empat enam satu</div>"), 100.0, Tag::Div).2[0].h, 40.0);
+        assert_eq!(boxes(&format!("{NEW}<div class=a>green gray blue</div>"), 100.0, Tag::Div).2[0].h, 40.0);
         let (height, ..) = boxes(&format!("{NEW}<div style='margin:10px 0'>a</div><div style='margin:30px 0'>b</div>"), 100.0, Tag::Div);
         assert_eq!(height, 10.0 + 20.0 + 30.0 + 20.0 + 30.0);
     }
@@ -97,7 +97,7 @@ mod tests {
         let cell = |inside: &str| boxes(&format!("{OLD}<table cellspacing=0 cellpadding=0><tr><td class=x>{inside}</table>"), 700.0, Tag::Td).2[0].h;
         assert_eq!(cell(&format!("<a>{picture}</a> <br><a>a</a>")), cell(&format!("<a>{picture}</a><br><a>a</a>")));
         // Nine letters fill the width, and a mark inside takes room from them.
-        let item = |more: &str| boxes(&format!("{NEW}<ul class=a style='padding:0;margin:0;{more}'><li>empat enam</ul>"), 105.0, Tag::Li).2[0].h;
+        let item = |more: &str| boxes(&format!("{NEW}<ul class=a style='padding:0;margin:0;{more}'><li>green gray</ul>"), 105.0, Tag::Li).2[0].h;
         assert_eq!((item(""), item("list-style-position:inside")), (20.0, 40.0));
     }
 
@@ -149,9 +149,9 @@ mod tests {
 
     #[test]
     fn copied_text_reads_as_it_stands() {
-        let page = scene("<p>satu <b>dua</b> tiga empat lima</p><p>enam <a href='http://a.example/?x=1&amp;y=2'>tujuh</a></p><table><tr><td>a<td>b</table>", &[]);
+        let page = scene("<p>blue <b>red</b> gold green pink</p><p>gray <a href='http://a.example/?x=1&amp;y=2'>white</a></p><table><tr><td>a<td>b</table>", &[]);
         let last = page.runs.len() - 1;
-        assert_eq!(page.copy((0, 0), (last, 1)), "satu dua tiga empat lima\nenam tujuh\na\tb");
+        assert_eq!(page.copy((0, 0), (last, 1)), "blue red gold green pink\ngray white\na\tb");
         assert_eq!(page.addresses, ["http://a.example/?x=1&y=2"]);
         assert!(scene("<p>\u{5e9}\u{5dc}\u{5d5}\u{5dd}</p>", &[]).unsure);
     }

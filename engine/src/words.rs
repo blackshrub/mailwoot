@@ -429,7 +429,7 @@ mod tests {
 
     #[test]
     fn splits_like_a_person_reads() {
-        assert_eq!(list("Re: Invoice-0231, café Ångström <budi.s@contoh.example>"), ["re", "invoice", "0231", "cafe", "angstrom", "budi", "s", "contoh", "example"]);
+        assert_eq!(list("Re: Invoice-0231, café Ångström <budi.s@mail.example>"), ["re", "invoice", "0231", "cafe", "angstrom", "budi", "s", "mail", "example"]);
         assert_eq!(list("價格 ok 价格表"), ["價", "格", "ok", "价", "格", "表"]);
         assert_eq!(list("cafe\u{301} ﬁnal"), ["cafe", "final"]);
         assert_eq!(list(&"x".repeat(99))[0].len(), LONGEST);
@@ -489,10 +489,10 @@ mod tests {
     #[test]
     fn marks_the_beginnings_of_words() {
         let find = |text: &str, marks: &[&str]| marked(text, &marks.iter().map(|m| m.to_string()).collect::<Vec<_>>());
-        assert_eq!(find("Botol kaca, BOTOL-botolan", &["botol"]), [(0, 5), (12, 17), (18, 23)]);
+        assert_eq!(find("Glass vase, GLASS-glassware", &["glass"]), [(0, 5), (12, 17), (18, 23)]);
         assert_eq!(find("😀 Café cafétéria", &["cafet", "ca"]), [(3, 5), (8, 10), (8, 13)]);
-        assert!(find("rambotol", &["botol"]).is_empty());
-        assert!(find("botol", &[]).is_empty());
+        assert!(find("hourglass", &["glass"]).is_empty());
+        assert!(find("glass", &[]).is_empty());
     }
 
     #[test]
@@ -500,10 +500,10 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("words-crash-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         let words = Words::open(&dir).unwrap();
-        words.add(1, &[(BODY, "satu")]);
+        words.add(1, &[(BODY, "one")]);
         words.flush().unwrap();
         fs::copy(dir.join("0-0.words"), dir.join("copy")).unwrap();
-        words.add(2, &[(BODY, "dua")]);
+        words.add(2, &[(BODY, "two")]);
         words.flush().unwrap();
         // The joined file is there, one of its parts still too, and a third file was only half written.
         fs::rename(dir.join("copy"), dir.join("0-0.words")).unwrap();

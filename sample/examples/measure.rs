@@ -17,7 +17,7 @@ fn ms(since: Instant) -> f64 {
 fn spread(name: &str, mut times: Vec<f64>) {
     times.sort_by(f64::total_cmp);
     let at = |p: f64| times[((times.len() as f64 * p) as usize).min(times.len() - 1)];
-    println!("{name:44} tengah {:8.3}  p95 {:8.3}  terburuk {:8.3} ms", at(0.5), at(0.95), at(1.0));
+    println!("{name:44} median {:8.3}  p95 {:8.3}  worst {:8.3} ms", at(0.5), at(0.95), at(1.0));
 }
 
 fn five<T>(mut run: impl FnMut() -> T) -> Vec<f64> {
@@ -27,7 +27,7 @@ fn five<T>(mut run: impl FnMut() -> T) -> Vec<f64> {
 fn memory() -> String {
     let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
     let mb = |key: &str| status.lines().find_map(|l| l.strip_prefix(key)).and_then(|l| l.trim().split(' ').next()?.parse::<f64>().ok()).unwrap_or(0.0) / 1024.0;
-    format!("{:.0} MB sendiri + {:.0} MB dipetakan dari berkas", mb("RssAnon:"), mb("RssFile:"))
+    format!("{:.0} MB of its own + {:.0} MB mapped from files", mb("RssAnon:"), mb("RssFile:"))
 }
 
 fn main() {
@@ -57,37 +57,37 @@ fn main() {
     }
     let t = Instant::now();
     store.fed(&words.flush().unwrap()).unwrap();
-    println!("{count} email disimpan dalam {:.1} s dan diindeks katanya dalam {:.1} s", adding / 1000.0, (feeding + ms(t)) / 1000.0);
+    println!("{count} mails stored in {:.1} s, their words indexed in {:.1} s", adding / 1000.0, (feeding + ms(t)) / 1000.0);
     drop((store, words));
     let size = |path: &Path| -> u64 { if path.is_dir() { path.read_dir().unwrap().map(|e| e.unwrap().metadata().unwrap().len()).sum() } else { path.metadata().unwrap().len() } };
-    println!("di disk: email {} MB, indeks kata {} MB", size(&dir.join("mail.db")) >> 20, size(&dir.join("words")) >> 20);
+    println!("on disk: mails {} MB, word index {} MB", size(&dir.join("mail.db")) >> 20, size(&dir.join("words")) >> 20);
 
     let t = Instant::now();
     let mut store = Store::open(&dir.join("mail.db")).unwrap();
     let words = Words::open(&dir.join("words")).unwrap();
-    println!("buka berkas {:.1} ms", ms(t));
-    spread("muat daftar semua email", five(|| store.load().unwrap()));
-    spread("muat orang", five(|| store.people().unwrap()));
+    println!("open the files {:.1} ms", ms(t));
+    spread("load the list of all mails", five(|| store.load().unwrap()));
+    spread("load the people", five(|| store.people().unwrap()));
     let mut index = store.load().unwrap();
     let people = store.people().unwrap();
-    println!("memori setelah dimuat: {}", memory());
+    println!("memory after loading: {}", memory());
 
     let inbox = Filter { all: INBOX, ..Filter::default() };
     index.place(&inbox);
     spread("All Inboxes", five(|| index.place(&inbox)));
-    spread("Inbox satu akun", five(|| index.place(&Filter { account: Some(3), ..inbox })));
-    spread("Unread semua akun", five(|| index.place(&Filter { all: UNREAD, ..Filter::default() })));
-    spread("angka di kolom kiri", five(|| Folder::GATHERED.map(|f| f.count(&index.place(&f.filter(None, now))))));
-    spread("satu label", five(|| index.place(&Filter { label: Some(7), ..Filter::default() })));
+    spread("Inbox of one account", five(|| index.place(&Filter { account: Some(3), ..inbox })));
+    spread("Unread of all accounts", five(|| index.place(&Filter { all: UNREAD, ..Filter::default() })));
+    spread("numbers in the sidebar", five(|| Folder::GATHERED.map(|f| f.count(&index.place(&f.filter(None, now))))));
+    spread("one label", five(|| index.place(&Filter { label: Some(7), ..Filter::default() })));
     let rows = index.place(&inbox);
     let accounts = store.accounts().unwrap();
-    println!("   All Inboxes berisi {} percakapan", rows.len());
-    spread("14 baris yang tampak, dengan percakapannya", (0..300).map(|k| { let t = Instant::now(); for r in &rows[k * 97 % (rows.len() - 14)..][..14] { std::hint::black_box(line(*r, &store.conversation(r.mail).unwrap(), &accounts)); } ms(t) }).collect());
-    spread("isi satu email", (0..300).map(|k| { let t = Instant::now(); std::hint::black_box(store.body(rows[k * 641 % rows.len()].mail).unwrap()); ms(t) }).collect());
+    println!("   All Inboxes has {} conversations", rows.len());
+    spread("14 visible rows with their conversations", (0..300).map(|k| { let t = Instant::now(); for r in &rows[k * 97 % (rows.len() - 14)..][..14] { std::hint::black_box(line(*r, &store.conversation(r.mail).unwrap(), &accounts)); } ms(t) }).collect());
+    spread("body of one mail", (0..300).map(|k| { let t = Instant::now(); std::hint::black_box(store.body(rows[k * 641 % rows.len()].mail).unwrap()); ms(t) }).collect());
 
     let l = &words_list.list;
     let whole = [l[3].clone(), l[40].clone(), l[400].clone(), l[5000].clone(), l[60000].clone(), l[150].clone(), "81".into(), format!("{} {}", l[10], l[900]), format!("{} {}", l[700], l[701]),
-        format!("{} {} {}", l[2], l[30], l[300]), format!("from:ratna {}", l[9]), "invoice desember".into(), format!("is:unread {}", l[25])];
+        format!("{} {} {}", l[2], l[30], l[300]), format!("from:hannah {}", l[9]), "invoice december".into(), format!("is:unread {}", l[25])];
     let place = |_: &str| None;
     let context = Context { now, offset: 25_200, account: None, place: &place };
     let (mut times, mut worst) = (vec![], (0.0, String::new(), 0));
@@ -98,12 +98,12 @@ fn main() {
         if t[2] > worst.0 { worst = (t[2], typed.to_string(), found); }
         times.push(t[2]);
     }
-    spread("cari, tiap ketukan sampai daftar jadi", times);
-    println!("   terlama '{}', {} percakapan", worst.1, worst.2);
-    let names = ["ratna", "budi", "contoh", "sekretariat"];
-    spread("saran penerima, tiap ketukan", names.iter().flat_map(|w| (1..=w.len()).map(|n| { let t = Instant::now(); std::hint::black_box(people.suggest(&w[..n], now, &[], 8)); ms(t) })).collect());
+    spread("search, each key until the list is ready", times);
+    println!("   slowest '{}', {} conversations", worst.1, worst.2);
+    let names = ["hannah", "marcus", "mail", "customer"];
+    spread("suggested recipients, each key", names.iter().flat_map(|w| (1..=w.len()).map(|n| { let t = Instant::now(); std::hint::black_box(people.suggest(&w[..n], now, &[], 8)); ms(t) })).collect());
 
-    spread("satu email baru: simpan, indeks, daftar baru", (0..50).map(|n| {
+    spread("one new mail: store, index, new list", (0..50).map(|n| {
         let mut new = [sample::mail(&words_list, count + n, now)];
         (new[0].mail.date, new[0].mail.flags, new[0].mail.thread) = (now + 1 + n as u32, INBOX | UNREAD, (count * 9 + n) as u64);
         let t = Instant::now();
@@ -113,5 +113,5 @@ fn main() {
         assert_eq!(index.place(&inbox)[0].mail, new[0].mail.id);
         ms(t)
     }).collect());
-    println!("memori di akhir: {}", memory());
+    println!("memory at the end: {}", memory());
 }

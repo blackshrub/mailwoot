@@ -128,7 +128,7 @@ const TIDY: Duration = Duration::from_secs(30);
 const MOST_FOUND: usize = 500;
 /// Google's advice for one request.
 const TOGETHER: usize = 50;
-const MARK: &str = "bagian-surat";
+const MARK: &str = "part-of-mail";
 
 /// Edison's colours for accounts, in its order.
 pub const COLORS: [u32; 21] = [
@@ -287,7 +287,7 @@ impl Worker {
                         None => Request { method, url: format!("{api}/gmail/v1/users/me/{path}"), token, kind: "application/json", body },
                         // Mails go up as they are, which allows large ones and saves a quarter of the bytes.
                         Some(raw) => Request {
-                            method, url: format!("{api}/upload/gmail/v1/users/me/{path}?uploadType=multipart"), token, kind: "multipart/related; boundary=bagian-surat",
+                            method, url: format!("{api}/upload/gmail/v1/users/me/{path}?uploadType=multipart"), token, kind: "multipart/related; boundary=part-of-mail",
                             body: Some([
                                 format!("--{MARK}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n").as_bytes(), &body.unwrap_or_default(),
                                 format!("\r\n--{MARK}\r\nContent-Type: message/rfc822\r\n\r\n").as_bytes(), &raw, format!("\r\n--{MARK}--\r\n").as_bytes(),
@@ -308,7 +308,7 @@ impl Worker {
             }
             let _ = write!(body, "--{MARK}--\r\n");
             let request = Request {
-                method: Method::Post, url: format!("{}/batch/gmail/v1", google.api_uri), token: String::new(), kind: "multipart/mixed; boundary=bagian-surat", body: Some(body.into_bytes()),
+                method: Method::Post, url: format!("{}/batch/gmail/v1", google.api_uri), token: String::new(), kind: "multipart/mixed; boundary=part-of-mail", body: Some(body.into_bytes()),
             };
             (self.around.send)(request, Box::new(move |reply| drop(back.send(Event::Answers(calls, reply)))));
         }

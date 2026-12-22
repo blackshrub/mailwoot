@@ -1,5 +1,5 @@
-//! Measuring only: `--halaman <folder of mails> <folder for the results>` lays every mail out and draws it, once with our engine and once with
-//! WebKit, without a window on the screen. The pictures are compared on the server with `race/mirip.py`.
+//! Measuring only: `--pages <folder of mails> <folder for the results>` lays every mail out and draws it, once with our engine and once with
+//! WebKit, without a window on the screen. The pictures are compared on the server with `race/compare.py`.
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::time::Instant;
@@ -95,7 +95,7 @@ impl Gallery {
     fn next(&self) {
         let state = self.ivars();
         let Some((_, html)) = state.mails.get(state.at.get()) else {
-            let _ = std::fs::write(state.out.join("halaman.txt"), state.lines.borrow().join("\n") + "\n");
+            let _ = std::fs::write(state.out.join("pages.txt"), state.lines.borrow().join("\n") + "\n");
             std::process::exit(0);
         };
         state.web.setFrame(rect(0.0, 0.0, WIDE, 900.0));
@@ -140,12 +140,12 @@ fn first_calls() -> Vec<String> {
         // SAFETY: the block takes what the system hands over, and the sender may be used on any thread.
         unsafe { NSURLSession::sessionWithConfiguration(&NSURLSessionConfiguration::ephemeralSessionConfiguration()).dataTaskWithRequest_completionHandler(&asked, &done) }.resume();
         let came = told.recv_timeout(std::time::Duration::from_secs(4)).unwrap_or(false);
-        format!("panggilan {} {:.1} {came}", if n % 2 == 1 { "h3" } else { "biasa" }, start.elapsed().as_secs_f64() * 1e3)
+        format!("call {} {:.1} {came}", if n % 2 == 1 { "h3" } else { "plain" }, start.elapsed().as_secs_f64() * 1e3)
     }).collect()
 }
 
 pub fn run(mtm: MainThreadMarker, from: PathBuf, out: PathBuf) -> ! {
-    for name in ["g-kita", "g-web"] {
+    for name in ["g-ours", "g-web"] {
         std::fs::create_dir_all(out.join(name)).expect("the folder for the results can be made");
     }
     let mut files: Vec<_> = std::fs::read_dir(&from).expect("the folder of mails is there").filter_map(|file| Some(file.ok()?.path())).filter(|file| file.extension().is_some_and(|kind| kind == "html")).collect();
@@ -157,7 +157,7 @@ pub fn run(mtm: MainThreadMarker, from: PathBuf, out: PathBuf) -> ! {
     let mut lines = vec![];
     let start = Instant::now();
     let mut fonts = Fonts::new(Box::new(Letters::default()));
-    lines.push(format!("huruf siap {:.3}", start.elapsed().as_secs_f64() * 1e3));
+    lines.push(format!("fonts ready {:.3}", start.elapsed().as_secs_f64() * 1e3));
     lines.extend(first_calls());
     let pictures = Pictures::new(out.clone());
     for (mail, (name, html)) in mails.iter().enumerate() {
@@ -176,9 +176,9 @@ pub fn run(mtm: MainThreadMarker, from: PathBuf, out: PathBuf) -> ! {
         let again = draw(&page, &pictures, mail, 900.0).map_or(0.0, |drawn| drawn.1);
         let high = f64::from(page.scene.height).clamp(1.0, HIGHEST).ceil();
         if let Some((image, _)) = draw(&page, &pictures, mail, high) {
-            save(&NSBitmapImageRep::initWithCGImage(NSBitmapImageRep::alloc(), &image), &out.join("g-kita").join(format!("{name}.png")));
+            save(&NSBitmapImageRep::initWithCGImage(NSBitmapImageRep::alloc(), &image), &out.join("g-ours").join(format!("{name}.png")));
         }
-        lines.push(format!("kita {name} {cold:.3} {:.3} {first_draw:.3} {again:.3} {high:.0}{}", warm[2], if page.scene.unsure { " ragu" } else { "" }));
+        lines.push(format!("ours {name} {cold:.3} {:.3} {first_draw:.3} {again:.3} {high:.0}{}", warm[2], if page.scene.unsure { " unsure" } else { "" }));
     }
     // SAFETY: plain set-up calls on the main thread.
     let gallery: Retained<Gallery> = unsafe {

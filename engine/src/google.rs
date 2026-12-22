@@ -170,11 +170,11 @@ mod tests {
 
     #[test]
     fn takes_only_the_answer_it_asked_for() {
-        let file = r#"{"installed":{"client_id":"kita.apps","client_secret":"rahasia","auth_uri":"https://masuk.example/a","token_uri":"https://masuk.example/t","project_id":"x"}}"#;
+        let file = r#"{"installed":{"client_id":"ours.apps","client_secret":"secret","auth_uri":"https://login.example/a","token_uri":"https://login.example/t","project_id":"x"}}"#;
         let google = serde_json::from_str::<File>(file).unwrap().installed;
         assert_eq!(google.api_uri, "https://gmail.googleapis.com");
         let door = google.door(&[7; 48], |_| [0; 32]).unwrap();
-        assert!(door.page.starts_with("https://masuk.example/a?client_id=kita.apps&redirect_uri=http%3A%2F%2F127.0.0.1%3A"), "{}", door.page);
+        assert!(door.page.starts_with("https://login.example/a?client_id=ours.apps&redirect_uri=http%3A%2F%2F127.0.0.1%3A"), "{}", door.page);
         let (address, state) = (door.door.strip_prefix("http://").unwrap().to_string(), door.state.clone());
         let knock = move |path: String| {
             let mut browser = TcpStream::connect(&address).unwrap();
@@ -184,11 +184,11 @@ mod tests {
             answer[9..12].to_string()
         };
         let browser = std::thread::spawn(move || {
-            [knock("/favicon.ico".into()), knock("/?state=lain&code=palsu".into()), knock(format!("/?state={state}&code=4%2F0Abc&scope=x"))]
+            [knock("/favicon.ico".into()), knock("/?state=other&code=palsu".into()), knock(format!("/?state={state}&code=4%2F0Abc&scope=x"))]
         });
         let code = door.wait().unwrap().unwrap();
         assert_eq!(browser.join().unwrap(), ["404", "404", "200"]);
         let asked = String::from_utf8(google.exchange(&code).body.unwrap()).unwrap();
-        assert!(asked.contains("&code=4%2F0Abc&code_verifier=") && asked.ends_with("&client_id=kita.apps&client_secret=rahasia"), "{asked}");
+        assert!(asked.contains("&code=4%2F0Abc&code_verifier=") && asked.ends_with("&client_id=ours.apps&client_secret=secret"), "{asked}");
     }
 }

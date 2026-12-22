@@ -1,9 +1,9 @@
 # The same mails without what is not about layout: fonts by a name that every engine finds, and a box of the same size for each picture.
-# `rata.py asli` makes `surat4/` with the same pictures and the fonts that the mail names, for the comparison on a Mac.
-# `rata.py gambar` makes `surat3/` instead: real pictures of one colour in the mail itself, each with a size of its own that the mail does not always tell.
+# `flatten.py original` makes `mail4/` with the same pictures and the fonts that the mail names, for the comparison on a Mac.
+# `flatten.py picture` makes `mail3/` instead: real pictures of one colour in the mail itself, each with a size of its own that the mail does not always tell.
 import base64, os, re, struct, sys, zlib
-own = sys.argv[1:] == ['asli']; real = own or sys.argv[1:] == ['gambar']
-to = 'surat4' if own else 'surat3' if real else 'surat2'
+own = sys.argv[1:] == ['original']; real = own or sys.argv[1:] == ['picture']
+to = 'mail4' if own else 'mail3' if real else 'mail2'
 os.makedirs(to, exist_ok=True)
 def picture(name):
     k = zlib.crc32(name.encode()); w, h = (40, 120, 300, 600, 900, 1200)[k % 6], (30, 60, 100, 200, 400)[k // 6 % 5]
@@ -25,8 +25,8 @@ def img(m):
     st = re.sub(r'display\s*:\s*inline\s*(;|$)', 'display:inline-block;', st)
     c = g('class'); al = g('align').lower(); al = f'float:{al};' if al in ('left', 'right') else ''
     return f'<span{f" class={c!r}" if c else ""} style="background:#9fb4c8;{add}{al}{st}"></span>'
-for n in os.listdir('surat'):
-    s = open('surat/' + n, encoding='utf-8', errors='replace').read()
+for n in os.listdir('mail'):
+    s = open('mail/' + n, encoding='utf-8', errors='replace').read()
     s = re.sub(r'<script[\s\S]*?</script>|<!--\[if[\s\S]*?<!\[endif\]-->|<link[^>]*>|@import[^;]*;|@font-face\s*\{[^}]*\}', '', s, flags=re.I)
     s = re.sub(r'<!--\[if !mso\]><!-->|<!--<!\[endif\]-->', '', s, flags=re.I)
     if real:

@@ -128,7 +128,7 @@ fn run(seed: u64, dir: &Path, trace: bool) -> Report {
     stop_after(u32::MAX);
     let mut app = Some({
         let app = open(&path).unwrap();
-        app.store.add_account(&Account { id: 1, name: "a".into(), address: "a@contoh.example".into(), color: 0 }).unwrap();
+        app.store.add_account(&Account { id: 1, name: "a".into(), address: "a@mail.example".into(), color: 0 }).unwrap();
         app
     });
     let mut events: Vec<(i64, Event)> = vec![];
@@ -249,7 +249,7 @@ fn run(seed: u64, dir: &Path, trace: bool) -> Report {
             let ids: Vec<u64> = seen.keys().copied().filter(|id| !seen[id].1.contains("DRAFT")).collect();
             match r.below(10) {
                 0 => {
-                    let marker = format!("mail-{}@contoh.example", posts.len());
+                    let marker = format!("mail-{}@mail.example", posts.len());
                     let thread = if ids.is_empty() || r.chance(50) { None } else { Some(seen[r.of(&ids)].0) };
                     let send = r.chance(50);
                     let text = format!("{marker}#0");

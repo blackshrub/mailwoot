@@ -423,7 +423,7 @@ fn ask_gmail(dir: &Path, words: Arc<Words>, gmail: &Gmail) {
     let tell = move |tell| drop(ask.send(Ask::Tell(tell)));
     let mut google = Google::read(&dir.join("google.json"));
     // Trials have the keys in a file and never touch the Keychain.
-    let trial = crate::option("--kunci");
+    let trial = crate::option("--keys");
     let keys = match &trial {
         Some(file) => std::fs::read(file).ok().and_then(|keys| serde_json::from_slice(&keys).ok()),
         None if google.is_some() => net::keys(),

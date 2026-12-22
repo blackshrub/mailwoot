@@ -348,7 +348,7 @@ mod tests {
 
     fn new(gmail: u64, subject: &str, body: &str) -> New {
         let mail = Mail { id: 0, account: 2, thread: u64::MAX - gmail / 2, date: 1000 + (gmail % 100) as u32, flags: INBOX | UNREAD, labels: vec![4, 9] };
-        New { gmail, mail, history: 0, head: Head { subject: subject.into(), from: if gmail < 9 { "Toko <Toko@contoh.example>" } else { "" }.into(), ..Head::default() }, body: Some(body.into()) }
+        New { gmail, mail, history: 0, head: Head { subject: subject.into(), from: if gmail < 9 { "Shop <Shop@mail.example>" } else { "" }.into(), ..Head::default() }, body: Some(body.into()) }
     }
 
     #[test]
@@ -356,12 +356,12 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("store-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let long = "kata yang sama ".repeat(5000);
+        let long = "word that same ".repeat(5000);
         let mut store = Store::open(&dir.join("mail.db")).unwrap();
-        let mut mails = [new(u64::MAX, "Halo", "isi pertama"), new(7, "Stok", &long), new(6, "Botol", "")];
+        let mut mails = [new(u64::MAX, "Hello", "text first"), new(7, "Stock", &long), new(6, "Glass", "")];
         store.add(&mut mails).unwrap();
         // The same mail again, as after a lost answer from the server.
-        let mut again = [new(7, "Lain", "lain")];
+        let mut again = [new(7, "Other", "other")];
         store.add(&mut again).unwrap();
         assert_eq!(again[0].mail.id, mails[1].mail.id);
 
@@ -369,14 +369,14 @@ mod tests {
         let mut store = Store::open(&dir.join("mail.db")).unwrap();
         let mut index = store.load().unwrap();
         assert_eq!(index.place(&Filter { account: Some(2), label: Some(9), ..Filter::default() }).len(), 2);
-        assert_eq!(store.head(mails[1].mail.id).unwrap().subject, "Stok");
+        assert_eq!(store.head(mails[1].mail.id).unwrap().subject, "Stock");
         assert_eq!(store.body(mails[1].mail.id).unwrap().unwrap(), long);
         assert_eq!(store.body(99).unwrap(), None);
         let talk: Vec<_> = store.conversation(2).unwrap().into_iter().map(|(mail, head)| (mail.id, head.subject)).collect();
-        assert_eq!(talk, [(3, "Botol".to_string()), (2, "Stok".to_string())]);
+        assert_eq!(talk, [(3, "Glass".to_string()), (2, "Stock".to_string())]);
         let people = store.people().unwrap();
-        let toko = people.suggest("toko", 0, &[], 9);
-        assert_eq!(toko, [&Person { address: "toko@contoh.example".into(), name: "Toko".into(), sent: 0, received: 2, last: 1007 }]);
+        let shop = people.suggest("shop", 0, &[], 9);
+        assert_eq!(shop, [&Person { address: "shop@mail.example".into(), name: "Shop".into(), sent: 0, received: 2, last: 1007 }]);
 
         let words = Words::open(&dir.join("words")).unwrap();
         let hits = |words: &Words, word: &str| {
@@ -385,12 +385,12 @@ mod tests {
             found.count()
         };
         assert_eq!(store.feed(&words, &mut 0, 100).unwrap(), 3);
-        assert_eq!((hits(&words, "sama"), hits(&words, "botol"), hits(&words, "lain")), (1, 1, 0));
+        assert_eq!((hits(&words, "same"), hits(&words, "glass"), hits(&words, "other")), (1, 1, 0));
         // Nothing was flushed, so after a crash all three come again. After the flush none do.
         assert_eq!(store.feed(&words, &mut 0, 100).unwrap(), 3);
         store.fed(&words.flush().unwrap()).unwrap();
         assert_eq!(store.feed(&words, &mut 0, 100).unwrap(), 0);
-        assert_eq!(hits(&Words::open(&dir.join("words")).unwrap(), "sama"), 1);
+        assert_eq!(hits(&Words::open(&dir.join("words")).unwrap(), "same"), 1);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -399,18 +399,18 @@ mod tests {
         let path = std::env::temp_dir().join(format!("email-older-{}.db", std::process::id()));
         let store = Store::open(&path).unwrap();
         store.0.execute_batch("ALTER TABLE outbox DROP COLUMN wish; ALTER TABLE outbox DROP COLUMN version; ALTER TABLE outbox DROP COLUMN known; PRAGMA user_version = 1;
-            INSERT INTO outbox (account, after, marker, raw, thread) VALUES (1, 0, 'lama@contoh.example', x'41', '');").unwrap();
+            INSERT INTO outbox (account, after, marker, raw, thread) VALUES (1, 0, 'old@mail.example', x'41', '');").unwrap();
         drop(store);
         let mut store = Store::open(&path).unwrap();
         let written = |marker| crate::outbox::Written { account: 1, raw: b"B", marker, thread: None, old: false };
         // The mail that waited is still to be sent, and a draft has room beside it.
         assert_eq!(store.0.query_row("SELECT wish FROM outbox", [], |row| row.get(0)), Ok(0));
-        assert_eq!(store.write(&written("baru@contoh.example"), None).unwrap(), Some(2));
-        assert_eq!(store.write(&written("baru@contoh.example"), Some(5)).unwrap(), Some(2));
+        assert_eq!(store.write(&written("new@mail.example"), None).unwrap(), Some(2));
+        assert_eq!(store.write(&written("new@mail.example"), Some(5)).unwrap(), Some(2));
         assert_eq!(store.write(&written(""), None).unwrap(), None);
         assert!(store.take_back(2).unwrap());
         store.throw_away(2).unwrap();
-        assert_eq!(store.write(&written("baru@contoh.example"), None).unwrap(), None);
+        assert_eq!(store.write(&written("new@mail.example"), None).unwrap(), None);
         drop(store);
         ["", "-wal", "-shm"].iter().for_each(|end| drop(std::fs::remove_file(format!("{}{end}", path.display()))));
     }

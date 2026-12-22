@@ -34,7 +34,7 @@ fn main() {
         keep: Box::new(|_| true),
     };
     let (back, events) = channel();
-    let keys: Keys = (0..21).map(|n| (format!("akun{n}@contoh.example"), "kunci".into())).collect();
+    let keys: Keys = (0..21).map(|n| (format!("user{n}@mail.example"), "key".into())).collect();
     let words = Arc::new(Words::open(&dir.join("words")).unwrap());
     let mut worker = Worker::new(Store::open(&dir.join("mail.db")).unwrap(), words, Google::read(&dir.join("google.json")), keys, around, back.clone()).unwrap();
     let mut now = 1_800_000_000_000;

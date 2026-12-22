@@ -30,10 +30,10 @@ pub struct Account {
 impl Server {
     pub fn new(accounts: u64, mails: u32, now: i64) -> Self {
         let accounts = (0..accounts).map(|n| {
-            let mut gmail = Gmail::honest(Random(n + 1), now, &format!("akun{n}@contoh.example"));
+            let mut gmail = Gmail::honest(Random(n + 1), now, &format!("user{n}@mail.example"));
             for mail in 0..mails {
                 gmail.now = now - i64::from(mails - mail) * 3_600_000;
-                gmail.arrive(if mail % 3 == 0 { &["INBOX", "UNREAD"] } else { &["INBOX"] }, &format!("surat{mail}"), None);
+                gmail.arrive(if mail % 3 == 0 { &["INBOX", "UNREAD"] } else { &["INBOX"] }, &format!("mail{mail}"), None);
             }
             gmail.now = now;
             Account { gmail, token: 0, revoked: false, closed: false }
@@ -49,9 +49,9 @@ impl Server {
             let of = |name: &str| text.split('&').find_map(|pair| pair.strip_prefix(name)?.strip_prefix('=')?.rsplit('-').next()?.parse::<usize>().ok());
             let Some(n) = of("refresh_token").or(of("code")).filter(|n| !self.accounts[*n].revoked) else { return (400, br#"{"error":"invalid_grant"}"#.to_vec()) };
             self.accounts[n].token += 1;
-            let mut answer = json!({ "access_token": format!("akses-{n}-{}", self.accounts[n].token), "expires_in": 3599, "scope": "https://mail.google.com/", "token_type": "Bearer" });
+            let mut answer = json!({ "access_token": format!("access-{n}-{}", self.accounts[n].token), "expires_in": 3599, "scope": "https://mail.google.com/", "token_type": "Bearer" });
             if of("code").is_some() {
-                answer["refresh_token"] = format!("kunci-{n}").into();
+                answer["refresh_token"] = format!("key-{n}").into();
             }
             return (200, answer.to_string().into_bytes());
         }
@@ -76,7 +76,7 @@ impl Server {
     }
 
     fn one(&mut self, method: Method, path: &str, token: &str, body: Option<String>, raw: Option<Vec<u8>>) -> (u16, Vec<u8>) {
-        let account = self.accounts.iter_mut().enumerate().find(|(n, account)| token == format!("akses-{n}-{}", account.token));
+        let account = self.accounts.iter_mut().enumerate().find(|(n, account)| token == format!("access-{n}-{}", account.token));
         let Some((_, account)) = account.filter(|(_, account)| !account.revoked) else { return (401, br#"{"error":{"code":401,"message":"Invalid Credentials"}}"#.to_vec()) };
         if account.closed {
             return (403, br#"{"error":{"code":403,"message":"Gmail API has not been used in project 1 before or it is disabled."}}"#.to_vec());
@@ -110,7 +110,7 @@ pub fn run(port: u16, accounts: u64, mails: u32) {
             let n = tenth % server.accounts.len();
             let gmail = &mut server.accounts[n].gmail;
             gmail.now = now();
-            came.push((format!("{:x}", gmail.arrive(&["INBOX", "UNREAD"], "baru", None)), now()));
+            came.push((format!("{:x}", gmail.arrive(&["INBOX", "UNREAD"], "new", None)), now()));
             if tenth % 6 == 0 {
                 let waits: Vec<i64> = came.iter().filter_map(|(id, at)| Some(server.fetched.iter().find(|(own, _)| own == id)?.1 - at)).collect();
                 println!("{} requests this minute, {} mails fetched so far, new mail after {waits:?} ms", std::mem::take(&mut server.requests), server.fetched.len());
@@ -244,11 +244,11 @@ mod tests {
         };
         let words = Arc::new(Words::open(&dir.join("words")).unwrap());
         // Twenty accounts are known from before, one signs in now.
-        let keys: Keys = (0..20).map(|n| (format!("akun{n}@contoh.example"), format!("kunci-{n}"))).collect();
+        let keys: Keys = (0..20).map(|n| (format!("user{n}@mail.example"), format!("key-{n}"))).collect();
         let worker = Worker::new(Store::open(&dir.join("mail.db")).unwrap(), words.clone(), google, keys, around, back.clone()).unwrap();
         let mut world = World { worker, server: Server::new(22, 30, START), sent, told, events, now: START, new: Cell::new(0) };
         assert_eq!(world.told().1.last().unwrap(), "20 accounts");
-        let token = format!(r#"{{"access_token":"akses-20-1","expires_in":3599,"refresh_token":"kunci-20","scope":"https://mail.google.com/"}}"#);
+        let token = format!(r#"{{"access_token":"access-20-1","expires_in":3599,"refresh_token":"key-20","scope":"https://mail.google.com/"}}"#);
         world.server.accounts[20].token = 1;
         back.send(Event::Exchanged(Reply::Answer(200, token.into_bytes()))).unwrap();
         world.pass(300_000);
@@ -269,7 +269,7 @@ mod tests {
         assert_eq!(world.pass(100), 2);
         assert_eq!((world.told().0, world.new.get()), (1, 1));
         let mut found = Bits::new(1000);
-        words.find("contoh", false, ANYWHERE, &mut found);
+        words.find("mail", false, ANYWHERE, &mut found);
         assert_eq!(found.count(), 21 * 30 + 1);
 
         // Reading a mail, putting it away and taking that back all reach Gmail. A picture that the mail does not have is none.
@@ -291,7 +291,7 @@ mod tests {
 
         // Google forgets a token early. A second later all is well again.
         world.server.accounts[3].token += 1;
-        world.server.accounts[3].gmail.arrive(&["INBOX"], "lain", None);
+        world.server.accounts[3].gmail.arrive(&["INBOX"], "other", None);
         world.pass(12_000);
         assert_eq!((world.told(), world.new.get()), ((1, vec![]), 0), "it was read elsewhere already");
 
@@ -303,7 +303,7 @@ mod tests {
         let asked = world.pass(600_000);
         let (mails, rest) = world.told();
         assert_eq!((mails, rest.len()), (1, 2), "{rest:?}");
-        assert!(rest[0].contains("akun4@") || rest[1].contains("akun4@"), "{rest:?}");
+        assert!(rest[0].contains("user4@") || rest[1].contains("user4@"), "{rest:?}");
         assert!(asked < 150, "{asked}");
 
         // Without a network nothing is tried. With it again everything is asked at once.
@@ -321,7 +321,7 @@ mod tests {
             world.server.accounts[21].gmail.arrive(&["INBOX"], "banyak", None);
         }
         world.server.accounts[21].token = 1;
-        let token = r#"{"access_token":"akses-21-1","expires_in":3599,"refresh_token":"kunci-21","scope":"https://mail.google.com/"}"#;
+        let token = r#"{"access_token":"access-21-1","expires_in":3599,"refresh_token":"key-21","scope":"https://mail.google.com/"}"#;
         back.send(Event::Exchanged(Reply::Answer(200, token.into()))).unwrap();
         world.pass(60_000);
         let here = |id| (1..3000).any(|mail| store.gmail(mail).is_ok_and(|(_, number)| number == id));

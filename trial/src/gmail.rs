@@ -202,10 +202,10 @@ impl Gmail {
 
     fn json(&self, id: u64) -> Value {
         let Some((mail, state)) = self.view(id) else { return Value::Null };
-        let text = base64::engine::general_purpose::URL_SAFE.encode(format!("<p>isi {id}</p>"));
+        let text = base64::engine::general_purpose::URL_SAFE.encode(format!("<p>text {id}</p>"));
         json!({
             "id": format!("{id:x}"), "threadId": format!("{:x}", mail.thread), "labelIds": state.labels, "historyId": state.history.to_string(), "internalDate": mail.date.to_string(),
-            "snippet": "isi", "payload": { "mimeType": "text/html", "headers": [{ "name": "From", "value": "Ratna <ratna@contoh.example>" }, { "name": "Subject", "value": format!("nomor {id}") }],
+            "snippet": "text", "payload": { "mimeType": "text/html", "headers": [{ "name": "From", "value": "Ratna <ratna@mail.example>" }, { "name": "Subject", "value": format!("number {id}") }],
             "body": { "data": text } },
         })
     }

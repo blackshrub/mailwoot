@@ -261,15 +261,15 @@ mod tests {
 
     #[test]
     fn answers_go_to_the_right_people() {
-        let mail = Origin { from: "Ratna <r@contoh.example>".into(), to: "Saya <aku@contoh.example>, \"Budi, S.\" <b@contoh.example>".into(), cc: "c@contoh.example, R@contoh.example".into(), ..Origin::default() };
-        let mine = ["aku@contoh.example"];
-        assert_eq!(mail.answer(&mine, false), ("Ratna <r@contoh.example>".into(), String::new()));
-        assert_eq!(mail.answer(&mine, true), ("Ratna <r@contoh.example>".into(), "\"Budi, S.\" <b@contoh.example>, c@contoh.example".into()));
-        let own = Origin { from: "aku@contoh.example".into(), ..mail.clone() };
-        assert_eq!(own.answer(&["AKU@contoh.example"], false).0, "Saya <aku@contoh.example>, \"Budi, S.\" <b@contoh.example>");
-        let list = Origin { reply_to: "grup@contoh.example".into(), ..mail };
-        assert_eq!(list.answer(&mine, false), ("grup@contoh.example".into(), String::new()));
-        assert!(list.answer(&mine, true).1.ends_with("r@contoh.example"));
+        let mail = Origin { from: "Ratna <r@mail.example>".into(), to: "Mine <me@mail.example>, \"Budi, S.\" <b@mail.example>".into(), cc: "c@mail.example, R@mail.example".into(), ..Origin::default() };
+        let mine = ["me@mail.example"];
+        assert_eq!(mail.answer(&mine, false), ("Ratna <r@mail.example>".into(), String::new()));
+        assert_eq!(mail.answer(&mine, true), ("Ratna <r@mail.example>".into(), "\"Budi, S.\" <b@mail.example>, c@mail.example".into()));
+        let own = Origin { from: "me@mail.example".into(), ..mail.clone() };
+        assert_eq!(own.answer(&["ME@mail.example"], false).0, "Mine <me@mail.example>, \"Budi, S.\" <b@mail.example>");
+        let list = Origin { reply_to: "group@mail.example".into(), ..mail };
+        assert_eq!(list.answer(&mine, false), ("group@mail.example".into(), String::new()));
+        assert!(list.answer(&mine, true).1.ends_with("r@mail.example"));
         assert_eq!((prefixed("re: a", "Re:"), prefixed("a", "Fwd:")), ("re: a".into(), "Fwd: a".into()));
     }
 
@@ -277,22 +277,22 @@ mod tests {
     fn a_letter_is_what_the_person_wrote() {
         let origin = Origin { id: "<1@x>".into(), references: "<0@x>\r\n <1@x>".into(), ..Origin::default() };
         let letter = Letter {
-            from: "Tés <a@contoh.example>".into(), to: "Budi <b@contoh.example>\r\nBcc: jahat@contoh.example, c@contoh.example".into(), subject: "Harga €5\r\nX: y".into(),
-            html: "<p>Satu</p><div>Dua<br>Tiga &amp; empat</div>".into(), origin: Some(origin),
+            from: "Tés <a@mail.example>".into(), to: "Budi <b@mail.example>\r\nBcc: evil@mail.example, c@mail.example".into(), subject: "Price €5\r\nX: y".into(),
+            html: "<p>One</p><div>Two<br>Three &amp; four</div>".into(), origin: Some(origin),
             files: vec![
-                File { name: "gambar.png".into(), kind: "image/png".into(), id: "g1".into(), bytes: vec![1] },
-                File { name: "daftar harga.pdf".into(), kind: "application/pdf".into(), id: String::new(), bytes: vec![0; 200] },
+                File { name: "picture.png".into(), kind: "image/png".into(), id: "g1".into(), bytes: vec![1] },
+                File { name: "daftar price.pdf".into(), kind: "application/pdf".into(), id: String::new(), bytes: vec![0; 200] },
             ],
             ..Letter::default()
         };
-        let raw = String::from_utf8(letter.raw("m1@contoh.example", 1_797_933_047)).unwrap();
+        let raw = String::from_utf8(letter.raw("m1@mail.example", 1_797_933_047)).unwrap();
         let (head, body) = raw.split_once("\r\n\r\n").unwrap();
         let names: Vec<&str> = head.lines().filter(|line| !line.starts_with(' ')).map(|line| line.split(':').next().unwrap()).collect();
         assert_eq!(names, ["From", "To", "Subject", "Date", "Message-ID", "In-Reply-To", "References", "MIME-Version", "Content-Type"], "{head}");
         assert!(head.contains("References: <0@x>\r\n <1@x>\r\n") && head.contains("multipart/mixed"), "{head}");
         assert!(raw.lines().all(|line| line.len() < 100 && line.is_ascii()));
-        assert!(body.contains("filename*=UTF-8''daftar%20harga.pdf") && body.contains("Content-ID: <g1>") && body.trim_end().ends_with("--"));
-        assert_eq!(plain(&letter.html), "Satu\r\nDua\r\nTiga & empat\r\n");
+        assert!(body.contains("filename*=UTF-8''daftar%20price.pdf") && body.contains("Content-ID: <g1>") && body.trim_end().ends_with("--"));
+        assert_eq!(plain(&letter.html), "One\r\nTwo\r\nThree & four\r\n");
         assert_eq!(date(1_797_933_047, 25_200), "Tue, 22 Dec 2026 16:50:47 +0700");
         assert_eq!(date(1_709_164_800, -19_800), "Wed, 28 Feb 2024 18:30:00 -0530");
         assert_eq!(word(&"é".repeat(60)).split("\r\n ").count(), 3);

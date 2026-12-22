@@ -114,8 +114,8 @@ mod tests {
 
     #[test]
     fn shows_a_conversation_as_edison_does() {
-        let mine = [Account { id: 0, name: "Kantor".into(), address: "aku@contoh.example".into(), color: 0 }];
-        let me = "Aku Sendiri <aku@contoh.example>";
+        let mine = [Account { id: 0, name: "Office".into(), address: "me@mail.example".into(), color: 0 }];
+        let me = "Me Myself <me@mail.example>";
         let row = |mails: &[(u16, &str, &str, &str)]| {
             let mails: Vec<_> = mails.iter().enumerate().map(|(n, (flags, from, to, files))| {
                 let head = Head { from: from.to_string(), to: to.to_string(), subject: " ".into(), preview: n.to_string(), files: files.replace('|', "\n") };
@@ -124,8 +124,8 @@ mod tests {
             let flags = mails.iter().fold(0, |all, (mail, _)| all | mail.flags);
             line(Row { mail: mails.len() as u32 - 1, count: mails.len() as u16, flags, thread: 0 }, &mails, &mine)
         };
-        let ratna = "Ratna Puspitasari <r@contoh.example>";
-        let budi = "Bambangsuryadiningrat Budi <b@contoh.example>";
+        let ratna = "Ratna Puspitasari <r@mail.example>";
+        let budi = "Bambangsuryadiningrat Budi <b@mail.example>";
         let names = |mails: &[(u16, &str, &str, &str)]| row(mails).names;
         assert_eq!(names(&[(0, ratna, me, "")]), "Ratna Puspitasari");
         assert_eq!(names(&[(0, ratna, me, ""), (SENT, me, ratna, "")]), "Ratna, Me");

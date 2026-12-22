@@ -1,4 +1,4 @@
-//! Our engine in the race of `race`: `cargo run --release -p race -- <mails> <width|berat> <pictures> <fonts>`.
+//! Our engine in the race of `race`: `cargo run --release -p race -- <mails> <width|heavy> <pictures> <fonts>`.
 use anyrender::{AntiAliasing, Glyph, ImageRenderer, PaintScene};
 use harfrust::{FontRef, ShaperData, UnicodeBuffer};
 use engine::page::html::{NONE, Tag};
@@ -157,7 +157,7 @@ fn whole(src: &str, w: f32, fonts: &mut text::Fonts) -> f32 {
 fn hard(a: &[String]) {
     let t = Instant::now();
     let mut fonts = text::Fonts::new(Box::new(Letters::load(&a[4])));
-    println!("huruf dimuat {:.1} ms", t.elapsed().as_secs_f64() * 1e3);
+    println!("fonts loaded {:.1} ms", t.elapsed().as_secs_f64() * 1e3);
     let mut all: Vec<_> = std::fs::read_dir(&a[1]).unwrap().map(|e| String::from_utf8_lossy(&std::fs::read(e.unwrap().path()).unwrap()).into_owned()).collect();
     all.sort();
     let t = Instant::now();
@@ -167,10 +167,10 @@ fn hard(a: &[String]) {
         whole(s, 700.0, &mut fonts);
         worst = worst.max(t.elapsed().as_secs_f64() * 1e3);
     }
-    println!("bacaan pertama: rata-rata {:.2} ms, terburuk {worst:.2} ms", t.elapsed().as_secs_f64() * 1e3 / all.len() as f64);
+    println!("first read: mean {:.2} ms, worst {worst:.2} ms", t.elapsed().as_secs_f64() * 1e3 / all.len() as f64);
     let deep = |tag: &str, n: usize| format!("<{tag}>x").repeat(n);
     let thread: String = all.iter().cycle().take(40).map(|s| format!("<blockquote>{s}</blockquote>")).collect();
-    let words = "<p>Selamat pagi, ini kalimat biasa yang agak panjang untuk mengukur surat raksasa.</p>".repeat(20_000);
+    let words = "<p>Good morning, this is a plain and rather long sentence to measure a giant mail.</p>".repeat(20_000);
     for (n, s) in [
         ("div 100.000 dalam", deep("div", 100_000)),
         ("table 20.000 dalam", deep("table><tr><td", 20_000)),
@@ -178,10 +178,10 @@ fn hard(a: &[String]) {
         ("float 3.000", deep("div style='float:left;width:30px'", 300) + &"<div style='float:left;width:30px'>x</div>".repeat(3_000)),
         ("flex 5.000 dalam", deep("div style='display:flex'", 5_000)),
         ("tabel 3.000 baris", format!("<table>{}</table>", "<tr><td>a<td>b c d<td colspan=2>e</tr>".repeat(3_000))),
-        ("40 surat bersarang", thread),
+        ("40 nested mails", thread),
         ("1,7 MB teks", words),
-        ("colspan jahat", "<table><tr><td colspan=99999999 rowspan=99999999>x</table>".repeat(200)),
-        ("satu kata 1 MB", "a".repeat(1 << 20)),
+        ("hostile colspan", "<table><tr><td colspan=99999999 rowspan=99999999>x</table>".repeat(200)),
+        ("one word of 1 MB", "a".repeat(1 << 20)),
         (
             "css 20.000 aturan",
             format!("<style>{}</style>{}", (0..20_000).map(|i| format!(".k{i} div p{{color:red}}")).collect::<String>(), "<div class=k7><p>x</p></div>".repeat(500)),
@@ -257,7 +257,7 @@ fn hard(a: &[String]) {
                         let t = Instant::now();
                         let one = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| whole(&s, w, &mut fonts)));
                         if one.is_err() {
-                            std::fs::write(format!("/scratch/work/adu-isi/rusak-{seed}.html"), &s).unwrap();
+                            std::fs::write(format!("/scratch/work/adu-text/broken-{seed}.html"), &s).unwrap();
                             return (n, slow, 1);
                         }
                         let e = t.elapsed().as_secs_f64() * 1e3;
@@ -273,7 +273,7 @@ fn hard(a: &[String]) {
         .collect();
     let r: Vec<_> = threads.into_iter().map(|t| t.join().unwrap_or((0, (0.0, 0), 99))).collect();
     println!(
-        "surat dirusak: {} dibaca, {} macet, terlama {:.1} ms",
+        "broken mails: {} read, {} stuck, slowest {:.1} ms",
         r.iter().map(|r| r.0).sum::<i32>(),
         r.iter().map(|r| r.2).sum::<i32>(),
         r.iter().map(|r| r.1.0).fold(0.0, f64::max)
@@ -281,7 +281,7 @@ fn hard(a: &[String]) {
 }
 fn main() {
     let a: Vec<String> = std::env::args().collect();
-    if a[2] == "berat" {
+    if a[2] == "heavy" {
         return hard(&a);
     }
     let w: u32 = a[2].parse().unwrap();
@@ -331,7 +331,7 @@ fn main() {
         };
         let first = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(true)));
         if first.is_err() {
-            println!("{name} GAGAL");
+            println!("{name} FAILED");
             continue;
         }
         let mut r: Vec<_> = (0..9).map(|_| run(false)).collect();
@@ -340,14 +340,14 @@ fn main() {
         r.sort_by(|a, b| a.0.total_cmp(&b.0));
         let m = &r[4];
         scenes += m.0;
-        println!("{name} {:.3} {paint:.3} {}{}", m.0, m.2, if m.3 { " ragu" } else { "" });
+        println!("{name} {:.3} {paint:.3} {}{}", m.0, m.2, if m.3 { " unsure" } else { "" });
     }
-    eprintln!("rata-rata sampai siap digambar: {:.3} ms", scenes / all.len() as f64);
+    eprintln!("mean until ready to draw: {:.3} ms", scenes / all.len() as f64);
     for l in std::fs::read_to_string("/proc/self/status").unwrap().lines().filter(|l| l.starts_with("VmHWM") || l.starts_with("RssAnon")) {
         eprintln!("{l}");
     }
 }
-/// The pictures inside the mail itself (`rata.py gambar` puts them there), with their size and their one colour.
+/// The pictures inside the mail itself (`flatten.py picture` puts them there), with their size and their one colour.
 fn pictures(src: &str) -> HashMap<String, (f32, f32, C)> {
     let mut out = HashMap::new();
     for part in src.split("data:image/png;base64,").skip(1) {

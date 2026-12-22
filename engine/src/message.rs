@@ -260,10 +260,10 @@ mod tests {
     #[test]
     fn reads_headers_of_every_kind() {
         for (from, want) in [
-            ("Halo dunia", "Halo dunia"),
-            ("=?UTF-8?B?UMOpbmF3YXJhbg==?= harga", "Pénawaran harga"),
-            ("=?utf-8?Q?Stok_=E2=82=AC5?=\r\n =?utf-8?Q?_lagi?=", "Stok €5 lagi"),
-            ("=?gb2312?B?xOO6ww==?= <a@contoh.example>", "你好 <a@contoh.example>"),
+            ("Hello world", "Hello world"),
+            ("=?UTF-8?B?UMOpbmF3YXJhbg==?= price", "Pénawaran price"),
+            ("=?utf-8?Q?Stock_=E2=82=AC5?=\r\n =?utf-8?Q?_again?=", "Stock €5 again"),
+            ("=?gb2312?B?xOO6ww==?= <a@mail.example>", "你好 <a@mail.example>"),
             ("=?iso-2022-jp?B?GyRCRnxLXBsoQg==?=", "日本"),
             ("1 =?2 =?x?y", "1 =?2 =?x?y"),
             ("=?UTF-8?Q?100=?=", "100?"),
@@ -278,19 +278,19 @@ mod tests {
             format!(r#"{{"mimeType":"{kind}","filename":"{name}","headers":[{headers}],"body":{{"size":1,"data":"{}"}}}}"#, BASE64URL.encode(text))
         };
         let json = format!(
-            r#"{{"id":"18f","threadId":"18e","labelIds":["INBOX"],"historyId":"77","internalDate":"1797897600123","snippet":"Halo &amp; salam","new":1,
-            "payload":{{"mimeType":"multipart/mixed","headers":[{{"name":"SUBJECT","value":"Uji"}},{{"name":"From","value":"A <a@b.example>"}},{{"name":"to","value":"c@d.example"}},
+            r#"{{"id":"18f","threadId":"18e","labelIds":["INBOX"],"historyId":"77","internalDate":"1797897600123","snippet":"Hello &amp; greetings","new":1,
+            "payload":{{"mimeType":"multipart/mixed","headers":[{{"name":"SUBJECT","value":"Trial"}},{{"name":"From","value":"A <a@b.example>"}},{{"name":"to","value":"c@d.example"}},
             {{"name":"Cc","value":"e@f.example"}}],"parts":[{{"mimeType":"multipart/alternative","parts":[{},{}]}},{},{},{}]}}}}"#,
             part("text/plain", "", "", b"polos"),
             part("text/html", "", r#"{"name":"Content-Type","value":"text/html; charset=\"windows-1252\"; x=1"}"#, b"<p>caf\xe9</p>"),
             part("image/png", "logo.png", r#"{"name":"Content-ID","value":"<x>"}"#, b""),
-            part("application/pdf", "Harga.pdf", "", b""),
+            part("application/pdf", "Price.pdf", "", b""),
             part("text/calendar", "invite.ics", "", b""),
         );
         let message: Message = serde_json::from_str(&json).unwrap();
         let new = message.read(3, 8, vec![5]).unwrap();
         assert_eq!((new.gmail, new.mail.thread, new.history, new.mail.date, new.mail.flags), (0x18f, 0x18e, 77, 1_797_897_600, 8 | FILES));
-        assert_eq!(new.head, Head { from: "A <a@b.example>".into(), to: "c@d.example, e@f.example".into(), subject: "Uji".into(), preview: "Halo & salam".into(), files: "Harga.pdf".into() });
+        assert_eq!(new.head, Head { from: "A <a@b.example>".into(), to: "c@d.example, e@f.example".into(), subject: "Trial".into(), preview: "Hello & greetings".into(), files: "Price.pdf".into() });
         assert_eq!(new.body.unwrap(), "<p>café</p>");
         assert!(serde_json::from_str::<Message>("{}").unwrap().read(0, 0, vec![]).is_none());
     }

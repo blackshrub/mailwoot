@@ -299,12 +299,12 @@ mod tests {
     fn reads_what_edison_reads() {
         for (text, want) in [
             ("invoice", "invoice*"),
-            ("invoice botol", "(invoice* & botol*)"),
+            ("invoice glass", "(invoice* & glass*)"),
             ("a OR b c", "((a* | b*) & c*)"),
             ("a and (b or c)", "(a* & (b* | c*))"),
-            ("from:budi@contoh.example", "(budi@1 & contoh@1 & example*@1)"),
-            ("FROM: budi to:\"Toko Buku\"", "(budi*@1 & (toko@2 & buku*@2))"),
-            ("subject:stok", "stok@4"),
+            ("from:budi@mail.example", "(budi@1 & mail@1 & example*@1)"),
+            ("FROM: budi to:\"Shop Book\"", "(budi*@1 & (shop@2 & book*@2))"),
+            ("subject:stock", "stock@4"),
             ("is:unread has:attachment is:unstarred", "(+1 & +4 & -2)"),
             ("in:\"Kerja Besar\" x", "(in Kerja Besar & x*)"),
             ("since:2026-12-01", ">=1796058000"),
@@ -318,8 +318,8 @@ mod tests {
             ("from: ", "nothing"),
             ("budi from:", "budi*"),
             ("(budi", "budi*"),
-            ("budi) toko", "(budi* & toko*)"),
-            ("\"dua kata", "(dua & kata*)"),
+            ("budi) shop", "(budi* & shop*)"),
+            ("\"two word", "(two & word*)"),
             ("a or", "a*"),
             ("or", "or*"),
             ("before:someday", "nothing"),
@@ -342,7 +342,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let words = Words::open(&dir).unwrap();
         let mut index = Index::default();
-        let mails = [("budi", "stok botol", INBOX | UNREAD), ("toko", "stok dus", INBOX | FILES), ("budi", "rapat", FLAGGED), ("toko", "botol lama", TRASH), ("budi", "botol hilang", GONE)];
+        let mails = [("budi", "stock glass", INBOX | UNREAD), ("shop", "stock box", INBOX | FILES), ("budi", "meeting", FLAGGED), ("shop", "glass old", TRASH), ("budi", "glass lost", GONE)];
         for (n, (from, subject, flags)) in mails.into_iter().enumerate() {
             index.put(&Mail { id: n as u32, account: 0, thread: n as u64, date: 100 + n as u32, flags, labels: vec![] });
             words.add(n as u32, &[(words::FROM, from), (words::SUBJECT, subject)]);
@@ -351,17 +351,17 @@ mod tests {
         let context = Context { now: 86_400, offset: 0, account: None, place: &place };
         let mut look = |text: &str| search(text, &mut index, &words, &context).map(|rows| rows.iter().map(|r| r.mail).collect::<Vec<_>>());
         for (text, want) in [
-            ("botol", vec![0]), ("stok", vec![1, 0]), ("stok from:budi", vec![0]), ("rapat or dus", vec![2, 1]), ("budi (rapat OR botol)", vec![2, 0]),
-            ("is:unread", vec![0]), ("is:read stok", vec![1]), ("has:attachment", vec![1]), ("in:trash botol", vec![3]), ("in:trash", vec![3]),
-            ("in:nowhere", vec![]), ("subject:sto", vec![]), ("subject:stok", vec![1, 0]), ("since:1970", vec![2, 1, 0]), ("before:1970", vec![]),
+            ("glass", vec![0]), ("stock", vec![1, 0]), ("stock from:budi", vec![0]), ("meeting or box", vec![2, 1]), ("budi (meeting OR glass)", vec![2, 0]),
+            ("is:unread", vec![0]), ("is:read stock", vec![1]), ("has:attachment", vec![1]), ("in:trash glass", vec![3]), ("in:trash", vec![3]),
+            ("in:nowhere", vec![]), ("subject:sto", vec![]), ("subject:stock", vec![1, 0]), ("since:1970", vec![2, 1, 0]), ("before:1970", vec![]),
         ] {
             assert_eq!(look(text), Some(want), "{text}");
         }
         assert_eq!(look("  "), None);
         index.put(&Mail { id: 9, account: 1, thread: 0, date: 900, flags: INBOX, labels: vec![] });
-        words.add(9, &[(words::SUBJECT, "botol")]);
+        words.add(9, &[(words::SUBJECT, "glass")]);
         for (account, want) in [(None, vec![9, 0]), (Some(1), vec![9]), (Some(2), vec![])] {
-            let rows = search("botol", &mut index, &words, &Context { account, ..context }).unwrap();
+            let rows = search("glass", &mut index, &words, &Context { account, ..context }).unwrap();
             assert_eq!(rows.iter().map(|r| r.mail).collect::<Vec<_>>(), want);
         }
         std::fs::remove_dir_all(&dir).unwrap();

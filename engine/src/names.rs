@@ -31,7 +31,7 @@ fn parts(name: &str, address: &str) -> Vec<String> {
     });
     let name = name[..end.unwrap_or(name.len())].trim();
 
-    // "Buku, Toko (Kudus)"
+    // "Book, Shop (Kudus)"
     let mut sides = name.split(", ");
     if let (Some(last), Some(rest)) = (sides.next(), sides.next().filter(|rest| !rest.is_empty())) {
         let (first, note) = rest.split_once('(').map_or((rest, None), |(first, note)| (first, Some(note)));
@@ -82,21 +82,21 @@ mod tests {
     fn shortens_names_as_edison_does() {
         for (name, full, short) in [
             ("Ratna Puspitasari", "Ratna Puspitasari", "Ratna"),
-            ("Buku, Toko (Kudus)", "Toko Buku (Kudus)", "Toko"),
+            ("Book, Shop (Kudus)", "Shop Book (Kudus)", "Shop"),
             ("Dr. Budi Santoso Ph.D", "Budi Santoso", "Budi"),
             ("Olivia Via", "Olivia Via", "Olivia"),
             ("Mike Kaylor via LinkedIn", "Mike Kaylor", "Mike"),
             ("Mr", "Mr", "Mr"),
-            ("", "a.b@contoh.example", "a.b@contoh.example"),
+            ("", "a.b@mail.example", "a.b@mail.example"),
             ("İ via X", "İ", "İ"),
         ] {
-            let of = |only_first| shown(name, "a.b@contoh.example", only_first, 0, &[]);
+            let of = |only_first| shown(name, "a.b@mail.example", only_first, 0, &[]);
             assert_eq!((of(false).as_str(), of(true).as_str()), (full, short));
         }
-        let own = |id, name: &str| Account { id, name: name.into(), address: format!("{id}@contoh.example"), color: 0 };
-        let mine = [own(0, "Kantor"), own(1, "Toko")];
-        assert_eq!(shown("Saya", "0@contoh.example", true, 0, &mine), "Me");
-        assert_eq!(shown("Saya", "1@contoh.example", true, 0, &mine), "Toko (Me)");
+        let own = |id, name: &str| Account { id, name: name.into(), address: format!("{id}@mail.example"), color: 0 };
+        let mine = [own(0, "Office"), own(1, "Shop")];
+        assert_eq!(shown("Mine", "0@mail.example", true, 0, &mine), "Me");
+        assert_eq!(shown("Mine", "1@mail.example", true, 0, &mine), "Shop (Me)");
     }
 
     #[test]

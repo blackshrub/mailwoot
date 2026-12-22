@@ -1,11 +1,11 @@
 // The two real browsers on the same mails: time of parse, style and layout, height and picture. Nothing is fetched.
 const { webkit, chromium } = require('/scratch/work/myplan-android-102/app/node_modules/playwright-core');
-const fs = require('fs'), which = process.argv[2], mails = process.argv[3] || 'surat2', wide = +(process.argv[4] || 700), out = process.argv[5] || 'g-' + which;
+const fs = require('fs'), which = process.argv[2], mails = process.argv[3] || 'mail2', wide = +(process.argv[4] || 700), out = process.argv[5] || 'g-' + which;
 (async () => {
   const b = which === 'webkit' ? await webkit.launch() : await chromium.launch({ executablePath: '/usr/bin/chromium', args: ['--no-sandbox'] });
   const p = await (await b.newContext({ viewport: { width: wide, height: 900 }, javaScriptEnabled: true })).newPage();
-  await p.route('**/*', r => r.request().url().startsWith('http://surat/') ? r.fulfill({ contentType: 'text/html', body: `<!doctype html><body style="margin:0"><iframe id=f style="border:0;width:${wide}px;height:900px"></iframe>` }) : r.abort());
-  await p.goto('http://surat/');
+  await p.route('**/*', r => r.request().url().startsWith('http://mail/') ? r.fulfill({ contentType: 'text/html', body: `<!doctype html><body style="margin:0"><iframe id=f style="border:0;width:${wide}px;height:900px"></iframe>` }) : r.abort());
+  await p.goto('http://mail/');
   const lines = [];
   for (const n of fs.readdirSync(mails).sort()) {
     const html = fs.readFileSync(mails + '/' + n, 'utf8').replace(/<script[\s\S]*?<\/script>/gi, '');

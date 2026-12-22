@@ -1,4 +1,4 @@
-//! Measures the running window. Does nothing unless the program was started with `--uji <file>`.
+//! Measures the running window. Does nothing unless the program was started with `--measure <file>`.
 use std::cell::{OnceCell, RefCell};
 use std::process::Command;
 use std::ptr::NonNull;
@@ -20,10 +20,10 @@ use engine::place::Folder;
 use crate::mails::{Place, START};
 
 /// Points per frame at 120 pictures a second: reading, a quick swipe, a hard fling, and dragging the scroller through the whole list.
-const SPEEDS: [(&str, f64); 4] = [("pelan", 10.0), ("cepat", 50.0), ("lempar", 400.0), ("tarik_penggulung", 50_000.0)];
+const SPEEDS: [(&str, f64); 4] = [("slow", 10.0), ("fast", 50.0), ("fling", 400.0), ("scroller", 50_000.0)];
 const CLICKS: usize = 60;
 /// Typed letter by letter, as a person would.
-const TYPED: [&str; 7] = ["invoice desember", "rapat kamis", "from:ratna botol", "is:unread", "n", "stok gudang has:attachment", "mudah angge"];
+const TYPED: [&str; 7] = ["invoice december", "thursday meeting", "from:hannah bottles", "is:unread", "n", "stock report has:attachment", "hannah whit"];
 const FRAMES: usize = 360;
 
 enum Step {
@@ -102,25 +102,25 @@ define_class!(
 );
 
 pub fn on() -> bool {
-    ["--uji", "--memori"].iter().any(|name| crate::option(name).is_some())
+    ["--measure", "--memory"].iter().any(|name| crate::option(name).is_some())
 }
 
 /// When a step of the start was done, in milliseconds since the system started this process.
 pub fn mark(step: &'static str) {
-    if crate::option("--uji").is_some() {
+    if crate::option("--measure").is_some() {
         STEPS.with_borrow_mut(|steps| steps.push((step, since_start_ms().round())));
     }
 }
 
-/// With `--bukti` a picture of what the screen has of the window at this moment.
+/// With `--proof` a picture of what the screen has of the window at this moment.
 pub fn proof(window: &NSWindow) {
-    if let Some(path) = crate::option("--bukti") {
+    if let Some(path) = crate::option("--proof") {
         shoot(window, &path);
     }
 }
 
 fn live() -> bool {
-    std::env::args().any(|a| a == "--diam")
+    std::env::args().any(|a| a == "--idle")
 }
 
 fn steps() -> Value {
@@ -133,7 +133,7 @@ fn write(out: &str, result: &Value) {
     std::fs::write(&part, format!("{result:#}\n")).and_then(|()| std::fs::rename(&part, out)).expect("the result file can be written");
 }
 
-/// `--memori <file>`: what the program takes after the start, after reading, and out of sight. Ends by itself.
+/// `--memory <file>`: what the program takes after the start, after reading, and out of sight. Ends by itself.
 fn memory(out: String) {
     std::thread::spawn(move || {
         let taken = std::sync::Arc::new(std::sync::Mutex::new(vec![]));
@@ -151,7 +151,7 @@ fn memory(out: String) {
         on(5000, "5 seconds later", |_| ());
         on(0, "given back", |_| engine::give_back());
         // Time for the script to look at it with the tools of macOS.
-        let _ = std::fs::write(format!("{out}.siap"), "");
+        let _ = std::fs::write(format!("{out}.ready"), "");
         on(6000, "", |w| w.window.orderOut(None));
         on(24_000, "out of sight", |_| ());
         let _ = std::fs::write(format!("{out}.hidden"), "");
@@ -163,10 +163,10 @@ fn memory(out: String) {
 }
 
 pub fn start(mtm: MainThreadMarker) {
-    if let Some(out) = crate::option("--memori") {
+    if let Some(out) = crate::option("--memory") {
         memory(out);
     }
-    let mut args = std::env::args().skip_while(|a| a != "--uji").skip(1);
+    let mut args = std::env::args().skip_while(|a| a != "--measure").skip(1);
     let Some(out) = args.next() else { return };
     let mut acts = vec![];
     for (n, text) in TYPED.into_iter().enumerate() {
@@ -269,9 +269,9 @@ impl Ticker {
                 // The first tick comes before the first picture, the third one safely after it.
                 Step::Start(2) => {
                     run.start = since_start_ms();
-                    mark("gambar pertama");
+                    mark("first picture");
                     // Only the start is measured, many times in a row.
-                    if std::env::args().any(|a| a == "--mulai") {
+                    if std::env::args().any(|a| a == "--start-only") {
                         write(&self.ivars().out, &steps());
                         std::process::exit(0);
                     }
@@ -383,18 +383,18 @@ impl Ticker {
         crate::with_window(|w| shoot(&w.window, &format!("{}.2.png", self.ivars().out)));
         let scrolling: Vec<Value> = SPEEDS.iter().zip(&run.frames).map(|((name, _), gaps)| {
             let missed: f64 = gaps.iter().map(|g| (g / (run.period * 1000.0)).round() - 1.0).sum();
-            json!({ "jenis": name, "jeda_gambar_ms": spread(gaps), "gambar_terlewat": missed, "dari": gaps.len() })
+            json!({ "kind": name, "frame_gap_ms": spread(gaps), "frames_missed": missed, "of": gaps.len() })
         }).collect();
         let lists = |typed: bool, part: fn(&(Act, f64, f64)) -> f64| {
             spread(&run.lists.iter().filter(|(act, ..)| matches!(act, Act::Type(_)) == typed).map(part).collect::<Vec<_>>())
         };
         let slowest = run.lists.iter().filter_map(|(act, all, _)| if let Act::Type(text) = act { Some((text, all)) } else { None }).max_by(|a, b| a.1.total_cmp(b.1));
         let result = json!({
-            "cari_ms": lists(true, |l| l.1), "cari_bagian_mesin_ms": lists(true, |l| l.2), "cari_terlama": slowest.map(|s| s.0),
-            "pindah_tempat_ms": lists(false, |l| l.1),
-            "mulai_ms": run.start.round(), "mulai_tahap": steps(), "layar_hz": (1.0 / run.period).round(),
-            "klik_pertama_ms": spread(run.near.get(..1).unwrap_or_default()), "klik_tetangga_ms": spread(run.near.get(1..).unwrap_or_default()), "klik_jauh_ms": spread(&run.far),
-            "gulir": scrolling, "baris_hidup": rows(), "memori": run.memory, "cpu_diam_persen": spread(&run.idle.iter().map(|part| part.iter().map(|(_, used)| used).sum()).collect::<Vec<_>>()), "cpu_diam_per_proses": run.idle,
+            "search_ms": lists(true, |l| l.1), "search_engine_part_ms": lists(true, |l| l.2), "search_slowest": slowest.map(|s| s.0),
+            "change_place_ms": lists(false, |l| l.1),
+            "start_ms": run.start.round(), "start_steps": steps(), "screen_hz": (1.0 / run.period).round(),
+            "click_first_ms": spread(run.near.get(..1).unwrap_or_default()), "click_next_ms": spread(run.near.get(1..).unwrap_or_default()), "click_far_ms": spread(&run.far),
+            "scrolling": scrolling, "live_rows": rows(), "memory": run.memory, "cpu_idle_percent": spread(&run.idle.iter().map(|part| part.iter().map(|(_, used)| used).sum()).collect::<Vec<_>>()), "cpu_idle_per_process": run.idle,
         });
         write(&self.ivars().out, &result);
     }
@@ -410,11 +410,11 @@ fn shoot(window: &NSWindow, path: &str) {
     unsafe {
         let call = libc::dlsym(libc::RTLD_DEFAULT, c"CGWindowListCreateImage".as_ptr());
         if call.is_null() {
-            return eprintln!("sistem ini tidak punya CGWindowListCreateImage");
+            return eprintln!("this system has no CGWindowListCreateImage");
         }
         let call: Call = std::mem::transmute(call);
         let Some(image) = NonNull::new(call(all, ONLY_THIS_WINDOW, window.windowNumber() as u32, WITHOUT_SHADOW_AND_SHARP)) else {
-            return eprintln!("gambar jendela kosong");
+            return eprintln!("the picture of the window is empty");
         };
         let image = CFRetained::from_raw(image);
         let bitmap = NSBitmapImageRep::initWithCGImage(NSBitmapImageRep::alloc(), &image);
@@ -434,7 +434,7 @@ fn spread(values: &[f64]) -> Value {
     let mut v = values.to_vec();
     v.sort_by(f64::total_cmp);
     let at = |p: f64| v.get(((v.len() as f64 * p).ceil() as usize).max(1) - 1).map(|x| (x * 10.0).round() / 10.0);
-    json!({ "tengah": at(0.5), "p95": at(0.95), "terburuk": at(1.0) })
+    json!({ "median": at(0.5), "p95": at(0.95), "worst": at(1.0) })
 }
 
 /// Milliseconds since the system started this process.
@@ -461,7 +461,7 @@ fn processes() -> (Value, Vec<(&'static str, f64)>) {
         let mut parts = shown.split_whitespace();
         let rss = parts.next().and_then(|r| r.parse::<f64>().ok()).unwrap_or(0.0) / 1024.0;
         cpu.push((*name, parts.next().unwrap_or("0").split(':').fold(0.0, |sum, p| sum * 60.0 + p.parse::<f64>().unwrap_or(0.0))));
-        json!({ "proses": name, "ps_mb": rss.round(), "nyata_mb": footprint(*id).round() })
+        json!({ "process": name, "ps_mb": rss.round(), "footprint_mb": footprint(*id).round() })
     }).collect();
     (json!(list), cpu)
 }
@@ -472,14 +472,14 @@ fn helpers(web: &WKWebView) -> Vec<(&'static str, i32)> {
     // SAFETY: each call is made only when the object says it has the method, and all three return a pid_t.
     unsafe {
         if msg_send![web, respondsToSelector: sel!(_webProcessIdentifier)] {
-            found.push(("isi email", msg_send![web, _webProcessIdentifier]));
+            found.push(("mail body", msg_send![web, _webProcessIdentifier]));
         }
         if msg_send![web, respondsToSelector: sel!(_gpuProcessIdentifier)] {
-            found.push(("gambar", msg_send![web, _gpuProcessIdentifier]));
+            found.push(("graphics", msg_send![web, _gpuProcessIdentifier]));
         }
         let store = web.configuration().websiteDataStore();
         if msg_send![&store, respondsToSelector: sel!(_networkProcessIdentifier)] {
-            found.push(("jaringan", msg_send![&store, _networkProcessIdentifier]));
+            found.push(("network", msg_send![&store, _networkProcessIdentifier]));
         }
     }
     found.retain(|(_, id)| *id > 0);

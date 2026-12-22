@@ -267,13 +267,13 @@ define_class!(
     unsafe impl NSApplicationDelegate for Delegate {
         #[unsafe(method(applicationWillFinishLaunching:))]
         fn launching(&self, _note: &NSNotification) {
-            measure::mark("app mulai");
+            measure::mark("app starts");
         }
 
         #[unsafe(method(applicationDidFinishLaunching:))]
         fn launched(&self, _note: &NSNotification) {
             let mtm = self.mtm();
-            measure::mark("app siap");
+            measure::mark("app ready");
             NSApplication::sharedApplication(mtm).activate();
             // Now that the app is active, the window can take the keyboard.
             with_window(|w| w.window.makeKeyAndOrderFront(None));
@@ -388,7 +388,7 @@ fn each(view: &NSView, f: &dyn Fn(&NSView)) {
 /// Puts the window on the screen. macOS takes a tenth of a second to get an app going, so this happens before that and not after it.
 fn show(mtm: MainThreadMarker) {
     let window = build(mtm);
-    measure::mark("jendela dibuat");
+    measure::mark("window made");
     window.header.name(title(START));
     // The first picture has mail in it: what was there last time, or on the very first start the real list.
     let mut kept = None;
@@ -402,17 +402,17 @@ fn show(mtm: MainThreadMarker) {
     window.window.contentView().inspect(|root| each(root, &draw::thin));
     window.window.makeKeyAndOrderFront(None);
     window.window.makeFirstResponder(Some(&window.list));
-    measure::mark("daftar terisi");
+    measure::mark("list filled");
     window.window.displayIfNeeded();
     // SAFETY: the method takes nothing and gives nothing back.
     let () = unsafe { msg_send![class!(CATransaction), flush] };
-    measure::mark("gambar terkirim");
+    measure::mark("picture sent");
     measure::proof(&window.window);
     WINDOW.with(|w| w.set(window).ok());
     DispatchQueue::main().exec_async(|| {
-        measure::mark("panel baca mulai");
+        measure::mark("reader starts");
         with_window(|w| w.reader.close(w.list.mail(0)));
-        measure::mark("panel baca dibuat");
+        measure::mark("reader made");
     });
 }
 
@@ -502,22 +502,22 @@ pub fn option(name: &str) -> Option<String> {
 
 fn main() {
     // Trial only: fills a folder with invented mail and stops.
-    if let Some(dir) = option("--contoh") {
-        let count = option("--jumlah").and_then(|n| n.parse().ok()).unwrap_or(230_000);
+    if let Some(dir) = option("--sample") {
+        let count = option("--count").and_then(|n| n.parse().ok()).unwrap_or(230_000);
         sample::fill(dir.as_ref(), count, engine::when::now()).expect("the folder can be filled");
         // One look at it, so that the trial starts as it would on any other day.
         let mails = Mails::open(dir.into(), START).expect("the new folder can be opened");
         while !matches!(mails.answered(Duration::from_secs(60)), Some(Answer::Counts(_)) | None) {}
         return;
     }
-    if let Some(from) = option("--halaman") {
-        gallery::run(MainThreadMarker::new().expect("main runs on the main thread"), from.into(), option("--hasil").unwrap_or_default().into());
+    if let Some(from) = option("--pages") {
+        gallery::run(MainThreadMarker::new().expect("main runs on the main thread"), from.into(), option("--out").unwrap_or_default().into());
     }
     let dir = option("--data").map_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join("Library/Application Support/local.email"), PathBuf::from);
     settings::open(&dir);
     measure::mark("program");
     let mails = Mails::open(dir, START).expect("the mail on this Mac can be opened");
-    measure::mark("email dibuka");
+    measure::mark("mail opened");
     MAILS.with(|m| m.set(mails).ok());
 
     let mtm = MainThreadMarker::new().expect("main runs on the main thread");

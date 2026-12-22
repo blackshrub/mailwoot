@@ -79,11 +79,11 @@ mod tests {
     fn keeps_what_a_person_sees() {
         let read = |html: &str| from_html(html).split_whitespace().collect::<Vec<_>>().join(" ");
         for (html, want) in [
-            ("<p>Halo <b>Bu</b>di</p><p>apa</p>kabar", "Halo Budi apa kabar"),
+            ("<p>Hello <b>Bu</b>di</p><p>how</p>you", "Hello Budi how you"),
             ("<STYLE>p{a>b}</STYLE >x<script>if(a</b){}</script>y", "xy"),
             ("a<!-- b > c -->d &amp; &#233; &#x1F600; &nbsp;f &unknown; & g", "ad & é 😀 f &unknown; & g"),
-            ("3 < 5 dan <br/>6 > 2", "3 < 5 dan 6 > 2"),
-            ("<table><tr><td>satu</td><td>dua</td></tr></table>", "satu dua"),
+            ("3 < 5 and <br/>6 > 2", "3 < 5 and 6 > 2"),
+            ("<table><tr><td>one</td><td>two</td></tr></table>", "one two"),
             ("putus <a href=", "putus"),
             ("<style>tak pernah tutup", ""),
             ("é<ü &é;", "é<ü &é;"),

@@ -17,4 +17,4 @@ if __name__ == '__main__':
         for e in sys.argv[1:]:  # an engine, or `engine:reference`
             e, ref = (e + ':webkit').split(':')[:2]; names = sorted(os.listdir(f'g-{ref}'))
             r = sorted(pool.map(one, [((e, ref), n) for n in names]), key=lambda t: t[1]); v = [t[1] for t in r]; k = len(v)
-            print(f"{e:9} beda dari WebKit: tengah {v[k//2]:.1f}% p90 {v[int(k*.9)]:.1f}%; di bawah 5%: {sum(x<5 for x in v)}/{k}; tinggi sama (±8 px): {sum(abs(t[2])<=8 for t in r)}/{k}; terburuk {', '.join(f'{t[0][:-4]} {t[1]:.0f}' for t in r[-3:])}")
+            print(f"{e:9} differs from WebKit: median {v[k//2]:.1f}% p90 {v[int(k*.9)]:.1f}%; below 5%: {sum(x<5 for x in v)}/{k}; same height (±8 px): {sum(abs(t[2])<=8 for t in r)}/{k}; worst {', '.join(f'{t[0][:-4]} {t[1]:.0f}' for t in r[-3:])}")

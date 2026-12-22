@@ -19,7 +19,7 @@ pub struct People {
     words: Vec<String>,
 }
 
-/// Name and address of each person in a line such as `"Buku, Toko" <toko@contoh.example>, budi@contoh.example`. Addresses in small letters.
+/// Name and address of each person in a line such as `"Book, Shop" <shop@mail.example>, budi@mail.example`. Addresses in small letters.
 pub fn addresses(line: &str) -> Vec<(String, String)> {
     let (mut found, mut quoted, mut angle, mut start) = (vec![], false, false, 0);
     let mut one = |part: &str| {
@@ -116,7 +116,7 @@ mod tests {
     #[test]
     fn reads_address_lines() {
         let read = |line| addresses(line).into_iter().map(|(n, a)| format!("{n}|{a}")).collect::<Vec<_>>();
-        assert_eq!(read(r#""Buku, Toko" <Toko@Contoh.example>, budi@contoh.example"#), ["Buku, Toko|toko@contoh.example", "|budi@contoh.example"]);
+        assert_eq!(read(r#""Book, Shop" <Shop@Mail.example>, budi@mail.example"#), ["Book, Shop|shop@mail.example", "|budi@mail.example"]);
         assert_eq!(read(r#"Ratna "Nana" P <r@c.example>,, x, "a@b.example" <a@b.example>"#), [r#"Ratna "Nana" P|r@c.example"#, "|a@b.example"]);
         assert!(read("undisclosed-recipients:;").is_empty());
     }
@@ -126,22 +126,22 @@ mod tests {
         const DAY: u32 = 86_400;
         let person = |name: &str, address: &str, sent, received, days: u32| Person { name: name.into(), address: address.into(), sent, received, last: 1000 * DAY - days * DAY };
         let people = People::new(vec![
-            person("Budi Lama", "budi@lama.example", 40, 40, 900),
-            person("Budi Baru", "budi@baru.example", 20, 10, 3),
-            person("Toko Budi Jaya", "jual@toko.example", 21, 0, 3),
-            person("Buletin Budi", "kabar@buletin.example", 0, 900, 0),
+            person("Budi Old", "budi@old.example", 40, 40, 900),
+            person("Budi New", "budi@new.example", 20, 10, 3),
+            person("Shop Budi Jaya", "sales@shop.example", 21, 0, 3),
+            person("Bulletin Budi", "are you@bulletin.example", 0, 900, 0),
             person("Budi", "no-reply@budi.example", 0, 90, 0),
-            person("Sinta Rambudi", "sinta@contoh.example", 300, 300, 0),
-            person("José Ábudi", "jose@contoh.example", 1, 0, 0),
+            person("Sinta Rambudi", "sinta@mail.example", 300, 300, 0),
+            person("José Ábudi", "jose@mail.example", 1, 0, 0),
         ]);
         let names = |typed: &str, chosen: &[&str]| people.suggest(typed, 1000 * DAY, chosen, 5).iter().map(|p| p.name.clone()).collect::<Vec<_>>();
-        assert_eq!(names("budi", &[]), ["Budi Baru", "Toko Budi Jaya", "Budi Lama", "Buletin Budi", "Sinta Rambudi"]);
-        assert_eq!(names("Budi", &["budi@baru.example"])[0], "Toko Budi Jaya");
-        assert_eq!(names("budi@b", &[])[0], "Budi Baru");
-        assert_eq!(names("jaya bud", &[]), ["Toko Budi Jaya"]);
+        assert_eq!(names("budi", &[]), ["Budi New", "Shop Budi Jaya", "Budi Old", "Bulletin Budi", "Sinta Rambudi"]);
+        assert_eq!(names("Budi", &["budi@new.example"])[0], "Shop Budi Jaya");
+        assert_eq!(names("budi@n", &[])[0], "Budi New");
+        assert_eq!(names("jaya bud", &[]), ["Shop Budi Jaya"]);
         assert_eq!(names("abu", &[]), ["José Ábudi"]);
         assert_eq!(names("", &[])[0], "Sinta Rambudi");
-        assert!(names("tidak ada", &[]).is_empty());
+        assert!(names("no such", &[]).is_empty());
         assert!(people.suggest("budi", 0, &[], 0).is_empty());
     }
 }
