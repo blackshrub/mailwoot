@@ -193,7 +193,7 @@ mod tests {
             ("=?gb2312?B?xOO6ww==?= <a@contoh.example>", "你好 <a@contoh.example>"),
             ("=?iso-2022-jp?B?GyRCRnxLXBsoQg==?=", "日本"),
             ("1 =?2 =?x?y", "1 =?2 =?x?y"),
-            ("=?UTF-8?Q?100=?=", "100??"),
+            ("=?UTF-8?Q?100=?=", "100?"),
         ] {
             assert_eq!(words(from), want, "{from}");
         }

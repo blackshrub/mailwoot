@@ -1,4 +1,4 @@
-//! usage: trial <runs> [first seed]   or   trial trace <seed>
+//! usage: tools/trial.sh <runs> [first seed]   or   trial trace <seed>
 //! Each run is a person who sorts and sends mail while the connection breaks and the program is killed. At the end the mails on this side, the
 //! mails at Gmail and what the person did must agree, and every mail must have gone out exactly once.
 mod gmail;
@@ -246,7 +246,11 @@ fn run(seed: u64, dir: &Path, trace: bool) -> Report {
                     log(now, &format!("undo {back:?}"));
                     a.store.undo(&back).unwrap().iter().for_each(|mail| a.index.put(mail));
                     for (id, labels) in before {
-                        expect.insert(id, labels.unwrap());
+                        let labels = labels.unwrap();
+                        if gmail.habits.drops && (labels.contains("TRASH") || labels.contains("SPAM")) {
+                            dropped.insert(id);
+                        }
+                        expect.insert(id, labels);
                     }
                 }
                 _ if !ids.is_empty() => {
@@ -376,25 +380,10 @@ fn main() {
     }
     let runs: u64 = args.first().map_or(1000, |n| n.parse().unwrap());
     let first: u64 = args.get(1).map_or(1, |n| n.parse().unwrap());
-    let threads = std::thread::available_parallelism().map_or(4, usize::from).min(24) as u64;
-    let next = std::sync::atomic::AtomicU64::new(first);
-    let reports: Vec<(u64, Report)> = std::thread::scope(|s| {
-        let work: Vec<_> = (0..threads).map(|_| s.spawn(|| {
-            let mut done = vec![];
-            loop {
-                let seed = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                if seed >= first + runs {
-                    return done;
-                }
-                done.push((seed, run(seed, &dir, false)));
-            }
-        })).collect();
-        work.into_iter().flat_map(|w| w.join().unwrap()).collect()
-    });
+    let reports: Vec<(u64, Report)> = (first..first + runs).map(|seed| (seed, run(seed, &dir, false))).collect();
     let sum = |f: fn(&Report) -> u32| reports.iter().map(|(_, r)| u64::from(f(r))).sum::<u64>();
     println!("{runs} runs: {} clicks, {} mails sent, {} answers lost, {} times killed", sum(|r| r.clicks), sum(|r| r.posts), sum(|r| r.lost), sum(|r| r.kills));
-    let mut bad: Vec<_> = reports.iter().filter(|(_, r)| !r.bad.is_empty()).collect();
-    bad.sort_by_key(|(seed, _)| *seed);
+    let bad: Vec<_> = reports.iter().filter(|(_, r)| !r.bad.is_empty()).collect();
     for (seed, report) in bad.iter().take(12) {
         println!("seed {seed}: {}", report.bad.join("; "));
     }

@@ -3,12 +3,12 @@
 //! Nothing here touches the network or a clock. `next` gives the next call to make, `answer` takes what came back, and everything that must
 //! survive is on disk before a call goes out. The program may end at any point and goes on from there. That also makes it possible to try it
 //! thousands of times against an invented Gmail that loses answers.
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 use rusqlite::{OptionalExtension, Result, Transaction, params};
 use serde::Deserialize;
 
-use crate::changes::{self, End, Send, Shown, Told, by_gmail, by_id};
+use crate::changes::{self, End, SLOW, Send, Shown, Told, by_gmail, by_id};
 use crate::index::Mail;
 use crate::message::{Message, number};
 use crate::outbox::{self, Ask, Out, Post};
@@ -124,13 +124,13 @@ struct Pass {
 /// Every mail of the account at Gmail, for the case that its record of changes no longer reaches back far enough.
 struct Compare {
     began: i64,
-    /// How far Gmail was when this began. A mail that changed after it is fetched instead.
+    /// Changes up to here were surely readable when this began. A mail that changed after it is fetched instead.
     from: u64,
     labels: Vec<String>,
     /// 0 for the list of all mails, then one for each label.
     step: usize,
     page: Option<String>,
-    all: HashSet<u64>,
+    all: BTreeSet<u64>,
     has: HashMap<u64, Vec<String>>,
 }
 
@@ -253,7 +253,8 @@ impl Sync {
             self.labels_known = true;
             return Ok(Some(self.call(Job::Labels, 1.0, Method::Get, "labels".into(), None)));
         }
-        let doubtful = store.step(|step| changes::doubtful(step, self.account, now - 10_000))?;
+        let due = self.due(now);
+        let doubtful = store.step(|step| changes::doubtful(step, self.account, due))?;
         if let Some((mail, gmail)) = doubtful.into_iter().find(|(mail, _)| !self.busy.contains(mail)) {
             self.busy.insert(mail);
             return Ok(Some(self.call(Job::Look(mail), 20.0, Method::Get, format!("messages/{gmail:x}?format=minimal"), None)));
@@ -278,6 +279,11 @@ impl Sync {
             self.fetching.insert(gmail);
             self.call(Job::Get(gmail), 60.0, Method::Get, format!("messages/{gmail:x}?format=full"), None)
         }))
+    }
+
+    /// What Gmail said yes to before this time must show by now: it had time to, and all changes were read since.
+    fn due(&self, now: i64) -> i64 {
+        self.pass.marks.back().map_or(0, |(began, _)| *began).min(now - SLOW)
     }
 
     fn call(&mut self, job: Job, units: f64, method: Method, path: String, body: Option<String>) -> Call {
@@ -331,7 +337,7 @@ impl Sync {
             let mut known = store.0.prepare_cached("SELECT gmail FROM labels WHERE account = ?")?;
             let mut labels = known.query_map([self.account], |row| row.get(0))?.collect::<Result<Vec<String>>>()?;
             labels.extend(changes::FLAGS.map(|(name, _)| name.into()));
-            self.compare = Some(Compare { began: now, from: history.max(self.pass.top), labels, step: 0, page: None, all: HashSet::new(), has: HashMap::new() });
+            self.compare = Some(Compare { began: now, from: history, labels, step: 0, page: None, all: BTreeSet::new(), has: HashMap::new() });
         }
         let Some(compare) = &self.compare else { return Ok(None) };
         let label = if compare.step == 0 { String::new() } else { format!("&labelIds={}", compare.labels[compare.step - 1]) };
@@ -406,17 +412,17 @@ impl Sync {
             Job::Compare => self.compared(store, reply, now),
             Job::Get(gmail) => {
                 self.fetching.remove(&gmail);
-                self.got(store, gmail, reply)
+                self.got(store, gmail, reply, now)
             }
             Job::Look(mail) => {
                 self.busy.remove(&mail);
-                let news = &mut self.news;
+                let (due, news) = (self.due(now), &mut self.news);
                 store.step(|step| {
                     let Some(mut shown) = by_id(step, mail)? else { return Ok(()) };
                     match reply {
                         Reply::Answer(200, body) => {
                             let Some(message) = read::<Message>(body) else { return Ok(()) };
-                            if shown.truth(step, &message.label_ids, message.history_id.parse().unwrap_or(0), &mut news.told)? {
+                            if shown.truth(step, &message.label_ids, message.history_id.parse().unwrap_or(0), due, &mut news.told)? {
                                 news.changed.push(shown.mail);
                             }
                             Ok(())
@@ -437,7 +443,10 @@ impl Sync {
             // Gmail keeps them for about a week.
             Reply::Answer(404, _) => {
                 self.pass = Pass::default();
-                return store.step(|step| step.execute("UPDATE accounts SET history = 0, listing = 'compare' WHERE id = ?", [self.account]).map(|_| ()));
+                return store.step(|step| {
+                    changes::unsure(step, self.account)?;
+                    step.execute("UPDATE accounts SET history = 0, listing = 'compare' WHERE id = ?", [self.account]).map(|_| ())
+                });
             }
             _ => None,
         };
@@ -516,7 +525,7 @@ impl Sync {
                     step.prepare_cached("UPDATE accounts SET history = max(history, ?) WHERE id = ? AND history > 0")?.execute(params![top.cast_signed(), account])?;
                 }
             }
-            step.prepare_cached("SELECT EXISTS (SELECT 1 FROM changes c JOIN mails m ON m.id = c.mail WHERE m.account = ? AND c.done = 0 AND c.at > 0)")?.query_row([account], |row| row.get::<_, bool>(0))
+            step.prepare_cached("SELECT EXISTS (SELECT 1 FROM changes c JOIN mails m ON m.id = c.mail WHERE m.account = ? AND c.done = 0 AND c.at > 0 AND c.server IS NOT c.want)")?.query_row([account], |row| row.get::<_, bool>(0))
         })?;
         self.pass.due = if last { now + if waiting { 1_000.min(self.every) } else { self.every } } else { now };
         Ok(())
@@ -592,7 +601,7 @@ impl Sync {
                     news.changed.push(mail.mail);
                 }
             }
-            for (n, gmail) in compare.all.iter().filter(|gmail| !known.contains(gmail)).enumerate() {
+            for (n, gmail) in compare.all.iter().rev().filter(|gmail| !known.contains(gmail)).enumerate() {
                 fetch(step, account, *gmail, now * 1000 + n as i64)?;
             }
             // Gmail can show a mail that came just before all this a little later. So the first check after the start is soon.
@@ -603,8 +612,8 @@ impl Sync {
     }
 
     /// The whole mail.
-    fn got(&mut self, store: &mut Store, gmail: u64, reply: &Reply) -> Result<()> {
-        let (account, news) = (self.account, &mut self.news);
+    fn got(&mut self, store: &mut Store, gmail: u64, reply: &Reply, now: i64) -> Result<()> {
+        let (account, due, news) = (self.account, self.due(now), &mut self.news);
         let message = match reply {
             Reply::Answer(200, body) => read::<Message>(body),
             Reply::Answer(404, _) => return store.step(|step| gone(step, account, gmail, news)),
@@ -626,7 +635,7 @@ impl Sync {
                 news.changed.push(new.mail);
                 fetched(step, account, gmail)?;
             } else if let Some(mut mail) = by_id(step, new.mail.id)?
-                && mail.truth(step, &message.label_ids, new.history, &mut news.told)?
+                && mail.truth(step, &message.label_ids, new.history, due, &mut news.told)?
             {
                 news.changed.push(mail.mail);
                 fetched(step, account, gmail)?;

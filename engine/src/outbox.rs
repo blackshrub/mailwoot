@@ -6,6 +6,7 @@
 use rusqlite::{OptionalExtension, Result, Transaction, params};
 use serde::Deserialize;
 
+use crate::changes;
 use crate::message::{Message, encode};
 use crate::store::Store;
 use crate::sync::{Method, Reply};
@@ -117,7 +118,7 @@ pub(crate) fn next(step: &Transaction, account: u16, busy: &[i64], now: i64) -> 
             Step::Ready => Ask::Send,
             Step::Sending if rested(2_000) => Ask::Look,
             Step::Gone if rested(1_000) => Ask::Proof,
-            Step::Tidy if now >= out.first + LATE && rested(1_000) => if out.draft.is_empty() { Ask::Leftovers } else { Ask::Remove },
+            Step::Tidy if now >= out.first + changes::LATE && rested(1_000) => if out.draft.is_empty() { Ask::Leftovers } else { Ask::Remove },
             _ => continue,
         };
         if !busy.contains(&out.id) {

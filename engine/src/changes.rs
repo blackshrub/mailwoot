@@ -11,7 +11,9 @@ use crate::index::{DRAFT, FLAGGED, INBOX, Mail, SENT, SPAM, TRASH, UNREAD};
 use crate::store::{Store, bytes, numbers};
 
 /// So long after a lost call, in milliseconds, its effect may still show up.
-const LATE: i64 = 90_000;
+pub(crate) const LATE: i64 = 90_000;
+/// Gmail may take so long to show a change that it said yes to.
+pub(crate) const SLOW: i64 = 30_000;
 /// Gmail said yes so many times without doing it.
 const TRIES: u32 = 4;
 
@@ -151,24 +153,25 @@ impl Shown {
     fn click(&mut self, step: &Transaction, label: &str, on: bool, unsure: bool) -> Result<()> {
         let is_on = self.has(step, label)?;
         let row = change(step, self.mail.id, label)?;
+        // What Gmail shows next can be the trace of an earlier call, so it proves nothing about this click yet.
+        let again = unsure || row.as_ref().is_some_and(|row| row.at > 0 || row.loose);
         match row {
             None if is_on == on && !unsure => return Ok(()),
             Some(row) if row.want == on && !row.done && !unsure => return Ok(()),
             // Nothing was sent, and Gmail has it like this already.
-            Some(row) if row.at == 0 && !row.done && row.server == Some(on) && !unsure => {
+            Some(row) if row.at == 0 && !row.done && row.server == Some(on) && !again => {
                 step.prepare_cached("DELETE FROM changes WHERE mail = ? AND label = ?")?.execute(params![self.mail.id, label])?;
             }
             _ => {
                 let server = match row {
-                    _ if unsure => None,
+                    _ if again => None,
                     None => Some(is_on),
-                    Some(row) if row.at == 0 => row.server,
-                    Some(_) => None,
+                    Some(row) => row.server,
                 };
                 step.prepare_cached(
-                    "INSERT INTO changes (mail, label, want, server, number) VALUES (?1, ?2, ?3, ?4, (SELECT ifnull(max(number), 0) + 1 FROM changes))
-                     ON CONFLICT DO UPDATE SET want = ?3, server = ?4, done = 0, at = 0, lost = 0, tries = 0, number = excluded.number",
-                )?.execute(params![self.mail.id, label, on, server])?;
+                    "INSERT INTO changes (mail, label, want, server, again, number) VALUES (?1, ?2, ?3, ?4, ?5, (SELECT ifnull(max(number), 0) + 1 FROM changes))
+                     ON CONFLICT DO UPDATE SET want = ?3, server = ?4, again = ?5, done = 0, at = 0, lost = 0, tries = 0, number = excluded.number",
+                )?.execute(params![self.mail.id, label, on, server, again])?;
             }
         }
         self.show(step, label, on)
@@ -183,8 +186,9 @@ impl Shown {
         step.prepare_cached(&format!("UPDATE changes SET server = ?3, {what} WHERE mail = ?1 AND label = ?2"))?.execute(params![self.mail.id, label, on]).map(|_| ())
     }
 
-    /// Everything Gmail has on this mail, as of the change `history`. False when we know of a later one.
-    pub fn truth(&mut self, step: &Transaction, labels: &[String], history: u64, told: &mut Vec<Told>) -> Result<bool> {
+    /// Everything Gmail has on this mail, as of the change `history`. False when we know of a later one. What Gmail said yes to before the
+    /// time `due` must show by now.
+    pub fn truth(&mut self, step: &Transaction, labels: &[String], history: u64, due: i64, told: &mut Vec<Told>) -> Result<bool> {
         if history < self.history {
             return Ok(false);
         }
@@ -196,7 +200,7 @@ impl Shown {
         names.dedup();
         for label in &names {
             let on = labels.contains(label);
-            let Some(row) = change(step, self.mail.id, label)?.filter(|row| row.at > 0 && !row.lost && !row.done && row.want != on) else {
+            let Some(row) = change(step, self.mail.id, label)?.filter(|row| row.at > 0 && row.at < due && !row.lost && !row.done && row.want != on) else {
                 self.server(step, label, on)?;
                 continue;
             };
@@ -222,11 +226,13 @@ struct Change {
     at: i64,
     lost: bool,
     tries: u32,
+    /// Calls went out that may still show.
+    loose: bool,
 }
 
 fn change(step: &Transaction, mail: u32, label: &str) -> Result<Option<Change>> {
-    step.prepare_cached("SELECT want, server, done, at, lost, tries FROM changes WHERE mail = ? AND label = ?")?.query_row(params![mail, label], |row| {
-        Ok(Change { want: row.get(0)?, server: row.get(1)?, done: row.get(2)?, at: row.get(3)?, lost: row.get(4)?, tries: row.get(5)? })
+    step.prepare_cached("SELECT want, server, done, at, lost, tries, again OR tries > 0 OR late_on + late_off > 0 FROM changes WHERE mail = ? AND label = ?")?.query_row(params![mail, label], |row| {
+        Ok(Change { want: row.get(0)?, server: row.get(1)?, done: row.get(2)?, at: row.get(3)?, lost: row.get(4)?, tries: row.get(5)?, loose: row.get(6)? })
     }).optional()
 }
 
@@ -247,7 +253,7 @@ fn late(on: bool) -> &'static str {
 pub(crate) fn next(step: &Transaction, account: u16, busy: &HashSet<u32>, single: &HashSet<u32>) -> Result<Option<Send>> {
     let mut open = step.prepare_cached(
         "SELECT c.mail, m.gmail, c.label, c.want FROM changes c JOIN mails m ON m.id = c.mail
-         WHERE m.account = ? AND c.done = 0 AND c.at = 0 AND c.server IS NOT c.want ORDER BY c.number",
+         WHERE m.account = ? AND c.done = 0 AND c.at = 0 AND (c.again OR c.server IS NOT c.want) ORDER BY c.number",
     )?;
     let mut rows = open.query([account])?;
     let mut mails: Vec<Send> = vec![];
@@ -308,8 +314,11 @@ impl Send {
 
 /// All changes at Gmail up to the time `began` have been read.
 pub(crate) fn settle(step: &Transaction, account: u16, began: i64, busy: &HashSet<u32>) -> Result<()> {
-    let mut open = step.prepare_cached("SELECT c.mail, c.label, c.server IS c.want FROM changes c JOIN mails m ON m.id = c.mail WHERE m.account = ? AND c.done = 0 AND c.at < ? AND (c.server IS c.want OR c.at > 0 AND c.lost)")?;
-    let open = open.query_map(params![account, began], |row| Ok((row.get::<_, u32>(0)?, row.get::<_, String>(1)?, row.get::<_, bool>(2)?)))?.collect::<Result<Vec<_>>>()?;
+    let mut open = step.prepare_cached(
+        "SELECT c.mail, c.label, c.server IS c.want FROM changes c JOIN mails m ON m.id = c.mail WHERE m.account = ?1 AND c.done = 0 AND c.at < ?2
+         AND iif(c.server IS c.want, NOT c.again OR c.at > 0 AND c.at < ?2 - ?3, c.at > 0 AND c.lost)",
+    )?;
+    let open = open.query_map(params![account, began, SLOW], |row| Ok((row.get::<_, u32>(0)?, row.get::<_, String>(1)?, row.get::<_, bool>(2)?)))?.collect::<Result<Vec<_>>>()?;
     for (mail, label, is_so) in open {
         if !busy.contains(&mail) {
             // Either it is so at Gmail, or the lost call was not carried out and is made again.
@@ -319,13 +328,20 @@ pub(crate) fn settle(step: &Transaction, account: u16, began: i64, busy: &HashSe
     }
     let mine = "mail IN (SELECT id FROM mails WHERE account = ?1)";
     step.prepare_cached(&format!("UPDATE changes SET late_on = iif(late_on > ?2, late_on, 0), late_off = iif(late_off > ?2, late_off, 0) WHERE late_on + late_off > 0 AND {mine}"))?.execute(params![account, began])?;
-    step.prepare_cached(&format!("DELETE FROM changes WHERE done = 1 AND late_on = 0 AND late_off = 0 AND {mine}"))?.execute([account]).map(|_| ())
+    // A lost move to Trash or Spam that is still carried out also takes the mail out of the Inbox and its labels off, so these stay too.
+    let moving = "mail IN (SELECT mail FROM changes WHERE label IN ('TRASH', 'SPAM') AND late_on > 0)";
+    step.prepare_cached(&format!("DELETE FROM changes WHERE done = 1 AND late_on = 0 AND late_off = 0 AND NOT {moving} AND {mine}"))?.execute([account]).map(|_| ())
+}
+
+/// Some of what happened at Gmail can never be read any more. So nothing that was read before proves that a change was made.
+pub(crate) fn unsure(step: &Transaction, account: u16) -> Result<()> {
+    step.execute("UPDATE changes SET server = NULL, done = 0 WHERE mail IN (SELECT id FROM mails WHERE account = ?)", [account]).map(|_| ())
 }
 
 /// Mails with a change that Gmail said yes to, and that did not show up among its changes.
 pub(crate) fn doubtful(step: &Transaction, account: u16, before: i64) -> Result<Vec<(u32, u64)>> {
     let mut open = step.prepare_cached(
-        "SELECT DISTINCT c.mail, m.gmail FROM changes c JOIN mails m ON m.id = c.mail WHERE m.account = ? AND c.done = 0 AND c.at > 0 AND c.at < ? AND NOT c.lost",
+        "SELECT DISTINCT c.mail, m.gmail FROM changes c JOIN mails m ON m.id = c.mail WHERE m.account = ? AND c.done = 0 AND c.at > 0 AND c.at < ? AND NOT c.lost AND c.server IS NOT c.want",
     )?;
     let mails = open.query_map(params![account, before], |row| Ok((row.get(0)?, row.get::<_, i64>(1)?.cast_unsigned())))?;
     mails.collect()

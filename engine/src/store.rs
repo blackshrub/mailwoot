@@ -101,6 +101,8 @@ const TABLES: &str = "
         late_on INTEGER NOT NULL DEFAULT 0,
         late_off INTEGER NOT NULL DEFAULT 0,
         tries INTEGER NOT NULL DEFAULT 0,
+        -- An earlier call about the same label may still show at Gmail, and look as if this one was carried out.
+        again INTEGER NOT NULL DEFAULT 0,
         number INTEGER NOT NULL,
         PRIMARY KEY (mail, label)
     ) WITHOUT ROWID;
