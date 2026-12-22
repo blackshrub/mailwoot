@@ -5,6 +5,8 @@ use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use engine::compose::{File, Letter, kind_of};
+use engine::index::{DRAFT, FLAGGED, INBOX, SENT, SPAM, TRASH, UNREAD};
 use engine::sync::{Call, Method, Reply};
 use serde_json::json;
 
@@ -41,15 +43,65 @@ impl Server {
         Self { accounts: accounts.collect(), requests: 0, fetched: vec![] }
     }
 
+    /// Accounts with mail to look at: the invented mail of `sample`, with files, labels, drafts and lists that can be left.
+    pub fn shown(accounts: u64, mails: u32, now: i64) -> Self {
+        let words = sample::corpus::Words::new(25_000);
+        let accounts = (0..accounts).map(|n| {
+            let address = format!("user{n}@mail.example");
+            let mut gmail = Gmail::honest(Random(n + 1), now, &address);
+            gmail.own = [("Label_1", "Clients"), ("Label_2", "Invoices"), ("Label_3", "Family")].map(|(id, name)| (id.into(), name.into())).into();
+            let mut threads = std::collections::HashMap::new();
+            for mail in (0..mails as usize).rev() {
+                let new = sample::mail(&words, mail * 7 + n as usize, (now / 1000) as u32);
+                let flags = new.mail.flags;
+                let mine = flags & (SENT | DRAFT) != 0;
+                let other = if mine { &new.head.to } else { &new.head.from };
+                let files = new.head.files.lines().map(|name| {
+                    let picture = kind_of(name).starts_with("image/");
+                    let bytes = if picture { include_bytes!("../../docs/images/icon.png").to_vec() } else { format!("This is {name}, an invented file.\n").into_bytes() };
+                    let name = if picture { "Label design.png" } else { name };
+                    File { name: name.into(), kind: kind_of(name).into(), id: String::new(), bytes }
+                });
+                let letter = Letter {
+                    from: if mine { address.clone() } else { other.clone() }, to: if mine { other.clone() } else { address.clone() },
+                    subject: new.head.subject, html: new.body.unwrap_or_default(), files: files.collect(), ..Letter::default()
+                };
+                let mut raw = String::from_utf8(letter.raw(&format!("mail{mail}.{address}"), new.mail.date)).expect("the engine writes text");
+                if !new.leave.is_empty() {
+                    raw.insert_str(0, "List-Unsubscribe: <mailto:leave@list.example?subject=unsubscribe>\r\n");
+                }
+                let mut labels: Vec<&str> = [(INBOX, "INBOX"), (UNREAD, "UNREAD"), (FLAGGED, "STARRED"), (SENT, "SENT"), (DRAFT, "DRAFT"), (SPAM, "SPAM"), (TRASH, "TRASH")]
+                    .into_iter().filter(|(flag, _)| flags & flag != 0).map(|(_, name)| name).collect();
+                if flags & INBOX != 0 {
+                    labels.extend([(3, "Label_1"), (5, "Label_2"), (7, "IMPORTANT")].into_iter().filter(|(every, _)| mail % every == 0).map(|(_, name)| name));
+                }
+                gmail.now = i64::from(new.mail.date) * 1000;
+                let thread = threads.get(&new.mail.thread).copied();
+                let id = gmail.arrive(&labels, &raw, thread);
+                threads.entry(new.mail.thread).or_insert(id);
+                if flags & DRAFT != 0 {
+                    gmail.keep_draft(id);
+                }
+            }
+            gmail.now = now;
+            Account { gmail, token: 0, revoked: false, closed: false }
+        });
+        Self { accounts: accounts.collect(), requests: 0, fetched: vec![] }
+    }
+
     /// Answers a request as Google does. `token` is what follows `Bearer`.
     pub fn answer(&mut self, method: Method, path: &str, kind: &str, token: &str, body: &[u8]) -> (u16, Vec<u8>) {
         self.requests += 1;
         let text = String::from_utf8_lossy(body);
+        // Not Google's: what a trial with a window looks at, to know that a click has reached Gmail.
+        if path == "/told" {
+            return (200, json!(self.accounts.iter().map(|account| account.gmail.told()).collect::<Vec<_>>()).to_string().into_bytes());
+        }
         if path == "/token" {
             let of = |name: &str| text.split('&').find_map(|pair| pair.strip_prefix(name)?.strip_prefix('=')?.rsplit('-').next()?.parse::<usize>().ok());
             let Some(n) = of("refresh_token").or(of("code")).filter(|n| !self.accounts[*n].revoked) else { return (400, br#"{"error":"invalid_grant"}"#.to_vec()) };
             self.accounts[n].token += 1;
-            let mut answer = json!({ "access_token": format!("access-{n}-{}", self.accounts[n].token), "expires_in": 3599, "scope": "https://mail.google.com/", "token_type": "Bearer" });
+            let mut answer = json!({ "access_token": format!("access-{n}-{}", self.accounts[n].token), "expires_in": 3599, "scope": "https://www.googleapis.com/auth/gmail.modify", "token_type": "Bearer" });
             if of("code").is_some() {
                 answer["refresh_token"] = format!("key-{n}").into();
             }
@@ -97,14 +149,15 @@ fn now() -> i64 {
 }
 
 /// Offers the server on this computer until the program is killed. A new mail comes every ten seconds, and every minute there is a report.
-pub fn run(port: u16, accounts: u64, mails: u32) {
-    let server = Arc::new(Mutex::new(Server::new(accounts, mails, now())));
+/// With `shown` the mails are ones to look at, and none comes by itself.
+pub fn run(port: u16, accounts: u64, mails: u32, shown: bool) {
+    let server = Arc::new(Mutex::new(if shown { Server::shown(accounts, mails, now()) } else { Server::new(accounts, mails, now()) }));
     let listener = TcpListener::bind(("127.0.0.1", port)).expect("the port is free");
     println!("ready");
     let world = server.clone();
     std::thread::spawn(move || {
         let mut came: Vec<(String, i64)> = vec![];
-        for tenth in 1.. {
+        for tenth in if shown { 1..1 } else { 1..usize::MAX } {
             std::thread::sleep(Duration::from_secs(10));
             let mut server = world.lock().unwrap();
             let n = tenth % server.accounts.len();
@@ -159,12 +212,13 @@ fn serve(mut stream: &TcpStream, server: &Mutex<Server>) -> Option<()> {
 mod tests {
     use std::cell::{Cell, RefCell};
     use std::rc::Rc;
-    use std::sync::mpsc::{Receiver, channel};
+    use std::path::PathBuf;
+    use std::sync::mpsc::{Receiver, Sender, channel};
 
     use engine::bits::Bits;
     use engine::google::Google;
     use engine::changes::Action;
-    use engine::index::{BACK, INBOX, SNOOZED, UNREAD};
+    use engine::index::{BACK, FILES, SNOOZED};
     use engine::store::Store;
     use engine::words::{ANYWHERE, Words};
     use engine::worker::{Around, Done, Event, Keys, Paper, Request, Tell, Worker};
@@ -231,6 +285,85 @@ mod tests {
             }
             (mails, rest)
         }
+    }
+
+    fn world(name: &str, server: Server, count: usize) -> (World, Store, Sender<Event>, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = r#"{"installed":{"client_id":"a","client_secret":"b","auth_uri":"http://google/auth","token_uri":"http://google/token","api_uri":"http://google"}}"#;
+        std::fs::write(dir.join("google.json"), file).unwrap();
+        let google = Google::read(&dir.join("google.json"));
+        let (sent, told) = <(Rc<RefCell<Vec<(Request, Done)>>>, Rc<RefCell<Vec<Tell>>>)>::default();
+        let (back, events) = channel();
+        let around = Around {
+            send: Box::new({ let sent = sent.clone(); move |request, done| sent.borrow_mut().push((request, done)) }),
+            tell: Box::new({ let told = told.clone(); move |tell| told.borrow_mut().push(tell) }),
+            keep: Box::new(|_| true),
+        };
+        let words = Arc::new(Words::open(&dir.join("words")).unwrap());
+        let keys: Keys = (0..count).map(|n| (format!("user{n}@mail.example"), format!("key-{n}"))).collect();
+        let worker = Worker::new(Store::open(&dir.join("mail.db")).unwrap(), words, google, keys, around, back.clone()).unwrap();
+        let store = Store::open(&dir.join("mail.db")).unwrap();
+        (World { worker, server, sent, told, events, now: START, new: Cell::new(0) }, store, back, dir)
+    }
+
+    /// Files, originals and drafts make the whole way: written by the engine, kept by Gmail, and read by the engine again.
+    #[test]
+    fn what_is_written_comes_back_the_same() {
+        let (mut world, store, back, dir) = world("shown", Server::shown(2, 60, START), 2);
+        world.pass(120_000);
+        let all: Vec<(u32, engine::index::Mail)> = (1..200).filter_map(|id| Some((id, store.mail(id).ok()?))).collect();
+        assert_eq!(all.len(), 120);
+        assert!(all.iter().any(|(id, _)| store.leave(*id).unwrap().contains("leave@list.example")));
+        assert!(store.labels(all[0].1.account).unwrap().iter().any(|label| label.2 == "Invoices"));
+
+        // Every file that the list names can be fetched, and is what it was.
+        let files = |world: &mut World, mail: u32| {
+            let (give, got) = channel();
+            back.send(Event::Whole(mail, Box::new(move |whole| give.send(whole.map(|whole| (whole.files(), whole.letter()))).unwrap()))).unwrap();
+            world.pass(100);
+            got.try_recv().unwrap().unwrap()
+        };
+        let with: Vec<u32> = all.iter().filter(|(_, mail)| mail.flags & FILES != 0).map(|(id, _)| *id).collect();
+        assert!(with.len() > 10, "{}", with.len());
+        for mail in with {
+            let (found, _) = files(&mut world, mail);
+            assert_eq!(found.iter().map(|file| file.name.clone()).collect::<Vec<_>>().join("\n"), store.head(mail).unwrap().files);
+            for file in found {
+                let (give, got) = channel();
+                back.send(Event::Bytes(mail, file.at, Box::new(move |bytes| give.send(bytes).unwrap()))).unwrap();
+                world.pass(100);
+                let bytes = got.try_recv().unwrap().unwrap();
+                assert_eq!(bytes.len(), file.size as usize);
+                assert!(if file.name.ends_with(".png") { bytes.starts_with(b"\x89PNG") } else { bytes == format!("This is {}, an invented file.\n", file.name).as_bytes() }, "{}", file.name);
+            }
+        }
+        let (give, got) = channel();
+        back.send(Event::Raw(all[0].0, Box::new(move |raw| give.send(raw).unwrap()))).unwrap();
+        world.pass(100);
+        assert!(String::from_utf8(got.try_recv().unwrap().unwrap()).unwrap().contains("Message-ID: <mail"));
+
+        // A draft with a picture in its text and a file beside it is kept, comes back as mail of this account, and is sent.
+        let account = store.accounts().unwrap()[1].id;
+        let file = |name: &str, id: &str| File { name: name.into(), kind: kind_of(name).into(), id: id.into(), bytes: name.as_bytes().to_vec() };
+        let letter = Letter {
+            from: "Ratna \u{e9} <user1@mail.example>".into(), to: "Budi <budi@mail.example>".into(), subject: "Harga \u{2013} ongkos".into(),
+            html: "<p>Halo <b>Budi</b> <img src=\"cid:g1\"></p>".into(), files: vec![file("daftar harga.pdf", ""), file("foto.png", "g1")], ..Letter::default()
+        };
+        let paper = || Paper { account, marker: "ours@mail.example".into(), raw: letter.raw("ours@mail.example", (START / 1000) as u32), thread: None, old: false };
+        back.send(Event::Write(paper(), None)).unwrap();
+        world.pass(20_000);
+        let draft = (1..300).find(|id| store.mail(*id).is_ok_and(|mail| mail.flags & DRAFT != 0 && mail.account == account) && store.head(*id).unwrap().subject == letter.subject).unwrap();
+        let (found, (marker, read)) = files(&mut world, draft);
+        assert_eq!((marker.as_str(), &read.subject, &read.html, read.to.replace('"', "")), ("ours@mail.example", &letter.subject, &letter.html, letter.to.clone()));
+        assert_eq!(found.iter().map(|file| (file.name.as_str(), file.id.as_str())).collect::<Vec<_>>(), [("foto.png", "g1"), ("daftar harga.pdf", "")]);
+        back.send(Event::Write(paper(), Some(world.now + 5_000))).unwrap();
+        world.pass(30_000);
+        assert_eq!((world.told().1.last().unwrap().as_str(), world.server.accounts[1].gmail.sent["ours@mail.example"]), ("sent ours@mail.example", 1));
+        let sent = (1..300).find(|id| store.mail(*id).is_ok_and(|mail| mail.flags & SENT != 0) && store.head(*id).unwrap().subject == letter.subject).unwrap();
+        assert_eq!(store.head(sent).unwrap().files, "daftar harga.pdf");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

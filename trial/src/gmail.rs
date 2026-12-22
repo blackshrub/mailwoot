@@ -5,6 +5,8 @@ use base64::Engine;
 use engine::sync::{Call, Method, Reply};
 use serde_json::{Value, json};
 
+use crate::mime;
+
 pub struct Random(pub u64);
 
 impl Random {
@@ -136,8 +138,24 @@ impl Gmail {
         let (id, seen) = (self.next, self.now + self.r.below(self.habits.lag + 1) as i64);
         self.records.push(Record { id: self.history, seen, mail: id, what: What::Added });
         let state = State { seen, history: self.history, labels: Some(set(labels)) };
-        self.mails.insert(id, Mail { thread: thread.unwrap_or(id), date: self.now, marker: marker.split('#').next().unwrap_or_default().into(), text: marker.into(), states: vec![state] });
+        let own = mime::header(marker, "Message-ID");
+        let own = if own.is_empty() { marker.split('#').next().unwrap_or_default() } else { own.trim_matches(['<', '>']) };
+        self.mails.insert(id, Mail { thread: thread.unwrap_or(id), date: self.now, marker: own.into(), text: marker.into(), states: vec![state] });
         id
+    }
+
+    /// Every mail that is there, for a look from outside: its number, its labels and its subject.
+    pub fn told(&self) -> Value {
+        let mails: Vec<Value> = self.all().into_iter().map(|(id, _, labels)| {
+            let text = &self.mails[&id].text;
+            json!({ "id": format!("{id:x}"), "labels": labels, "subject": mime::header(text, "Subject"), "to": mime::header(text, "To"), "from": mime::header(text, "From") })
+        }).collect();
+        json!({ "address": self.address, "labels": self.own, "mails": mails, "sent": self.sent.values().sum::<u32>() })
+    }
+
+    /// Makes a mail that has arrived one of the drafts.
+    pub fn keep_draft(&mut self, id: u64) {
+        self.drafts.insert(format!("r{id}"), id);
     }
 
     pub fn labels(&self, id: u64) -> Option<&Labels> {
@@ -204,6 +222,12 @@ impl Gmail {
 
     fn json(&self, id: u64) -> Value {
         let Some((mail, state)) = self.view(id) else { return Value::Null };
+        if !mime::header(&mail.text, "Message-ID").is_empty() {
+            return json!({
+                "id": format!("{id:x}"), "threadId": format!("{:x}", mail.thread), "labelIds": state.labels, "historyId": state.history.to_string(), "internalDate": mail.date.to_string(),
+                "payload": mime::read(&mail.text).0,
+            });
+        }
         let text = base64::engine::general_purpose::URL_SAFE.encode(format!("<p>text {id}</p>"));
         json!({
             "id": format!("{id:x}"), "threadId": format!("{:x}", mail.thread), "labelIds": state.labels, "historyId": state.history.to_string(), "internalDate": mail.date.to_string(),
@@ -259,6 +283,17 @@ impl Gmail {
                 let page = &found[..found.len().min(self.habits.page)];
                 let more = (found.len() > page.len()).then(|| format!("{:x}", page[page.len() - 1]));
                 ok(json!({ "messages": page.iter().map(|id| json!({ "id": format!("{id:x}") })).collect::<Vec<_>>(), "nextPageToken": more }))
+            }
+            (Method::Get, ["messages", id]) if ask("format") == Some("raw") => match self.view(hex(id)) {
+                Some((mail, _)) => ok(json!({ "raw": base64::engine::general_purpose::URL_SAFE.encode(&mail.text) })),
+                None => no(404),
+            },
+            (Method::Get, ["messages", id, "attachments", name]) => {
+                let files = self.view(hex(id)).map(|(mail, _)| mime::read(&mail.text).1).unwrap_or_default();
+                match name.strip_prefix("file").and_then(|n| files.get(n.parse::<usize>().ok()?)) {
+                    Some(file) => ok(json!({ "size": file.len(), "data": base64::engine::general_purpose::URL_SAFE.encode(file) })),
+                    None => no(404),
+                }
             }
             (Method::Get, ["messages", id]) => match self.view(hex(id)) {
                 Some(_) => ok(self.json(hex(id))),

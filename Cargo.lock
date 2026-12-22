@@ -901,6 +901,7 @@ dependencies = [
  "base64",
  "engine",
  "rusqlite",
+ "sample",
  "serde_json",
 ]
 

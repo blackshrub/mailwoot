@@ -13,9 +13,11 @@ use serde::Deserialize;
 use crate::sync::Method;
 use crate::worker::Request;
 
-/// All of the mail, and the filters behind "unsubscribe" and "block".
-const MAIL: &str = "https://mail.google.com/";
-const SCOPES: &str = "https://mail.google.com/ https://www.googleapis.com/auth/gmail.settings.basic";
+/// To read, sort, write and send, and nothing else: every call that the engine makes is allowed by this one. Google refuses programs that ask
+/// for more than they use.
+const MAIL: &str = "https://www.googleapis.com/auth/gmail.modify";
+/// What earlier versions asked for. It holds all of the above.
+const ALL: &str = "https://mail.google.com/";
 
 /// The file that Google's console gives for a client of the kind "Desktop app". It is not part of the program.
 #[derive(Clone, Deserialize)]
@@ -54,7 +56,7 @@ pub struct Token {
 impl Token {
     /// The person can leave out a permission on Google's page.
     pub fn is_enough(&self) -> bool {
-        self.scope.split(' ').any(|scope| scope == MAIL) && !self.refresh_token.is_empty()
+        self.scope.split(' ').any(|scope| scope == MAIL || scope == ALL) && !self.refresh_token.is_empty()
     }
 }
 
@@ -88,7 +90,7 @@ impl Google {
         let (state, verifier) = (BASE64_URL_SAFE_NO_PAD.encode(&random[..16]), BASE64_URL_SAFE_NO_PAD.encode(&random[16..]));
         let challenge = BASE64_URL_SAFE_NO_PAD.encode(sha256(verifier.as_bytes()));
         let asked = form(&[
-            ("client_id", &self.client_id), ("redirect_uri", &door), ("response_type", "code"), ("scope", SCOPES), ("state", &state), ("code_challenge", &challenge),
+            ("client_id", &self.client_id), ("redirect_uri", &door), ("response_type", "code"), ("scope", MAIL), ("state", &state), ("code_challenge", &challenge),
             ("code_challenge_method", "S256"), ("access_type", "offline"), ("prompt", "select_account consent"),
         ]);
         Ok(Door { listener, state, verifier, page: format!("{}?{asked}", self.auth_uri), door })
@@ -169,11 +171,19 @@ mod tests {
     use std::net::TcpStream;
 
     #[test]
+    fn needs_the_permission_for_mail() {
+        let token = |scope: &str| serde_json::from_str::<Token>(&format!(r#"{{"access_token":"a","expires_in":1,"refresh_token":"b","scope":"{scope}"}}"#)).unwrap().is_enough();
+        assert!(token("openid https://www.googleapis.com/auth/gmail.modify") && token(ALL));
+        assert!(!token("https://www.googleapis.com/auth/gmail.readonly") && !token(""));
+    }
+
+    #[test]
     fn takes_only_the_answer_it_asked_for() {
         let file = r#"{"installed":{"client_id":"ours.apps","client_secret":"secret","auth_uri":"https://login.example/a","token_uri":"https://login.example/t","project_id":"x"}}"#;
         let google = serde_json::from_str::<File>(file).unwrap().installed;
         assert_eq!(google.api_uri, "https://gmail.googleapis.com");
         let door = google.door(&[7; 48], |_| [0; 32]).unwrap();
+        assert!(door.page.contains("&scope=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fgmail.modify&"), "{}", door.page);
         assert!(door.page.starts_with("https://login.example/a?client_id=ours.apps&redirect_uri=http%3A%2F%2F127.0.0.1%3A"), "{}", door.page);
         let (address, state) = (door.door.strip_prefix("http://").unwrap().to_string(), door.state.clone());
         let knock = move |path: String| {

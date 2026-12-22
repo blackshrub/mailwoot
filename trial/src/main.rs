@@ -2,6 +2,7 @@
 //! Each run is a person who sorts and sends mail while the connection breaks and the program is killed. At the end the mails on this side, the
 //! mails at Gmail and what the person did must agree, and every mail must have gone out exactly once.
 mod gmail;
+mod mime;
 mod serve;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -436,8 +437,8 @@ fn run(seed: u64, dir: &Path, trace: bool) -> Report {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().is_some_and(|a| a == "serve") {
-        let number = |n: usize| args[n].parse::<u32>().expect("usage: trial serve <port> <accounts> <mails in each>");
-        return serve::run(number(1) as u16, number(2).into(), number(3));
+        let number = |n: usize| args[n].parse::<u32>().expect("usage: trial serve <port> <accounts> <mails in each> [shown]");
+        return serve::run(number(1) as u16, number(2).into(), number(3), args.get(4).is_some_and(|a| a == "shown"));
     }
     let dir: PathBuf = std::env::temp_dir().join(format!("trial-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();

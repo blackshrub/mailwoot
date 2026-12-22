@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Draws the icon of Pulse Mail: a white envelope whose fold is a heartbeat, in the manner of the apps that come with the Mac. usage: icon.py <PulseMail.icns> <icon.png> [preview.png]"""
+"""Draws the icon of the app: an envelope of glass with a white flap, in the manner of the apps that come with the Mac. usage: icon.py <PulseMail.icns> <icon.png> [preview.png]"""
 import subprocess
 import sys
 import tempfile
@@ -22,22 +22,25 @@ def shape():
     return path + 'Z'
 
 
-def icon(wide):
-    """A white envelope on the blue of the Mac's own apps. `wide` is the line. It is wider in small sizes, where a thin one would fade."""
-    left, right, top, low = 172, 852, 288, 750
-    paper = f'<rect x="{left}" y="{top}" width="{right - left}" height="{low - top}" rx="64"'
-    beat = f'M{left} {top + 104}H{left + 108}L{left + 156} {top + 50}L512 {top + 296}L{right - 156} {top + 50}L{right - 108} {top + 104}H{right}'
+def icon():
+    """An envelope of glass with a white flap on the blue of the Mac's own apps. Beside it stands a sixth of the icon, above it a quarter."""
+    left, right, top, low, round_ = 238, 786, 318, 710, 92
+    paper = f'<rect x="{left}" y="{top}" width="{right - left}" height="{low - top}" rx="{round_}"'
+    flap = f'M{left - 60} {top + 50}L{left} {top + 56}Q{left + 30} {top + 58} {left + 56} {top + 78}L456 {top + 215}Q512 {top + 258} 568 {top + 215}L{right - 56} {top + 78}Q{right - 30} {top + 58} {right} {top + 56}L{right + 60} {top + 50}V{top - 80}H{left - 60}Z'
     return f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024"><defs>
 <clipPath id="shape"><path d="{shape()}"/></clipPath><clipPath id="paper">{paper}/></clipPath>
-<linearGradient id="sky" x2="0" y2="1"><stop offset=".08" stop-color="#4cc5ff"/><stop offset=".92" stop-color="#0b6cf4"/></linearGradient>
-<linearGradient id="white" x2="0" y2="1"><stop stop-color="#fff"/><stop offset="1" stop-color="#e6f1ff"/></linearGradient>
-<linearGradient id="ink" gradientUnits="userSpaceOnUse" x1="0" y1="{top}" x2="0" y2="{low}"><stop stop-color="#36adff"/><stop offset="1" stop-color="#0b6cf4"/></linearGradient>
-<linearGradient id="rim" x2="0" y2="1"><stop stop-color="#fff" stop-opacity=".75"/><stop offset=".35" stop-color="#fff" stop-opacity=".08"/><stop offset="1" stop-color="#fff" stop-opacity=".28"/></linearGradient>
-<filter id="lift" x="-20%" y="-20%" width="140%" height="150%"><feDropShadow dx="0" dy="16" stdDeviation="20" flood-color="#053a94" flood-opacity=".38"/></filter>
+<linearGradient id="sky" x2="0" y2="1"><stop stop-color="#62cfff"/><stop offset="1" stop-color="#0a5cf0"/></linearGradient>
+<linearGradient id="white" x2="0" y2="1"><stop stop-color="#fff"/><stop offset="1" stop-color="#dcebff"/></linearGradient>
+<linearGradient id="glass" x2="0" y2="1"><stop stop-color="#fff" stop-opacity=".58"/><stop offset="1" stop-color="#fff" stop-opacity=".3"/></linearGradient>
+<linearGradient id="edge" x2="0" y2="1"><stop stop-color="#fff" stop-opacity=".9"/><stop offset=".5" stop-color="#fff" stop-opacity=".25"/><stop offset="1" stop-color="#fff" stop-opacity=".7"/></linearGradient>
+<linearGradient id="rim" x2="0" y2="1"><stop stop-color="#fff" stop-opacity=".7"/><stop offset=".35" stop-color="#fff" stop-opacity=".06"/><stop offset="1" stop-color="#fff" stop-opacity=".25"/></linearGradient>
+<filter id="lift" x="-20%" y="-20%" width="140%" height="160%"><feDropShadow dx="0" dy="14" stdDeviation="18" flood-color="#04318a" flood-opacity=".32"/></filter>
+<filter id="soft" x="-20%" y="-20%" width="140%" height="160%"><feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#04318a" flood-opacity=".3"/></filter>
 <filter id="ground" x="-20%" y="-20%" width="140%" height="140%"><feDropShadow dx="0" dy="10" stdDeviation="12" flood-opacity=".28"/></filter></defs>
-<g filter="url(#ground)"><g clip-path="url(#shape)"><rect width="1024" height="1024" fill="url(#sky)"/>{paper} fill="url(#white)" filter="url(#lift)"/>
-<path d="{beat}" clip-path="url(#paper)" fill="none" stroke="url(#ink)" stroke-width="{wide}" stroke-linejoin="round"/>
-<path d="{shape()}" fill="none" stroke="url(#rim)" stroke-width="7"/></g></g></svg>'''
+<g filter="url(#ground)"><g clip-path="url(#shape)"><rect width="1024" height="1024" fill="url(#sky)"/><g filter="url(#lift)">{paper} fill="url(#glass)"/></g>
+<g clip-path="url(#paper)"><path d="{flap}" fill="url(#white)" filter="url(#soft)"/></g>
+<rect x="{left + 2.5}" y="{top + 2.5}" width="{right - left - 5}" height="{low - top - 5}" rx="{round_ - 2.5}" fill="none" stroke="url(#edge)" stroke-width="5"/>
+<path d="{shape()}" fill="none" stroke="url(#rim)" stroke-width="6"/></g></g></svg>'''
 
 
 def draw(svg):
@@ -49,8 +52,8 @@ def draw(svg):
         return Image.open(shot).convert('RGBA')
 
 
-full, small = draw(icon(33)), draw(icon(58))
-sizes = {n: (small if n <= 32 else full).resize((n, n), Image.LANCZOS) for n in (16, 32, 64, 128, 256, 512)}
+full = draw(icon())
+sizes = {n: full.resize((n, n), Image.LANCZOS) for n in (16, 32, 64, 128, 256, 512)}
 full.save(sys.argv[1], append_images=[sizes[n] for n in (32, 64, 128, 256, 512)])
 sizes[256].save(sys.argv[2])
 if len(sys.argv) > 3:
