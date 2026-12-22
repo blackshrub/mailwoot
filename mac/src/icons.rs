@@ -87,7 +87,7 @@ icons! {
     emoji "emoji" "face.smiling"  signature "signature" "signature"  below "arrow-dropdown" "chevron.down"
     inline "inline-image" "photo"  reply_all "reply-all" "arrowshape.turn.up.left.2"  folder "folder" "folder"
     label "label" "tag"  print "print" "printer"  download "download" "square.and.arrow.down"
-    block "block" "hand.raised"  check "check-alone" "checkmark"  clock "clock" "clock"
+    block "block" "hand.raised"  check "check-alone" "checkmark"  leave "block" "bell.slash"
     plus "add" "plus"  square "square" "square"  up "arrow-dropup" "chevron.up"
     important "important" ""  general "preference-general" "gearshape"  notifications "preference-notifications" "bell.badge"
     labels "preference-labels" "tag"  accounts "preference-accounts" "at"  appearance "preference-appearance" "paintbrush"

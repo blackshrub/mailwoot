@@ -22,10 +22,11 @@ use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, Message, 
 use objc2_app_kit::{
     NSAccessibility, NSAlert, NSAlertFirstButtonReturn, NSAlertSecondButtonReturn, NSApplication, NSBackingStoreType, NSColorPanel, NSControl, NSControlTextEditingDelegate,
     NSEvent, NSFocusRingType, NSFont, NSImage, NSMenu, NSMenuItem, NSModalResponse, NSModalResponseOK, NSOpenPanel, NSPopUpButton, NSScrollView, NSScrollerStyle, NSSound, NSTextField, NSTextFieldDelegate, NSTextView, NSTokenField,
-    NSTokenFieldDelegate, NSTokenStyle, NSView, NSWindow, NSWindowDelegate, NSWindowStyleMask, NSWindowTitleVisibility,
+    NSTokenFieldDelegate, NSTokenStyle, NSView, NSWindow, NSWindowDelegate, NSWindowStyleMask,
 };
-use objc2_foundation::{NSArray, NSData, NSInteger, NSNotification, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString};
+use objc2_foundation::{NSArray, NSData, NSInteger, NSNotification, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, ns_string};
 
+use crate::bar::{Bar, Item};
 use crate::button::{Button, Style};
 use crate::draw::{Pen, rect, themed};
 use crate::editor::{Editor, Format, Given, hex};
@@ -46,8 +47,6 @@ pub enum Start {
 }
 
 const ROW: f64 = 44.0;
-const TOP: f64 = 34.0;
-const FOOT: f64 = 54.0;
 const FILES: f64 = 52.0;
 const SIDE: f64 = 20.0;
 /// Where the text of a field starts.
@@ -74,6 +73,8 @@ pub struct Sheet {
     desk: Retained<Desk>,
     pub text: Retained<Editor>,
     buttons: OnceCell<Buttons>,
+    /// Sending, and everything else that is done with the whole mail.
+    bar: OnceCell<Retained<Bar>>,
     /// Which of the three fields are shown.
     shown: Cell<[bool; 3]>,
     accounts: Vec<(u16, String, String)>,
@@ -128,9 +129,6 @@ struct Buttons {
     sides: [Retained<Button>; 3],
     bcc: Retained<Button>,
     cc: Retained<Button>,
-    /// These keep to the bottom and to the right.
-    foot: Vec<(Retained<Button>, f64)>,
-    delete: Retained<Button>,
     signature: Retained<Button>,
     files: RefCell<Vec<Retained<Button>>>,
 }
@@ -309,6 +307,7 @@ define_class!(
             self.with(|sheet| {
                 sheet.touched();
                 sheet.place();
+                sheet.name();
             });
         }
 
@@ -512,7 +511,7 @@ impl Sheet {
         let others = OPEN.with_borrow(Vec::len) as f64 * 24.0;
         let (wide, high) = (around.size.width.min(1100.0), 620.0_f64.min(around.size.height));
         let area = rect(around.origin.x + (around.size.width - wide) / 2.0 + others, around.origin.y + (around.size.height - high) / 2.0 - others, wide, high);
-        let how = NSWindowStyleMask::Titled | NSWindowStyleMask::Closable | NSWindowStyleMask::Miniaturizable | NSWindowStyleMask::Resizable | NSWindowStyleMask::FullSizeContentView;
+        let how = NSWindowStyleMask::Titled | NSWindowStyleMask::Closable | NSWindowStyleMask::Miniaturizable | NSWindowStyleMask::Resizable;
         // SAFETY: the usual way to make a window. This program keeps it for as long as it needs it, so AppKit may not release it.
         let window = unsafe {
             let window = NSWindow::initWithContentRect_styleMask_backing_defer(NSWindow::alloc(mtm), area, how, NSBackingStoreType::Buffered, false);
@@ -520,8 +519,6 @@ impl Sheet {
             window
         };
         window.setTitle(&NSString::from_str("New Message"));
-        window.setTitlebarAppearsTransparent(true);
-        window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
         window.setMinSize(NSSize::new(760.0, 420.0));
         // SAFETY: the usual way to make a view.
         let ground: Retained<Ground> = unsafe { msg_send![super(Ground::alloc(mtm).set_ivars(RefCell::new(Weak::new()))), initWithFrame: rect(0.0, 0.0, wide, high)] };
@@ -539,7 +536,7 @@ impl Sheet {
             field.setFocusRingType(NSFocusRingType::None);
             ground.addSubview(field);
         };
-        let fields = ["To", "CC", "BCC"].map(|name| {
+        let fields = ["To", "Cc", "Bcc"].map(|name| {
             let field = NSTokenField::initWithFrame(NSTokenField::alloc(mtm), rect(TEXT, 0.0, 200.0, 24.0));
             bare(&field);
             field.setCompletionDelay(0.05);
@@ -586,7 +583,7 @@ impl Sheet {
         window.setDelegate(Some(ProtocolObject::from_ref(&*ground)));
 
         let this = Rc::new(Self {
-            mtm, window, fields, from, subject, scroll, desk, text, buttons: OnceCell::new(), shown: Cell::new([true, true, false]), accounts, account: Cell::new(0),
+            mtm, window, fields, from, subject, scroll, desk, text, buttons: OnceCell::new(), bar: OnceCell::new(), shown: Cell::new([true, true, false]), accounts, account: Cell::new(0),
             marker: RefCell::default(), thread: Cell::new(None), origin: RefCell::default(), old: Cell::new(false), files: RefCell::default(), quote: RefCell::default(),
             page: RefCell::default(), quoted: Cell::new(0), people: OnceCell::new(), version: Cell::new(0), saved: Cell::new(0), written: Cell::new(false), written_here: Cell::new(false),
             waiting: Cell::new(0), due: Cell::new(None), away: Cell::new(false), signed: RefCell::default(), typed: RefCell::default(), lines: RefCell::default(), leaves: Cell::new(0), later: Cell::new(None),
@@ -594,6 +591,7 @@ impl Sheet {
         *ground.ivars().borrow_mut() = Rc::downgrade(&this);
         *this.desk.ivars().borrow_mut() = Rc::downgrade(&this);
         this.make_buttons(&ground);
+        this.make_bar();
         // The text view calls these while it changes, so each looks for the window again and holds nothing.
         let (one, two, three) = (Rc::downgrade(&this), Rc::downgrade(&this), Rc::downgrade(&this));
         this.text.ivars().changed.replace(Some(Box::new(move || if let Some(sheet) = one.upgrade() { sheet.touched() })));
@@ -602,6 +600,28 @@ impl Sheet {
         this.text.ivars().moved.replace(Some(Box::new(move || if let Some(sheet) = four.upgrade() { sheet.show_look() })));
         this.text.ivars().given.replace(Some(Box::new(move |given| if let Some(sheet) = three.upgrade() { sheet.given(given) })));
         this
+    }
+
+    /// Apple keeps the bottom of a window free of what matters, because a window often stands half below the screen.
+    fn make_bar(self: &Rc<Self>) {
+        let act = |f: fn(&Self)| -> Rc<dyn Fn()> {
+            let weak = Rc::downgrade(self);
+            Rc::new(move || if let Some(sheet) = weak.upgrade() { f(&sheet) })
+        };
+        let weak = Rc::downgrade(self);
+        let templates = move |menu: &NSMenu| if let Some(sheet) = weak.upgrade() { sheet.templates(menu) };
+        let items = vec![
+            Item::Stretch,
+            Item::Press("Delete", "Throw this mail away", "trash", act(Self::delete)),
+            Item::Space,
+            Item::Menu("Templates", "doc.on.doc", Rc::new(templates)),
+            Item::Press("Insert Picture", "Put a picture into the text", "photo", act(|s| s.choose(true))),
+            Item::Press("Attach Files", "Attach files (\u{21e7}\u{2318}A)", "paperclip", act(|s| s.choose(false))),
+            Item::Space,
+            Item::Press("Send Later", "Send later", "clock", act(Self::ask_later)),
+            Item::Main("Send", "Send (\u{2318}\u{21a9})", "paperplane.fill", act(|s| s.send(None))),
+        ];
+        self.bar.set(Bar::new(&self.window, "writing", items)).ok();
     }
 
     fn make_buttons(self: &Rc<Self>, ground: &NSView) {
@@ -648,19 +668,10 @@ impl Sheet {
         let menu = |x: f64, wide: f64, text: &str, hint: &str, f: fn(&Self)| Button::new(mtm, rect(x, 0.0, wide, 30.0), None, text, hint, Style::Quiet, true, act(f));
         let font = keep(menu(228.0, 118.0, FONTS[0], "Font", |s| s.menu(FONT, &FONTS.map(String::from), |b| &b.font)));
         let size = keep(menu(356.0, 54.0, "14", "Size", |s| s.menu(SIZE, &SIZES.map(|size| size.to_string()), |b| &b.size)));
-        let cc = keep(Button::new(mtm, rect(0.0, 0.0, 40.0, 28.0), None, "CC", "Add CC (\u{21e7}\u{2318}C)", Style::Quiet, false, act(|s| s.go_to(CC))));
-        let bcc = keep(Button::new(mtm, rect(0.0, 0.0, 44.0, 28.0), None, "BCC", "Add BCC (\u{21e7}\u{2318}B)", Style::Quiet, false, act(|s| s.go_to(BCC))));
+        let cc = keep(Button::new(mtm, rect(0.0, 0.0, 40.0, 28.0), None, "Cc", "Add Cc (\u{21e7}\u{2318}C)", Style::Quiet, false, act(|s| s.go_to(CC))));
+        let bcc = keep(Button::new(mtm, rect(0.0, 0.0, 44.0, 28.0), None, "Bcc", "Add Bcc (\u{21e7}\u{2318}B)", Style::Quiet, false, act(|s| s.go_to(BCC))));
         let signature = keep(Button::icon(mtm, (0.0, 0.0), |i| &i.signature, 23.0, "Signature", act(Self::ask_signature)));
-        let send = keep(Button::new(mtm, rect(14.0, 0.0, 92.0, 34.0), Some((|i| &i.sent, 19.0)), "Send", "Send (\u{2318}\u{21a9})", Style::Main, false, act(|s| s.send(None))));
-        let foot = vec![
-            (send, 14.0),
-            (keep(Button::icon(mtm, (0.0, 0.0), |i| &i.clock, 20.0, "Send later", act(Self::ask_later))), 130.0),
-            (keep(Button::icon(mtm, (0.0, 0.0), |i| &i.clip, 20.0, "Attach files (\u{21e7}\u{2318}A)", act(|s| s.choose(false)))), 189.0),
-            (keep(Button::icon(mtm, (0.0, 0.0), |i| &i.inline, 20.0, "Put a picture into the text", act(|s| s.choose(true)))), 231.0),
-            (keep(Button::new(mtm, rect(0.0, 0.0, 48.0, 30.0), Some((|i| &i.drafts, 20.0)), "", "Templates", Style::Quiet, true, act(Self::ask_template))), 272.0),
-        ];
-        let delete = keep(Button::new(mtm, rect(0.0, 0.0, 86.0, 34.0), Some((|i| &i.trash, 18.0)), "Delete", "Throw this mail away", Style::Quiet, false, act(Self::delete)));
-        self.buttons.set(Buttons { all, bold, italic, under, strike, font, size, quote, code, numbers, bullets, sides, bcc, cc, foot, delete, signature, files: RefCell::default() }).ok();
+        self.buttons.set(Buttons { all, bold, italic, under, strike, font, size, quote, code, numbers, bullets, sides, bcc, cc, signature, files: RefCell::default() }).ok();
     }
 
     fn account(&self) -> &(u16, String, String) {
@@ -916,12 +927,18 @@ impl Sheet {
         self.desk.setNeedsDisplay(true);
     }
 
+    /// The window is called after the subject, as every window is after what is in it.
+    fn name(&self) {
+        let subject = self.subject.stringValue();
+        self.window.setTitle(if subject.length() == 0 { ns_string!("New Message") } else { &subject });
+    }
+
     /// Puts everything where it belongs in a window of this size.
     fn place(&self) {
         let (Some(b), Some(ground)) = (self.buttons.get(), self.window.contentView()) else { return };
         let (wide, high) = (ground.bounds().size.width, ground.bounds().size.height);
         let shown = self.shown.get();
-        let mut y = TOP;
+        let mut y = 0.0;
         let mut lines = vec![];
         for (n, field) in self.fields.iter().enumerate() {
             field.setHidden(!shown[n]);
@@ -933,7 +950,7 @@ impl Sheet {
             let needs = field.cell().map_or(22.0, |cell| cell.cellSizeForBounds(rect(0.0, 0.0, room, 1000.0)).height).clamp(22.0, 96.0);
             let row = (needs + 22.0).max(ROW);
             field.setFrame(rect(TEXT, y + (row - needs) / 2.0, room, needs));
-            lines.push((["TO", "CC", "BCC"][n], y, y + row));
+            lines.push((["To:", "Cc:", "Bcc:"][n], y, y + row));
             if n == TO {
                 b.cc.setFrame(rect(wide - 104.0, y + 8.0, 40.0, 28.0));
                 b.bcc.setFrame(rect(wide - 60.0, y + 8.0, 44.0, 28.0));
@@ -944,14 +961,14 @@ impl Sheet {
         b.bcc.setHidden(shown[BCC]);
         self.from.setFrame(rect(TEXT - 8.0, y + 9.0, (wide - TEXT - 70.0).min(620.0), 26.0));
         b.signature.setFrameOrigin(NSPoint::new(wide - 46.0, y + 7.0));
-        lines.push(("FROM", y, y + ROW));
+        lines.push(("From:", y, y + ROW));
         y += ROW;
         self.subject.setFrame(rect(SIDE - 2.0, y + 13.0, wide - 2.0 * SIDE, 20.0));
         lines.push(("", y, y + ROW));
         y += ROW;
         let same = |a: &Retained<Button>, b: &Retained<Button>| Retained::as_ptr(a) == Retained::as_ptr(b);
-        let fixed = [&b.cc, &b.bcc, &b.signature, &b.delete];
-        for button in b.all.iter().filter(|button| !fixed.iter().any(|one| same(one, button)) && !b.foot.iter().any(|(foot, _)| same(foot, button))) {
+        let fixed = [&b.cc, &b.bcc, &b.signature];
+        for button in b.all.iter().filter(|button| !fixed.iter().any(|one| same(one, button))) {
             let frame = button.frame();
             button.setFrameOrigin(NSPoint::new(frame.origin.x, y + 7.0));
             // What does not fit in a narrow window is still in the menu bar.
@@ -960,7 +977,7 @@ impl Sheet {
         y += ROW;
         lines.push(("", y - ROW, y));
         let files = self.beside();
-        let end = high - FOOT - if files.is_empty() { 0.0 } else { FILES };
+        let end = high - if files.is_empty() { 0.0 } else { FILES };
         self.scroll.setFrame(rect(0.0, y, wide, (end - y).max(60.0)));
         let text = self.text.frame();
         if (text.size.width - (wide - 2.0 * SIDE)).abs() > 0.5 {
@@ -968,10 +985,6 @@ impl Sheet {
             self.desk.setFrameSize(NSSize::new(wide, self.desk.frame().size.height));
             self.lay_quote();
         }
-        for (button, x) in &b.foot {
-            button.setFrameOrigin(NSPoint::new(*x, high - FOOT + (FOOT - button.frame().size.height) / 2.0));
-        }
-        b.delete.setFrameOrigin(NSPoint::new(wide - 100.0, high - FOOT + 10.0));
         let mut x = SIDE;
         for card in b.files.borrow().iter() {
             card.setFrameOrigin(NSPoint::new(x, end + 8.0));
@@ -983,22 +996,18 @@ impl Sheet {
     }
 
     fn paint(&self, pen: &Pen, area: NSRect) {
-        let (wide, high) = (area.size.width, area.size.height);
+        let wide = area.size.width;
         themed(|t| {
             pen.fill(area, &t.white);
             for (name, top, end) in self.lines.borrow().iter() {
-                pen.text(&t.label, &t.grey, name, SIDE, *top, ROW, 60.0);
-                pen.fill(rect(10.0, end - 1.0, wide - 20.0, 1.0), &t.line);
+                pen.text(&t.side, &t.grey, name, SIDE, *top, ROW, 60.0);
+                pen.fill(rect(SIDE, end - 1.0, wide - 2.0 * SIDE, 1.0), &t.line);
                 if name.is_empty() && self.lines.borrow().last().is_some_and(|last| last.1 == *top) {
                     // The parts of the bar for the looks of the text.
                     for x in [220.0, 349.0, 414.0] {
                         pen.fill(rect(x, top + 10.0, 1.0, 24.0), &t.line);
                     }
                 }
-            }
-            pen.fill(rect(0.0, high - FOOT, wide, 1.0), &t.line);
-            for x in [115.0, 160.0, 262.0, 332.0] {
-                pen.fill(rect(x, high - FOOT + 15.0, 1.0, 24.0), &t.line);
             }
         });
     }
@@ -1318,8 +1327,15 @@ impl Sheet {
     }
 
     fn menu(&self, kind: isize, names: &[String], under: fn(&Buttons) -> &Retained<Button>) {
-        let (Some(b), Some(ground)) = (self.buttons.get(), self.window.contentView()) else { return };
+        let Some(b) = self.buttons.get() else { return };
         let menu = NSMenu::new(self.mtm);
+        self.fill(&menu, kind, names);
+        let button = under(b);
+        menu.popUpMenuPositioningItem_atLocation_inView(None, button.foot(), Some(button));
+    }
+
+    fn fill(&self, menu: &NSMenu, kind: isize, names: &[String]) {
+        let Some(ground) = self.window.contentView() else { return };
         for (n, name) in names.iter().enumerate() {
             let item = NSMenuItem::new(self.mtm);
             item.setTitle(&NSString::from_str(name));
@@ -1331,8 +1347,6 @@ impl Sheet {
             }
             menu.addItem(&item);
         }
-        let button = under(b);
-        menu.popUpMenuPositioningItem_atLocation_inView(None, button.foot(), Some(button));
     }
 
     fn ask_signature(&self) {
@@ -1341,12 +1355,16 @@ impl Sheet {
         self.menu(SIGNATURE, &names, |b| &b.signature);
     }
 
-    fn ask_template(&self) {
+    fn templates(&self, menu: &NSMenu) {
         let names: Vec<String> = settings::with(|settings| settings.templates.iter().map(|one| one.title.clone()).collect());
         if names.is_empty() {
-            return self.tell("There are no templates yet", "Make one in Settings, under Templates. After that it can be put into a mail here.");
+            let item = NSMenuItem::new(self.mtm);
+            item.setTitle(&NSString::from_str("Add Templates in Settings\u{2026}"));
+            // SAFETY: the delegate of the app has `showTemplates:`.
+            unsafe { item.setAction(Some(sel!(showTemplates:))) };
+            menu.addItem(&item);
         }
-        self.menu(TEMPLATE, &names, |b| &b.foot.last().expect("the templates are the last one").0);
+        self.fill(menu, TEMPLATE, &names);
     }
 
     fn picked(&self, tag: isize) {

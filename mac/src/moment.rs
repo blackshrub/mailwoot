@@ -63,7 +63,7 @@ define_class!(
                         pen.disc(ring, &t.accent);
                         pen.icon(&t.icons.check, ring.origin.x + 4.0, ring.origin.y + 4.0, 16.0, &t.on_accent);
                     } else {
-                        pen.border(ring, 12.0, &t.light);
+                        pen.border(ring, 12.0, &t.grey);
                     }
                 }
             });

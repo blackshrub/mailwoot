@@ -91,7 +91,7 @@ define_class!(
                         Some(entry) => (entry.name.clone(), entry.icon),
                         None => (format!("Create \"{}\"", state.typed.borrow()), |i| &i.plus),
                     };
-                    pen.icon(icon(&t.icons), 20.0, y + 9.0, 18.0, if entry.is_some() { &t.place } else { &t.accent });
+                    pen.icon(icon(&t.icons), 20.0, y + 9.0, 18.0, if entry.is_some() { &t.grey } else { &t.accent });
                     pen.text(&t.side, if entry.is_some() { &t.text } else { &t.accent }, &name, 48.0, y, ROW, WIDE - 100.0);
                     if entry.and_then(|entry| entry.label).is_some_and(|label| state.on.borrow().contains(&label)) {
                         pen.icon(&t.icons.check, WIDE - 40.0, y + 9.0, 18.0, &t.accent);

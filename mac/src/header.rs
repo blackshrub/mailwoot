@@ -150,7 +150,7 @@ define_class!(
 );
 
 /// One of the symbols of macOS, with the words for who cannot see it.
-fn symbol(name: &str, says: &str) -> Option<Retained<NSImage>> {
+pub fn symbol(name: &str, says: &str) -> Option<Retained<NSImage>> {
     NSImage::imageWithSystemSymbolName_accessibilityDescription(&NSString::from_str(name), Some(&NSString::from_str(says)))
 }
 

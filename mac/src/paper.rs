@@ -410,7 +410,7 @@ define_class!(
 );
 
 /// The menu of a file.
-const FILE_MENU: [(&str, Want); 5] = [("Open", Want::Open), ("Quick Look", Want::Look), ("Save to Downloads", Want::Save), ("Save As...", Want::SaveAs), ("Save All to Downloads", Want::SaveAll)];
+const FILE_MENU: [(&str, Want); 5] = [("Open", Want::Open), ("Quick Look", Want::Look), ("Save to Downloads", Want::Save), ("Save As\u{2026}", Want::SaveAs), ("Save All to Downloads", Want::SaveAll)];
 
 fn open(address: &str) {
     let small = address.to_ascii_lowercase();
@@ -960,7 +960,7 @@ impl Paper {
                         Press::Important => pen.icon(&t.icons.important, x + 1.0, y + 1.0, 18.0, &t.important),
                         Press::AddLabel => {
                             state.touch.draw(pen, t, n, *area, 5.0);
-                            pen.icon(&t.icons.label, x + 1.0, y + 1.0, 18.0, &t.light);
+                            pen.icon(&t.icons.label, x + 1.0, y + 1.0, 18.0, &t.grey);
                         }
                         Press::Unlabel(label) => {
                             let Some((pill, (_, name))) = state.pills.borrow().get(*label).copied().zip(tags.labels.get(*label)) else { continue };
@@ -994,10 +994,10 @@ impl Paper {
                     {
                         state.touch.draw(pen, t, n, press[n].0, 8.0);
                         let hidden = parts.iter().filter(|part| part.high == 0.0).count().to_string();
-                        pen.disc(rect(SIDE, y, 40.0, 40.0), &t.light);
+                        pen.disc(rect(SIDE, y, 40.0, 40.0), &t.grey);
                         let w = t.note.width(&hidden);
                         pen.text(&t.note, &t.on_accent, &hidden, SIDE + 20.0 - w / 2.0, y, 40.0, 40.0);
-                        pen.text(&t.note, &t.older, "more emails", SIDE + 56.0, y, 40.0, 200.0);
+                        pen.text(&t.note, &t.grey, "more emails", SIDE + 56.0, y, 40.0, 200.0);
                     }
                     continue;
                 }
@@ -1010,9 +1010,9 @@ impl Paper {
                 pen.text(&t.initial, &t.on_accent, &letter.letter, SIDE + 20.0 - w / 2.0, y, 40.0, 40.0);
                 let (left, right) = (SIDE + 56.0, wide - SIDE);
                 if !part.open {
-                    let date = pen.text_right(&t.note, &t.oldest, &letter.short, right, y + 2.0, 18.0);
-                    pen.text(&t.strong, &t.older, &letter.from, left, y + 1.0, 20.0, right - left - date - 16.0);
-                    pen.text(&t.note, &t.oldest, &letter.preview.replace('\n', " "), left, y + 21.0, 20.0, right - left);
+                    let date = pen.text_right(&t.note, &t.faint, &letter.short, right, y + 2.0, 18.0);
+                    pen.text(&t.strong, &t.grey, &letter.from, left, y + 1.0, 20.0, right - left - date - 16.0);
+                    pen.text(&t.note, &t.faint, &letter.preview.replace('\n', " "), left, y + 21.0, 20.0, right - left);
                     continue;
                 }
                 for (icon, wanted) in [(&t.icons.reply, Press::Reply(letter.id)), (&t.icons.more, Press::Menu(letter.id))] {
@@ -1020,7 +1020,7 @@ impl Paper {
                     if let Some(n) = place(wanted) {
                         let area = press[n].0;
                         state.touch.draw(pen, t, n, area, 8.0);
-                        pen.icon(icon, area.origin.x + 2.0, area.origin.y + 2.0, 24.0, &t.light);
+                        pen.icon(icon, area.origin.x + 2.0, area.origin.y + 2.0, 24.0, &t.grey);
                     }
                 }
                 let corner = corner(t, part, wide, y);
@@ -1041,7 +1041,7 @@ impl Paper {
                             pen.paragraph(&t.note, &t.grey, &letter.to, left, y + 21.0, 20.0, room, 100);
                         } else {
                             pen.text(&t.note, &t.grey, &letter.to, left, y + 21.0, 20.0, room - 16.0);
-                            pen.icon(&t.icons.below, left + room - 14.0, y + 24.0, 14.0, &t.light);
+                            pen.icon(&t.icons.below, left + room - 14.0, y + 24.0, 14.0, &t.grey);
                         }
                     }
                     None => _ = pen.text(&t.note, &t.grey, &letter.to, left, y + 21.0, 20.0, room),
@@ -1059,10 +1059,10 @@ impl Paper {
                     state.touch.draw(pen, t, card, area, 8.0);
                     pen.border(area, 8.0, &t.line);
                     let kind = name.rsplit_once('.').map(|(_, kind)| kind.to_lowercase()).unwrap_or_default();
-                    pen.icon(t.icons.of_file(&kind), area.origin.x + 12.0, area.origin.y + 12.0, 24.0, &t.light);
-                    pen.middle(&t.preview, &t.file, name, area.origin.x + 46.0, area.origin.y, CARD, area.size.width - 46.0 - 48.0);
+                    pen.icon(t.icons.of_file(&kind), area.origin.x + 12.0, area.origin.y + 12.0, 24.0, &t.grey);
+                    pen.middle(&t.preview, &t.grey, name, area.origin.x + 46.0, area.origin.y, CARD, area.size.width - 46.0 - 48.0);
                     state.touch.draw(pen, t, save, button, 8.0);
-                    pen.icon(&t.icons.download, button.origin.x + 6.0, button.origin.y + 6.0, 20.0, &t.light);
+                    pen.icon(&t.icons.download, button.origin.x + 6.0, button.origin.y + 6.0, 20.0, &t.grey);
                 }
                 if let Some(page) = part.page.as_ref().filter(|page| !page.scene.unsure) {
                     let now = state.hit.get();

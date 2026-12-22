@@ -1,5 +1,5 @@
 //! Colours, fonts and drawing with Core Graphics and Core Text. Every view that uses this has its y axis pointing down.
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ptr::null;
 use std::rc::Rc;
@@ -7,10 +7,11 @@ use std::rc::Rc;
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::Bool;
+use objc2::{MainThreadMarker, msg_send};
 use objc2_app_kit::{
-    NSColor, NSColorSpace, NSFont, NSFontWeightBold, NSFontWeightRegular, NSFontWeightSemibold, NSGraphicsContext, NSImage, NSImageSymbolConfiguration,
+    NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication, NSColor, NSColorSpace, NSFont, NSFontWeightBold, NSFontWeightRegular, NSFontWeightSemibold, NSGraphicsContext, NSImage, NSImageSymbolConfiguration, NSWorkspace,
 };
-use objc2_foundation::{NSRect, NSSize, NSString};
+use objc2_foundation::{NSArray, NSRect, NSSize, NSString};
 use objc2_core_foundation::{
     CFAttributedString, CFDictionary, CFNumber, CFRange, CFRetained, CFString, CFType, CGAffineTransform, CGPoint, CGRect, CGSize, kCFBooleanTrue,
 };
@@ -54,9 +55,12 @@ pub struct Theme {
     pub text_hex: u32,
     pub accent_hex: u32,
     pub white_hex: u32,
+    /// What matters less, and what only tells apart.
     pub grey: Color,
-    pub light: Color,
+    pub faint: Color,
     pub line: Color,
+    /// Behind the chosen row of the list while it has the keyboard.
+    pub select: Color,
     pub selected: Color,
     /// The chosen row of the list while another part of the window has the keyboard, and the chosen place beside it.
     pub idle: Color,
@@ -65,25 +69,18 @@ pub struct Theme {
     pub important: Color,
     /// Behind text that the person has chosen.
     pub chosen_text: Color,
-    /// Names, previews and dates of the older mails of a conversation.
-    pub older: Color,
-    pub oldest: Color,
     pub pill: Color,
     /// Behind the word that some mails of a conversation are not shown.
     pub band: Color,
     pub flagged: Color,
     pub draft: Color,
     pub field: Color,
-    pub place: Color,
     /// Behind a control under the pointer, and behind one that is held down.
     pub over: Color,
     pub down: Color,
-    pub file: Color,
-    /// A word at the bottom of the window, what is written on it, and its shadow.
-    pub toast: Color,
-    pub on_toast: Color,
+    /// Under what floats over the mail where macOS has no glass yet.
     pub shade: Color,
-    pub title: Font,
+    look: Look,
     pub strong: Font,
     pub plain: Font,
     pub preview: Font,
@@ -97,8 +94,9 @@ pub struct Theme {
     pub initial: Font,
     pub subject: Font,
     pub answer: Font,
-    /// The headings in Settings.
+    /// Over the accounts, and over a part of a page in Settings.
     pub tag: Font,
+    pub heading: Font,
     pub note: Font,
     /// What stands before a field.
     pub label: Font,
@@ -116,7 +114,7 @@ pub fn themed<R>(f: impl FnOnce(&Theme) -> R) -> R {
 
 /// From now on everything is drawn like this. Says whether that is a change.
 pub fn dress(dark: bool, adapts: bool) -> bool {
-    let other = themed(|t| (t.dark, t.adapts, t.accent_hex) != (dark, adapts, accent()));
+    let other = themed(|t| (t.dark, t.adapts, t.look) != (dark, adapts, look(dark)));
     if other {
         THEME.set(Rc::new(Theme::new(dark, adapts)));
     }
@@ -135,11 +133,34 @@ pub fn on_paper<R>(f: impl FnOnce() -> R) -> R {
     out
 }
 
-/// The colour that the person has chosen for their Mac.
-fn accent() -> u32 {
-    let Some(color) = NSColor::controlAccentColor().colorUsingColorSpace(&NSColorSpace::sRGBColorSpace()) else { return 0x007aff };
-    let part = |value: f64| (value.clamp(0.0, 1.0) * 255.0).round() as u32;
-    part(color.redComponent()) << 16 | part(color.greenComponent()) << 8 | part(color.blueComponent())
+/// Colours as macOS has them, each with how much it covers: the accent, a chosen row, words, lesser words, the least, lines, the ground, chosen
+/// text, red, orange and yellow.
+type Look = [(u32, f64); 11];
+
+/// They follow the accent colour, the theme and the contrast that the person has chosen for their Mac.
+fn look(dark: bool) -> Look {
+    // SAFETY: the names live as long as the program.
+    let both = unsafe { [NSAppearanceNameAqua, NSAppearanceNameDarkAqua] };
+    let name = both[usize::from(dark)];
+    // The one of the app also knows whether more contrast is wanted. Paper is light in a dark app, and then it does not count.
+    let now = MainThreadMarker::new().map(|mtm| NSApplication::sharedApplication(mtm).effectiveAppearance());
+    let fits = |now: &Retained<NSAppearance>| now.bestMatchFromAppearancesWithNames(&NSArray::from_slice(&both)).is_some_and(|best| &*best == name);
+    let found = Rc::new(Cell::new(Look::default()));
+    let out = found.clone();
+    let read = RcBlock::new(move || {
+        let part = |value: f64| (value.clamp(0.0, 1.0) * 255.0).round() as u32;
+        out.set([
+            NSColor::controlAccentColor(), NSColor::selectedContentBackgroundColor(), NSColor::labelColor(), NSColor::secondaryLabelColor(), NSColor::tertiaryLabelColor(),
+            NSColor::separatorColor(), NSColor::textBackgroundColor(), NSColor::selectedTextBackgroundColor(), NSColor::systemRedColor(), NSColor::systemOrangeColor(),
+            NSColor::systemYellowColor(),
+        ].map(|color| color.colorUsingColorSpace(&NSColorSpace::sRGBColorSpace()).map_or((0x80_80_80, 1.0), |color| {
+            (part(color.redComponent()) << 16 | part(color.greenComponent()) << 8 | part(color.blueComponent()), color.alphaComponent())
+        })));
+    });
+    if let Some(look) = now.filter(fits).or_else(|| NSAppearance::appearanceNamed(name)) {
+        look.performAsCurrentDrawingAppearance(&read);
+    }
+    found.get()
 }
 
 /// One of the colours above for AppKit's own views.
@@ -156,45 +177,44 @@ impl Theme {
 
     fn new(dark: bool, adapts: bool) -> Self {
         let pick = |light: u32, night: u32| if dark { night } else { light };
-        let accent_hex = accent();
-        let accent = rgb(accent_hex);
+        let look = look(dark);
+        let [accent, select, text, grey, faint, line, white, chosen_text, red, orange, yellow] = look.map(|(hex, alpha)| rgba(hex, alpha));
+        let (accent_hex, white_hex) = (look[0].0, look[6].0);
         let rgb = |light: u32, night: u32| rgb(pick(light, night));
-        let veil = |light: f64, night: f64| if dark { rgba(0xffffff, night) } else { rgba(0x000000, light) };
+        // SAFETY: the method exists since macOS 10.10.
+        let contrast: bool = unsafe { msg_send![&NSWorkspace::sharedWorkspace(), accessibilityDisplayShouldIncreaseContrast] };
+        let more = if contrast { 2.0 } else { 1.0 };
+        let veil = |light: f64, night: f64| if dark { rgba(0xffffff, night * more) } else { rgba(0x000000, light * more) };
         // SAFETY: these statics are plain numbers that AppKit exports.
         let (regular, half, bold) = unsafe { (NSFontWeightRegular, NSFontWeightSemibold, NSFontWeightBold) };
         Self {
             dark,
             adapts,
-            white: rgb(0xffffff, 0x1e1e1f),
-            text: rgb(0x000000, 0xffffff),
+            white,
+            text,
             accent,
             on_accent: rgb(0xffffff, 0xffffff),
             text_hex: pick(0x000000, 0xffffff),
             accent_hex,
-            white_hex: pick(0xffffff, 0x1e1e1f),
-            grey: rgb(0x676c72, 0xa9adb1),
-            light: rgb(0x868c93, 0x8b9096),
-            line: rgb(0xe8ebed, 0x363738),
-            selected: rgb(0xdfedf9, 0x24374a),
+            white_hex,
+            grey,
+            faint,
+            line,
+            select,
+            selected: rgba(accent_hex, if dark { 0.3 } else { 0.15 }),
             idle: veil(0.08, 0.13),
             mark: rgb(0xffd41a, 0x7a6200),
-            important: rgb(0xffd41a, 0xffd41a),
-            chosen_text: rgb(0xb3d7ff, 0x3f638b),
-            older: rgb(0x656565, 0xb9bbbd),
-            oldest: rgb(0xaeb0b2, 0x85888b),
-            pill: rgb(0xe7e7e7, 0x3a3b3d),
-            band: rgb(0xe6f4ff, 0x20303f),
-            flagged: rgb(0xfd7e31, 0xfd7e31),
-            draft: rgb(0xff485f, 0xff6b7d),
-            field: rgb(0xf8f8fa, 0x2a2a2c),
-            place: rgb(0x59656f, 0xa3abb2),
+            important: yellow,
+            chosen_text,
+            pill: veil(0.08, 0.14),
+            band: rgba(accent_hex, if dark { 0.2 } else { 0.1 }),
+            flagged: orange,
+            draft: red,
+            field: veil(0.035, 0.05),
             over: veil(0.045, 0.06),
             down: veil(0.1, 0.13),
-            file: rgb(0x606060, 0xc4c6c8),
-            toast: rgb(0x2b3034, 0x46494d),
-            on_toast: rgb(0xffffff, 0xffffff),
             shade: rgba(0x000000, if dark { 0.6 } else { 0.25 }),
-            title: Font::system(26.0, bold, 0.0),
+            look,
             strong: Font::system(14.0, half, 0.0),
             plain: Font::system(14.0, regular, 0.0),
             plain_small: Font::system(13.0, regular, 0.0),
@@ -207,8 +227,9 @@ impl Theme {
             initial: Font::system(17.0, half, 0.0),
             subject: Font::system(20.0, bold, 0.0),
             answer: Font::system(13.0, half, 0.0),
-            tag: Font::system(11.0, bold, 0.1),
-            note: Font::system(14.0, regular, 0.0),
+            tag: Font::system(11.0, half, 0.0),
+            heading: Font::system(13.0, bold, 0.0),
+            note: Font::system(13.0, regular, 0.0),
             label: Font::system(13.0, half, 0.0),
             icons: Icons::load(),
         }

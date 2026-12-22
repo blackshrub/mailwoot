@@ -12,7 +12,7 @@ use crate::button::{Button, Style};
 use crate::draw::{Pen, rect, themed};
 use crate::touch::glide;
 
-const HIGH: f64 = 48.0;
+const HIGH: f64 = 44.0;
 
 define_class!(
     // SAFETY: NSView may be subclassed, and only methods meant for it are overridden.
@@ -32,8 +32,8 @@ define_class!(
             let Some(pen) = Pen::current() else { return };
             let area = self.bounds();
             themed(|t| {
-                pen.shadowed(2.0, 6.0, &t.shade, || pen.round(rect(8.0, 6.0, area.size.width - 16.0, HIGH - 14.0), 8.0, &t.toast));
-                pen.text(&t.side, &t.on_toast, self.ivars(), 22.0, 6.0, HIGH - 14.0, area.size.width - 40.0);
+                crate::glass::draw(&pen, t, area.size.width, HIGH);
+                pen.text(&t.side, &t.text, self.ivars(), 20.0, 0.0, HIGH, area.size.width - 36.0);
             });
         }
     }
@@ -42,7 +42,7 @@ define_class!(
 pub type Back = (&'static str, Box<dyn Fn()>);
 
 thread_local! {
-    static NOW: RefCell<Option<Retained<Toast>>> = const { RefCell::new(None) };
+    static NOW: RefCell<Option<Retained<NSView>>> = const { RefCell::new(None) };
     static TURN: Cell<u32> = const { Cell::new(0) };
 }
 
@@ -66,14 +66,15 @@ pub fn show(text: &str, back: Option<Back>, seconds: f64) {
                 hide();
                 act();
             };
-            toast.addSubview(&Button::new(mtm, rect(wide - button - 14.0, 9.0, button, 28.0), None, name, "", Style::Toast, false, act));
+            toast.addSubview(&Button::new(mtm, rect(wide - button - 10.0, 8.0, button, 28.0), None, name, "", Style::Toast, false, act));
         }
+        // VoiceOver says it, because it is gone before anybody could look for it.
+        speak(&root, text);
+        let toast = crate::glass::under(&toast);
         root.addSubview(&toast);
         toast.setAlphaValue(0.0);
         let shown = toast.clone();
         glide(0.15, move || shown.animator().setAlphaValue(1.0), || {});
-        // VoiceOver says it, because it is gone before anybody could look for it.
-        speak(&toast, text);
         NOW.set(Some(toast));
     });
     let _ = DispatchQueue::main().after(DispatchTime::try_from(Duration::from_secs_f64(seconds)).unwrap_or(DispatchTime::NOW), move || if TURN.get() == turn { hide() });

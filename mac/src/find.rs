@@ -40,8 +40,8 @@ define_class!(
         fn draw_rect(&self, _dirty: NSRect) {
             let Some(pen) = Pen::current() else { return };
             themed(|t| {
-                pen.shadowed(1.0, 4.0, &t.shade, || pen.round(rect(4.0, 4.0, WIDE - 8.0, HIGH - 8.0), 8.0, &t.field));
-                pen.icon(&t.icons.search, 14.0, 13.0, 18.0, &t.light);
+                crate::glass::draw(&pen, t, WIDE, HIGH);
+                pen.icon(&t.icons.search, 15.0, 13.0, 18.0, &t.grey);
                 pen.text_right(&t.time, &t.grey, &self.ivars().says.borrow(), WIDE - 104.0, 4.0, HIGH - 8.0);
             });
         }

@@ -135,9 +135,9 @@ fn draw_row(pen: &mut Pen, state: &RowState, size: NSSize) {
         // On the accent colour everything is white, and a little less so what matters less.
         let bright = selected && KEYS.get();
         let soft = rgba(0xffffff, 0.85);
-        let (ink, grey, light, accent) = if bright { (&t.on_accent, &soft, &soft, &t.on_accent) } else { (&t.text, &t.grey, &t.light, &t.accent) };
+        let (ink, grey, accent) = if bright { (&t.on_accent, &soft, &t.on_accent) } else { (&t.text, &t.grey, &t.accent) };
         if selected {
-            pen.round(ground, 12.0, if bright { &t.accent } else { &t.idle });
+            pen.round(ground, 12.0, if bright { &t.select } else { &t.idle });
         } else {
             if over.is_some() {
                 pen.round(ground, 12.0, &t.over);
@@ -158,7 +158,7 @@ fn draw_row(pen: &mut Pen, state: &RowState, size: NSSize) {
                 if over == Some(RING) {
                     pen.disc(ring, &t.down);
                 }
-                pen.border(ring, 9.0, light);
+                pen.border(ring, 9.0, grey);
             }
         }
         // What nobody has read yet, and what has a flag, shows at the very edge.
@@ -212,7 +212,7 @@ fn draw_row(pen: &mut Pen, state: &RowState, size: NSSize) {
         }
         pen.text(if mail.unread { &t.chosen } else { &t.side }, ink, &mail.subject, text + ahead, 35.5, 18.0, right - text - ahead - if clip { 24.0 } else { 0.0 });
         if clip {
-            pen.icon(&t.icons.clip, right - 16.0, 36.0, 16.0, light);
+            pen.icon(&t.icons.clip, right - 16.0, 36.0, 16.0, grey);
         }
         if lines > 0 {
             pen.paragraph(&t.preview, grey, &mail.preview, text, 57.5, LINE, right - text, lines.into());
@@ -228,9 +228,9 @@ fn draw_row(pen: &mut Pen, state: &RowState, size: NSSize) {
             if n > 0 && x + card > right {
                 break;
             }
-            pen.border(rect(x, top, card.min(right - x), 28.0), 14.0, if bright { light } else { &t.line });
-            pen.icon(t.icons.of_file(kind), x + 11.0, top + 6.0, 16.0, light);
-            pen.text(&t.preview, if bright { ink } else { &t.file }, name, x + 32.0, top + 5.0, 18.0, right - x - 44.0);
+            pen.border(rect(x, top, card.min(right - x), 28.0), 14.0, if bright { grey } else { &t.line });
+            pen.icon(t.icons.of_file(kind), x + 11.0, top + 6.0, 16.0, grey);
+            pen.text(&t.preview, if bright { ink } else { &t.grey }, name, x + 32.0, top + 5.0, 18.0, right - x - 44.0);
             x += card + 8.0;
         }
     });

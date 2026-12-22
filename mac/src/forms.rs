@@ -6,7 +6,7 @@ use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSAccessibility, NSButton, NSControl, NSControlStateValueOff, NSControlStateValueOn, NSControlTextEditingDelegate, NSEvent, NSFont, NSMenuItem, NSPopUpButton, NSTextField, NSTextFieldDelegate, NSView,
+    NSAccessibility, NSButton, NSControl, NSControlSize, NSControlStateValueOff, NSControlStateValueOn, NSControlTextEditingDelegate, NSEvent, NSFont, NSMenuItem, NSPopUpButton, NSSwitch, NSTextField, NSTextFieldDelegate, NSView,
 };
 use objc2_core_foundation::CGRect;
 use objc2_foundation::{NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString};
@@ -17,10 +17,10 @@ use crate::touch::Touch;
 type Paint = Box<dyn Fn(&Pen, &Theme, CGRect)>;
 type Then<T> = Rc<dyn Fn(T)>;
 
-/// Left edge of a page, the step between two controls, and where the lines between two sections begin and end.
-pub const LEFT: f64 = 46.0;
-pub const STEP: f64 = 35.0;
-const RULE: (f64, f64) = (14.0, 716.0);
+/// Left edge of a page, the step between two controls, and how far the ground of a section goes around what stands on it.
+pub const LEFT: f64 = 40.0;
+pub const STEP: f64 = 36.0;
+const AROUND: f64 = 16.0;
 
 define_class!(
     /// Hears what a control of AppKit has to say.
@@ -111,6 +111,12 @@ define_class!(
                     }
                 }
             });
+        }
+
+        /// Escape closes the window, as in the system's own settings.
+        #[unsafe(method(cancelOperation:))]
+        fn cancel(&self, _sender: Option<&objc2::runtime::AnyObject>) {
+            self.window().inspect(|window| window.performClose(None));
         }
 
         #[unsafe(method(mouseMoved:))]
@@ -224,11 +230,14 @@ pub struct Form<'a> {
     pub page: &'a Page,
     pub x: f64,
     pub y: f64,
+    /// Where the ground of the section starts that is being filled, and whether something stands on it.
+    card: Option<f64>,
+    filled: bool,
 }
 
 impl<'a> Form<'a> {
     pub fn new(page: &'a Page) -> Self {
-        Self { page, x: LEFT, y: 34.0 }
+        Self { page, x: LEFT, y: 14.0, card: None, filled: false }
     }
 
     fn mtm(&self) -> MainThreadMarker {
@@ -268,21 +277,49 @@ impl<'a> Form<'a> {
         self.hear(control, then);
     }
 
-    /// The heading of a section. All but the first have a line above.
-    pub fn head(&mut self, title: &str) {
-        if self.y > 40.0 {
-            self.y += 20.0;
-            self.paint(rect(RULE.0, self.y, RULE.1 - RULE.0, 1.0), |pen, t, area| pen.fill(area, &t.line));
-            self.y += 38.0;
+    /// Ends the ground of a section. It lies under everything that was put on it.
+    fn close(&mut self) {
+        if let Some(top) = self.card.take() {
+            let area = rect(LEFT - AROUND, top, self.wide() + 2.0 * AROUND, self.y - top);
+            self.page.ivars().paints.borrow_mut().insert(0, (area, Box::new(|pen, t, area| pen.round(area, 12.0, &t.field))));
+            self.y += 22.0;
         }
-        self.small(title);
     }
 
-    /// The same without a line above.
+    /// The width of what stands on a section.
+    fn wide(&self) -> f64 {
+        self.page.frame().size.width - 2.0 * LEFT
+    }
+
+    /// One more line on a section, with a thin line above all but the first.
+    fn row(&mut self) {
+        if self.card.is_some() && std::mem::replace(&mut self.filled, true) {
+            self.paint(rect(self.x, self.y - 6.5, LEFT + self.wide() - self.x, 1.0), |pen, t, area| pen.fill(area, &t.line));
+        }
+    }
+
+    /// Puts a control of a section at its right edge, as the settings of macOS do.
+    fn at_right(&self, control: &NSView) {
+        if self.card.is_some() {
+            let frame = control.frame();
+            control.setFrameOrigin(NSPoint::new(LEFT + self.wide() - frame.size.width, frame.origin.y));
+        }
+    }
+
+    /// A section: its heading, and what follows on a ground of its own.
+    pub fn head(&mut self, title: &str) {
+        self.close();
+        self.small(title);
+        self.card = Some(self.y - 6.0);
+        self.filled = false;
+        self.y += 7.0;
+    }
+
+    /// Only the heading.
     pub fn small(&mut self, title: &str) {
-        let (area, title) = (rect(self.x, self.y, 500.0, 16.0), title.to_uppercase());
-        self.paint(area, move |pen, t, area| _ = pen.text(&t.tag, &t.light, &title, area.origin.x, area.origin.y, 16.0, area.size.width));
-        self.y += 29.0;
+        let (area, title) = (rect(self.x, self.y, 500.0, 18.0), title.to_string());
+        self.paint(area, move |pen, t, area| _ = pen.text(&t.heading, &t.text, &title, area.origin.x, area.origin.y, 18.0, area.size.width));
+        self.y += 30.0;
     }
 
     /// Words in grey, over as many lines as they need.
@@ -305,12 +342,21 @@ impl<'a> Form<'a> {
         self.x + wide + 8.0
     }
 
-    /// A box to tick.
-    pub fn check(&mut self, words: &str, on: bool, then: impl Fn(bool) + 'static) -> Retained<NSButton> {
-        // SAFETY: without a target nothing is called.
-        let button = unsafe { NSButton::checkboxWithTitle_target_action(&NSString::from_str(words), None, None, self.mtm()) };
-        self.tick(&button, words, on, then);
-        button
+    /// A switch at the end of its line.
+    pub fn check(&mut self, words: &str, on: bool, then: impl Fn(bool) + 'static) {
+        self.row();
+        let end = self.before(words);
+        let button = NSSwitch::new(self.mtm());
+        button.setControlSize(NSControlSize::Mini);
+        button.sizeToFit();
+        let size = button.frame().size;
+        button.setFrame(rect(end, self.y + (24.0 - size.height) / 2.0, size.width, size.height));
+        self.at_right(&button);
+        button.setState(if on { NSControlStateValueOn } else { NSControlStateValueOff });
+        button.setAccessibilityLabel(Some(&NSString::from_str(words)));
+        self.hear(&button, move |from| then(from.downcast::<NSSwitch>().is_ok_and(|button| button.state() == NSControlStateValueOn)));
+        self.add(&button);
+        self.y += STEP;
     }
 
     /// One of several, of which only one is on. They belong together because they stand on the same page and tell the same ear.
@@ -336,8 +382,10 @@ impl<'a> Form<'a> {
 
     /// Words with a menu of names behind them. `then` gets the number of the chosen one.
     pub fn choice(&mut self, words: &str, names: &[String], now: usize, then: impl Fn(usize) + 'static) -> Retained<NSPopUpButton> {
-        let x = self.before(words);
+        self.row();
+        let x = self.before(words.trim_end_matches(':'));
         let button = self.menu(rect(x, self.y - 1.0, 100.0, 26.0), words, names, now, then);
+        self.at_right(&button);
         self.y += STEP;
         button
     }
@@ -381,7 +429,8 @@ impl<'a> Form<'a> {
         field
     }
 
-    pub fn done(&self) {
+    pub fn done(&mut self) {
+        self.close();
         self.page.end(self.y + 30.0);
     }
 }

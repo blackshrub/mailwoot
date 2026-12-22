@@ -38,6 +38,8 @@ pub struct Reader {
     /// The toolbar of that window. The one of the window with the list belongs to that window.
     header: Option<Retained<Header>>,
     finder: RefCell<Option<Retained<Finder>>>,
+    /// What the finder stands on in the window.
+    under: RefCell<Option<Retained<NSView>>>,
     stack: RefCell<Option<Retained<Stack>>>,
     open: Cell<Option<u32>>,
     /// The width that the pages on the paper were laid out for.
@@ -174,7 +176,7 @@ impl Reader {
         let header = window.as_deref().map(|window| Header::new(window, None));
         let (scroll, paper) = Paper::new(mtm, area);
         let room = Cell::new(paper.room());
-        Self { scroll, paper, pictures, pages, window, header, finder: RefCell::default(), stack: RefCell::default(), open: Cell::new(None), room, asked: RefCell::default() }
+        Self { scroll, paper, pictures, pages, window, header, finder: RefCell::default(), under: RefCell::default(), stack: RefCell::default(), open: Cell::new(None), room, asked: RefCell::default() }
     }
 
     /// The buttons of the toolbar need a conversation to work on.
@@ -368,7 +370,9 @@ impl Reader {
         let finder = self.finder.borrow_mut().get_or_insert_with(|| {
             let pane = self.scroll.frame();
             let finder = Finder::new(self.scroll.mtm(), NSPoint::new(pane.origin.x + pane.size.width - find::WIDE - 16.0, pane.origin.y + 4.0));
-            root.addSubview(&finder);
+            let under = crate::glass::under(&finder);
+            root.addSubview(&under);
+            self.under.replace(Some(under));
             finder
         }).clone();
         self.paper.open_all();
@@ -392,9 +396,10 @@ impl Reader {
     }
 
     pub fn stop_seeking(&self) {
-        let Some(finder) = self.finder.take() else { return };
+        let Some(under) = self.under.take() else { return };
+        self.finder.take();
         self.paper.seek("");
-        finder.removeFromSuperview();
+        under.removeFromSuperview();
         if let Some(window) = self.paper.window() {
             window.makeFirstResponder(Some(&self.paper));
         }

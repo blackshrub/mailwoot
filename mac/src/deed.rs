@@ -13,8 +13,9 @@ use objc2_foundation::{NSString, NSURL};
 
 use crate::button::Pick;
 use crate::composer::{self, Start};
+use crate::draw::themed;
 use crate::settings;
-use crate::{keys, moment, picker, reader, toast, with_mails, with_window};
+use crate::{glass, header, moment, picker, reader, toast, with_mails, with_window};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Deed {
@@ -81,13 +82,13 @@ impl Deed {
             Flag => "Flag",
             Pin if any & PINNED != 0 => "Unpin Thread",
             Pin => "Pin Thread",
-            Snooze => "Snooze Thread...",
-            Move => "Move to Folder...",
-            Labels => "Apply Labels...",
-            Block => "Block Sender...",
+            Snooze => "Snooze Thread\u{2026}",
+            Move => "Move to Folder\u{2026}",
+            Labels => "Apply Labels\u{2026}",
+            Block => "Block Sender\u{2026}",
             Leave => "Unsubscribe",
-            Print => "Print Thread...",
-            Pdf => "Export to PDF...",
+            Print => "Print Thread\u{2026}",
+            Pdf => "Export to PDF\u{2026}",
             Original => "Show Original",
             Find => "Find in Thread",
             Popout => "Open in New Window",
@@ -113,8 +114,16 @@ impl Deed {
             ReplyAll => |i| &i.reply_all,
             Block => |i| &i.block,
             Forward => |i| &i.forward,
-            _ => |i| &i.more,
+            Leave => |i| &i.leave,
+            Find => |i| &i.search,
+            Pdf => |i| &i.pdf,
+            Original => |i| &i.code,
+            CopyLink => |i| &i.link,
         }
+    }
+
+    fn symbol(self, any: u16) -> &'static str {
+        themed(|t| self.icon(any)(&t.icons).symbol)
     }
 
     /// From its name in the settings.
@@ -167,12 +176,20 @@ pub fn chosen() -> Vec<u32> {
     mails
 }
 
+/// Puts a symbol before a menu item, as macOS does since 26.
+pub fn picture(item: &NSMenuItem, name: &str) {
+    if glass::is_there() {
+        item.setImage(header::symbol(name, "").as_deref());
+    }
+}
+
 /// Gives a menu item the words that fit its conversations, and says whether it can be chosen.
 pub fn validate(item: &NSMenuItem) -> bool {
     let (Some(deed), mails) = (ALL.get(item.tag() as usize), targets(item)) else { return false };
     let (mut any, mut all, mut account) = (0, 0, None);
     with_mails(|own| (any, all, account) = own.flags(&mails));
     item.setTitle(&NSString::from_str(deed.name(any, all)));
+    picture(item, deed.symbol(any));
     deed.fits(&mails, any, all, account)
 }
 
@@ -199,7 +216,8 @@ pub fn menu(mtm: MainThreadMarker, mails: &[u32], reader: bool) -> Retained<NSMe
             item.setRepresentedObject(Some(&NSString::from_str(&named)));
         }
         item.setTag(deed.tag());
-        keys::show(&item, keys::of(deed));
+        // Apple shows the keys in the menu bar only.
+        picture(&item, deed.symbol(any));
         menu.addItem(&item);
     }
     menu

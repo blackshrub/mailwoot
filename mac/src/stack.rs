@@ -89,7 +89,7 @@ impl Stack {
         let (mut any, mut all, mut account) = (0, 0, None);
         crate::with_mails(|own| (any, all, account) = own.flags(mails));
         for (deed, button) in DEEDS.iter().zip(self.ivars().buttons.borrow().iter()) {
-            button.says(deed.name(any, all).trim_end_matches("..."));
+            button.says(deed.name(any, all).trim_end_matches("\u{2026}"));
             button.is_off(!deed.fits(mails, any, all, account));
         }
         self.setNeedsDisplay(true);

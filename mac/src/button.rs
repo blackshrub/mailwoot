@@ -18,9 +18,9 @@ pub enum Style {
     Main,
     /// White words on the accent colour.
     Full,
-    /// With a thin line around it.
+    /// On a grey ground.
     Framed,
-    /// On the dark ground of a toast.
+    /// Words in the accent colour on glass.
     Toast,
 }
 
@@ -167,20 +167,18 @@ impl Button {
         themed(|t| {
             let full = state.style == Style::Full;
             if full {
-                pen.round(area, high / 2.0, if state.off.get() { &t.light } else { &t.accent });
+                pen.round(area, high / 2.0, if state.off.get() { &t.grey } else { &t.accent });
             } else {
                 if state.on.get() {
                     pen.round(area, high / 2.0, &t.selected);
                 }
-                if state.style != Style::Toast {
-                    state.touch.draw(pen, t, 0, area, high / 2.0);
+                if state.style == Style::Framed {
+                    pen.round(area, high / 2.0, &t.pill);
                 }
-            }
-            if state.style == Style::Framed {
-                pen.border(area, high / 2.0, &t.line);
+                state.touch.draw(pen, t, 0, area, high / 2.0);
             }
             let color = match state.style {
-                _ if state.off.get() && !full => &t.light,
+                _ if state.off.get() && !full => &t.grey,
                 Style::Full => &t.on_accent,
                 Style::Main | Style::Toast => &t.accent,
                 _ if state.on.get() => &t.accent,

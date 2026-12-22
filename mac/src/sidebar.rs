@@ -232,11 +232,11 @@ impl Places {
             _ => return None,
         };
         let menu = NSMenu::new(self.mtm());
-        let mut names = vec![("New Label...", sel!(newLabel:))];
+        let mut names = vec![("New Label\u{2026}", sel!(newLabel:))];
         if label.is_some() {
-            names.extend([("Rename Label...", sel!(editLabel:)), ("Delete Label...", sel!(deleteLabel:))]);
+            names.extend([("Rename Label\u{2026}", sel!(editLabel:)), ("Delete Label\u{2026}", sel!(deleteLabel:))]);
         } else {
-            names.push(("Account Settings...", sel!(showAccount:)));
+            names.push(("Account Settings\u{2026}", sel!(showAccount:)));
         }
         for (name, action) in names {
             // SAFETY: the methods exist in this class and take the item, and any object may be kept with one.

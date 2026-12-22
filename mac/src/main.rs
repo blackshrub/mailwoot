@@ -1,4 +1,5 @@
 //! A mail window for the Mac in one native program.
+mod bar;
 mod button;
 mod composer;
 mod deed;
@@ -7,6 +8,7 @@ mod editor;
 mod files;
 mod find;
 mod forms;
+mod glass;
 mod header;
 mod icons;
 mod keys;
@@ -53,7 +55,7 @@ use objc2_app_kit::{
     NSMenuItem, NSModalResponse, NSScreen, NSSplitViewController, NSSplitViewItem, NSSystemColorsDidChangeNotification, NSText, NSTextField, NSTitlebarSeparatorStyle, NSView, NSViewController, NSWindow, NSWindowDidBecomeKeyNotification, NSWindowDidResignKeyNotification, NSWindowDidChangeOcclusionStateNotification, NSWindowDidDeminiaturizeNotification,
     NSWindowDidMiniaturizeNotification, NSWindowOcclusionState, NSWindowStyleMask, NSWindowWillCloseNotification,
 };
-use objc2_foundation::{NSArray, NSNotification, NSNotificationCenter, NSObject, NSObjectProtocol, NSSize, NSString, NSUserDefaults};
+use objc2_foundation::{NSArray, NSNotification, NSNotificationCenter, NSObject, NSObjectProtocol, NSSize, NSString, NSUserDefaults, ns_string};
 
 use crate::draw::rect;
 use crate::header::Header;
@@ -512,7 +514,12 @@ define_class!(
 
         #[unsafe(method(showSettings:))]
         fn show_settings(&self, _sender: Option<&NSObject>) {
-            prefs::open(prefs::Tab::General, None);
+            prefs::open(prefs::last(), None);
+        }
+
+        #[unsafe(method(showTemplates:))]
+        fn show_templates(&self, _sender: Option<&NSObject>) {
+            prefs::open(prefs::Tab::Templates, None);
         }
 
         #[unsafe(method(openPage:))]
@@ -695,7 +702,7 @@ pub fn redraw() {
         let Some(root) = window.contentView() else { continue };
         let mut mail = root.downcast_ref::<Root>().is_some();
         with_window(|w| mail |= w.window == window);
-        if mail || composer::is_ground(&root) || prefs::is_board(&root) {
+        if mail || composer::is_ground(&root) || prefs::is_it(&window) {
             window.setBackgroundColor(Some(&ground));
         }
         each(&root, &|view| {
@@ -817,7 +824,7 @@ pub fn ground(view: &NSView) -> Option<Retained<NSView>> {
 }
 
 /// One of the panes side by side, with a ground that ends under the toolbar.
-fn pane(mtm: MainThreadMarker, wide: f64, high: f64) -> (Retained<NSViewController>, Retained<Root>) {
+pub fn pane(mtm: MainThreadMarker, wide: f64, high: f64) -> (Retained<NSViewController>, Retained<Root>) {
     let (whole, ground) = (NSView::initWithFrame(NSView::alloc(mtm), rect(0.0, 0.0, wide, high)), root(mtm, wide, high));
     ground.setTranslatesAutoresizingMaskIntoConstraints(false);
     whole.addSubview(&ground);
@@ -891,7 +898,8 @@ fn build(mtm: MainThreadMarker) -> Window {
         split.setPosition_ofDividerAtIndex(sidebar::WIDTH, 0);
         split.setPosition_ofDividerAtIndex(sidebar::WIDTH + list::WIDTH, 1);
     }
-    split.setAutosaveName(Some(&NSString::from_str("mail")));
+    split.setAutosaveName(Some(ns_string!("mail")));
+    window.setFrameAutosaveName(ns_string!("mail"));
     Window { window, header, places, list, reader, place: Cell::new(START), wanted: RefCell::default(), searches: Cell::new(0), acting: Cell::new(false) }
 }
 
@@ -926,11 +934,11 @@ pub fn menu() {
     let menus = [
         ("Pulse Mail", vec![
             Do("About Pulse Mail", sel!(orderFrontStandardAboutPanel:), "", none), Page(2), Grey(format!("Version {}", env!("CARGO_PKG_VERSION"))), Line,
-            Do("Settings...", sel!(showSettings:), ",", cmd), Do("Add Account...", sel!(addAccount:), "", none), Line, Services, Line,
+            Do("Settings\u{2026}", sel!(showSettings:), ",", cmd), Do("Add Account\u{2026}", sel!(addAccount:), "", none), Line, Services, Line,
             Do("Hide Pulse Mail", sel!(hide:), "h", cmd), Do("Hide Others", sel!(hideOtherApplications:), "h", more(Held::Option)), Do("Show All", sel!(unhideAllApplications:), "", none), Line,
             Do("Quit Pulse Mail", sel!(terminate:), "q", cmd),
         ]),
-        ("File", vec![Key("New Email", What::New), Key("Check for Mail...", What::Refresh), Line, Do("Close Window", sel!(performClose:), "w", cmd), Entry::Deed(Deed::Print)]),
+        ("File", vec![Key("New Email", What::New), Key("Check for Mail", What::Refresh), Line, Do("Close Window", sel!(performClose:), "w", cmd), Entry::Deed(Deed::Print)]),
         ("Edit", vec![
             Do("Undo", sel!(undo:), "z", cmd), Do("Redo", sel!(redo:), "z", more(Held::Shift)), Line, Do("Cut", sel!(cut:), "x", cmd), Do("Copy", sel!(copy:), "c", cmd),
             Do("Paste", sel!(paste:), "v", cmd), Do("Paste without Style", sel!(pasteAsPlainText:), "v", more(Held::Option | Held::Shift)), Do("Select All", sel!(selectAll:), "a", cmd), Line,
@@ -938,7 +946,7 @@ pub fn menu() {
         ]),
         ("View", vec![
             Key("Previous Message", What::Step(-1)), Key("Next Message", What::Step(1)), Line, Key("Go to All Inbox", What::Go(Folder::Inbox)), Key("Go to Unread", What::Go(Folder::Unread)),
-            Key("Go to Sent", What::Go(Folder::Sent)), Line, Do("Toggle Sidebar", sel!(toggleSidebar:), "s", more(Held::Control)), Do("Enter Full Screen", sel!(toggleFullScreen:), "f", more(Held::Control)),
+            Key("Go to Sent", What::Go(Folder::Sent)), Line, Do("Show Sidebar", sel!(toggleSidebar:), "s", more(Held::Control)), Do("Enter Full Screen", sel!(toggleFullScreen:), "f", more(Held::Control)),
         ]),
         ("Thread", vec![
             Entry::Deed(Deed::Reply), Entry::Deed(Deed::ReplyAll), Entry::Deed(Deed::Forward), Line, Entry::Deed(Deed::Archive), Entry::Deed(Deed::Flag), Entry::Deed(Deed::Trash), Entry::Deed(Deed::Move),
@@ -947,7 +955,7 @@ pub fn menu() {
         ]),
         ("Window", vec![
             Do("Minimize", sel!(performMiniaturize:), "m", cmd), Do("Zoom", sel!(performZoom:), "m", more(Held::Control | Held::Option)), Line, Do("Message Viewer", sel!(messageViewer:), "0", cmd), Line,
-            Accounts, Do("Add Account...", sel!(addAccount:), "", none), Line, Do("Bring All to Front", sel!(arrangeInFront:), "", none),
+            Accounts, Do("Add Account\u{2026}", sel!(addAccount:), "", none), Line, Do("Bring All to Front", sel!(arrangeInFront:), "", none),
         ]),
         ("Help", vec![Page(0), Page(1)]),
     ];
@@ -977,6 +985,15 @@ pub fn menu() {
                     if let Some(n) = keys::KEYS.iter().position(|key| key.what == what) {
                         item.setTag(n as isize);
                         keys::show(&item, keys::KEYS[n].keys());
+                        deed::picture(&item, match what {
+                            What::New => "square.and.pencil",
+                            What::Refresh => "arrow.clockwise",
+                            What::Search => "text.magnifyingglass",
+                            What::Step(by) => if by < 0 { "chevron.up" } else { "chevron.down" },
+                            What::Go(Folder::Inbox) => "tray.2",
+                            What::Go(Folder::Unread) => "envelope.badge",
+                            _ => "paperplane",
+                        });
                     }
                     item
                 }
