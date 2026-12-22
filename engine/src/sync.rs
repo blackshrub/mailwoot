@@ -18,6 +18,7 @@ use crate::store::{self, Store};
 pub enum Method {
     Get,
     Post,
+    Put,
     Delete,
 }
 
@@ -29,6 +30,8 @@ pub struct Call {
     pub path: String,
     /// JSON.
     pub body: Option<String>,
+    /// The mail that goes with it.
+    pub raw: Option<Vec<u8>>,
 }
 
 #[derive(Clone, Debug)]
@@ -294,9 +297,10 @@ impl Sync {
         let mut waiting = store.0.prepare_cached("SELECT gmail, rank FROM unfetched WHERE account = ? ORDER BY rank LIMIT 20")?;
         let waiting = waiting.query_map([self.account], |row| Ok((row.get::<_, i64>(0)?.cast_unsigned(), row.get::<_, i64>(1)?)))?.collect::<Result<Vec<_>>>()?;
         if waiting.is_empty() && self.open.is_empty() {
-            let busy = "SELECT EXISTS (SELECT 1 FROM changes) OR EXISTS (SELECT 1 FROM outbox WHERE step != 4)";
-            if !store.0.prepare_cached(busy)?.query_row([], |row| row.get::<_, bool>(0))? {
-                self.idle = (self.pass.due.min(checked), store.writes());
+            let until = self.pass.due.min(checked);
+            let busy = format!("SELECT EXISTS (SELECT 1 FROM changes) OR EXISTS (SELECT 1 FROM outbox WHERE {})", outbox::WAITING);
+            if !store.0.prepare_cached(&busy)?.query_row([until], |row| row.get::<_, bool>(0))? {
+                self.idle = (until, store.writes());
             }
         }
         let next = waiting.into_iter().find(|(gmail, rank)| !self.fetching.contains(gmail) && (*rank < 0 || self.units > SPARE));
@@ -315,7 +319,7 @@ impl Sync {
         self.units -= units;
         self.calls += 1;
         self.open.insert(self.calls, job);
-        Call { number: self.calls, method, path, body }
+        Call { number: self.calls, method, path, body, raw: None }
     }
 
     fn next_post(&mut self, store: &mut Store, now: i64) -> Result<Option<Call>> {
@@ -324,9 +328,10 @@ impl Sync {
             let call = out.begin(step, &ask, now)?;
             Ok(Some((out, ask, call)))
         })?;
-        Ok(made.map(|(out, ask, (method, path, body))| {
+        Ok(made.map(|(out, ask, (method, path, body, raw))| {
             self.posting.push(out.id);
-            self.call(Job::Post(Box::new(out), ask), if method == Method::Post { 100.0 } else { 10.0 }, method, path, body)
+            let units = match method { Method::Post => 100.0, Method::Put => 15.0, _ => 10.0 };
+            Call { raw, ..self.call(Job::Post(Box::new(out), ask), units, method, path, body) }
         }))
     }
 

@@ -3,11 +3,14 @@
 //! A mail first becomes a draft at Gmail, and then that draft is sent. Gmail uses the draft up when it sends it, so after a lost answer the
 //! draft itself tells what happened: when it is still there after a minute, nothing went out and the same draft may be sent again. When it is
 //! gone, the sent copy in its conversation is the proof. Without that proof the person is told, and nothing is sent again.
+//!
+//! A mail that is still being written goes the same way as far as its draft, which is then replaced each time the person has changed it. All
+//! of this hangs on the Message-ID: it stays the same from the first word until the mail is sent or thrown away.
 use rusqlite::{OptionalExtension, Result, Transaction, params};
 use serde::Deserialize;
 
 use crate::changes;
-use crate::message::{Message, encode};
+use crate::message::Message;
 use crate::store::Store;
 use crate::sync::{Method, Reply};
 
@@ -15,6 +18,28 @@ use crate::sync::{Method, Reply};
 const LATE: i64 = 60_000;
 /// How long to look for the sent copy.
 const SEARCH: i64 = 300_000;
+/// So long the draft of a mail is remembered. After that it is looked for again, which takes one more call.
+const REMEMBERED: i64 = 86_400_000;
+
+/// What the person wants with a mail.
+const SEND: u8 = 0;
+const KEEP: u8 = 1;
+const AWAY: u8 = 2;
+
+/// The mails that have something to do before the time in the first parameter.
+pub(crate) const WAITING: &str = "(step != 4 OR wish = 2) AND NOT (step = 2 AND wish = 1 AND known = version AND untidy = 0) AND NOT (step IN (0, 2) AND wish = 0 AND after > ?1)";
+
+/// A mail as the person has written it so far.
+pub struct Written<'a> {
+    pub account: u16,
+    pub raw: &'a [u8],
+    /// Its Message-ID without the brackets.
+    pub marker: &'a str,
+    /// The conversation it answers.
+    pub thread: Option<u64>,
+    /// Gmail may have a draft of it already.
+    pub old: bool,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Step {
@@ -37,6 +62,7 @@ const STEPS: [Step; 7] = [Step::New, Step::Making, Step::Ready, Step::Sending, S
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Ask {
     Make,
+    Change,
     Find,
     Send,
     Look,
@@ -52,6 +78,9 @@ pub enum Post {
     Stuck(i64, String),
 }
 
+/// A call: how, where to, its JSON, and the mail that goes with it.
+pub(crate) type Going = (Method, String, Option<String>, Option<Vec<u8>>);
+
 #[derive(Clone, Debug)]
 pub(crate) struct Out {
     pub id: i64,
@@ -62,6 +91,9 @@ pub(crate) struct Out {
     at: i64,
     first: i64,
     untidy: bool,
+    /// Goes up with every change by the person. `known` is the one that Gmail's draft has.
+    version: i64,
+    known: i64,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -87,74 +119,125 @@ struct Thread<'a> {
 }
 
 impl Store {
-    /// Puts a mail in the outbox. It leaves at `after`, in milliseconds since 1970. `marker` is its Message-ID without the brackets, and `thread`
-    /// is the conversation it answers.
-    pub fn post(&mut self, account: u16, raw: &[u8], marker: &str, thread: Option<u64>, after: i64) -> Result<i64> {
+    /// Puts a mail in the outbox. It leaves at `after`, in milliseconds since 1970, or stays a draft without that. Gives its number, or nothing
+    /// when a mail with this marker is already on its way or thrown away: then it needs another marker.
+    pub fn write(&mut self, mail: &Written, after: Option<i64>) -> Result<Option<i64>> {
+        // An empty marker would find any draft.
+        if mail.marker.is_empty() || mail.marker.contains(|c: char| c.is_whitespace() || c.is_control()) {
+            return Ok(None);
+        }
+        let (wish, after) = (if after.is_some() { SEND } else { KEEP }, after.unwrap_or_default());
         self.step(|step| {
-            step.prepare_cached("INSERT INTO outbox (account, after, marker, raw, thread) VALUES (?, ?, ?, ?, ?)")?
-                .execute(params![account, after, marker, raw, thread.map_or(String::new(), |thread| format!("{thread:x}"))])?;
-            Ok(step.last_insert_rowid())
+            let known: Option<(i64, u8, u8)> = step.prepare_cached("SELECT id, step, wish FROM outbox WHERE account = ? AND marker = ?")?
+                .query_row(params![mail.account, mail.marker], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).optional()?;
+            match known {
+                Some((id, 0 | 1 | 2 | 4, SEND | KEEP)) => {
+                    // Nothing is under way for one that was stuck, so it may begin again.
+                    step.prepare_cached("UPDATE outbox SET raw = ?, after = ?, wish = ?, version = version + 1, trouble = '',
+                        step = CASE WHEN step != 4 THEN step WHEN draft = '' THEN 0 ELSE 2 END WHERE id = ?")?.execute(params![mail.raw, after, wish, id])?;
+                    Ok(Some(id))
+                }
+                Some(_) => Ok(None),
+                None => {
+                    let thread = mail.thread.map_or(String::new(), |thread| format!("{thread:x}"));
+                    step.prepare_cached("INSERT INTO outbox (account, after, marker, raw, thread, wish, step) VALUES (?, ?, ?, ?, ?, ?, ?)")?
+                        .execute(params![mail.account, after, mail.marker, mail.raw, thread, wish, if mail.old { Step::Making } else { Step::New } as u8])?;
+                    Ok(Some(step.last_insert_rowid()))
+                }
+            }
         })
     }
 
-    /// Takes a mail back that was not sent yet. False when it is too late.
+    /// Stops a mail that was not sent yet, and keeps it as a draft. False when it is too late.
     pub fn take_back(&mut self, id: i64) -> Result<bool> {
-        self.step(|step| {
-            Ok(step.execute("DELETE FROM outbox WHERE id = ? AND step = 0 AND untidy = 0", [id])? + step.execute("UPDATE outbox SET step = 6 WHERE id = ? AND step = 0 AND untidy = 1", [id])? > 0)
-        })
+        self.step(|step| Ok(step.execute("UPDATE outbox SET wish = 1 WHERE id = ? AND step IN (0, 1, 2) AND wish = 0", [id])? > 0))
+    }
+
+    /// Throws a mail away that was not sent, and its draft at Gmail with it.
+    pub fn throw_away(&mut self, id: i64) -> Result<()> {
+        self.step(|step| step.execute("UPDATE outbox SET wish = 2 WHERE id = ? AND step IN (0, 1, 2, 4)", [id]).map(|_| ()))
     }
 }
 
 /// The next mail that has something to do now.
 pub(crate) fn next(step: &Transaction, account: u16, busy: &[i64], now: i64) -> Result<Option<(Out, Ask)>> {
-    let mut all = step.prepare_cached("SELECT id, marker, thread, draft, step, at, first, untidy, after FROM outbox WHERE account = ? AND step != 4 ORDER BY id")?;
-    let mut rows = all.query([account])?;
-    while let Some(row) = rows.next()? {
+    let mut all = step.prepare_cached("SELECT id, marker, thread, draft, step, at, first, untidy, version, known, after, wish FROM outbox WHERE account = ? AND (step != 4 OR wish = 2) ORDER BY id")?;
+    let all = all.query_map([account], |row| {
         let out = Out {
             id: row.get(0)?, marker: row.get(1)?, thread: row.get(2)?, draft: row.get(3)?, step: STEPS[usize::from(row.get::<_, u8>(4)?).min(6)],
-            at: row.get(5)?, first: row.get(6)?, untidy: row.get(7)?,
+            at: row.get(5)?, first: row.get(6)?, untidy: row.get(7)?, version: row.get(8)?, known: row.get(9)?,
         };
+        Ok((out, row.get::<_, i64>(10)?, row.get::<_, u8>(11)?))
+    })?.collect::<Result<Vec<_>>>()?;
+    for (mut out, after, wish) in all {
+        if busy.contains(&out.id) {
+            continue;
+        }
+        if wish == AWAY && matches!(out.step, Step::New | Step::Making | Step::Ready | Step::Stuck) {
+            out.step = Step::Tidy;
+            out.leave(step, "")?;
+        }
         let rested = |ms: i64| now >= out.at + ms;
         let ask = match out.step {
-            Step::New if now >= row.get(8)? => Ask::Make,
+            Step::New if wish == KEEP || now >= after => Ask::Make,
             Step::Making if rested(3_000) => Ask::Find,
-            Step::Ready => Ask::Send,
+            Step::Ready if wish == SEND && now >= after => Ask::Send,
+            Step::Ready if wish == KEEP && out.known != out.version && rested(3_000) => Ask::Change,
+            // A lost answer may have left a second draft of it, or an older text in this one.
+            Step::Ready if wish == KEEP && out.untidy && now >= out.first + changes::LATE && rested(1_000) => Ask::Leftovers,
+            Step::Ready if wish == KEEP && !out.untidy && out.known == out.version && rested(REMEMBERED) => {
+                step.prepare_cached("DELETE FROM outbox WHERE id = ?")?.execute([out.id])?;
+                continue;
+            }
             Step::Sending if rested(2_000) => Ask::Look,
             Step::Gone if rested(1_000) => Ask::Proof,
-            Step::Tidy if now >= out.first + changes::LATE && rested(1_000) => if out.draft.is_empty() { Ask::Leftovers } else { Ask::Remove },
+            Step::Tidy if !out.draft.is_empty() && rested(1_000) => Ask::Remove,
+            Step::Tidy if out.untidy && now >= out.first + changes::LATE && rested(1_000) => Ask::Leftovers,
             _ => continue,
         };
-        if !busy.contains(&out.id) {
-            return Ok(Some((out, ask)));
-        }
+        return Ok(Some((out, ask)));
     }
     Ok(None)
 }
 
 impl Out {
     fn save(&self, step: &Transaction, trouble: &str) -> Result<()> {
-        step.prepare_cached("UPDATE outbox SET thread = ?, draft = ?, step = ?, at = ?, first = ?, untidy = ?, trouble = ? WHERE id = ?")?
-            .execute(params![self.thread, self.draft, self.step as u8, self.at, self.first, self.untidy, trouble, self.id]).map(|_| ())
+        step.prepare_cached("UPDATE outbox SET thread = ?, draft = ?, step = ?, at = ?, first = ?, untidy = ?, known = ?, trouble = ? WHERE id = ?")?
+            .execute(params![self.thread, self.draft, self.step as u8, self.at, self.first, self.untidy, self.known, trouble, self.id]).map(|_| ())
+    }
+
+    /// Writes it down, or forgets it when nothing is left to do.
+    fn leave(&self, step: &Transaction, trouble: &str) -> Result<()> {
+        if self.step == Step::Tidy && !self.untidy && self.draft.is_empty() {
+            return step.prepare_cached("DELETE FROM outbox WHERE id = ?")?.execute([self.id]).map(|_| ());
+        }
+        self.save(step, trouble)
     }
 
     /// Writes down that the call is about to go out, and gives the call.
-    pub fn begin(&self, step: &Transaction, ask: &Ask, now: i64) -> Result<(Method, String, Option<String>)> {
-        let found = format!("drafts?q=rfc822msgid:{}", self.marker);
+    pub fn begin(&self, step: &Transaction, ask: &Ask, now: i64) -> Result<Going> {
+        let found = format!("drafts?q=rfc822msgid:{}", in_address(&self.marker));
+        let raw = || step.prepare_cached("SELECT raw FROM outbox WHERE id = ?")?.query_row([self.id], |row| row.get::<_, Vec<u8>>(0)).map(Some);
+        let thread = if self.thread.is_empty() { String::new() } else { format!(r#""threadId":"{}""#, self.thread) };
         Ok(match ask {
             Ask::Make => {
                 Self { step: Step::Making, at: now, first: now, untidy: true, ..self.clone() }.save(step, "")?;
-                let raw: Vec<u8> = step.prepare_cached("SELECT raw FROM outbox WHERE id = ?")?.query_row([self.id], |row| row.get(0))?;
-                let thread = if self.thread.is_empty() { String::new() } else { format!(r#","threadId":"{}""#, self.thread) };
-                (Method::Post, "drafts".into(), Some(format!(r#"{{"message":{{"raw":"{}"{thread}}}}}"#, encode(&raw))))
+                (Method::Post, "drafts".into(), Some(format!(r#"{{"message":{{{thread}}}}}"#)), raw()?)
+            }
+            Ask::Change => {
+                Self { at: now, first: now, untidy: true, ..self.clone() }.save(step, "")?;
+                (Method::Put, format!("drafts/{}", self.draft), Some(format!(r#"{{"message":{{{thread}}}}}"#)), raw()?)
             }
             Ask::Send => {
                 Self { step: Step::Sending, at: now, first: now, ..self.clone() }.save(step, "")?;
-                (Method::Post, "drafts/send".into(), Some(format!(r#"{{"id":"{}"}}"#, self.draft)))
+                // A changed mail goes along once more: a change whose answer was lost may still reach the draft, and bring an older text back.
+                let raw = if self.version > 1 || self.known != self.version { raw()? } else { None };
+                (Method::Post, "drafts/send".into(), Some(format!(r#"{{"id":"{}","message":{{{thread}}}}}"#, self.draft)), raw)
             }
-            Ask::Find | Ask::Leftovers => (Method::Get, found, None),
-            Ask::Look => (Method::Get, format!("drafts/{}?format=minimal", self.draft), None),
-            Ask::Proof => (Method::Get, format!("threads/{}?format=minimal", self.thread), None),
-            Ask::Remove => (Method::Delete, format!("drafts/{}", self.draft), None),
+            Ask::Find | Ask::Leftovers => (Method::Get, found, None, None),
+            Ask::Look => (Method::Get, format!("drafts/{}?format=minimal", self.draft), None, None),
+            Ask::Proof => (Method::Get, format!("threads/{}?format=minimal", self.thread), None, None),
+            Ask::Remove => (Method::Delete, format!("drafts/{}", self.draft), None, None),
         })
     }
 
@@ -174,8 +257,12 @@ impl Out {
                 let draft: Draft = serde_json::from_slice(body).unwrap_or_default();
                 // Without a readable number the draft is looked for, as after a lost answer.
                 (self.step, self.untidy) = if draft.id.is_empty() { (Step::Making, true) } else { (Step::Ready, self.untidy) };
-                (self.draft, self.thread) = (draft.id, draft.message.thread_id);
+                (self.draft, self.thread, self.known) = (draft.id, draft.message.thread_id, self.version);
             }
+            (Ask::Change, Reply::Answer(200, _)) => self.known = self.version,
+            (Ask::Change, _) if reply.is_lost() => (self.first, self.untidy) = (now, true),
+            // Somebody threw the draft away elsewhere, but the person here goes on writing.
+            (Ask::Change, Reply::Answer(404, _)) => (self.step, self.draft) = (Step::New, String::new()),
             (Ask::Make, _) if reply.is_lost() => (self.step, self.first, self.untidy) = (Step::Making, now, true),
             (Ask::Send, _) if reply.is_lost() => (self.step, self.first) = (Step::Sending, now),
             (Ask::Send, Reply::Answer(200, _)) => {
@@ -183,7 +270,7 @@ impl Out {
                 (self.step, self.draft) = (Step::Tidy, String::new());
             }
             (Ask::Send, Reply::Answer(404, _)) => (self.step, self.first) = (Step::Gone, now),
-            (Ask::Make | Ask::Send, Reply::Answer(_, body)) => {
+            (Ask::Make | Ask::Change | Ask::Send, Reply::Answer(..500, body)) => {
                 self.step = Step::Stuck;
                 trouble = String::from_utf8_lossy(body).into_owned();
                 news = Some(Post::Stuck(self.id, trouble.clone()));
@@ -205,25 +292,32 @@ impl Out {
                     news = Some(Post::Sent(self.id));
                     (self.step, self.draft) = (Step::Tidy, String::new());
                 } else if now >= self.first + SEARCH {
-                    self.step = Step::Stuck;
+                    (self.step, self.draft) = (Step::Stuck, String::new());
                     news = Some(Post::Stuck(self.id, String::new()));
                 }
             }
             (Ask::Leftovers, Reply::Answer(200, body)) => {
                 let found: Drafts = serde_json::from_slice(body).unwrap_or_default();
-                match found.drafts.into_iter().next() {
+                match found.drafts.into_iter().find(|draft| draft.id != self.draft) {
+                    // The mail is still being written, so the other draft goes a way of its own.
+                    Some(draft) if self.step == Step::Ready => {
+                        step.prepare_cached("INSERT INTO outbox (account, after, marker, raw, thread, draft, step, wish) SELECT account, 0, '', x'', '', ?, 6, 2 FROM outbox WHERE id = ?")?
+                            .execute(params![draft.id, self.id])?;
+                    }
                     Some(draft) => self.draft = draft.id,
-                    None => self.untidy = false,
+                    // Changes whose answers were lost have come by now, maybe with an older text and after newer ones. So the last one goes once more.
+                    None => (self.untidy, self.known) = (false, 0),
                 }
             }
             (Ask::Remove, Reply::Answer(200 | 204 | 404, _)) => self.draft = String::new(),
             _ => {}
         }
-        if self.step == Step::Tidy && !self.untidy {
-            step.prepare_cached("DELETE FROM outbox WHERE id = ?")?.execute([self.id])?;
-        } else {
-            self.save(step, &trouble)?;
-        }
+        self.leave(step, &trouble)?;
         Ok(news)
     }
+}
+
+/// Text as a part of an address.
+fn in_address(text: &str) -> String {
+    text.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~@".contains(&b) { char::from(b).to_string() } else { format!("%{b:02X}") }).collect()
 }

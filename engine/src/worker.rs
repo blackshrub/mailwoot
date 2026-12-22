@@ -273,9 +273,18 @@ impl Worker {
                         continue;
                     }
                     let (id, back) = (own.account.id, self.back.clone());
-                    let Call { number, method, path, body } = call;
-                    let request = Request {
-                        method, url: format!("{}/gmail/v1/users/me/{path}", google.api_uri), token: own.token.clone(), kind: "application/json", body: body.map(String::into_bytes),
+                    let Call { number, method, path, body, raw } = call;
+                    let (api, token, body) = (&google.api_uri, own.token.clone(), body.map(String::into_bytes));
+                    let request = match raw {
+                        None => Request { method, url: format!("{api}/gmail/v1/users/me/{path}"), token, kind: "application/json", body },
+                        // Mails go up as they are, which allows large ones and saves a quarter of the bytes.
+                        Some(raw) => Request {
+                            method, url: format!("{api}/upload/gmail/v1/users/me/{path}?uploadType=multipart"), token, kind: "multipart/related; boundary=bagian-surat",
+                            body: Some([
+                                format!("--{MARK}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n").as_bytes(), &body.unwrap_or_default(),
+                                format!("\r\n--{MARK}\r\nContent-Type: message/rfc822\r\n\r\n").as_bytes(), &raw, format!("\r\n--{MARK}--\r\n").as_bytes(),
+                            ].concat()),
+                        },
                     };
                     (self.around.send)(request, Box::new(move |reply| drop(back.send(Event::Answer(id, number, reply)))));
                 }

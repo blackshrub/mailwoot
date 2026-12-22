@@ -61,6 +61,7 @@ pub fn sender() -> impl Fn(Request, Done) {
         asked.setHTTPMethod(&NSString::from_str(match request.method {
             Method::Get => "GET",
             Method::Post => "POST",
+            Method::Put => "PUT",
             Method::Delete => "DELETE",
         }));
         let head = |name: &str, value: &str| asked.setValue_forHTTPHeaderField(Some(&NSString::from_str(value)), &NSString::from_str(name));

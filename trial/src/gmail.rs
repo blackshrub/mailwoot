@@ -37,6 +37,8 @@ struct Mail {
     thread: u64,
     date: i64,
     marker: String,
+    /// What the person wrote, for mails of the outbox.
+    text: String,
     states: Vec<State>,
 }
 
@@ -86,6 +88,8 @@ pub struct Gmail {
     drafts: BTreeMap<String, u64>,
     /// How often each mail went out to its recipients.
     pub sent: HashMap<String, u32>,
+    /// The texts of the drafts and of the sent mails, by their markers.
+    pub said: HashMap<String, String>,
     next: u64,
     history: u64,
     /// Older records are gone.
@@ -105,7 +109,7 @@ impl Gmail {
             lag: *r.of(&[0, 0, 300, 5_000, 20_000]), early: r.chance(50), drops: r.chance(50), two: r.chance(50), page: *r.of(&[1, 2, 3, 100]), strict: r.chance(50),
             lies: *r.of(&[0, 0, 20]), forgets: r.chance(20), fixed: 0,
         };
-        Self { r, now, address: String::new(), habits, mails: BTreeMap::new(), records: vec![], drafts: BTreeMap::new(), sent: HashMap::new(), next: 0x18f0_0000_0000, history: 1000, oldest: 0, lied: 0 }
+        Self { r, now, address: String::new(), habits, mails: BTreeMap::new(), records: vec![], drafts: BTreeMap::new(), sent: HashMap::new(), said: HashMap::new(), next: 0x18f0_0000_0000, history: 1000, oldest: 0, lied: 0 }
     }
 
     /// Without surprises, for trials of what is around the engine.
@@ -129,7 +133,7 @@ impl Gmail {
         let (id, seen) = (self.next, self.now + self.r.below(self.habits.lag + 1) as i64);
         self.records.push(Record { id: self.history, seen, mail: id, what: What::Added });
         let state = State { seen, history: self.history, labels: Some(set(labels)) };
-        self.mails.insert(id, Mail { thread: thread.unwrap_or(id), date: self.now, marker: marker.into(), states: vec![state] });
+        self.mails.insert(id, Mail { thread: thread.unwrap_or(id), date: self.now, marker: marker.split('#').next().unwrap_or_default().into(), text: marker.into(), states: vec![state] });
         id
     }
 
@@ -141,8 +145,9 @@ impl Gmail {
         self.mails.iter().filter_map(|(id, mail)| Some((*id, mail.thread, mail.states.last()?.labels.as_ref()?))).collect()
     }
 
-    pub fn draft_count(&self) -> usize {
-        self.drafts.len()
+    /// The texts of all drafts with this marker.
+    pub fn drafts_of(&self, marker: &str) -> Vec<&str> {
+        self.drafts.values().map(|id| &self.mails[id]).filter(|mail| mail.marker == marker).map(|mail| &*mail.text).collect()
     }
 
     fn state(&mut self, id: u64, labels: Option<Labels>) {
@@ -209,6 +214,7 @@ impl Gmail {
         let (path, query) = call.path.split_once('?').unwrap_or((&call.path, ""));
         let ask = |name: &str| query.split('&').find_map(|pair| pair.strip_prefix(name)?.strip_prefix('='));
         let body: Value = call.body.as_ref().map_or(Value::Null, |body| serde_json::from_str(body).expect("the engine writes JSON"));
+        let raw = call.raw.as_ref().map(|raw| std::str::from_utf8(raw).expect("the trial writes text"));
         let names = |name: &str| -> Vec<String> { body[name].as_array().map_or(vec![], |list| list.iter().map(|label| label.as_str().unwrap().into()).collect()) };
         let ok = |value: Value| Reply::Answer(200, value.to_string().into_bytes());
         let no = |code: u16| Reply::Answer(code, format!(r#"{{"error":{{"code":{code}}}}}"#).into_bytes());
@@ -292,18 +298,29 @@ impl Gmail {
                 ok(json!({ "history": list, "historyId": self.top().to_string(), "nextPageToken": more.then(|| seen[seen.len() - 1].id.to_string()) }))
             }
             (Method::Post, ["drafts"]) => {
-                let raw = base64::engine::general_purpose::URL_SAFE.decode(body["message"]["raw"].as_str().unwrap()).unwrap();
-                let id = self.arrive(&["DRAFT"], &String::from_utf8(raw).unwrap(), body["message"]["threadId"].as_str().map(hex));
+                let id = self.arrive(&["DRAFT"], raw.expect("a mail for the draft"), body["message"]["threadId"].as_str().map(hex));
                 let draft = format!("r{id}");
                 self.drafts.insert(draft.clone(), id);
                 ok(json!({ "id": draft, "message": { "id": format!("{id:x}"), "threadId": format!("{:x}", self.mails[&id].thread) } }))
             }
+            (Method::Put, ["drafts", draft]) => match self.drafts.get(*draft).copied() {
+                Some(old) => {
+                    let thread = self.mails[&old].thread;
+                    self.erase(old);
+                    let id = self.arrive(&["DRAFT"], raw.expect("a mail for the draft"), Some(thread));
+                    self.drafts.insert((*draft).into(), id);
+                    ok(json!({ "id": draft, "message": { "id": format!("{id:x}"), "threadId": format!("{thread:x}") } }))
+                }
+                None => no(404),
+            },
             (Method::Post, ["drafts", "send"]) => match self.drafts.remove(body["id"].as_str().unwrap()) {
                 Some(id) => {
                     let (marker, thread) = (self.mails[&id].marker.clone(), self.mails[&id].thread);
                     *self.sent.entry(marker.clone()).or_default() += 1;
+                    let text = raw.map_or_else(|| self.mails[&id].text.clone(), String::from);
+                    self.said.insert(marker, text.clone());
                     self.erase(id);
-                    let sent = self.arrive(&["SENT"], &marker, Some(thread));
+                    let sent = self.arrive(&["SENT"], &text, Some(thread));
                     ok(json!({ "id": format!("{sent:x}"), "threadId": format!("{thread:x}") }))
                 }
                 None => no(404),

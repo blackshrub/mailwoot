@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use engine::changes::{Action, Undo};
 use engine::index::{Filter, INBOX, Index, SPAM, TRASH, UNREAD};
-use engine::outbox::Post;
+use engine::outbox::{Post, Written};
 use engine::store::{Account, Store, stop_after};
 use engine::sync::{Call, Reply, Sync};
 
@@ -93,6 +93,14 @@ fn expected(labels: &mut Labels, action: Action, label: &str) {
     }
 }
 
+/// What the person wants with a mail.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Fate {
+    Sent,
+    Kept,
+    Away,
+}
+
 fn run(seed: u64, dir: &Path, trace: bool) -> Report {
     let mut r = Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
     for _ in 0..8 {
@@ -129,7 +137,7 @@ fn run(seed: u64, dir: &Path, trace: bool) -> Report {
     // Gmail itself may have dropped the person's labels of these.
     let mut dropped: BTreeSet<u64> = BTreeSet::new();
     let mut undo: Option<(Undo, Vec<(u64, Option<Labels>)>)> = None;
-    let mut posts: BTreeMap<String, (i64, bool)> = BTreeMap::new();
+    let mut posts: BTreeMap<String, (i64, Fate, u32)> = BTreeMap::new();
     let (mut stuck, mut told) = (0, 0);
     let mut left = 4 + r.below(26);
     let mut trouble = true;
@@ -240,20 +248,41 @@ fn run(seed: u64, dir: &Path, trace: bool) -> Report {
             }
             let ids: Vec<u64> = seen.keys().copied().filter(|id| !seen[id].1.contains("DRAFT")).collect();
             match r.below(10) {
-                0 | 1 => {
+                0 => {
                     let marker = format!("mail-{}@contoh.example", posts.len());
                     let thread = if ids.is_empty() || r.chance(50) { None } else { Some(seen[r.of(&ids)].0) };
-                    let id = a.store.post(1, marker.as_bytes(), &marker, thread, now + 5_000).unwrap();
-                    log(now, &format!("send {marker} {thread:?}"));
-                    posts.insert(marker, (id, true));
+                    let send = r.chance(50);
+                    let text = format!("{marker}#0");
+                    let written = Written { account: 1, raw: text.as_bytes(), marker: &marker, thread, old: false };
+                    let id = a.store.write(&written, send.then_some(now + 5_000)).unwrap().expect("a new marker is free");
+                    log(now, &format!("write {text} {thread:?}, send {send}"));
+                    posts.insert(marker, (id, if send { Fate::Sent } else { Fate::Kept }, 0));
                     report.posts += 1;
                 }
-                2 if !posts.is_empty() => {
-                    let marker = posts.keys().next_back().unwrap().clone();
-                    let id = posts[&marker].0;
-                    if posts[&marker].1 && a.store.take_back(id).unwrap() {
-                        log(now, &format!("take back {marker}"));
-                        posts.insert(marker, (id, false));
+                1 | 2 if !posts.is_empty() => {
+                    let marker = r.of(&posts.keys().cloned().collect::<Vec<_>>()).clone();
+                    let (id, fate, version) = posts[&marker];
+                    match fate {
+                        Fate::Sent => if a.store.take_back(id).unwrap() {
+                            log(now, &format!("take back {marker}"));
+                            posts.insert(marker, (id, Fate::Kept, version));
+                        },
+                        Fate::Kept if r.chance(20) => {
+                            log(now, &format!("throw away {marker}"));
+                            a.store.throw_away(id).unwrap();
+                            posts.insert(marker, (id, Fate::Away, version));
+                        }
+                        Fate::Kept => {
+                            // The program forgets a draft after a day, and a draft may come from another program.
+                            let forget = "DELETE FROM outbox WHERE marker = ? AND step = 2 AND wish = 1 AND known = version AND untidy = 0 AND at < ?";
+                            let old = rusqlite::Connection::open(&path).unwrap().execute(forget, rusqlite::params![marker, now - 100_000]).unwrap() > 0;
+                            let send = r.chance(40);
+                            let text = format!("{marker}#{}", version + 1);
+                            log(now, &format!("change {text}, old {old}, send {send}"));
+                            let id = a.store.write(&Written { account: 1, raw: text.as_bytes(), marker: &marker, thread: None, old }, send.then_some(now + 5_000)).unwrap().expect("a draft can be changed");
+                            posts.insert(marker, (id, if send { Fate::Sent } else { Fate::Kept }, version + 1));
+                        }
+                        Fate::Away => {}
                     }
                 }
                 3 | 4 if undo.is_some() => {
@@ -334,7 +363,7 @@ fn run(seed: u64, dir: &Path, trace: bool) -> Report {
         // Everything has come to rest: nothing is waiting, and it has been so for a while.
         if !trouble && app.is_some() && turn % 16 == 0 {
             let db = rusqlite::Connection::open(&path).unwrap();
-            let busy: i64 = db.query_row("SELECT (SELECT count(*) FROM changes) + (SELECT count(*) FROM outbox WHERE step != 4) + (SELECT count(*) FROM unfetched)
+            let busy: i64 = db.query_row("SELECT (SELECT count(*) FROM changes) + (SELECT count(*) FROM outbox WHERE step != 4 AND NOT (step = 2 AND wish = 1 AND known = version AND untidy = 0)) + (SELECT count(*) FROM unfetched)
                 + (SELECT count(*) FROM accounts WHERE history = 0 OR listing IS NOT NULL)", [], |row| row.get(0)).unwrap();
             match calm_since {
                 _ if busy > 0 => calm_since = None,
@@ -368,14 +397,18 @@ fn run(seed: u64, dir: &Path, trace: bool) -> Report {
             bad.push(format!("told of {told} changes and {stuck} mails that failed, for no reason"));
         }
     }
-    for (marker, (_, wanted)) in &posts {
-        let sent = gmail.sent.get(marker).copied().unwrap_or(0);
-        if sent != u32::from(*wanted) {
-            bad.push(format!("{marker} went out {sent} times, wanted {wanted}"));
+    for (marker, (_, fate, version)) in &posts {
+        let (sent, last) = (gmail.sent.get(marker).copied().unwrap_or(0), format!("{marker}#{version}"));
+        if sent != u32::from(*fate == Fate::Sent) {
+            bad.push(format!("{marker} went out {sent} times, wanted {fate:?}"));
         }
-    }
-    if gmail.draft_count() > 0 {
-        bad.push(format!("{} drafts are left over", gmail.draft_count()));
+        if sent > 0 && gmail.said[marker] != last {
+            bad.push(format!("{} went out and the person wrote {last}", gmail.said[marker]));
+        }
+        let drafts = gmail.drafts_of(marker);
+        if if *fate == Fate::Kept { drafts != [&last] } else { !drafts.is_empty() } {
+            bad.push(format!("the drafts are {drafts:?} and the person wrote {last}, wanted {fate:?}"));
+        }
     }
     // The lists in memory are those of a fresh start.
     if let Some(a) = &mut app {

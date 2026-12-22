@@ -241,11 +241,6 @@ impl Message<'_> {
     }
 }
 
-/// For the raw text of a mail that is sent.
-pub fn encode(raw: &[u8]) -> String {
-    BASE64URL.encode(raw)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -280,7 +275,7 @@ mod tests {
     #[test]
     fn reads_a_mail_with_files() {
         let part = |kind: &str, name: &str, headers: &str, text: &[u8]| {
-            format!(r#"{{"mimeType":"{kind}","filename":"{name}","headers":[{headers}],"body":{{"size":1,"data":"{}"}}}}"#, encode(text))
+            format!(r#"{{"mimeType":"{kind}","filename":"{name}","headers":[{headers}],"body":{{"size":1,"data":"{}"}}}}"#, BASE64URL.encode(text))
         };
         let json = format!(
             r#"{{"id":"18f","threadId":"18e","labelIds":["INBOX"],"historyId":"77","internalDate":"1797897600123","snippet":"Halo &amp; salam","new":1,

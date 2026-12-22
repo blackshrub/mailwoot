@@ -13,7 +13,9 @@ use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_cl
 use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep, NSApplication, NSImage};
 use objc2_core_foundation::CFRetained;
 use objc2_core_graphics::{CGBitmapContextCreate, CGBitmapContextCreateImage, CGColorSpace, CGContext, CGImage, CGImageAlphaInfo};
-use objc2_foundation::{NSDictionary, NSError, NSNumber, NSObject, NSObjectProtocol, NSString};
+use objc2_foundation::{
+    NSData, NSDictionary, NSError, NSMutableURLRequest, NSNumber, NSObject, NSObjectProtocol, NSString, NSURL, NSURLResponse, NSURLSession, NSURLSessionConfiguration,
+};
 use objc2_web_kit::{WKNavigation, WKNavigationDelegate, WKSnapshotConfiguration, WKWebView, WKWebViewConfiguration};
 
 use crate::draw::{Pen, rect, themed};
@@ -126,6 +128,22 @@ fn draw(page: &Page, pictures: &Pictures, mail: u32, high: f64) -> Option<(CFRet
     CGBitmapContextCreateImage(Some(&to)).map(|image| (image, took))
 }
 
+/// The first call to Gmail after a start, with and without HTTP/3 taken for granted. No account is involved, and the answer is an error page.
+fn first_calls() -> Vec<String> {
+    let url = NSURL::URLWithString(&NSString::from_str("https://gmail.googleapis.com/")).expect("a valid address");
+    (0..12).map(|n| {
+        let asked = NSMutableURLRequest::requestWithURL(&url);
+        asked.setAssumesHTTP3Capable(n % 2 == 1);
+        let (tell, told) = std::sync::mpsc::channel();
+        let done = RcBlock::new(move |_: *mut NSData, response: *mut NSURLResponse, _: *mut NSError| drop(tell.send(!response.is_null())));
+        let start = Instant::now();
+        // SAFETY: the block takes what the system hands over, and the sender may be used on any thread.
+        unsafe { NSURLSession::sessionWithConfiguration(&NSURLSessionConfiguration::ephemeralSessionConfiguration()).dataTaskWithRequest_completionHandler(&asked, &done) }.resume();
+        let came = told.recv_timeout(std::time::Duration::from_secs(4)).unwrap_or(false);
+        format!("panggilan {} {:.1} {came}", if n % 2 == 1 { "h3" } else { "biasa" }, start.elapsed().as_secs_f64() * 1e3)
+    }).collect()
+}
+
 pub fn run(mtm: MainThreadMarker, from: PathBuf, out: PathBuf) -> ! {
     for name in ["g-kita", "g-web"] {
         std::fs::create_dir_all(out.join(name)).expect("the folder for the results can be made");
@@ -140,6 +158,7 @@ pub fn run(mtm: MainThreadMarker, from: PathBuf, out: PathBuf) -> ! {
     let start = Instant::now();
     let mut fonts = Fonts::new(Box::new(Letters::default()));
     lines.push(format!("huruf siap {:.3}", start.elapsed().as_secs_f64() * 1e3));
+    lines.extend(first_calls());
     let pictures = Pictures::new(out.clone());
     for (mail, (name, html)) in mails.iter().enumerate() {
         let mail = mail as u32;

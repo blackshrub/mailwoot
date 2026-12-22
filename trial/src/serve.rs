@@ -55,14 +55,19 @@ impl Server {
             }
             return (200, answer.to_string().into_bytes());
         }
-        if path != "/batch/gmail/v1" {
-            return self.one(method, path, token, (!body.is_empty()).then(|| text.into_owned()));
+        let mark = kind.split_once("boundary=").map(|(_, mark)| format!("--{mark}")).unwrap_or_default();
+        if let Some(path) = path.strip_prefix("/upload").and_then(|path| path.strip_suffix("?uploadType=multipart")) {
+            let parts: Vec<&str> = text.split(&format!("{mark}\r\n")).skip(1).map(|part| part.split_once("\r\n\r\n").expect("a complete part").1).collect();
+            let raw = parts[1].strip_suffix(&format!("\r\n{mark}--\r\n")).expect("the last mark");
+            return self.one(method, path, token, Some(parts[0].trim_end().into()), Some(raw.into()));
         }
-        let mark = format!("--{}", kind.split_once("boundary=").expect("the kind names the mark").1);
+        if path != "/batch/gmail/v1" {
+            return self.one(method, path, token, (!body.is_empty()).then(|| text.into_owned()), None);
+        }
         let mut out = String::new();
         for part in text.split(&mark).filter(|part| part.contains("GET ")) {
             let of = |from: &str, to: &str| part.split_once(from).and_then(|(_, rest)| rest.split_once(to)).expect("a complete part").0;
-            let (code, json) = self.one(Method::Get, of("GET ", " HTTP/1.1\r\n"), of("Authorization: Bearer ", "\r\n"), None);
+            let (code, json) = self.one(Method::Get, of("GET ", " HTTP/1.1\r\n"), of("Authorization: Bearer ", "\r\n"), None, None);
             let json = String::from_utf8(json).unwrap();
             out += &format!("\r\n--batch_x\r\nContent-Type: application/http\r\nContent-ID: <response-{}>\r\n\r\nHTTP/1.1 {code} X\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{json}\r\n", of("Content-ID: <", ">"));
         }
@@ -70,7 +75,7 @@ impl Server {
         (200, (out.replace("\r\n\r\n--batch_x", "\r\n--batch_x") + "--batch_x--\r\n").into_bytes())
     }
 
-    fn one(&mut self, method: Method, path: &str, token: &str, body: Option<String>) -> (u16, Vec<u8>) {
+    fn one(&mut self, method: Method, path: &str, token: &str, body: Option<String>, raw: Option<Vec<u8>>) -> (u16, Vec<u8>) {
         let account = self.accounts.iter_mut().enumerate().find(|(n, account)| token == format!("akses-{n}-{}", account.token));
         let Some((_, account)) = account.filter(|(_, account)| !account.revoked) else { return (401, br#"{"error":{"code":401,"message":"Invalid Credentials"}}"#.to_vec()) };
         if account.closed {
@@ -80,7 +85,7 @@ impl Server {
         if let Some(id) = path.strip_prefix("messages/").and_then(|rest| rest.strip_suffix("?format=full")) {
             self.fetched.push((id.into(), account.gmail.now));
         }
-        match account.gmail.call(&Call { number: 0, method, path, body }, None) {
+        match account.gmail.call(&Call { number: 0, method, path, body, raw }, None) {
             Reply::Answer(code, body) => (code, body),
             _ => (503, vec![]),
         }
@@ -136,6 +141,7 @@ fn serve(mut stream: &TcpStream, server: &Mutex<Server>) -> Option<()> {
     let method = match first.next()? {
         "GET" => Method::Get,
         "POST" => Method::Post,
+        "PUT" => Method::Put,
         _ => Method::Delete,
     };
     let mut body = vec![0; of("Content-Length").parse().unwrap_or(0)];

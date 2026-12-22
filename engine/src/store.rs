@@ -120,13 +120,22 @@ const TABLES: &str = "
         at INTEGER NOT NULL DEFAULT 0,
         first INTEGER NOT NULL DEFAULT 0,
         untidy INTEGER NOT NULL DEFAULT 0,
-        trouble TEXT NOT NULL DEFAULT ''
+        trouble TEXT NOT NULL DEFAULT '',
+        wish INTEGER NOT NULL DEFAULT 0,
+        version INTEGER NOT NULL DEFAULT 1,
+        known INTEGER NOT NULL DEFAULT 0
     );
     -- Whom the person deals with, counted when a mail comes in.
     CREATE TABLE people (address TEXT PRIMARY KEY, name TEXT NOT NULL, sent INTEGER NOT NULL, received INTEGER NOT NULL, last INTEGER NOT NULL) WITHOUT ROWID;
     -- Mails whose words are not safely in the word index yet.
     CREATE TABLE unread_words (mail INTEGER PRIMARY KEY REFERENCES mails (id) ON DELETE CASCADE);
-    PRAGMA user_version = 1;";
+    PRAGMA user_version = 2;";
+
+/// From the first version to the second: mails that are still being written.
+const DRAFTS: &str = "ALTER TABLE outbox ADD COLUMN wish INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE outbox ADD COLUMN version INTEGER NOT NULL DEFAULT 1;
+    ALTER TABLE outbox ADD COLUMN known INTEGER NOT NULL DEFAULT 0;
+    PRAGMA user_version = 2;";
 
 /// Mails that a search found are fetched after new mail, which has far lower ranks, and before all others.
 const WANTED: i64 = 1_000_000;
@@ -137,7 +146,8 @@ impl Store {
         db.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON; PRAGMA mmap_size = 268435456;")?;
         match db.pragma_query_value(None, "user_version", |row| row.get(0))? {
             0 => db.execute_batch(&format!("BEGIN; {TABLES} COMMIT;"))?,
-            1 => {}
+            1 => db.execute_batch(&format!("BEGIN; {DRAFTS} COMMIT;"))?,
+            2 => {}
             newer => return Err(rusqlite::Error::IntegralValueOutOfRange(0, newer)),
         }
         Ok(Self(db))
