@@ -50,6 +50,17 @@ impl App {
     }
 }
 
+/// As `kill -9` does it: the files stay as they are this moment, while a store that is closed first tidies them up.
+fn die(app: &mut Option<App>, path: &Path) {
+    let file = |end: &str| PathBuf::from(format!("{}{end}", path.display()));
+    std::fs::copy(path, file("-kept")).unwrap();
+    std::fs::copy(file("-wal"), file("-kept-wal")).unwrap();
+    *app = None;
+    let _ = std::fs::remove_file(file("-shm"));
+    std::fs::rename(file("-kept"), path).unwrap();
+    std::fs::rename(file("-kept-wal"), file("-wal")).unwrap();
+}
+
 /// What the store has: number at Gmail, conversation and labels.
 fn kept(path: &Path) -> BTreeMap<u64, (u64, Labels)> {
     let db = rusqlite::Connection::open(path).unwrap();
@@ -98,7 +109,10 @@ fn run(seed: u64, dir: &Path, trace: bool) -> Report {
     for _ in 0..r.below(12) {
         let place = *r.of(&["INBOX", "INBOX", "SENT", "TRASH", "SPAM", "Label_1"]);
         let labels = if r.chance(30) { vec![place, "UNREAD"] } else { vec![place] };
-        gmail.arrive(&labels, "", None);
+        let id = gmail.arrive(&labels, "", None);
+        if phone && r.chance(5) {
+            gmail.habits.fixed = id;
+        }
     }
     log(now, &format!("{:?} phone {phone}", gmail.habits));
 
@@ -147,7 +161,7 @@ fn run(seed: u64, dir: &Path, trace: bool) -> Report {
                 Event::Back { life: of, number, reply } if of == life && app.is_some() => {
                     let a = app.as_mut().unwrap();
                     if a.sync.answer(&mut a.store, number, &reply, now).is_err() {
-                        app = None;
+                        die(&mut app, &path);
                     }
                 }
                 Event::Back { .. } => {}
@@ -159,7 +173,7 @@ fn run(seed: u64, dir: &Path, trace: bool) -> Report {
                 Ok(Some(call)) => call,
                 Ok(None) => break,
                 Err(_) => {
-                    app = None;
+                    die(&mut app, &path);
                     break;
                 }
             };
@@ -179,7 +193,7 @@ fn run(seed: u64, dir: &Path, trace: bool) -> Report {
                 // Carried out long after the program gave up on it.
                 5..8 => {
                     events.push((now + go, lost(Reply::Lost)));
-                    events.push((now + go + r.below(55_000) as i64, Event::Run { life, call, part: None, back: None, answer: None }));
+                    events.push((now + go + r.below(68_000) as i64, Event::Run { life, call, part: None, back: None, answer: None }));
                 }
                 _ => events.push((now + go, Event::Run { life, call, part: None, back: Some(back), answer: None })),
             }
@@ -191,7 +205,7 @@ fn run(seed: u64, dir: &Path, trace: bool) -> Report {
         }
         // It is killed, now or after the next few steps that it writes.
         if trouble && app.is_some() && r.below(400) == 0 {
-            if r.chance(50) { app = None } else { stop_after(r.below(12) as u32) }
+            if r.chance(50) { die(&mut app, &path) } else { stop_after(r.below(12) as u32) }
         }
         if app.is_none() {
             if awake_at == 0 {
@@ -307,6 +321,14 @@ fn run(seed: u64, dir: &Path, trace: bool) -> Report {
             trouble = false;
             stop_after(u32::MAX);
             gmail.calm();
+        }
+        // What the person did stays on the screen, whatever comes in late. This is so when nobody else changes anything.
+        if !phone && !gmail.habits.drops && gmail.habits.lies == 0 && turn % 16 == 0 && report.bad.is_empty() {
+            for (id, (_, labels)) in kept(&path) {
+                if expect.get(&id).is_some_and(|want| *want != labels && !want.contains("DRAFT")) {
+                    report.bad.push(format!("{id:x} shows {labels:?} for a while and the person wants {:?}", expect[&id]));
+                }
+            }
         }
         // Everything has come to rest: nothing is waiting, and it has been so for a while.
         if !trouble && app.is_some() && turn % 16 == 0 {

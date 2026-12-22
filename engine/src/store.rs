@@ -108,7 +108,8 @@ const TABLES: &str = "
     ) WITHOUT ROWID;
     -- Mails to send. See outbox.rs for the steps.
     CREATE TABLE outbox (
-        id INTEGER PRIMARY KEY,
+        -- Never used again either, or taking one mail back could take back another.
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
         account INTEGER NOT NULL,
         after INTEGER NOT NULL,
         marker TEXT NOT NULL,

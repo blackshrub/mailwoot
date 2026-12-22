@@ -69,9 +69,11 @@ pub struct Habits {
     /// One unknown mail makes Gmail refuse the whole batch.
     strict: bool,
     /// Percent of changes that get an OK and are not made.
-    lies: u64,
+    pub lies: u64,
     /// The list of mails forgets its page numbers.
     forgets: bool,
+    /// Gmail never lets a call change the labels of this mail.
+    pub fixed: u64,
 }
 
 pub struct Gmail {
@@ -100,7 +102,7 @@ impl Gmail {
     pub fn new(mut r: Random, now: i64) -> Self {
         let habits = Habits {
             lag: *r.of(&[0, 0, 300, 5_000, 20_000]), early: r.chance(50), drops: r.chance(50), two: r.chance(50), page: *r.of(&[1, 2, 3, 100]), strict: r.chance(50),
-            lies: *r.of(&[0, 0, 20]), forgets: r.chance(20),
+            lies: *r.of(&[0, 0, 20]), forgets: r.chance(20), fixed: 0,
         };
         Self { r, now, habits, mails: BTreeMap::new(), records: vec![], drafts: BTreeMap::new(), sent: HashMap::new(), next: 0x18f0_0000_0000, history: 1000, oldest: 0, lied: 0 }
     }
@@ -229,7 +231,7 @@ impl Gmail {
             },
             (Method::Post, ["messages", "batchModify"]) => {
                 let ids: Vec<u64> = names("ids").iter().map(|id| hex(id)).collect();
-                if self.habits.strict && ids.iter().any(|id| self.labels(*id).is_none()) {
+                if ids.contains(&self.habits.fixed) || self.habits.strict && ids.iter().any(|id| self.labels(*id).is_none()) {
                     return no(400);
                 }
                 if self.lies() {
@@ -244,6 +246,9 @@ impl Gmail {
                 let id = hex(id);
                 if self.labels(id).is_none() {
                     return no(404);
+                }
+                if id == self.habits.fixed {
+                    return no(400);
                 }
                 if !self.lies() {
                     self.change(id, &names("addLabelIds"), &names("removeLabelIds"));
