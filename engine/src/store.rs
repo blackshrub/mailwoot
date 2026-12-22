@@ -1,9 +1,10 @@
 //! Every mail on disk, in one SQLite file. What changes often is a narrow table of its own, so it loads and saves quickly.
+use std::cell::Cell;
 use std::io::{Read, Write};
 use std::path::Path;
 
 use flate2::{Compression, read::DeflateDecoder, write::DeflateEncoder};
-use rusqlite::{Connection, OptionalExtension, Result, params};
+use rusqlite::{Connection, OptionalExtension, Result, Transaction, params};
 
 use crate::index::{DRAFT, Index, Mail, SENT, SPAM, TRASH};
 use crate::people::{People, Person, addresses};
@@ -31,27 +32,48 @@ pub struct Account {
     pub color: u32,
 }
 
+#[derive(Clone, Debug)]
 pub struct New {
     /// The number that Gmail gives a mail for good, within its account.
     pub gmail: u64,
     pub mail: Mail,
+    /// The last change of this mail that Gmail had counted when it was fetched.
+    pub history: u64,
     pub head: Head,
     /// Always HTML. A plain text is made into HTML when it comes in.
     pub body: Option<String>,
 }
 
-pub struct Store(Connection);
+pub struct Store(pub(crate) Connection);
+
+thread_local! {
+    static STOP: Cell<u32> = const { Cell::new(u32::MAX) };
+}
+
+/// For trials: the thread's store fails right after so many more steps, as if the program had been killed there.
+pub fn stop_after(steps: u32) {
+    STOP.set(steps);
+}
 
 const TABLES: &str = "
-    CREATE TABLE accounts (id INTEGER PRIMARY KEY, name TEXT NOT NULL, address TEXT NOT NULL UNIQUE, color INTEGER NOT NULL);
+    CREATE TABLE accounts (id INTEGER PRIMARY KEY, name TEXT NOT NULL, address TEXT NOT NULL UNIQUE, color INTEGER NOT NULL,
+        -- Changes at Gmail are read from here on. 0 before the first contact, or when Gmail no longer knows the number.
+        history INTEGER NOT NULL DEFAULT 0,
+        -- Where the listing of all mails goes on. NULL when it is done, 'compare' when everything has to be compared.
+        listing TEXT,
+        -- When all mails and labels are compared with Gmail the next time, in milliseconds since 1970.
+        checked INTEGER NOT NULL DEFAULT 0
+    );
     CREATE TABLE mails (
-        id INTEGER PRIMARY KEY,
+        -- A number is never used again, because the lists and the word index know mails by it.
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
         account INTEGER NOT NULL,
         gmail INTEGER NOT NULL,
         thread INTEGER NOT NULL,
         date INTEGER NOT NULL,
         flags INTEGER NOT NULL,
         labels BLOB NOT NULL,
+        history INTEGER NOT NULL DEFAULT 0,
         UNIQUE (account, gmail)
     );
     CREATE INDEX conversations ON mails (account, thread);
@@ -60,6 +82,43 @@ const TABLES: &str = "
         sender TEXT NOT NULL, recipients TEXT NOT NULL, subject TEXT NOT NULL, preview TEXT NOT NULL, files TEXT NOT NULL
     );
     CREATE TABLE bodies (mail INTEGER PRIMARY KEY REFERENCES mails (id) ON DELETE CASCADE, packed BLOB NOT NULL);
+    -- The person's own labels and Gmail's categories. What has a bit in `flags` is not in here.
+    CREATE TABLE labels (id INTEGER PRIMARY KEY, account INTEGER NOT NULL, gmail TEXT NOT NULL, name TEXT NOT NULL, UNIQUE (account, gmail));
+    -- Mails at Gmail that are not here yet, or have to be looked at again. The lowest rank comes first.
+    CREATE TABLE unfetched (account INTEGER NOT NULL, gmail INTEGER NOT NULL, rank INTEGER NOT NULL, PRIMARY KEY (account, gmail)) WITHOUT ROWID;
+    CREATE INDEX next_fetch ON unfetched (account, rank);
+    -- What the person changed and Gmail has not confirmed. `mails` already shows it, `server` is what Gmail had, NULL when that is unsure.
+    CREATE TABLE changes (
+        mail INTEGER NOT NULL REFERENCES mails (id) ON DELETE CASCADE,
+        label TEXT NOT NULL,
+        want INTEGER NOT NULL,
+        server INTEGER,
+        done INTEGER NOT NULL DEFAULT 0,
+        -- When the last call about it ended, 0 before there was one, and whether its answer got lost.
+        at INTEGER NOT NULL DEFAULT 0,
+        lost INTEGER NOT NULL DEFAULT 0,
+        -- Until when a call without an answer may still switch the label on or off. 0 again once the changes after that time are read.
+        late_on INTEGER NOT NULL DEFAULT 0,
+        late_off INTEGER NOT NULL DEFAULT 0,
+        tries INTEGER NOT NULL DEFAULT 0,
+        number INTEGER NOT NULL,
+        PRIMARY KEY (mail, label)
+    ) WITHOUT ROWID;
+    -- Mails to send. See outbox.rs for the steps.
+    CREATE TABLE outbox (
+        id INTEGER PRIMARY KEY,
+        account INTEGER NOT NULL,
+        after INTEGER NOT NULL,
+        marker TEXT NOT NULL,
+        raw BLOB NOT NULL,
+        thread TEXT NOT NULL,
+        draft TEXT NOT NULL DEFAULT '',
+        step INTEGER NOT NULL DEFAULT 0,
+        at INTEGER NOT NULL DEFAULT 0,
+        first INTEGER NOT NULL DEFAULT 0,
+        untidy INTEGER NOT NULL DEFAULT 0,
+        trouble TEXT NOT NULL DEFAULT ''
+    );
     -- Whom the person deals with, counted when a mail comes in.
     CREATE TABLE people (address TEXT PRIMARY KEY, name TEXT NOT NULL, sent INTEGER NOT NULL, received INTEGER NOT NULL, last INTEGER NOT NULL) WITHOUT ROWID;
     -- Mails whose words are not safely in the word index yet.
@@ -85,7 +144,7 @@ impl Store {
     }
 
     pub fn add_account(&self, account: &Account) -> Result<()> {
-        self.0.execute("INSERT INTO accounts VALUES (?, ?, ?, ?)", params![account.id, account.name, account.address, account.color]).map(|_| ())
+        self.0.execute("INSERT INTO accounts (id, name, address, color) VALUES (?, ?, ?, ?)", params![account.id, account.name, account.address, account.color]).map(|_| ())
     }
 
     pub fn load(&self) -> Result<Index> {
@@ -93,7 +152,7 @@ impl Store {
         let mut all = self.0.prepare("SELECT id, account, thread, date, flags, labels FROM mails")?;
         let mut rows = all.query([])?;
         while let Some(row) = rows.next()? {
-            let labels = row.get_ref(5)?.as_blob()?.as_chunks().0.iter().map(|n| u32::from_le_bytes(*n)).collect();
+            let labels = numbers(row.get_ref(5)?.as_blob()?);
             let thread = row.get::<_, i64>(2)?.cast_unsigned();
             index.put(&Mail { id: row.get(0)?, account: row.get(1)?, thread, date: row.get(3)?, flags: row.get(4)?, labels });
         }
@@ -102,40 +161,20 @@ impl Store {
 
     /// Adds mails in one step: either all of them are kept, or none. A mail that is there already stays as it is. Sets each `id`.
     pub fn add(&mut self, mails: &mut [New]) -> Result<()> {
+        self.step(|step| mails.iter_mut().try_for_each(|new| add(step, new).map(|_| ())))
+    }
+
+    /// Everything that `run` writes is kept together, or nothing of it.
+    pub(crate) fn step<T>(&mut self, run: impl FnOnce(&Transaction) -> Result<T>) -> Result<T> {
         let step = self.0.transaction()?;
-        {
-            let mut mail = step.prepare_cached("INSERT INTO mails (account, gmail, thread, date, flags, labels) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING")?;
-            let mut known = step.prepare_cached("SELECT id FROM mails WHERE account = ? AND gmail = ?")?;
-            let mut head = step.prepare_cached("INSERT INTO heads VALUES (?, ?, ?, ?, ?, ?)")?;
-            let mut body = step.prepare_cached("INSERT INTO bodies VALUES (?, ?)")?;
-            let mut words = step.prepare_cached("INSERT INTO unread_words VALUES (?)")?;
-            let mut person = step.prepare_cached(
-                "INSERT INTO people VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT DO UPDATE SET
-                 name = CASE WHEN excluded.name != '' AND (excluded.last >= last OR name = '') THEN excluded.name ELSE name END,
-                 sent = sent + excluded.sent, received = received + excluded.received, last = max(last, excluded.last)",
-            )?;
-            for new in mails {
-                let (m, h) = (&mut new.mail, &new.head);
-                let labels: Vec<u8> = m.labels.iter().flat_map(|n| n.to_le_bytes()).collect();
-                if mail.execute(params![m.account, new.gmail.cast_signed(), m.thread.cast_signed(), m.date, m.flags, labels])? == 0 {
-                    m.id = known.query_row(params![m.account, new.gmail.cast_signed()], |row| row.get(0))?;
-                    continue;
-                }
-                m.id = u32::try_from(step.last_insert_rowid()).map_err(|_| rusqlite::Error::IntegralValueOutOfRange(0, step.last_insert_rowid()))?;
-                head.execute(params![m.id, h.from, h.to, h.subject, h.preview, h.files])?;
-                if let Some(text) = &new.body {
-                    body.execute(params![m.id, pack(text)])?;
-                }
-                words.execute([m.id])?;
-                if m.flags & (DRAFT | SPAM | TRASH) == 0 {
-                    let sent = m.flags & SENT != 0;
-                    for (name, address) in addresses(if sent { &h.to } else { &h.from }) {
-                        person.execute(params![address, name, sent, !sent, m.date])?;
-                    }
-                }
-            }
+        let out = run(&step)?;
+        step.commit()?;
+        match STOP.get() {
+            u32::MAX => {}
+            0 => return Err(rusqlite::Error::InvalidQuery),
+            left => STOP.set(left - 1),
         }
-        step.commit()
+        Ok(out)
     }
 
     pub fn people(&self) -> Result<People> {
@@ -195,12 +234,51 @@ impl Store {
 
     /// These mails are in the word index for good.
     pub fn fed(&mut self, mails: &[u32]) -> Result<()> {
-        let step = self.0.transaction()?;
-        for mail in mails {
-            step.prepare_cached("DELETE FROM unread_words WHERE mail = ?")?.execute([mail])?;
-        }
-        step.commit()
+        self.step(|step| {
+            for mail in mails {
+                step.prepare_cached("DELETE FROM unread_words WHERE mail = ?")?.execute([mail])?;
+            }
+            Ok(())
+        })
     }
+}
+
+/// Adds a mail and sets its `id`. Says no when it is there already, and then changes nothing.
+pub(crate) fn add(step: &Transaction, new: &mut New) -> Result<bool> {
+    let (m, h) = (&mut new.mail, &new.head);
+    let gmail = new.gmail.cast_signed();
+    let mut mail = step.prepare_cached("INSERT INTO mails (account, gmail, thread, date, flags, labels, history) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING")?;
+    if mail.execute(params![m.account, gmail, m.thread.cast_signed(), m.date, m.flags, bytes(&m.labels), new.history.cast_signed()])? == 0 {
+        m.id = step.prepare_cached("SELECT id FROM mails WHERE account = ? AND gmail = ?")?.query_row(params![m.account, gmail], |row| row.get(0))?;
+        return Ok(false);
+    }
+    m.id = u32::try_from(step.last_insert_rowid()).map_err(|_| rusqlite::Error::IntegralValueOutOfRange(0, step.last_insert_rowid()))?;
+    step.prepare_cached("INSERT INTO heads VALUES (?, ?, ?, ?, ?, ?)")?.execute(params![m.id, h.from, h.to, h.subject, h.preview, h.files])?;
+    if let Some(text) = &new.body {
+        step.prepare_cached("INSERT INTO bodies VALUES (?, ?)")?.execute(params![m.id, pack(text)])?;
+    }
+    step.prepare_cached("INSERT INTO unread_words VALUES (?)")?.execute([m.id])?;
+    if m.flags & (DRAFT | SPAM | TRASH) == 0 {
+        let sent = m.flags & SENT != 0;
+        let mut person = step.prepare_cached(
+            "INSERT INTO people VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT DO UPDATE SET
+             name = CASE WHEN excluded.name != '' AND (excluded.last >= last OR name = '') THEN excluded.name ELSE name END,
+             sent = sent + excluded.sent, received = received + excluded.received, last = max(last, excluded.last)",
+        )?;
+        for (name, address) in addresses(if sent { &h.to } else { &h.from }) {
+            person.execute(params![address, name, sent, !sent, m.date])?;
+        }
+    }
+    Ok(true)
+}
+
+/// Label numbers as they are kept on disk, and back.
+pub(crate) fn bytes(labels: &[u32]) -> Vec<u8> {
+    labels.iter().flat_map(|n| n.to_le_bytes()).collect()
+}
+
+pub(crate) fn numbers(bytes: &[u8]) -> Vec<u32> {
+    bytes.as_chunks().0.iter().map(|n| u32::from_le_bytes(*n)).collect()
 }
 
 fn pack(text: &str) -> Vec<u8> {
@@ -223,7 +301,7 @@ mod tests {
 
     fn new(gmail: u64, subject: &str, body: &str) -> New {
         let mail = Mail { id: 0, account: 2, thread: u64::MAX - gmail / 2, date: 1000 + (gmail % 100) as u32, flags: INBOX | UNREAD, labels: vec![4, 9] };
-        New { gmail, mail, head: Head { subject: subject.into(), from: if gmail < 9 { "Toko <Toko@contoh.example>" } else { "" }.into(), ..Head::default() }, body: Some(body.into()) }
+        New { gmail, mail, history: 0, head: Head { subject: subject.into(), from: if gmail < 9 { "Toko <Toko@contoh.example>" } else { "" }.into(), ..Head::default() }, body: Some(body.into()) }
     }
 
     #[test]

@@ -6,9 +6,13 @@ license = "GPL-3.0-only"
 description = "Mail store, lists and search. Runs on any system, so it is tested on the build server"
 
 [dependencies]
+base64 = "0.22"
+encoding_rs = "0.8"
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 libc = "0.2"
 memmap2 = "0.9"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 unicode-normalization = "0.1"
 
 # macOS brings its own SQLite. Elsewhere, for the tests, it is built from source.

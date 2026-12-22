@@ -1,0 +1,330 @@
+//! An invented Gmail: the few calls that the engine makes, with the habits that Gmail has or may have.
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+use base64::Engine;
+use engine::sync::{Call, Method, Reply};
+use serde_json::{Value, json};
+
+pub struct Random(pub u64);
+
+impl Random {
+    pub fn below(&mut self, n: u64) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 11) % n.max(1)
+    }
+
+    pub fn chance(&mut self, percent: u64) -> bool {
+        self.below(100) < percent
+    }
+
+    pub fn of<'a, T>(&mut self, list: &'a [T]) -> &'a T {
+        &list[self.below(list.len() as u64) as usize]
+    }
+}
+
+pub type Labels = BTreeSet<String>;
+
+/// How a mail is from the time `seen` on, for everyone who asks. `None` when it was deleted for good.
+struct State {
+    seen: i64,
+    history: u64,
+    labels: Option<Labels>,
+}
+
+struct Mail {
+    thread: u64,
+    date: i64,
+    marker: String,
+    states: Vec<State>,
+}
+
+enum What {
+    Added,
+    Deleted,
+    Labels(Vec<String>, Vec<String>),
+}
+
+struct Record {
+    id: u64,
+    seen: i64,
+    mail: u64,
+    what: What,
+}
+
+/// What nobody knows about Gmail for sure, or what differs between accounts. Each trial draws its own.
+#[derive(Debug)]
+pub struct Habits {
+    /// Changes show up for readers after up to so many milliseconds, our own too.
+    lag: u64,
+    /// The newest history number is given out before the changes up to it can be read.
+    early: bool,
+    /// Mail that goes to Trash or Spam leaves the Inbox by itself, and loses the person's labels.
+    pub drops: bool,
+    /// Adding and taking off in one call makes two records.
+    two: bool,
+    /// A page holds so many.
+    page: usize,
+    /// One unknown mail makes Gmail refuse the whole batch.
+    strict: bool,
+    /// Percent of changes that get an OK and are not made.
+    lies: u64,
+    /// The list of mails forgets its page numbers.
+    forgets: bool,
+}
+
+pub struct Gmail {
+    pub r: Random,
+    pub now: i64,
+    pub habits: Habits,
+    mails: BTreeMap<u64, Mail>,
+    records: Vec<Record>,
+    drafts: BTreeMap<String, u64>,
+    /// How often each mail went out to its recipients.
+    pub sent: HashMap<String, u32>,
+    next: u64,
+    history: u64,
+    /// Older records are gone.
+    oldest: u64,
+    lied: u32,
+}
+
+pub const OWN: [&str; 2] = ["Label_1", "Label_2"];
+
+fn set(names: &[&str]) -> Labels {
+    names.iter().map(|name| (*name).into()).collect()
+}
+
+impl Gmail {
+    pub fn new(mut r: Random, now: i64) -> Self {
+        let habits = Habits {
+            lag: *r.of(&[0, 0, 300, 5_000, 20_000]), early: r.chance(50), drops: r.chance(50), two: r.chance(50), page: *r.of(&[1, 2, 3, 100]), strict: r.chance(50),
+            lies: *r.of(&[0, 0, 20]), forgets: r.chance(20),
+        };
+        Self { r, now, habits, mails: BTreeMap::new(), records: vec![], drafts: BTreeMap::new(), sent: HashMap::new(), next: 0x18f0_0000_0000, history: 1000, oldest: 0, lied: 0 }
+    }
+
+    pub fn calm(&mut self) {
+        (self.habits.lies, self.habits.forgets) = (0, false);
+    }
+
+    /// The Mac was off for so long that Gmail dropped its records.
+    pub fn forget(&mut self) {
+        self.oldest = self.history;
+    }
+
+    pub fn arrive(&mut self, labels: &[&str], marker: &str, thread: Option<u64>) -> u64 {
+        self.next += 1 + self.r.below(1 << 20);
+        self.history += 1 + self.r.below(3);
+        let (id, seen) = (self.next, self.now + self.r.below(self.habits.lag + 1) as i64);
+        self.records.push(Record { id: self.history, seen, mail: id, what: What::Added });
+        let state = State { seen, history: self.history, labels: Some(set(labels)) };
+        self.mails.insert(id, Mail { thread: thread.unwrap_or(id), date: self.now, marker: marker.into(), states: vec![state] });
+        id
+    }
+
+    pub fn labels(&self, id: u64) -> Option<&Labels> {
+        self.mails.get(&id)?.states.last()?.labels.as_ref()
+    }
+
+    pub fn all(&self) -> Vec<(u64, u64, &Labels)> {
+        self.mails.iter().filter_map(|(id, mail)| Some((*id, mail.thread, mail.states.last()?.labels.as_ref()?))).collect()
+    }
+
+    pub fn draft_count(&self) -> usize {
+        self.drafts.len()
+    }
+
+    fn state(&mut self, id: u64, labels: Option<Labels>) {
+        self.history += 1 + self.r.below(3);
+        let lag = self.r.below(self.habits.lag + 1) as i64;
+        let (history, now) = (self.history, self.now);
+        let states = &mut self.mails.get_mut(&id).expect("a known mail").states;
+        // What happens to one mail is seen in the order in which it happened.
+        let seen = (now + lag).max(states.last().map_or(0, |state| state.seen));
+        states.push(State { seen, history, labels });
+    }
+
+    /// Changes labels as the person would on another device, or as a call does.
+    pub fn change(&mut self, id: u64, add: &[String], remove: &[String]) {
+        let Some(old) = self.labels(id).cloned() else { return };
+        let mut new: Labels = old.iter().filter(|label| !remove.contains(label)).cloned().collect();
+        new.extend(add.iter().cloned());
+        let away = |labels: &Labels| labels.contains("TRASH") || labels.contains("SPAM");
+        if self.habits.drops && away(&new) && !away(&old) {
+            new.retain(|label| label != "INBOX" && !label.starts_with("Label_"));
+        }
+        let (added, removed): (Vec<_>, Vec<_>) = (new.difference(&old).cloned().collect(), old.difference(&new).cloned().collect());
+        if added.is_empty() && removed.is_empty() {
+            return;
+        }
+        let steps = if self.habits.two && !added.is_empty() && !removed.is_empty() {
+            vec![(old.union(&new).cloned().collect(), added, vec![]), (new, vec![], removed)]
+        } else {
+            vec![(new, added, removed)]
+        };
+        for (labels, added, removed) in steps {
+            self.state(id, Some(labels));
+            let state = self.mails[&id].states.last().expect("just added");
+            self.records.push(Record { id: state.history, seen: state.seen, mail: id, what: What::Labels(added, removed) });
+        }
+    }
+
+    pub fn erase(&mut self, id: u64) {
+        self.drafts.retain(|_, mail| *mail != id);
+        self.state(id, None);
+        let state = self.mails[&id].states.last().expect("just added");
+        self.records.push(Record { id: state.history, seen: state.seen, mail: id, what: What::Deleted });
+    }
+
+    /// What a reader sees now.
+    fn view(&self, id: u64) -> Option<(&Mail, &State)> {
+        let mail = self.mails.get(&id)?;
+        let state = mail.states.iter().rfind(|state| state.seen <= self.now)?;
+        state.labels.is_some().then_some((mail, state))
+    }
+
+    fn json(&self, id: u64) -> Value {
+        let Some((mail, state)) = self.view(id) else { return Value::Null };
+        let text = base64::engine::general_purpose::URL_SAFE.encode(format!("<p>isi {id}</p>"));
+        json!({
+            "id": format!("{id:x}"), "threadId": format!("{:x}", mail.thread), "labelIds": state.labels, "historyId": state.history.to_string(), "internalDate": mail.date.to_string(),
+            "snippet": "isi", "payload": { "mimeType": "text/html", "headers": [{ "name": "From", "value": "Ratna <ratna@contoh.example>" }, { "name": "Subject", "value": format!("nomor {id}") }],
+            "body": { "data": text } },
+        })
+    }
+
+    /// Carries out a call. `part` is how many mails of a batch are done before Gmail stumbles.
+    pub fn call(&mut self, call: &Call, part: Option<usize>) -> Reply {
+        let (path, query) = call.path.split_once('?').unwrap_or((&call.path, ""));
+        let ask = |name: &str| query.split('&').find_map(|pair| pair.strip_prefix(name)?.strip_prefix('='));
+        let body: Value = call.body.as_ref().map_or(Value::Null, |body| serde_json::from_str(body).expect("the engine writes JSON"));
+        let names = |name: &str| -> Vec<String> { body[name].as_array().map_or(vec![], |list| list.iter().map(|label| label.as_str().unwrap().into()).collect()) };
+        let ok = |value: Value| Reply::Answer(200, value.to_string().into_bytes());
+        let no = |code: u16| Reply::Answer(code, format!(r#"{{"error":{{"code":{code}}}}}"#).into_bytes());
+        let parts: Vec<&str> = path.split('/').collect();
+        let hex = |text: &str| u64::from_str_radix(text, 16).unwrap_or(0);
+        match (call.method, &parts[..]) {
+            (Method::Get, ["profile"]) => ok(json!({ "historyId": self.top().to_string() })),
+            (Method::Get, ["labels"]) => {
+                let labels = ["INBOX", "SENT", "Label_1", "Label_2"].map(|id| json!({ "id": id, "name": id.to_lowercase() }));
+                ok(json!({ "labels": labels }))
+            }
+            (Method::Get, ["messages"]) => {
+                if ask("pageToken").is_some() && self.habits.forgets && self.r.chance(10) {
+                    return no(400);
+                }
+                let below = ask("pageToken").map_or(u64::MAX, hex);
+                let label = ask("labelIds");
+                let fits = |id: &u64| self.view(*id).is_some_and(|(_, state)| label.is_none_or(|label| state.labels.as_ref().unwrap().contains(label)));
+                let found: Vec<u64> = self.mails.keys().rev().copied().filter(|id| *id < below && fits(id)).take(self.habits.page + 1).collect();
+                let page = &found[..found.len().min(self.habits.page)];
+                let more = (found.len() > page.len()).then(|| format!("{:x}", page[page.len() - 1]));
+                ok(json!({ "messages": page.iter().map(|id| json!({ "id": format!("{id:x}") })).collect::<Vec<_>>(), "nextPageToken": more }))
+            }
+            (Method::Get, ["messages", id]) => match self.view(hex(id)) {
+                Some(_) => ok(self.json(hex(id))),
+                None => no(404),
+            },
+            (Method::Post, ["messages", "batchModify"]) => {
+                let ids: Vec<u64> = names("ids").iter().map(|id| hex(id)).collect();
+                if self.habits.strict && ids.iter().any(|id| self.labels(*id).is_none()) {
+                    return no(400);
+                }
+                if self.lies() {
+                    return Reply::Answer(204, vec![]);
+                }
+                for id in &ids[..part.unwrap_or(ids.len()).min(ids.len())] {
+                    self.change(*id, &names("addLabelIds"), &names("removeLabelIds"));
+                }
+                Reply::Answer(204, vec![])
+            }
+            (Method::Post, ["messages", id, "modify"]) => {
+                let id = hex(id);
+                if self.labels(id).is_none() {
+                    return no(404);
+                }
+                if !self.lies() {
+                    self.change(id, &names("addLabelIds"), &names("removeLabelIds"));
+                }
+                ok(json!({ "id": format!("{id:x}") }))
+            }
+            (Method::Get, ["history"]) => {
+                let start: u64 = ask("startHistoryId").and_then(|start| start.parse().ok()).expect("a start");
+                if start < self.oldest {
+                    return no(404);
+                }
+                let after = ask("pageToken").map_or(start, |page| page.parse().expect("our own page"));
+                let mut seen: Vec<&Record> = self.records.iter().filter(|record| record.id > after && record.seen <= self.now).collect();
+                seen.sort_by_key(|record| record.id);
+                let more = seen.len() > self.habits.page;
+                seen.truncate(self.habits.page);
+                let list: Vec<Value> = seen.iter().map(|record| {
+                    let message = json!({ "id": format!("{:x}", record.mail), "threadId": "1" });
+                    let mut entry = json!({ "id": record.id.to_string(), "messages": [message] });
+                    match &record.what {
+                        What::Added => entry["messagesAdded"] = json!([{ "message": message }]),
+                        What::Deleted => entry["messagesDeleted"] = json!([{ "message": message }]),
+                        What::Labels(added, removed) => {
+                            for (name, labels) in [("labelsAdded", added), ("labelsRemoved", removed)] {
+                                if !labels.is_empty() {
+                                    entry[name] = json!([{ "message": message, "labelIds": labels }]);
+                                }
+                            }
+                        }
+                    }
+                    entry
+                }).collect();
+                ok(json!({ "history": list, "historyId": self.top().to_string(), "nextPageToken": more.then(|| seen[seen.len() - 1].id.to_string()) }))
+            }
+            (Method::Post, ["drafts"]) => {
+                let raw = base64::engine::general_purpose::URL_SAFE.decode(body["message"]["raw"].as_str().unwrap()).unwrap();
+                let id = self.arrive(&["DRAFT"], &String::from_utf8(raw).unwrap(), body["message"]["threadId"].as_str().map(hex));
+                let draft = format!("r{id}");
+                self.drafts.insert(draft.clone(), id);
+                ok(json!({ "id": draft, "message": { "id": format!("{id:x}"), "threadId": format!("{:x}", self.mails[&id].thread) } }))
+            }
+            (Method::Post, ["drafts", "send"]) => match self.drafts.remove(body["id"].as_str().unwrap()) {
+                Some(id) => {
+                    let (marker, thread) = (self.mails[&id].marker.clone(), self.mails[&id].thread);
+                    *self.sent.entry(marker.clone()).or_default() += 1;
+                    self.erase(id);
+                    let sent = self.arrive(&["SENT"], &marker, Some(thread));
+                    ok(json!({ "id": format!("{sent:x}"), "threadId": format!("{thread:x}") }))
+                }
+                None => no(404),
+            },
+            (Method::Get, ["drafts"]) => {
+                let marker = ask("q").and_then(|q| q.strip_prefix("rfc822msgid:")).expect("a search for one mail");
+                let found: Vec<Value> = self.drafts.iter().filter(|(_, id)| self.mails[id].marker == marker && self.view(**id).is_some())
+                    .map(|(draft, id)| json!({ "id": draft, "message": { "id": format!("{id:x}"), "threadId": format!("{:x}", self.mails[id].thread) } })).collect();
+                ok(json!({ "drafts": found }))
+            }
+            (Method::Get, ["drafts", id]) => if self.drafts.contains_key(*id) { ok(json!({ "id": id })) } else { no(404) },
+            (Method::Delete, ["drafts", id]) => match self.drafts.get(*id).copied() {
+                Some(mail) => {
+                    self.erase(mail);
+                    Reply::Answer(204, vec![])
+                }
+                None => no(404),
+            },
+            (Method::Get, ["threads", thread]) => {
+                let messages: Vec<Value> = self.mails.iter().filter(|(_, mail)| mail.thread == hex(thread)).map(|(id, _)| self.json(*id)).filter(|m| !m.is_null()).collect();
+                if messages.is_empty() { no(404) } else { ok(json!({ "messages": messages })) }
+            }
+            other => panic!("unknown call {other:?}"),
+        }
+    }
+
+    fn lies(&mut self) -> bool {
+        // Not for ever: after two in a row the next one is honest.
+        let lies = self.r.chance(self.habits.lies) && self.lied < 2;
+        self.lied = if lies { self.lied + 1 } else { 0 };
+        lies
+    }
+
+    fn top(&self) -> u64 {
+        if self.habits.early { self.history } else { self.records.iter().filter(|r| r.seen <= self.now).map(|r| r.id).max().unwrap_or(1000) }
+    }
+}

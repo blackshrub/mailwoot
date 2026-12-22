@@ -74,6 +74,7 @@ pub fn mail(words: &corpus::Words, n: usize, now: u32) -> New {
     let subject = SUBJECTS[mix(thread, 2) % SUBJECTS.len()];
     New {
         gmail: n as u64,
+        history: 0,
         mail: Mail { id: 0, account: account as u16, thread: thread as u64, date: now - (n * 540 + mix(n, 14) % 500) as u32, flags, labels: vec![] },
         head: Head {
             from: if mine { own.clone() } else { other.clone() },

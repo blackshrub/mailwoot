@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["engine", "mac", "sample"]
+members = ["engine", "mac", "sample", "trial"]
 
 [profile.release]
 lto = "thin"

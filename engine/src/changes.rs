@@ -1,0 +1,392 @@
+//! What the person did to their mails, until Gmail has it too.
+//!
+//! A click shows at once and is written to `mails` and `changes` in one step. A change is a wanted state, such as "not in the Inbox", never a
+//! command to repeat blindly, so sending it twice does no harm. It is done only when Gmail's own record of changes, or a look at the mail,
+//! shows the wanted state. An OK alone does not count, and a lost answer means that the call may still be carried out for a while.
+use std::collections::HashSet;
+
+use rusqlite::{OptionalExtension, Result, Row, Transaction, params};
+
+use crate::index::{DRAFT, FLAGGED, INBOX, Mail, SENT, SPAM, TRASH, UNREAD};
+use crate::store::{Store, bytes, numbers};
+
+/// So long after a lost call, in milliseconds, its effect may still show up.
+const LATE: i64 = 90_000;
+/// Gmail said yes so many times without doing it.
+const TRIES: u32 = 4;
+
+/// Labels of Gmail that have a bit of their own.
+pub(crate) const FLAGS: [(&str, u16); 7] =
+    [("INBOX", INBOX), ("UNREAD", UNREAD), ("STARRED", FLAGGED), ("SENT", SENT), ("DRAFT", DRAFT), ("TRASH", TRASH), ("SPAM", SPAM)];
+
+fn bit(label: &str) -> Option<u16> {
+    FLAGS.iter().find(|(name, _)| *name == label).map(|(_, bit)| *bit)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Action {
+    Archive,
+    Inbox,
+    Trash,
+    Spam,
+    Read,
+    Unread,
+    Flag,
+    Unflag,
+    Label(u32),
+    Unlabel(u32),
+}
+
+/// What takes the last action back.
+#[derive(Debug, Default)]
+pub struct Undo(Vec<(u32, Vec<(String, bool)>)>);
+
+/// A change that Gmail did not make. The list shows the state at Gmail again.
+#[derive(Debug, PartialEq)]
+pub struct Told {
+    pub mail: u32,
+    pub label: String,
+    pub want: bool,
+}
+
+/// How a call about changes ended.
+#[derive(Clone, Copy, PartialEq)]
+pub enum End {
+    Answered,
+    /// No answer. It may have been carried out, or still be on its way.
+    Lost,
+    /// Certainly not carried out.
+    Refused,
+}
+
+/// A mail as the lists show it, with what is needed to talk about it with Gmail.
+#[derive(Clone, Debug)]
+pub(crate) struct Shown {
+    pub mail: Mail,
+    pub gmail: u64,
+    pub history: u64,
+}
+
+const SHOWN: &str = "SELECT id, account, thread, date, flags, labels, gmail, history FROM mails WHERE";
+
+fn shown(row: &Row) -> Result<Shown> {
+    let mail = Mail {
+        id: row.get(0)?, account: row.get(1)?, thread: row.get::<_, i64>(2)?.cast_unsigned(), date: row.get(3)?, flags: row.get(4)?,
+        labels: numbers(row.get_ref(5)?.as_blob()?),
+    };
+    Ok(Shown { mail, gmail: row.get::<_, i64>(6)?.cast_unsigned(), history: row.get::<_, i64>(7)?.cast_unsigned() })
+}
+
+pub(crate) fn by_id(step: &Transaction, mail: u32) -> Result<Option<Shown>> {
+    step.prepare_cached(&format!("{SHOWN} id = ?"))?.query_row([mail], shown).optional()
+}
+
+pub(crate) fn by_gmail(step: &Transaction, account: u16, gmail: u64) -> Result<Option<Shown>> {
+    step.prepare_cached(&format!("{SHOWN} account = ? AND gmail = ?"))?.query_row(params![account, gmail.cast_signed()], shown).optional()
+}
+
+/// The number of a label of the account. One that is not known yet gets a number, and its name when the labels are read.
+pub(crate) fn label_number(step: &Transaction, account: u16, gmail: &str) -> Result<u32> {
+    let known = step.prepare_cached("SELECT id FROM labels WHERE account = ? AND gmail = ?")?.query_row(params![account, gmail], |row| row.get(0)).optional()?;
+    if let Some(number) = known {
+        return Ok(number);
+    }
+    step.prepare_cached("INSERT INTO labels (account, gmail, name) VALUES (?, ?, '')")?.execute(params![account, gmail])?;
+    Ok(step.last_insert_rowid() as u32)
+}
+
+/// Labels of Gmail as flags and as numbers.
+pub(crate) fn split(step: &Transaction, account: u16, labels: &[String]) -> Result<(u16, Vec<u32>)> {
+    let (mut flags, mut own) = (0, vec![]);
+    for label in labels {
+        match bit(label) {
+            Some(bit) => flags |= bit,
+            None => own.push(label_number(step, account, label)?),
+        }
+    }
+    own.sort_unstable();
+    own.dedup();
+    Ok((flags, own))
+}
+
+impl Shown {
+    /// Its labels in Gmail's names, as the list shows them.
+    pub fn names(&self, step: &Transaction) -> Result<Vec<String>> {
+        let mut names: Vec<String> = FLAGS.iter().filter(|(_, bit)| self.mail.flags & bit != 0).map(|(name, _)| (*name).into()).collect();
+        for label in &self.mail.labels {
+            names.push(step.prepare_cached("SELECT gmail FROM labels WHERE id = ?")?.query_row([label], |row| row.get(0))?);
+        }
+        Ok(names)
+    }
+
+    fn has(&self, step: &Transaction, label: &str) -> Result<bool> {
+        Ok(match bit(label) {
+            Some(bit) => self.mail.flags & bit != 0,
+            None => self.mail.labels.contains(&label_number(step, self.mail.account, label)?),
+        })
+    }
+
+    fn show(&mut self, step: &Transaction, label: &str, on: bool) -> Result<()> {
+        match bit(label) {
+            Some(bit) if on => self.mail.flags |= bit,
+            Some(bit) => self.mail.flags &= !bit,
+            None => {
+                let number = label_number(step, self.mail.account, label)?;
+                match (self.mail.labels.binary_search(&number), on) {
+                    (Err(at), true) => self.mail.labels.insert(at, number),
+                    (Ok(at), false) => _ = self.mail.labels.remove(at),
+                    _ => {}
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn save(&self, step: &Transaction) -> Result<()> {
+        let mut save = step.prepare_cached("UPDATE mails SET flags = ?, labels = ?, history = ? WHERE id = ?")?;
+        save.execute(params![self.mail.flags, bytes(&self.mail.labels), self.history.cast_signed(), self.mail.id]).map(|_| ())
+    }
+
+    /// The person wants the label on or off. `unsure` when Gmail may have changed it by itself, as it does for mail in Trash.
+    fn click(&mut self, step: &Transaction, label: &str, on: bool, unsure: bool) -> Result<()> {
+        let is_on = self.has(step, label)?;
+        let row = change(step, self.mail.id, label)?;
+        match row {
+            None if is_on == on && !unsure => return Ok(()),
+            Some(row) if row.want == on && !row.done && !unsure => return Ok(()),
+            // Nothing was sent, and Gmail has it like this already.
+            Some(row) if row.at == 0 && !row.done && row.server == Some(on) && !unsure => {
+                step.prepare_cached("DELETE FROM changes WHERE mail = ? AND label = ?")?.execute(params![self.mail.id, label])?;
+            }
+            _ => {
+                let server = match row {
+                    _ if unsure => None,
+                    None => Some(is_on),
+                    Some(row) if row.at == 0 => row.server,
+                    Some(_) => None,
+                };
+                step.prepare_cached(
+                    "INSERT INTO changes (mail, label, want, server, number) VALUES (?1, ?2, ?3, ?4, (SELECT ifnull(max(number), 0) + 1 FROM changes))
+                     ON CONFLICT DO UPDATE SET want = ?3, server = ?4, done = 0, at = 0, lost = 0, tries = 0, number = excluded.number",
+                )?.execute(params![self.mail.id, label, on, server])?;
+            }
+        }
+        self.show(step, label, on)
+    }
+
+    /// Gmail has the label on or off, in the order in which it happened there. While a change of ours is open this is only noted: it can be the
+    /// trace of an earlier click. `settle` judges when everything has been read.
+    pub fn server(&mut self, step: &Transaction, label: &str, on: bool) -> Result<()> {
+        let Some(row) = change(step, self.mail.id, label)? else { return self.show(step, label, on) };
+        // One that is done is only kept because a lost call may still undo it, and then it is sent again.
+        let what = if row.done && on != row.want { "done = 0, at = 0" } else { "at = at" };
+        step.prepare_cached(&format!("UPDATE changes SET server = ?3, {what} WHERE mail = ?1 AND label = ?2"))?.execute(params![self.mail.id, label, on]).map(|_| ())
+    }
+
+    /// Everything Gmail has on this mail, as of the change `history`. False when we know of a later one.
+    pub fn truth(&mut self, step: &Transaction, labels: &[String], history: u64, told: &mut Vec<Told>) -> Result<bool> {
+        if history < self.history {
+            return Ok(false);
+        }
+        let mut names = self.names(step)?;
+        names.extend(labels.iter().cloned());
+        let mut open = step.prepare_cached("SELECT label FROM changes WHERE mail = ?")?;
+        names.extend(open.query_map([self.mail.id], |row| row.get::<_, String>(0))?.collect::<Result<Vec<_>>>()?);
+        names.sort_unstable();
+        names.dedup();
+        for label in &names {
+            let on = labels.contains(label);
+            let Some(row) = change(step, self.mail.id, label)?.filter(|row| row.at > 0 && !row.lost && !row.done && row.want != on) else {
+                self.server(step, label, on)?;
+                continue;
+            };
+            // Gmail said yes and did not do it.
+            if row.tries + 1 < TRIES {
+                step.prepare_cached("UPDATE changes SET server = ?3, at = 0, tries = tries + 1 WHERE mail = ?1 AND label = ?2")?.execute(params![self.mail.id, label, on])?;
+            } else {
+                step.prepare_cached("DELETE FROM changes WHERE mail = ? AND label = ?")?.execute(params![self.mail.id, label])?;
+                self.show(step, label, on)?;
+                told.push(Told { mail: self.mail.id, label: label.clone(), want: row.want });
+            }
+        }
+        self.history = history;
+        self.save(step)?;
+        Ok(true)
+    }
+}
+
+struct Change {
+    want: bool,
+    server: Option<bool>,
+    done: bool,
+    at: i64,
+    lost: bool,
+    tries: u32,
+}
+
+fn change(step: &Transaction, mail: u32, label: &str) -> Result<Option<Change>> {
+    step.prepare_cached("SELECT want, server, done, at, lost, tries FROM changes WHERE mail = ? AND label = ?")?.query_row(params![mail, label], |row| {
+        Ok(Change { want: row.get(0)?, server: row.get(1)?, done: row.get(2)?, at: row.get(3)?, lost: row.get(4)?, tries: row.get(5)? })
+    }).optional()
+}
+
+/// One call: these labels on or off for these mails.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Send {
+    pub mails: Vec<(u32, u64)>,
+    pub labels: Vec<(String, bool)>,
+    /// Until when an earlier lost call may arrive, for each mail and label.
+    late: Vec<i64>,
+}
+
+fn late(on: bool) -> &'static str {
+    if on { "late_on" } else { "late_off" }
+}
+
+/// What to send next: the oldest change, together with all mails that need the same.
+pub(crate) fn next(step: &Transaction, account: u16, busy: &HashSet<u32>, single: &HashSet<u32>) -> Result<Option<Send>> {
+    let mut open = step.prepare_cached(
+        "SELECT c.mail, m.gmail, c.label, c.want FROM changes c JOIN mails m ON m.id = c.mail
+         WHERE m.account = ? AND c.done = 0 AND c.at = 0 AND c.server IS NOT c.want ORDER BY c.number",
+    )?;
+    let mut rows = open.query([account])?;
+    let mut mails: Vec<Send> = vec![];
+    let mut place = std::collections::HashMap::new();
+    while let Some(row) = rows.next()? {
+        let mail: u32 = row.get(0)?;
+        if busy.contains(&mail) {
+            continue;
+        }
+        let n = *place.entry(mail).or_insert(mails.len());
+        if n == mails.len() {
+            mails.push(Send { mails: vec![(mail, row.get::<_, i64>(1)?.cast_unsigned())], ..Send::default() });
+        }
+        mails[n].labels.push((row.get(2)?, row.get(3)?));
+    }
+    for mail in &mut mails {
+        mail.labels.sort_unstable();
+    }
+    let mut mails = mails.into_iter();
+    let Some(mut send) = mails.next() else { return Ok(None) };
+    let alone = |send: &Send| single.contains(&send.mails[0].0);
+    if !alone(&send) {
+        let same = mails.filter(|other| other.labels == send.labels && !alone(other)).map(|other| other.mails[0]);
+        send.mails.extend(same.take(999));
+    }
+    Ok(Some(send))
+}
+
+impl Send {
+    /// Before the call goes out: from here on it may have been carried out, even when the program ends now.
+    pub fn begin(&mut self, step: &Transaction, now: i64) -> Result<()> {
+        for (mail, _) in &self.mails {
+            for (label, on) in &self.labels {
+                let late = late(*on);
+                let key = params![mail, label];
+                self.late.push(step.prepare_cached(&format!("SELECT {late} FROM changes WHERE mail = ? AND label = ?"))?.query_row(key, |row| row.get(0))?);
+                step.prepare_cached(&format!("UPDATE changes SET at = ?3, lost = 1, {late} = ?4 WHERE mail = ?1 AND label = ?2"))?.execute(params![mail, label, now, now + LATE])?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn end(&self, step: &Transaction, end: End, now: i64) -> Result<()> {
+        let mut before = self.late.iter();
+        for (mail, _) in &self.mails {
+            for (label, on) in &self.labels {
+                let (late, before) = (late(*on), before.next().copied().unwrap_or(0));
+                let until = if end == End::Lost { now + LATE } else { before };
+                step.prepare_cached(&format!("UPDATE changes SET {late} = ?3 WHERE mail = ?1 AND label = ?2"))?.execute(params![mail, label, until])?;
+                // The person may have clicked again meanwhile. Then `at` is 0 and stays so.
+                step.prepare_cached("UPDATE changes SET at = ?3, lost = ?4 WHERE mail = ?1 AND label = ?2 AND want = ?5 AND at > 0 AND done = 0")?
+                    .execute(params![mail, label, now, end != End::Answered, on])?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// All changes at Gmail up to the time `began` have been read.
+pub(crate) fn settle(step: &Transaction, account: u16, began: i64, busy: &HashSet<u32>) -> Result<()> {
+    let mut open = step.prepare_cached("SELECT c.mail, c.label, c.server IS c.want FROM changes c JOIN mails m ON m.id = c.mail WHERE m.account = ? AND c.done = 0 AND c.at < ? AND (c.server IS c.want OR c.at > 0 AND c.lost)")?;
+    let open = open.query_map(params![account, began], |row| Ok((row.get::<_, u32>(0)?, row.get::<_, String>(1)?, row.get::<_, bool>(2)?)))?.collect::<Result<Vec<_>>>()?;
+    for (mail, label, is_so) in open {
+        if !busy.contains(&mail) {
+            // Either it is so at Gmail, or the lost call was not carried out and is made again.
+            let what = if is_so { "done = 1" } else { "at = 0" };
+            step.prepare_cached(&format!("UPDATE changes SET {what} WHERE mail = ? AND label = ?"))?.execute(params![mail, label])?;
+        }
+    }
+    let mine = "mail IN (SELECT id FROM mails WHERE account = ?1)";
+    step.prepare_cached(&format!("UPDATE changes SET late_on = iif(late_on > ?2, late_on, 0), late_off = iif(late_off > ?2, late_off, 0) WHERE late_on + late_off > 0 AND {mine}"))?.execute(params![account, began])?;
+    step.prepare_cached(&format!("DELETE FROM changes WHERE done = 1 AND late_on = 0 AND late_off = 0 AND {mine}"))?.execute([account]).map(|_| ())
+}
+
+/// Mails with a change that Gmail said yes to, and that did not show up among its changes.
+pub(crate) fn doubtful(step: &Transaction, account: u16, before: i64) -> Result<Vec<(u32, u64)>> {
+    let mut open = step.prepare_cached(
+        "SELECT DISTINCT c.mail, m.gmail FROM changes c JOIN mails m ON m.id = c.mail WHERE m.account = ? AND c.done = 0 AND c.at > 0 AND c.at < ? AND NOT c.lost",
+    )?;
+    let mails = open.query_map(params![account, before], |row| Ok((row.get(0)?, row.get::<_, i64>(1)?.cast_unsigned())))?;
+    mails.collect()
+}
+
+impl Store {
+    /// Does it for the person. Gives back the mails as they are now, and what takes it back.
+    pub fn act(&mut self, mails: &[u32], action: Action) -> Result<(Vec<Mail>, Undo)> {
+        self.step(|step| {
+            let (mut changed, mut undo) = (vec![], Undo::default());
+            for id in mails {
+                let Some(mut mail) = by_id(step, *id)? else { continue };
+                let was = mail.names(step)?;
+                let label = |number: u32| step.prepare_cached("SELECT gmail FROM labels WHERE id = ?")?.query_row([number], |row| row.get::<_, String>(0));
+                // Out of Trash and Spam, into the Inbox or not.
+                let place = |inbox| vec![("TRASH".into(), false), ("SPAM".into(), false), ("INBOX".into(), inbox)];
+                let wants = match action {
+                    Action::Archive => place(false),
+                    Action::Inbox => place(true),
+                    Action::Trash => vec![("TRASH".into(), true), ("SPAM".into(), false), ("INBOX".into(), false)],
+                    Action::Spam => vec![("TRASH".into(), false), ("SPAM".into(), true), ("INBOX".into(), false)],
+                    Action::Read | Action::Unread => vec![("UNREAD".into(), action == Action::Unread)],
+                    Action::Flag | Action::Unflag => vec![("STARRED".into(), action == Action::Flag)],
+                    Action::Label(number) => vec![(label(number)?, true)],
+                    Action::Unlabel(number) => vec![(label(number)?, false)],
+                };
+                let mut back = vec![];
+                for (label, on) in wants {
+                    if mail.has(step, &label)? != on {
+                        mail.click(step, &label, on, false)?;
+                        back.push((label, !on));
+                    }
+                }
+                if back.iter().any(|(label, back_on)| (label == "TRASH" || label == "SPAM") && !back_on) {
+                    // On its way through Trash a mail can lose its labels, so all of them are wanted back.
+                    back.extend(was.into_iter().filter(|label| !["TRASH", "SPAM", "INBOX", "SENT", "DRAFT"].contains(&label.as_str())).map(|label| (label, true)));
+                }
+                if !back.is_empty() {
+                    mail.save(step)?;
+                    changed.push(mail.mail);
+                    undo.0.push((*id, back));
+                }
+            }
+            Ok((changed, undo))
+        })
+    }
+
+    pub fn undo(&mut self, undo: &Undo) -> Result<Vec<Mail>> {
+        self.step(|step| {
+            let mut changed = vec![];
+            for (id, back) in &undo.0 {
+                let Some(mut mail) = by_id(step, *id)? else { continue };
+                let places = ["TRASH", "SPAM", "INBOX"];
+                let returns = back.iter().any(|(label, on)| !on && places[..2].contains(&label.as_str()));
+                for (label, on) in back {
+                    mail.click(step, label, *on, returns && !places.contains(&label.as_str()))?;
+                }
+                mail.save(step)?;
+                changed.push(mail.mail);
+            }
+            Ok(changed)
+        })
+    }
+}

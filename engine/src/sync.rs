@@ -1,0 +1,642 @@
+//! Keeps one account the same as Gmail, through the Gmail API.
+//!
+//! Nothing here touches the network or a clock. `next` gives the next call to make, `answer` takes what came back, and everything that must
+//! survive is on disk before a call goes out. The program may end at any point and goes on from there. That also makes it possible to try it
+//! thousands of times against an invented Gmail that loses answers.
+use std::collections::{HashMap, HashSet, VecDeque};
+
+use rusqlite::{OptionalExtension, Result, Transaction, params};
+use serde::Deserialize;
+
+use crate::changes::{self, End, Send, Shown, Told, by_gmail, by_id};
+use crate::index::Mail;
+use crate::message::{Message, number};
+use crate::outbox::{self, Ask, Out, Post};
+use crate::store::{self, Store};
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Method {
+    Get,
+    Post,
+    Delete,
+}
+
+#[derive(Clone, Debug)]
+pub struct Call {
+    pub number: u64,
+    pub method: Method,
+    /// What follows `/gmail/v1/users/me/`.
+    pub path: String,
+    /// JSON.
+    pub body: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub enum Reply {
+    Answer(u16, Vec<u8>),
+    /// There was no connection, so Gmail never saw the call.
+    Unsent,
+    /// Anything may have happened: the connection broke or the answer took too long.
+    Lost,
+}
+
+impl Reply {
+    pub(crate) fn is_refused_for_now(&self) -> bool {
+        match self {
+            Self::Unsent | Self::Answer(401 | 429, _) => true,
+            Self::Answer(403, body) => ["ateLimit", "uota"].iter().any(|word| String::from_utf8_lossy(body).contains(word)),
+            _ => false,
+        }
+    }
+
+    pub(crate) fn is_lost(&self) -> bool {
+        matches!(self, Self::Lost | Self::Answer(500.., _))
+    }
+}
+
+/// What the lists and the person have to know.
+#[derive(Debug, Default)]
+pub struct News {
+    /// Mails that are new or have other flags or labels.
+    pub changed: Vec<Mail>,
+    pub gone: Vec<u32>,
+    pub told: Vec<Told>,
+    pub posts: Vec<Post>,
+}
+
+enum Job {
+    Profile,
+    Labels,
+    List,
+    Compare,
+    Pass,
+    Get(u64),
+    Look(u32),
+    Change(Send),
+    Post(Box<Out>, Ask),
+}
+
+/// What Gmail allows in a minute for each account, in its own units.
+const UNITS: f64 = 6000.0;
+/// Fetching old mail stops at this rest, so that the person never waits for it.
+const SPARE: f64 = 1500.0;
+/// Mails on their way at the same time.
+const FETCHES: usize = 8;
+/// Changes are read again from so long ago, in milliseconds, in case Gmail shows one late.
+const MARGIN: i64 = 120_000;
+/// So often all mails and labels are compared with Gmail, in case a change was never reported.
+const CHECK: i64 = 86_400_000;
+
+pub struct Sync {
+    account: u16,
+    /// How often to ask for changes, in milliseconds.
+    pub every: i64,
+    calls: u64,
+    open: HashMap<u64, Job>,
+    /// Mails and posts that a call is about right now, and mails that need a call of their own.
+    busy: HashSet<u32>,
+    posting: Vec<i64>,
+    single: HashSet<u32>,
+    fetching: HashSet<u64>,
+    units: f64,
+    units_at: i64,
+    /// After trouble nothing is sent until then.
+    quiet_until: i64,
+    troubles: u32,
+    pass: Pass,
+    compare: Option<Compare>,
+    labels_known: bool,
+    pub news: News,
+}
+
+/// Reading what changed at Gmail, page by page.
+#[derive(Default)]
+struct Pass {
+    due: i64,
+    began: i64,
+    page: Option<String>,
+    top: u64,
+    underway: bool,
+    /// When a pass began and how far Gmail was then.
+    marks: VecDeque<(i64, u64)>,
+}
+
+/// Every mail of the account at Gmail, for the case that its record of changes no longer reaches back far enough.
+struct Compare {
+    began: i64,
+    /// How far Gmail was when this began. A mail that changed after it is fetched instead.
+    from: u64,
+    labels: Vec<String>,
+    /// 0 for the list of all mails, then one for each label.
+    step: usize,
+    page: Option<String>,
+    all: HashSet<u64>,
+    has: HashMap<u64, Vec<String>>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct Page {
+    messages: Vec<Message>,
+    next_page_token: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct Changes {
+    history: Vec<Record>,
+    next_page_token: Option<String>,
+    history_id: String,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct Record {
+    id: String,
+    messages_added: Vec<Entry>,
+    messages_deleted: Vec<Entry>,
+    labels_added: Vec<Entry>,
+    labels_removed: Vec<Entry>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct Entry {
+    message: Message,
+    label_ids: Vec<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Labels {
+    labels: Vec<Label>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Label {
+    id: String,
+    name: String,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct Profile {
+    history_id: String,
+}
+
+fn read<'a, T: Default + Deserialize<'a>>(body: &'a [u8]) -> Option<T> {
+    serde_json::from_slice(body).ok()
+}
+
+/// Puts a mail on the list of what to fetch. A lower rank comes first.
+fn fetch(step: &Transaction, account: u16, gmail: u64, rank: i64) -> Result<()> {
+    step.prepare_cached("INSERT INTO unfetched VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET rank = min(rank, excluded.rank)")?
+        .execute(params![account, gmail.cast_signed(), rank]).map(|_| ())
+}
+
+fn fetched(step: &Transaction, account: u16, gmail: u64) -> Result<()> {
+    step.prepare_cached("DELETE FROM unfetched WHERE account = ? AND gmail = ?")?.execute(params![account, gmail.cast_signed()]).map(|_| ())
+}
+
+/// Gmail says that the mail no longer exists. This is the only way for a mail to leave the store.
+fn gone(step: &Transaction, account: u16, gmail: u64, news: &mut News) -> Result<()> {
+    fetched(step, account, gmail)?;
+    if let Some(mail) = by_gmail(step, account, gmail)? {
+        step.prepare_cached("DELETE FROM mails WHERE id = ?")?.execute([mail.mail.id])?;
+        news.gone.push(mail.mail.id);
+    }
+    Ok(())
+}
+
+impl Sync {
+    pub fn new(account: u16) -> Self {
+        Self {
+            account, every: 5_000, calls: 0, open: HashMap::new(), busy: HashSet::new(), posting: vec![], single: HashSet::new(), fetching: HashSet::new(), units: UNITS / 2.0,
+            units_at: 0, quiet_until: 0, troubles: 0, pass: Pass::default(), compare: None, labels_known: false, news: News::default(),
+        }
+    }
+
+    /// Something may have changed: ask Gmail now. Also ends the wait after trouble, for when the Mac wakes up or the network comes back.
+    pub fn poke(&mut self) {
+        (self.pass.due, self.quiet_until, self.troubles) = (0, 0, 0);
+    }
+
+    /// The next call to make now, or none. Call it until there is none, and again after each answer, after a click, and every second.
+    pub fn next(&mut self, store: &mut Store, now: i64) -> Result<Option<Call>> {
+        let rest = (now - self.units_at).clamp(0, 60_000) as f64 / 60_000.0;
+        (self.units, self.units_at) = ((self.units + rest * UNITS * 0.9).min(UNITS / 2.0), now);
+        if now < self.quiet_until || self.units < 100.0 {
+            return Ok(None);
+        }
+        let (history, mut listing, checked): (i64, Option<String>, i64) =
+            store.0.prepare_cached("SELECT history, listing, checked FROM accounts WHERE id = ?")?.query_row([self.account], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+        if let Some(call) = self.next_post(store, now)? {
+            return Ok(Some(call));
+        }
+        if let Some(call) = self.next_change(store, now)? {
+            return Ok(Some(call));
+        }
+        if history == 0 {
+            let first = !self.open.values().any(|job| matches!(job, Job::Profile));
+            return Ok(first.then(|| self.call(Job::Profile, 5.0, Method::Get, "profile".into(), None)));
+        }
+        if !self.pass.underway && (self.pass.page.is_some() || now >= self.pass.due) {
+            if self.pass.page.is_none() {
+                self.pass.began = now;
+            }
+            self.pass.underway = true;
+            let page = self.pass.page.as_ref().map_or(String::new(), |page| format!("&pageToken={page}"));
+            return Ok(Some(self.call(Job::Pass, 2.0, Method::Get, format!("history?startHistoryId={history}&maxResults=500{page}"), None)));
+        }
+        if !self.labels_known {
+            self.labels_known = true;
+            return Ok(Some(self.call(Job::Labels, 1.0, Method::Get, "labels".into(), None)));
+        }
+        let doubtful = store.step(|step| changes::doubtful(step, self.account, now - 10_000))?;
+        if let Some((mail, gmail)) = doubtful.into_iter().find(|(mail, _)| !self.busy.contains(mail)) {
+            self.busy.insert(mail);
+            return Ok(Some(self.call(Job::Look(mail), 20.0, Method::Get, format!("messages/{gmail:x}?format=minimal"), None)));
+        }
+        if listing.is_none() && now >= checked {
+            store.step(|step| step.execute("UPDATE accounts SET listing = 'compare' WHERE id = ?", [self.account]).map(|_| ()))?;
+            listing = Some("compare".into());
+        }
+        if let Some(listing) = listing
+            && !self.open.values().any(|job| matches!(job, Job::List | Job::Compare))
+            && let Some(call) = self.next_listing(store, &listing, history.cast_unsigned(), now)?
+        {
+            return Ok(Some(call));
+        }
+        if self.fetching.len() >= FETCHES {
+            return Ok(None);
+        }
+        let mut waiting = store.0.prepare_cached("SELECT gmail, rank FROM unfetched WHERE account = ? ORDER BY rank LIMIT 20")?;
+        let waiting = waiting.query_map([self.account], |row| Ok((row.get::<_, i64>(0)?.cast_unsigned(), row.get::<_, i64>(1)?)))?.collect::<Result<Vec<_>>>()?;
+        let next = waiting.into_iter().find(|(gmail, rank)| !self.fetching.contains(gmail) && (*rank < 0 || self.units > SPARE));
+        Ok(next.map(|(gmail, _)| {
+            self.fetching.insert(gmail);
+            self.call(Job::Get(gmail), 60.0, Method::Get, format!("messages/{gmail:x}?format=full"), None)
+        }))
+    }
+
+    fn call(&mut self, job: Job, units: f64, method: Method, path: String, body: Option<String>) -> Call {
+        self.units -= units;
+        self.calls += 1;
+        self.open.insert(self.calls, job);
+        Call { number: self.calls, method, path, body }
+    }
+
+    fn next_post(&mut self, store: &mut Store, now: i64) -> Result<Option<Call>> {
+        let made = store.step(|step| {
+            let Some((out, ask)) = outbox::next(step, self.account, &self.posting, now)? else { return Ok(None) };
+            let call = out.begin(step, &ask, now)?;
+            Ok(Some((out, ask, call)))
+        })?;
+        Ok(made.map(|(out, ask, (method, path, body))| {
+            self.posting.push(out.id);
+            self.call(Job::Post(Box::new(out), ask), if method == Method::Post { 100.0 } else { 10.0 }, method, path, body)
+        }))
+    }
+
+    fn next_change(&mut self, store: &mut Store, now: i64) -> Result<Option<Call>> {
+        let send = store.step(|step| {
+            let mut send = changes::next(step, self.account, &self.busy, &self.single)?;
+            if let Some(send) = &mut send {
+                send.begin(step, now)?;
+            }
+            Ok(send)
+        })?;
+        let Some(send) = send else { return Ok(None) };
+        self.busy.extend(send.mails.iter().map(|(mail, _)| mail));
+        let names = |on: bool| serde_json::json!(send.labels.iter().filter(|(_, want)| *want == on).map(|(label, _)| label).collect::<Vec<_>>());
+        let labels = format!(r#""addLabelIds":{},"removeLabelIds":{}"#, names(true), names(false));
+        Ok(Some(if let [(_, gmail)] = send.mails[..] {
+            self.call(Job::Change(send), 5.0, Method::Post, format!("messages/{gmail:x}/modify"), Some(format!("{{{labels}}}")))
+        } else {
+            let ids: Vec<String> = send.mails.iter().map(|(_, gmail)| format!("\"{gmail:x}\"")).collect();
+            self.call(Job::Change(send), 50.0, Method::Post, "messages/batchModify".into(), Some(format!(r#"{{"ids":[{}],{labels}}}"#, ids.join(","))))
+        }))
+    }
+
+    /// The first time all mails are listed page by page, and what is on a page is fetched meanwhile. To compare, the mails of each label are
+    /// listed too, which tells the labels of every mail without fetching it.
+    fn next_listing(&mut self, store: &mut Store, listing: &str, history: u64, now: i64) -> Result<Option<Call>> {
+        const LIST: &str = "messages?maxResults=500&includeSpamTrash=true";
+        if listing != "compare" {
+            let page = if listing.is_empty() { String::new() } else { format!("&pageToken={listing}") };
+            return Ok(Some(self.call(Job::List, 5.0, Method::Get, format!("{LIST}{page}"), None)));
+        }
+        if self.compare.is_none() {
+            let mut known = store.0.prepare_cached("SELECT gmail FROM labels WHERE account = ?")?;
+            let mut labels = known.query_map([self.account], |row| row.get(0))?.collect::<Result<Vec<String>>>()?;
+            labels.extend(changes::FLAGS.map(|(name, _)| name.into()));
+            self.compare = Some(Compare { began: now, from: history.max(self.pass.top), labels, step: 0, page: None, all: HashSet::new(), has: HashMap::new() });
+        }
+        let Some(compare) = &self.compare else { return Ok(None) };
+        let label = if compare.step == 0 { String::new() } else { format!("&labelIds={}", compare.labels[compare.step - 1]) };
+        let page = compare.page.as_ref().map_or(String::new(), |page| format!("&pageToken={page}"));
+        Ok(Some(self.call(Job::Compare, 5.0, Method::Get, format!("{LIST}{label}{page}"), None)))
+    }
+
+    /// Takes the answer to a call. Whoever made the call says `Lost` when none came for a minute.
+    pub fn answer(&mut self, store: &mut Store, number: u64, reply: &Reply, now: i64) -> Result<()> {
+        let Some(job) = self.open.remove(&number) else { return Ok(()) };
+        if reply.is_lost() || reply.is_refused_for_now() {
+            // Half a second, one, two, and so on up to a minute.
+            self.quiet_until = now + (500 << self.troubles.min(7)).min(60_000);
+            self.troubles += 1;
+        } else {
+            self.troubles = 0;
+        }
+        match job {
+            Job::Change(send) => {
+                self.busy.retain(|mail| !send.mails.iter().any(|(sent, _)| sent == mail));
+                let end = match reply {
+                    Reply::Answer(200..300, _) => End::Answered,
+                    reply if reply.is_lost() => End::Lost,
+                    _ => End::Refused,
+                };
+                // One of many can be the reason for a no. Alone, a look tells what is the matter with it.
+                let refused = matches!(reply, Reply::Answer(400..500, _)) && !reply.is_refused_for_now();
+                let alone = refused && send.mails.len() == 1;
+                if refused {
+                    self.single.extend(send.mails.iter().map(|(mail, _)| mail));
+                }
+                self.pass.due = now;
+                store.step(|step| send.end(step, if alone { End::Answered } else { end }, now))
+            }
+            Job::Post(out, ask) => {
+                self.posting.retain(|id| *id != out.id);
+                let news = store.step(|step| out.answer(step, &ask, reply, now))?;
+                if news.is_some() {
+                    self.pass.due = now;
+                }
+                self.news.posts.extend(news);
+                Ok(())
+            }
+            Job::Pass => self.passed(store, reply, now),
+            Job::Profile => match reply {
+                Reply::Answer(200, body) => {
+                    let top: u64 = read::<Profile>(body).and_then(|profile| profile.history_id.parse().ok()).unwrap_or(0);
+                    self.pass = Pass::default();
+                    store.step(|step| {
+                        step.execute("UPDATE accounts SET history = ?1, listing = ifnull(listing, ''), checked = ?2 WHERE id = ?3", params![top.cast_signed(), now + MARGIN, self.account]).map(|_| ())
+                    })
+                }
+                _ => Ok(()),
+            },
+            Job::Labels => match reply {
+                Reply::Answer(200, body) => {
+                    let labels = read::<Labels>(body).unwrap_or_default().labels;
+                    store.step(|step| {
+                        for label in labels.iter().filter(|label| !changes::FLAGS.iter().any(|(name, _)| *name == label.id)) {
+                            let number = changes::label_number(step, self.account, &label.id)?;
+                            step.prepare_cached("UPDATE labels SET name = ? WHERE id = ?")?.execute(params![label.name, number])?;
+                        }
+                        Ok(())
+                    })
+                }
+                _ => {
+                    self.labels_known = false;
+                    Ok(())
+                }
+            },
+            Job::List => self.listed(store, reply, now),
+            Job::Compare => self.compared(store, reply, now),
+            Job::Get(gmail) => {
+                self.fetching.remove(&gmail);
+                self.got(store, gmail, reply)
+            }
+            Job::Look(mail) => {
+                self.busy.remove(&mail);
+                let news = &mut self.news;
+                store.step(|step| {
+                    let Some(mut shown) = by_id(step, mail)? else { return Ok(()) };
+                    match reply {
+                        Reply::Answer(200, body) => {
+                            let Some(message) = read::<Message>(body) else { return Ok(()) };
+                            if shown.truth(step, &message.label_ids, message.history_id.parse().unwrap_or(0), &mut news.told)? {
+                                news.changed.push(shown.mail);
+                            }
+                            Ok(())
+                        }
+                        Reply::Answer(404, _) => gone(step, self.account, shown.gmail, news),
+                        _ => Ok(()),
+                    }
+                })
+            }
+        }
+    }
+
+    /// One page of changes, in the order in which they happened.
+    fn passed(&mut self, store: &mut Store, reply: &Reply, now: i64) -> Result<()> {
+        self.pass.underway = false;
+        let changes = match reply {
+            Reply::Answer(200, body) => read::<Changes>(body),
+            // Gmail keeps them for about a week.
+            Reply::Answer(404, _) => {
+                self.pass = Pass::default();
+                return store.step(|step| step.execute("UPDATE accounts SET history = 0, listing = 'compare' WHERE id = ?", [self.account]).map(|_| ()));
+            }
+            _ => None,
+        };
+        let Some(changes) = changes else {
+            // From the start again.
+            self.pass.page = None;
+            self.pass.due = now + 1_000;
+            return Ok(());
+        };
+        if self.pass.page.is_none() {
+            self.pass.top = changes.history_id.parse().unwrap_or(0);
+        }
+        self.pass.page = changes.next_page_token;
+        let last = self.pass.page.is_none();
+        let (account, news, busy, pass) = (self.account, &mut self.news, &self.busy, &mut self.pass);
+        let mut seen = HashSet::new();
+        let waiting = store.step(|step| {
+            for record in &changes.history {
+                let id = record.id.parse().unwrap_or(u64::MAX);
+                for entry in &record.messages_added {
+                    if let Some(gmail) = number(&entry.message.id)
+                        && by_gmail(step, account, gmail)?.is_none()
+                    {
+                        // The newest first, before all old mail.
+                        fetch(step, account, gmail, -now)?;
+                    }
+                }
+                let mut mails: Vec<Shown> = vec![];
+                for (entries, on) in [(&record.labels_added, true), (&record.labels_removed, false)] {
+                    for entry in entries {
+                        let Some(gmail) = number(&entry.message.id) else { continue };
+                        let n = match mails.iter().position(|mail| mail.gmail == gmail) {
+                            Some(n) => n,
+                            None => match by_gmail(step, account, gmail)? {
+                                Some(mail) => {
+                                    mails.push(mail);
+                                    mails.len() - 1
+                                }
+                                None => {
+                                    fetch(step, account, gmail, -now)?;
+                                    continue;
+                                }
+                            },
+                        };
+                        // What a look at the mail has shown already must not come again, older changes last.
+                        if id > mails[n].history {
+                            for label in &entry.label_ids {
+                                mails[n].server(step, label, on)?;
+                            }
+                        }
+                    }
+                }
+                for mail in &mut mails {
+                    if id > mail.history {
+                        mail.history = id;
+                        mail.save(step)?;
+                        seen.insert(mail.mail.id);
+                    }
+                }
+                for gmail in record.messages_deleted.iter().filter_map(|entry| number(&entry.message.id)) {
+                    gone(step, account, gmail, news)?;
+                }
+            }
+            for mail in seen {
+                news.changed.extend(by_id(step, mail)?.map(|mail| mail.mail));
+            }
+            if last {
+                changes::settle(step, account, pass.began, busy)?;
+                if pass.top > 0 {
+                    pass.marks.push_back((pass.began, pass.top));
+                }
+                while pass.marks.get(1).is_some_and(|(began, _)| *began <= now - MARGIN) {
+                    pass.marks.pop_front();
+                }
+                if let Some((_, top)) = pass.marks.front().filter(|(began, _)| *began <= now - MARGIN) {
+                    step.prepare_cached("UPDATE accounts SET history = max(history, ?) WHERE id = ? AND history > 0")?.execute(params![top.cast_signed(), account])?;
+                }
+            }
+            step.prepare_cached("SELECT EXISTS (SELECT 1 FROM changes c JOIN mails m ON m.id = c.mail WHERE m.account = ? AND c.done = 0 AND c.at > 0)")?.query_row([account], |row| row.get::<_, bool>(0))
+        })?;
+        self.pass.due = if last { now + if waiting { 1_000.min(self.every) } else { self.every } } else { now };
+        Ok(())
+    }
+
+    /// One page of the first listing.
+    fn listed(&mut self, store: &mut Store, reply: &Reply, now: i64) -> Result<()> {
+        let (page, next) = match reply {
+            Reply::Answer(200, body) => {
+                let Some(page) = read::<Page>(body) else { return Ok(()) };
+                let next = page.next_page_token.clone();
+                (page.messages, next)
+            }
+            // Gmail forgot where the listing was.
+            Reply::Answer(400, _) => (vec![], Some(String::new())),
+            _ => return Ok(()),
+        };
+        store.step(|step| {
+            for (n, gmail) in page.iter().filter_map(|message| number(&message.id)).enumerate() {
+                if by_gmail(step, self.account, gmail)?.is_none() {
+                    fetch(step, self.account, gmail, now * 1000 + n as i64)?;
+                }
+            }
+            step.execute("UPDATE accounts SET listing = ? WHERE id = ?", params![next, self.account]).map(|_| ())
+        })
+    }
+
+    fn compared(&mut self, store: &mut Store, reply: &Reply, now: i64) -> Result<()> {
+        let page = match reply {
+            Reply::Answer(200, body) => read::<Page>(body),
+            Reply::Answer(400 | 404, _) => {
+                self.compare = None;
+                None
+            }
+            _ => None,
+        };
+        let (Some(page), Some(compare)) = (page, &mut self.compare) else { return Ok(()) };
+        for gmail in page.messages.iter().filter_map(|message| number(&message.id)) {
+            if compare.step == 0 {
+                compare.all.insert(gmail);
+            } else {
+                compare.has.entry(gmail).or_default().push(compare.labels[compare.step - 1].clone());
+            }
+        }
+        compare.page = page.next_page_token;
+        if compare.page.is_some() {
+            return Ok(());
+        }
+        compare.step += 1;
+        if compare.step <= compare.labels.len() {
+            return Ok(());
+        }
+        let (account, news) = (self.account, &mut self.news);
+        store.step(|step| {
+            let mut known = step.prepare("SELECT gmail FROM mails WHERE account = ?")?;
+            let known = known.query_map([account], |row| Ok(row.get::<_, i64>(0)?.cast_unsigned()))?.collect::<Result<HashSet<_>>>()?;
+            for gmail in &known {
+                let Some(mut mail) = by_gmail(step, account, *gmail)? else { continue };
+                let open: Option<bool> = step.prepare_cached("SELECT 1 FROM changes WHERE mail = ? LIMIT 1")?.query_row([mail.mail.id], |_| Ok(true)).optional()?;
+                // When it is not on the list, only an answer about this very mail counts as proof that it is gone.
+                if !compare.all.contains(gmail) || open.is_some() || mail.history > compare.from {
+                    fetch(step, account, *gmail, -now)?;
+                    continue;
+                }
+                let has = compare.has.get(gmail).map_or(&[][..], |has| has);
+                let shown = mail.names(step)?;
+                let differs: Vec<&String> = compare.labels.iter().filter(|label| has.contains(label) != shown.contains(label)).collect();
+                if !differs.is_empty() {
+                    for label in differs {
+                        mail.server(step, label, has.contains(label))?;
+                    }
+                    mail.save(step)?;
+                    news.changed.push(mail.mail);
+                }
+            }
+            for (n, gmail) in compare.all.iter().filter(|gmail| !known.contains(gmail)).enumerate() {
+                fetch(step, account, *gmail, now * 1000 + n as i64)?;
+            }
+            // Gmail can show a mail that came just before all this a little later. So the first check after the start is soon.
+            step.execute("UPDATE accounts SET listing = NULL, checked = iif(checked > ?1, checked, ?1 + ?2) WHERE id = ?3", params![compare.began, CHECK, account]).map(|_| ())
+        })?;
+        self.compare = None;
+        Ok(())
+    }
+
+    /// The whole mail.
+    fn got(&mut self, store: &mut Store, gmail: u64, reply: &Reply) -> Result<()> {
+        let (account, news) = (self.account, &mut self.news);
+        let message = match reply {
+            Reply::Answer(200, body) => read::<Message>(body),
+            Reply::Answer(404, _) => return store.step(|step| gone(step, account, gmail, news)),
+            reply if reply.is_lost() || reply.is_refused_for_now() => return Ok(()),
+            _ => None,
+        };
+        let new_label = store.step(|step| {
+            let before: i64 = step.prepare_cached("SELECT count(*) FROM labels WHERE account = ? AND name = ''")?.query_row([account], |row| row.get(0))?;
+            let mut new = None;
+            if let Some(message) = &message {
+                let (flags, labels) = changes::split(step, account, &message.label_ids)?;
+                new = message.read(account, flags, labels);
+            }
+            let (Some(message), Some(mut new)) = (message, new) else {
+                // Not readable. It goes to the end of the line instead of blocking it.
+                return step.prepare_cached("UPDATE unfetched SET rank = ? WHERE account = ? AND gmail = ?")?.execute(params![i64::MAX, account, gmail.cast_signed()]).map(|_| false);
+            };
+            if store::add(step, &mut new)? {
+                news.changed.push(new.mail);
+                fetched(step, account, gmail)?;
+            } else if let Some(mut mail) = by_id(step, new.mail.id)?
+                && mail.truth(step, &message.label_ids, new.history, &mut news.told)?
+            {
+                news.changed.push(mail.mail);
+                fetched(step, account, gmail)?;
+            }
+            let after: i64 = step.prepare_cached("SELECT count(*) FROM labels WHERE account = ? AND name = ''")?.query_row([account], |row| row.get(0))?;
+            Ok(after > before)
+        })?;
+        if new_label {
+            self.labels_known = false;
+        }
+        Ok(())
+    }
+}
