@@ -1,0 +1,17 @@
+[package]
+name = "engine"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+description = "Mail store, lists and search. Runs on any system, so it is tested on the build server"
+
+[dependencies]
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+memmap2 = "0.9"
+unicode-normalization = "0.1"
+
+# macOS brings its own SQLite. Elsewhere, for the tests, it is built from source.
+[target.'cfg(target_vendor = "apple")'.dependencies]
+rusqlite = "0.37"
+[target.'cfg(not(target_vendor = "apple"))'.dependencies]
+rusqlite = { version = "0.37", features = ["bundled"] }
