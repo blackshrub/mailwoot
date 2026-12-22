@@ -5,8 +5,6 @@ points. Our app matches this. Any difference that is not named here is a defect.
 
 - All sizes are points. Coordinates start at the top left of the window (the menu bar is not counted).
 - Colours are sRGB, converted from the display profile of the capture. They can be off by one or two steps per channel.
-- Pictures with every address and mail text blanked: `a folder of ours`. The 100 public
-  pictures and the 2019 findings are next to them.
 - Name, logo, account logos, illustrations and Apple fonts are Edison's or Apple's. We draw our own, same size and place.
 
 ## Colours

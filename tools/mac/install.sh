@@ -1,4 +1,5 @@
 #!/bin/sh
+# MAIL_SERVER is the name in ~/.ssh/config of the machine that builds the app.
 # Runs on the test Mac: puts Pulse Mail into the Applications folder of the user, and the file from Google's console where Pulse Mail looks for it.
 # Edison is called Email and sits in /Applications. It is never touched.
 from=${MAIL_FROM:-/scratch/work/mail_app-out/PulseMail.tgz}
@@ -9,7 +10,7 @@ main() {
     echo "Another app called Pulse Mail is already at $app. Nothing was changed."; return 1
   fi
   new=$(mktemp -d) || return 1
-  ssh -T build-server "cat $from" </dev/null | tar -xzf - -C "$new" && [ -x "$new/Pulse Mail.app/Contents/MacOS/email" ] || { echo "The app could not be fetched from the server."; return 1; }
+  ssh -T "${MAIL_SERVER:-build-server}" "cat $from" </dev/null | tar -xzf - -C "$new" && [ -x "$new/Pulse Mail.app/Contents/MacOS/email" ] || { echo "The app could not be fetched from the server."; return 1; }
   codesign --force -s - "$new/Pulse Mail.app" 2>/dev/null || { echo "macOS refused to sign the app."; return 1; }
   pkill -f "$app/Contents/MacOS/email" 2>/dev/null && sleep 1
   mkdir -p "$HOME/Applications" "$data" && chmod 700 "$data" && rm -rf "$app" && mv "$new/Pulse Mail.app" "$app" || { echo "The app could not be installed."; return 1; }

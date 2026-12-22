@@ -1,4 +1,5 @@
 #!/bin/sh
+# MAIL_SERVER is the name in ~/.ssh/config of the machine that builds the app.
 # Runs on the test Mac: fetches the trial app, lets it fill a folder with invented mail, measure itself for about four minutes, and sends the figures back.
 # It works only in its own cache folder. No mail account, no setting and no other app is touched.
 from=${MAIL_FROM:-/scratch/work/mail_app-out/PulseMail.tgz}
@@ -11,7 +12,7 @@ live() {
   echo "{\"installed\":{\"client_id\":\"trial\",\"client_secret\":\"trial\",\"auth_uri\":\"$at/auth\",\"token_uri\":\"$at/token\",\"api_uri\":\"$at\"}}" >"$dir/data2/google.json"
   keys=; for n in $(seq 0 20); do keys="$keys,\"user$n@mail.example\":\"key-$n\""; done
   echo "{${keys#,}}" >"$dir/keys.json"
-  ssh -T -o ExitOnForwardFailure=yes -L 48123:127.0.0.1:48123 build-server "timeout 180 /scratch/work/mail_app-macbuild/target-server/release/trial serve 48123 21 60" </dev/null >"$dir/gmail.txt" 2>&1 &
+  ssh -T -o ExitOnForwardFailure=yes -L 48123:127.0.0.1:48123 "${MAIL_SERVER:-build-server}" "timeout 180 /scratch/work/mail_app-macbuild/target-server/release/trial serve 48123 21 60" </dev/null >"$dir/gmail.txt" 2>&1 &
   server=$!; n=0
   while ! grep -q ready "$dir/gmail.txt" && [ $n -lt 40 ]; do sleep 0.25; n=$((n + 1)); done
   open -n --stdout "$dir/notes.txt" --stderr "$dir/notes.txt" "$dir/Pulse Mail.app" --args --data "$dir/data2" --keys "$dir/keys.json" --measure "$dir/live.json" --idle 2>>"$dir/open.txt"
@@ -26,7 +27,7 @@ main() {
   dir="$HOME/Library/Caches/local.email.trial"
   pkill -f "$dir/Pulse Mail.app/Contents/MacOS/email" 2>/dev/null
   rm -rf "$dir" && mkdir -p "$dir" || return 1
-  ssh -T build-server "cat $from" </dev/null | tar -xzf - -C "$dir" || { echo "The test app could not be fetched from the server."; return 1; }
+  ssh -T "${MAIL_SERVER:-build-server}" "cat $from" </dev/null | tar -xzf - -C "$dir" || { echo "The test app could not be fetched from the server."; return 1; }
   # For the invented Gmail below, which has no certificate. Only in this copy.
   plutil -insert NSAppTransportSecurity -json '{"NSAllowsLocalNetworking":true}' "$dir/Pulse Mail.app/Contents/Info.plist"
   # Its own identity, so that nothing it does is remembered for the real app.
@@ -61,7 +62,7 @@ main() {
   [ ! -f "$dir/result.json" ] || vmmap -summary "$(pgrep -f "$dir/Pulse Mail.app/Contents/MacOS/email" | head -1)" >"$dir/memory.txt" 2>&1
   [ ! -f "$dir/result.json" ] || live
   sw_vers >"$dir/mac.txt" 2>&1
-  COPYFILE_DISABLE=1 tar -czf - -C "$dir" --exclude Pulse Mail.app --exclude data --exclude data2 --exclude WebKit . | ssh -T build-server "cat >$to/incoming && mv $to/incoming $to/result-\$(date +%H%M%S).tgz" || { echo "The results could not be sent."; return 1; }
+  COPYFILE_DISABLE=1 tar -czf - -C "$dir" --exclude Pulse Mail.app --exclude data --exclude data2 --exclude WebKit . | ssh -T "${MAIL_SERVER:-build-server}" "cat >$to/incoming && mv $to/incoming $to/result-\$(date +%H%M%S).tgz" || { echo "The results could not be sent."; return 1; }
   if [ -f "$dir/result.json" ]; then
     echo "Done. The Mac is free. You may try the window; close it with Cmd-Q."
   else
