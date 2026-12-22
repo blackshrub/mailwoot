@@ -59,6 +59,8 @@ impl Reply {
 pub struct News {
     /// Mails that are new or have other flags or labels.
     pub changed: Vec<Mail>,
+    /// The ones among them that were not here before.
+    pub new: Vec<u32>,
     pub gone: Vec<u32>,
     pub told: Vec<Told>,
     pub posts: Vec<Post>,
@@ -650,6 +652,7 @@ impl Sync {
                 return step.prepare_cached("UPDATE unfetched SET rank = ? WHERE account = ? AND gmail = ?")?.execute(params![i64::MAX, account, gmail.cast_signed()]).map(|_| false);
             };
             if store::add(step, &mut new)? {
+                news.new.push(new.mail.id);
                 news.changed.push(new.mail);
                 fetched(step, account, gmail)?;
             } else if let Some(mut mail) = by_id(step, new.mail.id)?

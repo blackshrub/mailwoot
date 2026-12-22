@@ -6,15 +6,16 @@ mod list;
 mod measure;
 mod mails;
 mod net;
+mod notify;
 mod page;
 mod reader;
 mod sidebar;
 
-use std::cell::{Cell, OnceCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::path::PathBuf;
 use std::time::Duration;
 
-use block2::RcBlock;
+use block2::{Block, RcBlock};
 use dispatch2::DispatchQueue;
 use engine::worker::Event;
 use objc2::rc::Retained;
@@ -41,6 +42,8 @@ pub struct Window {
     pub reader: Reader,
     /// Where the person is, or was before they started to search.
     place: Cell<Place>,
+    /// The conversation to open as soon as the list with it is there.
+    wanted: RefCell<Vec<u32>>,
 }
 
 impl Window {
@@ -78,6 +81,26 @@ impl Window {
         });
     }
 
+    fn open(&self, n: usize) {
+        self.list.show_from(n);
+        self.list.choose(n);
+    }
+
+    /// Brings the window up, with the conversation of a mail if there is one to open.
+    fn come_up(&self, mail: Option<u32>) {
+        NSApplication::sharedApplication(self.window.mtm()).activate();
+        self.window.makeKeyAndOrderFront(None);
+        let mut conversation = None;
+        with_mails(|mails| conversation = mail.and_then(|mail| mails.conversation(mail)));
+        let Some((account, mails)) = conversation else { return };
+        if let Some(n) = self.list.find(&mails) {
+            self.open(n);
+        } else {
+            *self.wanted.borrow_mut() = mails;
+            self.places.choose(Place { account: Some(account), ..START });
+        }
+    }
+
     /// Hangs on the window while mail keeps coming. macOS shows several one after the other.
     fn alert(&self, title: &str, text: &str, again: Option<&str>) {
         let alert = NSAlert::new(self.window.mtm());
@@ -106,12 +129,17 @@ impl Window {
                     self.reader.close(self.list.mail(0));
                 }
                 measure::listed(took);
+                if let Some(n) = self.list.find(&self.wanted.take()) {
+                    self.open(n);
+                }
             }
             Some(Answer::Counts(counts)) => self.places.count(counts),
             Some(Answer::Accounts(accounts)) => {
                 with_mails(|mails| *mails.accounts.borrow_mut() = accounts);
                 self.places.fit();
+                notify::allow();
             }
+            Some(Answer::New(mails)) => notify::came(mails),
             // Edison's words.
             Some(Answer::SignIn(address)) => self.alert(&format!("Cannot authenticate with {address}"), "", Some("Reconnect")),
             Some(Answer::Trouble(trouble)) => self.alert("Email needs your attention", &trouble, None),
@@ -178,6 +206,8 @@ define_class!(
             // Answers that came before the window was there.
             with_window(Window::take_answers);
             net::watch(|online| with_mails(|mails| mails.tell(Event::Online(online))));
+            notify::listen(self);
+            notify::stay_awake();
             measure::start(mtm);
         }
 
@@ -207,6 +237,19 @@ define_class!(
         #[unsafe(method(addAccount:))]
         fn add_account(&self, _sender: Option<&NSObject>) {
             with_window(Window::sign_in);
+        }
+
+        #[unsafe(method(userNotificationCenter:willPresentNotification:withCompletionHandler:))]
+        fn shows(&self, _center: &NSObject, _notification: &NSObject, how: &Block<dyn Fn(usize)>) {
+            const SOUND_LIST_BANNER: usize = 1 << 1 | 1 << 3 | 1 << 4;
+            how.call((SOUND_LIST_BANNER,));
+        }
+
+        #[unsafe(method(userNotificationCenter:didReceiveNotificationResponse:withCompletionHandler:))]
+        fn clicked(&self, _center: &NSObject, response: &NSObject, done: &Block<dyn Fn()>) {
+            let mail = notify::clicked(response);
+            DispatchQueue::main().exec_async(move || with_window(|w| w.come_up(mail)));
+            done.call(());
         }
     }
 );
@@ -293,7 +336,7 @@ fn build(mtm: MainThreadMarker) -> Window {
             button.setFrameOrigin(NSPoint::new(9.0 + 20.0 * n as f64, button.frame().origin.y));
         }
     }
-    Window { window, header, places, list, reader, place: Cell::new(START) }
+    Window { window, header, places, list, reader, place: Cell::new(START), wanted: RefCell::default() }
 }
 
 fn menu(app: &NSApplication, mtm: MainThreadMarker) {

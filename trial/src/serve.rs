@@ -150,7 +150,7 @@ fn serve(mut stream: &TcpStream, server: &Mutex<Server>) -> Option<()> {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::rc::Rc;
     use std::sync::mpsc::{Receiver, channel};
 
@@ -171,6 +171,8 @@ mod tests {
         told: Rc<RefCell<Vec<Tell>>>,
         events: Receiver<Event>,
         now: i64,
+        /// Mails that the person hears about.
+        new: Cell<usize>,
     }
 
     impl World {
@@ -201,9 +203,13 @@ mod tests {
 
         fn told(&self) -> (usize, Vec<String>) {
             let (mut mails, mut rest) = (0, vec![]);
+            self.new.set(0);
             for tell in self.told.take() {
                 match tell {
-                    Tell::News(news) => mails += news.changed.len(),
+                    Tell::News(news) => {
+                        mails += news.changed.len();
+                        self.new.set(self.new.get() + news.new.len());
+                    }
                     Tell::Accounts(accounts) => rest.push(format!("{} accounts", accounts.len())),
                     Tell::SignIn(address) => rest.push(format!("sign in {address}")),
                     Tell::Trouble(text) | Tell::Disk(text) => rest.push(text),
@@ -232,7 +238,7 @@ mod tests {
         // Twenty accounts are known from before, one signs in now.
         let keys: Keys = (0..20).map(|n| (format!("akun{n}@contoh.example"), format!("kunci-{n}"))).collect();
         let worker = Worker::new(Store::open(&dir.join("mail.db")).unwrap(), words.clone(), google, keys, around, back.clone()).unwrap();
-        let mut world = World { worker, server: Server::new(21, 30, START), sent, told, events, now: START };
+        let mut world = World { worker, server: Server::new(21, 30, START), sent, told, events, now: START, new: Cell::new(0) };
         assert_eq!(world.told().1.last().unwrap(), "20 accounts");
         let token = format!(r#"{{"access_token":"akses-20-1","expires_in":3599,"refresh_token":"kunci-20","scope":"https://mail.google.com/"}}"#);
         world.server.accounts[20].token = 1;
@@ -240,19 +246,20 @@ mod tests {
         world.pass(300_000);
         let (mails, rest) = world.told();
         assert_eq!((mails, rest, kept.borrow().len()), (21 * 30, vec!["21 accounts".to_string()], 21));
+        assert_eq!(world.new.get(), 0, "old mail is no news");
 
-        // Nothing happens for ten minutes: one request every five seconds, and one in thirty while nobody looks.
+        // Nothing happens for ten minutes: one request every five seconds, and one in fifteen while nobody looks.
         assert_eq!(world.pass(600_000), 120);
         back.send(Event::Front(false)).unwrap();
         world.pass(60_000);
-        assert_eq!(world.pass(600_000), 20);
+        assert_eq!(world.pass(600_000), 40);
         assert_eq!(world.told().0, 0);
 
         // Looking at the window again asks at once, and the new mail is there and can be found.
-        world.server.accounts[7].gmail.arrive(&["INBOX"], "istimewa", None);
+        world.server.accounts[7].gmail.arrive(&["INBOX", "UNREAD"], "istimewa", None);
         back.send(Event::Front(true)).unwrap();
         assert_eq!(world.pass(100), 2);
-        assert_eq!(world.told().0, 1);
+        assert_eq!((world.told().0, world.new.get()), (1, 1));
         let mut found = Bits::new(1000);
         words.find("contoh", false, ANYWHERE, &mut found);
         assert_eq!(found.count(), 21 * 30 + 1);
@@ -261,7 +268,7 @@ mod tests {
         world.server.accounts[3].token += 1;
         world.server.accounts[3].gmail.arrive(&["INBOX"], "lain", None);
         world.pass(12_000);
-        assert_eq!(world.told(), (1, vec![]));
+        assert_eq!((world.told(), world.new.get()), ((1, vec![]), 0), "it was read elsewhere already");
 
         // One account takes the permission back and one may not use the API. Both are told once, and the others go on.
         world.server.accounts[4].revoked = true;

@@ -307,6 +307,11 @@ impl List {
         self.ivars().found.borrow().rows.get(n).map(|row| row.mail)
     }
 
+    /// The line of a conversation, which shows one of these mails.
+    pub fn find(&self, mails: &[u32]) -> Option<usize> {
+        self.ivars().found.borrow().rows.iter().position(|row| mails.contains(&row.mail))
+    }
+
     /// The mails below and above the open one, which are likely next.
     pub fn neighbours(&self) -> Vec<u32> {
         let Some(n) = self.ivars().selected.get() else { return vec![] };

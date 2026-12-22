@@ -14,6 +14,7 @@ use objc2_quartz_core::CADisplayLink;
 use objc2_web_kit::WKWebView;
 use serde_json::{Value, json};
 
+use engine::worker::Event;
 use engine::place::Folder;
 
 use crate::mails::{Place, START};
@@ -112,6 +113,10 @@ pub fn proof(window: &NSWindow) {
     if let Some(path) = crate::option("--bukti") {
         shoot(window, &path);
     }
+}
+
+fn live() -> bool {
+    std::env::args().any(|a| a == "--diam")
 }
 
 fn steps() -> Value {
@@ -235,7 +240,8 @@ impl Ticker {
                         std::process::exit(0);
                     }
                     run.period = link.duration();
-                    rest(1.5, Step::Click { far: false, done: 0 })
+                    // Accounts that are asked all the time, and otherwise nothing: twice as if looked at and twice as if not.
+                    if live() { rest(20.0, Step::Idle { since: Instant::now(), before: vec![] }) } else { rest(1.5, Step::Click { far: false, done: 0 }) }
                 }
                 Step::Start(n) => Step::Start(n + 1),
                 Step::Rest { until, next } if Instant::now() >= until => *next,
@@ -281,13 +287,16 @@ impl Ticker {
                     } else {
                         run.idle.push(cpu.iter().zip(&before).map(|((name, now), (_, then))| (*name, ((now - then) / seconds * 1000.0).round() / 10.0)).collect());
                     }
-                    if run.idle.len() == 3 {
+                    if live() && run.idle.len() == 2 {
+                        crate::with_mails(|mails| mails.tell(Event::Front(false)));
+                    }
+                    if run.idle.len() == if live() { 4 } else { 3 } {
                         Step::End
                     } else {
                         // The meter itself wakes the program 120 times a second, so it sleeps meanwhile.
                         link.setPaused(true);
                         // SAFETY: `resume` exists above and ignores the empty argument.
-                        let () = unsafe { msg_send![self, performSelector: sel!(resume), withObject: std::ptr::null::<NSObject>(), afterDelay: 8.0] };
+                        let () = unsafe { msg_send![self, performSelector: sel!(resume), withObject: std::ptr::null::<NSObject>(), afterDelay: if live() { 15.0 } else { 8.0 }] };
                         Step::Idle { since: Instant::now(), before: cpu }
                     }
                 }

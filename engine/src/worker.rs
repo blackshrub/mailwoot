@@ -10,6 +10,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde::Deserialize;
 
 use crate::google::{Code, Google, Token};
+use crate::index::{INBOX, Mail, SENT, UNREAD};
 use crate::store::{Account, Store};
 use crate::sync::{Call, Method, News, Reply, Sync};
 use crate::words::Words;
@@ -43,6 +44,7 @@ pub enum Event {
 }
 
 pub enum Tell {
+    /// `new` has only what the person wants to hear about: unread mail from others that came into an Inbox after the start.
     News(News),
     Accounts(Vec<Account>),
     /// Google no longer takes the key of this address.
@@ -71,6 +73,8 @@ struct Own {
     asking: bool,
     /// Not before this time, in milliseconds.
     next: i64,
+    /// When this account began to run. Older mail is no news.
+    since: i64,
     troubles: u32,
 }
 
@@ -91,7 +95,7 @@ pub struct Worker {
 
 /// So often Gmail is asked for changes while the person looks at the window, and while they do not, in milliseconds.
 const FRONT: i64 = 5_000;
-const BACK: i64 = 30_000;
+const BACK: i64 = 15_000;
 const HOUR: i64 = 3_600_000;
 /// Google's advice for one request.
 const TOGETHER: usize = 50;
@@ -143,6 +147,9 @@ impl Worker {
         for address in this.keys.keys().cloned().collect::<Vec<_>>() {
             this.account(&address)?;
         }
+        if this.google.is_some() && !this.each.is_empty() {
+            this.tell_accounts();
+        }
         Ok(this)
     }
 
@@ -150,7 +157,7 @@ impl Worker {
         let key = self.keys.get(&account.address).cloned().unwrap_or_default();
         let mut sync = Sync::new(account.id);
         sync.every = self.every;
-        self.each.push(Own { account, sync, key, token: String::new(), ends: 0, asking: false, next: 0, troubles: 0 });
+        self.each.push(Own { account, sync, key, token: String::new(), ends: 0, asking: false, next: 0, since: 0, troubles: 0 });
         self.each.last_mut().expect("just added")
     }
 
@@ -210,6 +217,9 @@ impl Worker {
         let Some(google) = self.google.as_ref().filter(|_| self.online) else { return Ok(wake) };
         let mut questions = vec![];
         for own in self.each.iter_mut().filter(|own| !own.asking && !own.key.is_empty()) {
+            if own.since == 0 {
+                own.since = now;
+            }
             if own.next <= now && own.ends <= now + 60_000 {
                 own.asking = true;
                 let (id, back) = (own.account.id, self.back.clone());
@@ -345,7 +355,9 @@ impl Worker {
         }
         own.next = 0;
         own.sync.answer(&mut self.store, number, reply, now)?;
-        let news = std::mem::take(&mut own.sync.news);
+        let mut news = std::mem::take(&mut own.sync.news);
+        let is_news = |mail: &Mail| mail.flags & (INBOX | UNREAD | SENT) == INBOX | UNREAD && i64::from(mail.date) * 1000 >= own.since;
+        news.new.retain(|id| news.changed.iter().any(|mail| mail.id == *id && is_news(mail)));
         // `told` and `posts` come from clicks and from mail to send, which the window does not have yet.
         if !news.changed.is_empty() || !news.gone.is_empty() {
             self.feed()?;

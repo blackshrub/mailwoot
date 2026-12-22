@@ -66,6 +66,8 @@ pub enum Answer {
     List(Found),
     Counts(Counts),
     Accounts(Vec<Account>),
+    /// Mails that just came into an Inbox.
+    New(Vec<u32>),
     /// Google wants the person to sign in to this address again.
     SignIn(String),
     Trouble(String),
@@ -191,6 +193,19 @@ impl Mails {
         self.accounts.borrow().iter().find(|own| own.id == account).map_or(0xb0bec5, |own| own.color)
     }
 
+    /// Who wrote a mail, its subject and how it begins. `None` when it is gone again.
+    pub fn brief(&self, mail: u32) -> Option<(String, String, String)> {
+        let (head, about) = (self.store.head(mail).ok()?, self.store.mail(mail).ok()?);
+        let (name, address) = addresses(&head.from).into_iter().next().unwrap_or_default();
+        Some((shown(&name, &address, false, about.account, &self.accounts.borrow()), head.subject, head.preview))
+    }
+
+    /// The account of a mail, and all mails of its conversation.
+    pub fn conversation(&self, mail: u32) -> Option<(u16, Vec<u32>)> {
+        let mails = self.store.conversation(mail).ok()?;
+        Some((mails.first()?.0.account, mails.iter().map(|(mail, _)| mail.id).collect()))
+    }
+
     pub fn mail(&self, mail: u32) -> Opened {
         let head = self.store.head(mail).unwrap_or_default();
         let about = self.store.mail(mail).ok();
@@ -243,6 +258,9 @@ fn work(dir: &Path, asked: &Receiver<Ask>, answer: &Sender<Answer>, gmail: Gmail
                 Ask::Tell(Tell::News(news)) => {
                     news.changed.iter().for_each(|mail| index.put(mail));
                     news.gone.iter().for_each(|mail| index.remove(*mail));
+                    if !news.new.is_empty() {
+                        answer.send(Answer::New(news.new))?;
+                    }
                     stale = true;
                 }
                 Ask::Tell(Tell::Accounts(accounts)) => {
