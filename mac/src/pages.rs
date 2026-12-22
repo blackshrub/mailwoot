@@ -15,12 +15,13 @@ use crate::letters::{self, Letters};
 
 /// A mail that is laid out, with its lines as Core Text draws them. A line is made when it is first seen.
 pub struct Page {
-    pub scene: Scene,
+    pub scene: Rc<Scene>,
     lines: Vec<OnceCell<Option<CFRetained<CTLine>>>>,
 }
 
 impl Page {
-    pub fn new(scene: Scene) -> Self {
+    pub fn new(scene: impl Into<Rc<Scene>>) -> Self {
+        let scene = scene.into();
         let lines = scene.runs.iter().map(|_| OnceCell::new()).collect();
         Self { scene, lines }
     }
@@ -43,8 +44,9 @@ struct Job {
 pub struct Pages {
     ask: Sender<Job>,
     done: Receiver<(u32, f32, Scene)>,
-    /// The mails looked at last, the latest one at the end.
-    kept: RefCell<Vec<(u32, f32, Rc<Page>)>>,
+    /// The mails looked at last, the latest one at the end. Without their lines: those take four times as much as the rest, and go
+    /// with the paper that shows them.
+    kept: RefCell<Vec<(u32, f32, Rc<Scene>)>>,
 }
 
 const KEPT: usize = 24;
@@ -87,7 +89,7 @@ impl Pages {
             if kept.len() >= KEPT {
                 kept.remove(0);
             }
-            kept.push((mail, width, Rc::new(Page::new(scene))));
+            kept.push((mail, width, Rc::new(scene)));
             new.push(mail);
             if wait.is_some_and(|(wanted, _)| wanted == mail) {
                 wait = None;
@@ -101,6 +103,6 @@ impl Pages {
     }
 
     pub fn get(&self, mail: u32, width: f32) -> Option<Rc<Page>> {
-        self.kept.borrow().iter().find(|(one, wide, _)| *one == mail && *wide == width).map(|(.., page)| page.clone())
+        self.kept.borrow().iter().find(|(one, wide, _)| *one == mail && *wide == width).map(|(.., scene)| Rc::new(Page::new(scene.clone())))
     }
 }

@@ -375,6 +375,11 @@ fn look(seen: bool) {
     }
 }
 
+/// Whether everything that was drawn is given back, because nobody sees the window.
+fn rests() -> bool {
+    SIGHT.get().1
+}
+
 fn each(view: &NSView, f: &dyn Fn(&NSView)) {
     f(view);
     view.subviews().to_vec().iter().for_each(|view| each(view, f));
@@ -394,6 +399,7 @@ fn show(mtm: MainThreadMarker) {
     } else {
         window.take_answer(Duration::from_millis(1500));
     }
+    window.window.contentView().inspect(|root| each(root, &draw::thin));
     window.window.makeKeyAndOrderFront(None);
     window.window.makeFirstResponder(Some(&window.list));
     measure::mark("daftar terisi");

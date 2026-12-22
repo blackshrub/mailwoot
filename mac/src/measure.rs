@@ -142,19 +142,21 @@ fn memory(out: String) {
             dispatch2::DispatchQueue::main().exec_sync(move || crate::with_window(act));
             std::thread::sleep(std::time::Duration::from_millis(400));
             if !what.is_empty() {
-                taken.lock().expect("no other thread").push(json!({ "saat": what, "mb": footprint(std::process::id() as i32).round() }));
+                taken.lock().expect("no other thread").push(json!({ "when": what, "mb": footprint(std::process::id() as i32).round(), "rests": crate::rests() }));
             }
         };
-        on(3000, "sesudah mulai", |_| ());
+        on(3000, "after the start", |_| ());
         (0..60).for_each(|_| on(0, "", |w| w.list.step(1)));
-        on(0, "sesudah 60 email", |_| ());
-        on(0, "dikembalikan", |_| engine::give_back());
+        on(0, "after 60 mails", |_| ());
+        on(5000, "5 seconds later", |_| ());
+        on(0, "given back", |_| engine::give_back());
         // Time for the script to look at it with the tools of macOS.
         let _ = std::fs::write(format!("{out}.siap"), "");
         on(6000, "", |w| w.window.orderOut(None));
-        on(24_000, "tidak terlihat", |_| ());
-        on(0, "", |w| w.window.makeKeyAndOrderFront(None));
-        on(1500, "terlihat lagi", |_| ());
+        on(24_000, "out of sight", |_| ());
+        let _ = std::fs::write(format!("{out}.hidden"), "");
+        on(6000, "", |w| w.window.makeKeyAndOrderFront(None));
+        on(1500, "seen again", |_| ());
         write(&out, &json!(*taken.lock().expect("no other thread")));
         std::process::exit(0);
     });
