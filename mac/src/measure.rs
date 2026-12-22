@@ -5,18 +5,21 @@ use std::ptr::NonNull;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use objc2::rc::Retained;
+use objc2::runtime::AnyObject;
 use objc2::{AllocAnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep, NSWindow};
-use objc2_core_foundation::{CFRetained, CGPoint, CGRect, CGSize};
-use objc2_core_graphics::CGImage;
+use objc2_core_foundation::{CFDictionary, CFNumber, CFRetained, CGPoint, CGRect, CGSize};
+use objc2_core_graphics::{CGBitmapContextCreate, CGColorSpace, CGContext, CGImage, CGImageAlphaInfo, kCGColorSpaceSRGB};
 use objc2_foundation::{NSDictionary, NSObject, NSRunLoop, NSRunLoopCommonModes};
-use objc2_quartz_core::CADisplayLink;
+use objc2_io_surface::{IOSurfaceLockOptions, IOSurfaceRef, kIOSurfaceBytesPerElement, kIOSurfaceHeight, kIOSurfacePixelFormat, kIOSurfaceWidth};
+use objc2_quartz_core::{CADisplayLink, CALayer};
 use objc2_web_kit::WKWebView;
 use serde_json::{Value, json};
 
 use engine::worker::Event;
 use engine::place::Folder;
 
+use crate::draw::{Pen, themed};
 use crate::mails::{Place, START};
 
 /// Points per frame at 120 pictures a second: reading, a quick swipe, a hard fling, and dragging the scroller through the whole list.
@@ -133,6 +136,64 @@ fn write(out: &str, result: &Value) {
     std::fs::write(&part, format!("{result:#}\n")).and_then(|()| std::fs::rename(&part, out)).expect("the result file can be written");
 }
 
+/// `--kinds <png>`: four window pictures that we make ourselves, to see which kinds macOS takes: four bytes a point, one byte of gray, one
+/// byte of ink, and one byte of ink as the mask of a coloured layer.
+fn kinds(w: &crate::Window) {
+    const SIZE: CGSize = CGSize { width: 400.0, height: 80.0 };
+    let Some(root) = w.window.contentView() else { return };
+    root.setWantsLayer(true);
+    for (n, (name, bytes)) in [(b"BGRA", 4), (b"L008", 1), (b"A008", 1), (b"A008", 1)].into_iter().enumerate() {
+        let (wide, high) = (SIZE.width as usize * 2, SIZE.height as usize * 2);
+        let number = |n: usize| CFNumber::new_i64(n as i64);
+        // SAFETY: the names are always there, and the numbers say what the memory is then used as.
+        let Some(picture) = (unsafe {
+            let keys = [kIOSurfaceWidth, kIOSurfaceHeight, kIOSurfaceBytesPerElement, kIOSurfacePixelFormat];
+            let values = [number(wide), number(high), number(bytes), number(u32::from_be_bytes(*name) as usize)];
+            IOSurfaceRef::new(CFDictionary::from_slices(&keys, &values.each_ref().map(|v| &**v)).as_opaque())
+        }) else {
+            eprintln!("kind {n}: macOS makes no such picture");
+            continue;
+        };
+        let (space, how) = match bytes {
+            4 => (CGColorSpace::with_name(Some(unsafe { kCGColorSpaceSRGB })), CGImageAlphaInfo::PremultipliedFirst.0 | 2 << 12),
+            _ if n == 1 => (CGColorSpace::new_device_gray(), CGImageAlphaInfo::None.0),
+            _ => (None, CGImageAlphaInfo::Only.0),
+        };
+        // SAFETY: the memory is locked while it is drawn into, and it is as large as the rows say.
+        unsafe {
+            picture.lock(IOSurfaceLockOptions::empty(), std::ptr::null_mut());
+            if let Some(to) = CGBitmapContextCreate(picture.base_address().as_ptr(), wide, high, 8, picture.bytes_per_row(), space.as_deref(), how) {
+                CGContext::translate_ctm(Some(&to), 0.0, high as f64);
+                CGContext::scale_ctm(Some(&to), 2.0, -2.0);
+                let pen = Pen::on(to);
+                themed(|t| {
+                    if n < 2 {
+                        pen.fill(CGRect::new(CGPoint::ZERO, SIZE), &t.white);
+                    }
+                    pen.text(&t.compose, if n == 0 { &t.accent } else { &t.text }, "Window picture of our own", 12.0, 24.0, 20.0, 380.0);
+                });
+            } else {
+                eprintln!("kind {n}: nothing can be drawn into it");
+            }
+            picture.unlock(IOSurfaceLockOptions::empty(), std::ptr::null_mut());
+        }
+        let shown = CALayer::new();
+        shown.setFrame(CGRect::new(CGPoint::ZERO, SIZE));
+        // SAFETY: a layer takes a surface as its picture.
+        unsafe { shown.setContents(Some(&*std::ptr::from_ref(&*picture).cast::<AnyObject>())) };
+        let layer = CALayer::new();
+        layer.setFrame(CGRect::new(CGPoint::new(820.0, 160.0 + 100.0 * n as f64), SIZE));
+        if n == 3 {
+            themed(|t| layer.setBackgroundColor(Some(&t.accent)));
+            // SAFETY: the mask belongs to no other layer.
+            unsafe { layer.setMask(Some(&shown)) };
+        } else {
+            layer.addSublayer(&shown);
+        }
+        root.layer().inspect(|ground| ground.addSublayer(&layer));
+    }
+}
+
 /// `--memory <file>`: what the program takes after the start, after reading, and out of sight. Ends by itself.
 fn memory(out: String) {
     std::thread::spawn(move || {
@@ -146,6 +207,10 @@ fn memory(out: String) {
             }
         };
         on(3000, "after the start", |_| ());
+        if crate::option("--kinds").is_some() {
+            on(0, "", kinds);
+            on(600, "", |w| shoot(&w.window, &crate::option("--kinds").unwrap_or_default()));
+        }
         (0..60).for_each(|_| on(0, "", |w| w.list.step(1)));
         on(0, "after 60 mails", |_| ());
         on(5000, "5 seconds later", |_| ());

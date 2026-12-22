@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 876 126" role="img" aria-label="Inbox of 63,251 conversations: Pulse Mail 5.97 ms, SQLite 90.58 ms. Unread counts of 21 accounts: Pulse Mail 2.74 ms, SQLite 53.93 ms" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif">
+<rect width="100%" height="100%" fill="#ffffff"/>
+<text x="16" y="28" fill="#1f2328" font-size="14" font-weight="600">Inbox of 63,251 conversations</text>
+<text x="16" y="46" fill="#59636e" font-size="12">ms, less is better</text>
+<text x="136" y="75" text-anchor="end" fill="#1f2328" font-size="13" font-weight="600">Pulse Mail</text>
+<path d="M144 65h10.0q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-10.0z" fill="#d61f31"><title>Pulse Mail: 5.97 ms</title></path>
+<text x="165.0" y="75" fill="#1f2328" font-size="13" font-weight="600">5.97</text>
+<text x="136" y="101" text-anchor="end" fill="#1f2328" font-size="13">SQLite</text>
+<path d="M144 91h208.0q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-208.0z" fill="#8c959f"><title>SQLite: 90.58 ms</title></path>
+<text x="363.0" y="101" fill="#1f2328" font-size="13">90.58</text>
+<text x="446" y="28" fill="#1f2328" font-size="14" font-weight="600">Unread counts of 21 accounts</text>
+<text x="446" y="46" fill="#59636e" font-size="12">ms, less is better</text>
+<text x="566" y="75" text-anchor="end" fill="#1f2328" font-size="13" font-weight="600">Pulse Mail</text>
+<path d="M574 65h6.8q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-6.8z" fill="#d61f31"><title>Pulse Mail: 2.74 ms</title></path>
+<text x="591.8" y="75" fill="#1f2328" font-size="13" font-weight="600">2.74</text>
+<text x="566" y="101" text-anchor="end" fill="#1f2328" font-size="13">SQLite</text>
+<path d="M574 91h208.0q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-208.0z" fill="#8c959f"><title>SQLite: 53.93 ms</title></path>
+<text x="793.0" y="101" fill="#1f2328" font-size="13">53.93</text>
+</svg>

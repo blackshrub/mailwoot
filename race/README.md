@@ -4,9 +4,10 @@ Compares this engine with WebKit, Chromium and others on the same mails, with th
 
 1. Put mails in `mail/`. The first race used 71 public templates: Sendwithus (every second one), Mailchimp, Cerberus and Lee Munroe.
 2. `python3 flatten.py` makes `mail2/`: fonts by name, and a box of the same size for each picture.
-3. `node ref.cjs webkit` measures WebKit and makes its pictures in `g-webkit/`.
+3. `PLAYWRIGHT=<folder of playwright-core> node ref.cjs webkit` measures WebKit and makes its pictures in `g-webkit/`. `chromium` and `firefox` work the same way. Firefox reads the test fonts only when `FONTS` names their folder: look at one of its pictures before you trust its figures.
 4. `cargo run --release -p race -- mail2 700 g-ours fonts` measures ours. With `heavy` in place of the width it reads hostile, huge and broken mails.
 5. `python3 compare.py ours` tells how far the pictures are from WebKit's.
 
-22 December 2026, median of 71 mails, from HTML to finished layout, Xeon 2.0 GHz: ours 0.33 ms, PlutoBook 1.9, Blitz 2.6, Chromium 3.4, Flectar's Blitz 3.8, WebKit 3.8, litehtml 11.3.
-Difference from WebKit's picture: ours 0.0 %, Chromium 0.5, litehtml 2.3, Blitz 24, PlutoBook 25.
+The race of the word indexes is in `search/`: `race-search <own|tantivy|fts5|lists> 230000 <folder>`. For Xapian, `race-search mails 230000 <folder>` writes the mails, and `search/xapian.cpp` says how to go on.
+
+The results are in [docs/benchmarks.md](../docs/benchmarks.md).

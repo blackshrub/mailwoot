@@ -2,7 +2,7 @@
 use std::ptr::null;
 
 use objc2::rc::Retained;
-use objc2_app_kit::{NSFont, NSFontWeightBold, NSFontWeightRegular, NSFontWeightSemibold, NSGraphicsContext, NSView};
+use objc2_app_kit::{NSFont, NSFontWeightBold, NSFontWeightRegular, NSFontWeightSemibold, NSGraphicsContext};
 use objc2_core_foundation::{
     CFAttributedString, CFDictionary, CFNumber, CFRange, CFRetained, CFString, CFType, CGAffineTransform, CGPoint, CGRect, CGSize, kCFBooleanTrue,
 };
@@ -10,7 +10,6 @@ use objc2_core_graphics::{CGColor, CGColorSpace, CGContext, CGGradient, CGGradie
 use objc2_core_text::{
     CTLine, CTLineTruncationType, CTTypesetter, kCTFontAttributeName, kCTForegroundColorFromContextAttributeName, kCTKernAttributeName,
 };
-use objc2_quartz_core::{kCAContentsFormatGray8Uint, kCAContentsFormatRGBA8Uint};
 
 use engine::words::marked;
 
@@ -172,15 +171,6 @@ fn width(line: &CTLine) -> f64 {
 
 /// Draws into the view that is being drawn now. Words that begin like one of the marks get a yellow ground.
 pub struct Pen(pub CFRetained<CGContext>, pub Vec<String>);
-
-/// Gives the picture of a view four bytes for each point of the screen. macOS takes eight, for colours that no mail has. `--gray` tries
-/// one byte, to see what macOS makes of it.
-pub fn thin(view: &NSView) {
-    view.setWantsLayer(true);
-    // SAFETY: the name of the format is always there.
-    let format = unsafe { if std::env::args().any(|a| a == "--gray") { kCAContentsFormatGray8Uint } else { kCAContentsFormatRGBA8Uint } };
-    view.layer().inspect(|layer| layer.setContentsFormat(format));
-}
 
 impl Pen {
     pub fn current() -> Option<Self> {

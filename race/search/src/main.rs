@@ -1,4 +1,4 @@
-//! Races the word index and the list index of Pulse Mail against FTS5, Tantivy and SQLite. usage: search <own|fts5|tantivy|lists> <mails> <folder>
+//! Races the word index and the list index of Pulse Mail against FTS5, Tantivy and SQLite. usage: search <own|fts5|tantivy|lists|mails> <mails> <folder>
 use sample::corpus;
 use engine::bits::Bits;
 use engine::index::{Filter, INBOX, Index, Mail, UNREAD};
@@ -42,6 +42,12 @@ fn main() {
         "own" => own_index(&mails, &queries, dir),
         "fts5" => for (name, detail, prefix) in [("FTS5", "none", ""), ("FTS5 with prefixes", "none", "1 2 3")] { fts5(name, detail, prefix, &mails, &queries, dir) },
         "tantivy" => tantivy(&mails, &queries, dir),
+        // For the race in C++, one mail a line.
+        "mails" => {
+            let lines: Vec<String> = mails.iter().map(|m| format!("{} {} {} {}", m.from, m.to, m.subject, m.body)).collect();
+            std::fs::write(format!("{dir}/mails.txt"), lines.join("\n") + "\n").unwrap();
+            std::fs::write(format!("{dir}/typed.txt"), queries.join("\n") + "\n").unwrap();
+        }
         _ => panic!(),
     }
 }

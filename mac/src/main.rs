@@ -31,10 +31,10 @@ use objc2::rc::Retained;
 use objc2::runtime::{ProtocolObject, Sel};
 use objc2::{MainThreadMarker, MainThreadOnly, class, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSAlert, NSAlertFirstButtonReturn, NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSApplicationOcclusionState, NSAutoresizingMaskOptions as Fit, NSBackingStoreType, NSColor, NSMenu,
-    NSMenuItem, NSModalResponse, NSScreen, NSView, NSWindow, NSWindowButton, NSWindowStyleMask, NSWindowTitleVisibility,
+    NSAlert, NSAlertFirstButtonReturn, NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSAutoresizingMaskOptions as Fit, NSBackingStoreType, NSColor, NSMenu,
+    NSMenuItem, NSModalResponse, NSScreen, NSView, NSWindow, NSWindowButton, NSWindowDidChangeOcclusionStateNotification, NSWindowOcclusionState, NSWindowStyleMask, NSWindowTitleVisibility,
 };
-use objc2_foundation::{NSNotification, NSObject, NSObjectProtocol, NSPoint, NSSize, NSString};
+use objc2_foundation::{NSNotification, NSNotificationCenter, NSObject, NSObjectProtocol, NSPoint, NSSize, NSString};
 
 use crate::draw::rect;
 use crate::header::Header;
@@ -296,12 +296,6 @@ define_class!(
             self.front();
         }
 
-        // Also when the display goes off or the Mac wakes up.
-        #[unsafe(method(applicationDidChangeOcclusionState:))]
-        fn covered(&self, _note: &NSNotification) {
-            self.front();
-        }
-
         /// Closing the window leaves the program running, as in Edison, so that new mail is still told. The Dock icon brings the window back.
         #[unsafe(method(applicationShouldHandleReopen:hasVisibleWindows:))]
         fn reopen(&self, _app: &NSApplication, visible: bool) -> bool {
@@ -313,6 +307,12 @@ define_class!(
     }
 
     impl Delegate {
+        /// The window is covered or hidden, or seen again. Also when the display goes off or the Mac wakes up.
+        #[unsafe(method(covered:))]
+        fn covered(&self, _note: &NSNotification) {
+            self.front();
+        }
+
         #[unsafe(method(addAccount:))]
         fn add_account(&self, _sender: Option<&NSObject>) {
             with_window(Window::sign_in);
@@ -336,9 +336,10 @@ define_class!(
 impl Delegate {
     /// New mail is asked for more often while the person looks at the window.
     fn front(&self) {
-        let app = NSApplication::sharedApplication(self.mtm());
-        let seen = app.occlusionState().contains(NSApplicationOcclusionState::Visible);
-        with_mails(|mails| mails.tell(Event::Front(app.isActive() && seen)));
+        // The window is asked and not the app: the app counts as seen for as long as its menu bar is.
+        let mut seen = false;
+        with_window(|w| seen = w.window.isVisible() && w.window.occlusionState().contains(NSWindowOcclusionState::Visible));
+        with_mails(|mails| mails.tell(Event::Front(NSApplication::sharedApplication(self.mtm()).isActive() && seen)));
         look(seen);
     }
 }
@@ -399,7 +400,6 @@ fn show(mtm: MainThreadMarker) {
     } else {
         window.take_answer(Duration::from_millis(1500));
     }
-    window.window.contentView().inspect(|root| each(root, &draw::thin));
     window.window.makeKeyAndOrderFront(None);
     window.window.makeFirstResponder(Some(&window.list));
     measure::mark("list filled");
@@ -527,6 +527,13 @@ fn main() {
     // SAFETY: the usual way to make an object.
     let delegate: Retained<Delegate> = unsafe { msg_send![Delegate::alloc(mtm), init] };
     app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
-    show(mtm);
+    // `--quiet` makes no window: what the program takes while it only keeps the mail in step.
+    if !std::env::args().any(|a| a == "--quiet") {
+        show(mtm);
+    }
+    // SAFETY: `covered:` exists above and takes a notification. The delegate lives as long as the program.
+    with_window(|w| unsafe {
+        NSNotificationCenter::defaultCenter().addObserver_selector_name_object(&delegate, sel!(covered:), Some(NSWindowDidChangeOcclusionStateNotification), Some(&w.window));
+    });
     app.run();
 }

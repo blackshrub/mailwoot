@@ -51,10 +51,15 @@ version = "0.3.2"
 default-features = false
 features = ["std", "CGImageSource", "objc2-core-graphics"]
 
+[dependencies.objc2-io-surface]
+version = "0.3.2"
+default-features = false
+features = ["std", "IOSurfaceRef", "IOSurfaceTypes", "bitflags", "libc", "objc2", "objc2-core-foundation"]
+
 [dependencies.objc2-quartz-core]
 version = "0.3.2"
 default-features = false
-features = ["std", "CADisplayLink", "objc2-core-foundation"]
+features = ["std", "objc2-core-graphics", "CADisplayLink", "objc2-core-foundation"]
 
 [dependencies.objc2-web-kit]
 version = "0.3.2"

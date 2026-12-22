@@ -172,24 +172,24 @@ fn hard(a: &[String]) {
     let thread: String = all.iter().cycle().take(40).map(|s| format!("<blockquote>{s}</blockquote>")).collect();
     let words = "<p>Good morning, this is a plain and rather long sentence to measure a giant mail.</p>".repeat(20_000);
     for (n, s) in [
-        ("div 100.000 dalam", deep("div", 100_000)),
-        ("table 20.000 dalam", deep("table><tr><td", 20_000)),
-        ("b 100.000", deep("b", 100_000)),
-        ("float 3.000", deep("div style='float:left;width:30px'", 300) + &"<div style='float:left;width:30px'>x</div>".repeat(3_000)),
-        ("flex 5.000 dalam", deep("div style='display:flex'", 5_000)),
-        ("tabel 3.000 baris", format!("<table>{}</table>", "<tr><td>a<td>b c d<td colspan=2>e</tr>".repeat(3_000))),
+        ("div 100,000 deep", deep("div", 100_000)),
+        ("table 20,000 deep", deep("table><tr><td", 20_000)),
+        ("b 100,000", deep("b", 100_000)),
+        ("float 3,000", deep("div style='float:left;width:30px'", 300) + &"<div style='float:left;width:30px'>x</div>".repeat(3_000)),
+        ("flex 5,000 deep", deep("div style='display:flex'", 5_000)),
+        ("table 3,000 rows", format!("<table>{}</table>", "<tr><td>a<td>b c d<td colspan=2>e</tr>".repeat(3_000))),
         ("40 nested mails", thread),
-        ("1,7 MB teks", words),
+        ("1.7 MB of text", words),
         ("hostile colspan", "<table><tr><td colspan=99999999 rowspan=99999999>x</table>".repeat(200)),
         ("one word of 1 MB", "a".repeat(1 << 20)),
         (
-            "css 20.000 aturan",
+            "css 20,000 rules",
             format!("<style>{}</style>{}", (0..20_000).map(|i| format!(".k{i} div p{{color:red}}")).collect::<String>(), "<div class=k7><p>x</p></div>".repeat(500)),
         ),
     ] {
         let t = Instant::now();
         let h = whole(&s, 700.0, &mut fonts);
-        println!("{n:22} {:8.1} ms, {} KB, tinggi {h:.0}", t.elapsed().as_secs_f64() * 1e3, s.len() / 1024);
+        println!("{n:22} {:8.1} ms, {} KB, height {h:.0}", t.elapsed().as_secs_f64() * 1e3, s.len() / 1024);
     }
     let threads: Vec<_> = (0..12u64)
         .map(|seed| {
@@ -257,7 +257,7 @@ fn hard(a: &[String]) {
                         let t = Instant::now();
                         let one = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| whole(&s, w, &mut fonts)));
                         if one.is_err() {
-                            std::fs::write(format!("/scratch/work/adu-text/broken-{seed}.html"), &s).unwrap();
+                            std::fs::write(format!("/scratch/work/mail_app-race/broken-{seed}.html"), &s).unwrap();
                             return (n, slow, 1);
                         }
                         let e = t.elapsed().as_secs_f64() * 1e3;

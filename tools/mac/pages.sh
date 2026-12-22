@@ -5,7 +5,7 @@ main() {
   dir="$HOME/Library/Caches/local.email.trial/pages"
   rm -rf "$dir" && mkdir -p "$dir/results" || return 1
   ssh -T build-server "cat ${MAIL_FROM:-/scratch/work/mail_app-out/PulseMail.tgz}" </dev/null | tar -xzf - -C "$dir" || { echo "The test app could not be fetched from the server."; return 1; }
-  ssh -T build-server "tar -C /scratch/work/adu-isi -chzf - mail4" </dev/null | tar -xzf - -C "$dir" || { echo "The templates could not be fetched."; return 1; }
+  ssh -T build-server "tar -C /scratch/work/mail_app-race -chzf - mail4" </dev/null | tar -xzf - -C "$dir" || { echo "The templates could not be fetched."; return 1; }
   plutil -replace CFBundleIdentifier -string local.email.trial "$dir/Pulse Mail.app/Contents/Info.plist"
   codesign --force -s - "$dir/Pulse Mail.app" 2>"$dir/results/notes.txt"
   echo "Drawing 71 templates, about 20 seconds. No window opens."

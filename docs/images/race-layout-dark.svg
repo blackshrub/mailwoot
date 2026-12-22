@@ -1,0 +1,95 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 876 534" role="img" aria-label="HTML to finished layout, median: Pulse Mail 0.37 ms, PlutoBook 1.74 ms, Blitz 2.4 ms, Blitz in Flectar 2.94 ms, Chromium 3.42 ms, WebKit 3.67 ms, Gecko 4.33 ms, litehtml 9.65 ms. The slowest 5 % take at least: Pulse Mail 0.95 ms, PlutoBook 5.74 ms, Blitz 6.95 ms, Chromium 7.78 ms, Blitz in Flectar 7.82 ms, WebKit 8.67 ms, Gecko 9.5 ms, litehtml 22.58 ms. Mails that look like WebKit&#x27;s, of 125: Pulse Mail 125, Chromium 121, litehtml 87, Gecko 86, Blitz in Flectar 27, PlutoBook 14, Blitz 13. Most memory during the race: Pulse Mail 20.1 MB, Blitz in Flectar 35.2 MB, litehtml 40 MB, Blitz 42.3 MB, PlutoBook 49.2 MB" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif">
+<rect width="100%" height="100%" fill="#0d1117"/>
+<text x="16" y="28" fill="#f0f6fc" font-size="14" font-weight="600">HTML to finished layout, median</text>
+<text x="16" y="46" fill="#9198a1" font-size="12">ms, less is better</text>
+<text x="136" y="75" text-anchor="end" fill="#f0f6fc" font-size="13" font-weight="600">Pulse Mail</text>
+<path d="M144 65h4.1q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-4.1z" fill="#ff5a68"><title>Pulse Mail: 0.37 ms</title></path>
+<text x="159.1" y="75" fill="#f0f6fc" font-size="13" font-weight="600">0.37</text>
+<text x="136" y="101" text-anchor="end" fill="#f0f6fc" font-size="13">PlutoBook</text>
+<path d="M144 91h34.2q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-34.2z" fill="#59626d"><title>PlutoBook: 1.74 ms</title></path>
+<text x="189.2" y="101" fill="#f0f6fc" font-size="13">1.74</text>
+<text x="136" y="127" text-anchor="end" fill="#f0f6fc" font-size="13">Blitz</text>
+<path d="M144 117h48.7q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-48.7z" fill="#59626d"><title>Blitz: 2.4 ms</title></path>
+<text x="203.7" y="127" fill="#f0f6fc" font-size="13">2.4</text>
+<text x="136" y="153" text-anchor="end" fill="#f0f6fc" font-size="13">Blitz in Flectar</text>
+<path d="M144 143h60.6q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-60.6z" fill="#59626d"><title>Blitz in Flectar: 2.94 ms</title></path>
+<text x="215.6" y="153" fill="#f0f6fc" font-size="13">2.94</text>
+<text x="136" y="179" text-anchor="end" fill="#f0f6fc" font-size="13">Chromium</text>
+<path d="M144 169h71.1q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-71.1z" fill="#59626d"><title>Chromium: 3.42 ms</title></path>
+<text x="226.1" y="179" fill="#f0f6fc" font-size="13">3.42</text>
+<text x="136" y="205" text-anchor="end" fill="#f0f6fc" font-size="13">WebKit</text>
+<path d="M144 195h76.6q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-76.6z" fill="#59626d"><title>WebKit: 3.67 ms</title></path>
+<text x="231.6" y="205" fill="#f0f6fc" font-size="13">3.67</text>
+<text x="136" y="231" text-anchor="end" fill="#f0f6fc" font-size="13">Gecko</text>
+<path d="M144 221h91.1q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-91.1z" fill="#59626d"><title>Gecko: 4.33 ms</title></path>
+<text x="246.1" y="231" fill="#f0f6fc" font-size="13">4.33</text>
+<text x="136" y="257" text-anchor="end" fill="#f0f6fc" font-size="13">litehtml</text>
+<path d="M144 247h208.0q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-208.0z" fill="#59626d"><title>litehtml: 9.65 ms</title></path>
+<text x="363.0" y="257" fill="#f0f6fc" font-size="13">9.65</text>
+<text x="446" y="28" fill="#f0f6fc" font-size="14" font-weight="600">The slowest 5 % take at least</text>
+<text x="446" y="46" fill="#9198a1" font-size="12">ms, less is better</text>
+<text x="566" y="75" text-anchor="end" fill="#f0f6fc" font-size="13" font-weight="600">Pulse Mail</text>
+<path d="M574 65h4.9q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-4.9z" fill="#ff5a68"><title>Pulse Mail: 0.95 ms</title></path>
+<text x="589.9" y="75" fill="#f0f6fc" font-size="13" font-weight="600">0.95</text>
+<text x="566" y="101" text-anchor="end" fill="#f0f6fc" font-size="13">PlutoBook</text>
+<path d="M574 91h49.9q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-49.9z" fill="#59626d"><title>PlutoBook: 5.74 ms</title></path>
+<text x="634.9" y="101" fill="#f0f6fc" font-size="13">5.74</text>
+<text x="566" y="127" text-anchor="end" fill="#f0f6fc" font-size="13">Blitz</text>
+<path d="M574 117h61.3q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-61.3z" fill="#59626d"><title>Blitz: 6.95 ms</title></path>
+<text x="646.3" y="127" fill="#f0f6fc" font-size="13">6.95</text>
+<text x="566" y="153" text-anchor="end" fill="#f0f6fc" font-size="13">Chromium</text>
+<path d="M574 143h69.0q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-69.0z" fill="#59626d"><title>Chromium: 7.78 ms</title></path>
+<text x="654.0" y="153" fill="#f0f6fc" font-size="13">7.78</text>
+<text x="566" y="179" text-anchor="end" fill="#f0f6fc" font-size="13">Blitz in Flectar</text>
+<path d="M574 169h69.4q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-69.4z" fill="#59626d"><title>Blitz in Flectar: 7.82 ms</title></path>
+<text x="654.4" y="179" fill="#f0f6fc" font-size="13">7.82</text>
+<text x="566" y="205" text-anchor="end" fill="#f0f6fc" font-size="13">WebKit</text>
+<path d="M574 195h77.4q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-77.4z" fill="#59626d"><title>WebKit: 8.67 ms</title></path>
+<text x="662.4" y="205" fill="#f0f6fc" font-size="13">8.67</text>
+<text x="566" y="231" text-anchor="end" fill="#f0f6fc" font-size="13">Gecko</text>
+<path d="M574 221h85.2q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-85.2z" fill="#59626d"><title>Gecko: 9.5 ms</title></path>
+<text x="670.2" y="231" fill="#f0f6fc" font-size="13">9.5</text>
+<text x="566" y="257" text-anchor="end" fill="#f0f6fc" font-size="13">litehtml</text>
+<path d="M574 247h208.0q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-208.0z" fill="#59626d"><title>litehtml: 22.58 ms</title></path>
+<text x="793.0" y="257" fill="#f0f6fc" font-size="13">22.58</text>
+<text x="16" y="306" fill="#f0f6fc" font-size="14" font-weight="600">Mails that look like WebKit&#x27;s, of 125</text>
+<text x="16" y="324" fill="#9198a1" font-size="12">more is better</text>
+<text x="136" y="353" text-anchor="end" fill="#f0f6fc" font-size="13" font-weight="600">Pulse Mail</text>
+<path d="M144 343h208.0q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-208.0z" fill="#ff5a68"><title>Pulse Mail: 125 </title></path>
+<text x="363.0" y="353" fill="#f0f6fc" font-size="13" font-weight="600">125</text>
+<text x="136" y="379" text-anchor="end" fill="#f0f6fc" font-size="13">Chromium</text>
+<path d="M144 369h201.2q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-201.2z" fill="#59626d"><title>Chromium: 121 </title></path>
+<text x="356.2" y="379" fill="#f0f6fc" font-size="13">121</text>
+<text x="136" y="405" text-anchor="end" fill="#f0f6fc" font-size="13">litehtml</text>
+<path d="M144 395h143.6q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-143.6z" fill="#59626d"><title>litehtml: 87 </title></path>
+<text x="298.6" y="405" fill="#f0f6fc" font-size="13">87</text>
+<text x="136" y="431" text-anchor="end" fill="#f0f6fc" font-size="13">Gecko</text>
+<path d="M144 421h141.9q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-141.9z" fill="#59626d"><title>Gecko: 86 </title></path>
+<text x="296.9" y="431" fill="#f0f6fc" font-size="13">86</text>
+<text x="136" y="457" text-anchor="end" fill="#f0f6fc" font-size="13">Blitz in Flectar</text>
+<path d="M144 447h41.8q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-41.8z" fill="#59626d"><title>Blitz in Flectar: 27 </title></path>
+<text x="196.8" y="457" fill="#f0f6fc" font-size="13">27</text>
+<text x="136" y="483" text-anchor="end" fill="#f0f6fc" font-size="13">PlutoBook</text>
+<path d="M144 473h19.7q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-19.7z" fill="#59626d"><title>PlutoBook: 14 </title></path>
+<text x="174.7" y="483" fill="#f0f6fc" font-size="13">14</text>
+<text x="136" y="509" text-anchor="end" fill="#f0f6fc" font-size="13">Blitz</text>
+<path d="M144 499h18.0q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-18.0z" fill="#59626d"><title>Blitz: 13 </title></path>
+<text x="173.0" y="509" fill="#f0f6fc" font-size="13">13</text>
+<text x="446" y="306" fill="#f0f6fc" font-size="14" font-weight="600">Most memory during the race</text>
+<text x="446" y="324" fill="#9198a1" font-size="12">MB, less is better</text>
+<text x="566" y="353" text-anchor="end" fill="#f0f6fc" font-size="13" font-weight="600">Pulse Mail</text>
+<path d="M574 343h82.6q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-82.6z" fill="#ff5a68"><title>Pulse Mail: 20.1 MB</title></path>
+<text x="667.6" y="353" fill="#f0f6fc" font-size="13" font-weight="600">20.1</text>
+<text x="566" y="379" text-anchor="end" fill="#f0f6fc" font-size="13">Blitz in Flectar</text>
+<path d="M574 369h147.7q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-147.7z" fill="#59626d"><title>Blitz in Flectar: 35.2 MB</title></path>
+<text x="732.7" y="379" fill="#f0f6fc" font-size="13">35.2</text>
+<text x="566" y="405" text-anchor="end" fill="#f0f6fc" font-size="13">litehtml</text>
+<path d="M574 395h168.4q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-168.4z" fill="#59626d"><title>litehtml: 40 MB</title></path>
+<text x="753.4" y="405" fill="#f0f6fc" font-size="13">40</text>
+<text x="566" y="431" text-anchor="end" fill="#f0f6fc" font-size="13">Blitz</text>
+<path d="M574 421h178.3q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-178.3z" fill="#59626d"><title>Blitz: 42.3 MB</title></path>
+<text x="763.3" y="431" fill="#f0f6fc" font-size="13">42.3</text>
+<text x="566" y="457" text-anchor="end" fill="#f0f6fc" font-size="13">PlutoBook</text>
+<path d="M574 447h208.0q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-208.0z" fill="#59626d"><title>PlutoBook: 49.2 MB</title></path>
+<text x="793.0" y="457" fill="#f0f6fc" font-size="13">49.2</text>
+</svg>

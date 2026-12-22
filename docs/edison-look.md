@@ -194,7 +194,7 @@ From a recording at 15 pictures a second, so each figure is good to 0.07 seconds
 | Clear the search until the Inbox is back | 0.7 s |
 | Click Compose until the window is there | 0.9 s |
 
-Ours, first native window with invented mail on the same Mac, 22 December 2026 (`tools/mac/uji.sh`): start to the first picture 0.29 s, click to a
+Ours, first native window with invented mail on the same Mac, 22 December 2026 (`tools/mac/measure.sh`): start to the first picture 0.29 s, click to a
 neighbouring mail 0.022 s, to any other mail 0.039 s, no missed picture in 1,440 at 120 Hz while scrolling, processor at rest 0.1%, memory 324 MB in
 four processes by `ps` (260 MB without shared pages).
 
