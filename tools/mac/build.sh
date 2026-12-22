@@ -1,0 +1,21 @@
+#!/bin/sh
+# Builds the Mac app on this Linux server: no Mac and no Apple files needed. Third-party build scripts run in the box, without network.
+# usage: tools/mac/build.sh [check|build|clippy]   result: out/Email.app and out/Email.tgz
+set -e
+root=$(cd "$(dirname "$0")/../.." && pwd)
+kit=${MAC_KIT:-/scratch/work/mail_app-macbuild}
+bin=$kit/rustup/toolchains/stable-x86_64-unknown-linux-gnu
+[ -f "$kit/stub/usr/lib/libc.tbd" ] || python3 -I "$root/tools/mac/stubs.py" "$kit/stub"
+what=${1:-build}
+BOX_WORK=$root BOX_TARGET=$kit/target BOX_DIR=$root BOX_JOBS=24 BOX_ARGS="--ro-bind $kit/rustup $kit/rustup --bind $kit/cargo $kit/cargo --ro-bind $kit/stub $kit/stub \
+ --setenv RUSTUP_HOME $kit/rustup --setenv CARGO_HOME $kit/cargo --setenv PATH $bin/bin:/usr/bin:/bin --setenv SDKROOT $kit/stub \
+ --setenv MACOSX_DEPLOYMENT_TARGET 14.0 --setenv CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER $bin/lib/rustlib/x86_64-unknown-linux-gnu/bin/rust-lld \
+ --setenv CARGO_ENCODED_RUSTFLAGS $(printf -- '-Clinker-flavor=ld64.lld\037-Clink-arg=-undefined\037-Clink-arg=dynamic_lookup\037-Clink-arg=-S')" \
+ /scratch/work/mail_app-tools/box.sh cargo "$what" --release --target aarch64-apple-darwin -p email-mac
+[ "$what" = build ] || exit 0
+app=$root/out/Email.app
+rm -rf "$app"; mkdir -p "$app/Contents/MacOS"
+cp "$kit/target/aarch64-apple-darwin/release/email" "$app/Contents/MacOS/email"
+cp "$root/mac/Info.plist" "$app/Contents/Info.plist"
+tar -C "$root/out" -czf "$root/out/Email.tgz" Email.app
+ls -la "$root/out/Email.tgz"

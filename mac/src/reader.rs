@@ -1,0 +1,130 @@
+//! The pane on the right. One web view shows the mail, and the neighbours of the open mail are laid out before anybody asks for them.
+use std::cell::Cell;
+
+use objc2::rc::Retained;
+use objc2::runtime::ProtocolObject;
+use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send};
+use objc2_app_kit::NSView;
+use objc2_foundation::{NSNumber, NSObject, NSObjectProtocol, NSRect, NSString};
+use objc2_web_kit::{
+    WKScriptMessage, WKScriptMessageHandler, WKUserContentController, WKUserScript, WKUserScriptInjectionTime, WKWebView, WKWebViewConfiguration,
+};
+
+use crate::draw::{Pen, rect, themed};
+use crate::page::prepare;
+use crate::sample::CONVERSATIONS;
+
+const BAR: f64 = 40.0;
+
+define_class!(
+    // SAFETY: NSObject has no conditions for subclasses.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "EmailPainted"]
+    struct Painted;
+
+    // SAFETY: the protocol has no extra conditions.
+    unsafe impl NSObjectProtocol for Painted {}
+
+    // SAFETY: the method has the signature that WebKit calls.
+    unsafe impl WKScriptMessageHandler for Painted {
+        #[unsafe(method(userContentController:didReceiveScriptMessage:))]
+        fn received(&self, _from: &WKUserContentController, message: &WKScriptMessage) {
+            // SAFETY: WebKit hands over a valid message.
+            if let Ok(id) = unsafe { message.body() }.downcast::<NSNumber>() {
+                crate::with_window(|w| match usize::try_from(id.as_isize()) {
+                    Ok(n) => w.reader.painted(n),
+                    Err(_) => w.reader.page_ready(),
+                });
+            }
+        }
+    }
+);
+
+define_class!(
+    // SAFETY: NSView may be subclassed, and only methods meant for it are overridden.
+    #[unsafe(super(NSView))]
+    #[name = "EmailReaderBar"]
+    pub struct Bar;
+
+    impl Bar {
+        #[unsafe(method(isFlipped))]
+        fn is_flipped(&self) -> bool {
+            true
+        }
+
+        #[unsafe(method(drawRect:))]
+        fn draw_rect(&self, _dirty: NSRect) {
+            let Some(pen) = Pen::current() else { return };
+            let wide = self.bounds().size.width;
+            themed(|t| {
+                pen.fill(self.bounds(), &t.white);
+                let icons = [(237.0, &t.icons.spam), (187.0, &t.icons.unread), (137.0, &t.icons.trash), (87.0, &t.icons.more), (36.0, &t.icons.popout)];
+                for (from_right, icon) in icons {
+                    pen.icon(icon, wide - from_right - 12.0, 8.0, 24.0, &t.light);
+                }
+                pen.fill(rect(wide - 62.0, 5.0, 1.0, 30.0), &t.line);
+            });
+        }
+    }
+);
+
+pub struct Reader {
+    pub bar: Retained<Bar>,
+    pub web: Retained<WKWebView>,
+    open: Cell<usize>,
+    ready: Cell<bool>,
+}
+
+impl Reader {
+    pub fn new(mtm: MainThreadMarker, area: NSRect) -> Self {
+        let (x, y, wide) = (area.origin.x, area.origin.y, area.size.width);
+        // SAFETY: the usual way to make a view.
+        let bar: Retained<Bar> = unsafe { msg_send![Bar::alloc(mtm), initWithFrame: rect(x, y, wide, BAR)] };
+        bar.setHidden(true);
+        // SAFETY: plain set-up calls on the main thread, with objects that live as long as the program.
+        let web = unsafe {
+            let setup = WKWebViewConfiguration::new(mtm);
+            let link = setup.userContentController();
+            let handler: Retained<Painted> = msg_send![Painted::alloc(mtm), init];
+            link.addScriptMessageHandler_name(ProtocolObject::from_ref(&*handler), &NSString::from_str("mail"));
+            link.addUserScript(&WKUserScript::initWithSource_injectionTime_forMainFrameOnly(
+                WKUserScript::alloc(mtm), &NSString::from_str(include_str!("reader.js")), WKUserScriptInjectionTime::AtDocumentEnd, true,
+            ));
+            let web = WKWebView::initWithFrame_configuration(WKWebView::alloc(mtm), rect(x, y + BAR, wide, area.size.height - BAR), &setup);
+            web.loadHTMLString_baseURL(&NSString::from_str(include_str!("reader.html")), None);
+            web
+        };
+        Self { bar, web, open: Cell::new(usize::MAX), ready: Cell::new(false) }
+    }
+
+    fn run(&self, script: &str) {
+        // SAFETY: the script is ours and nobody waits for an answer.
+        unsafe { self.web.evaluateJavaScript_completionHandler(&NSString::from_str(script), None) };
+    }
+
+    pub fn open(&self, n: usize) {
+        self.bar.setHidden(false);
+        self.open.set(n);
+        if self.ready.get() {
+            self.run(&format!("{}show({n})", prepare(n)));
+        }
+    }
+
+    /// Our page has loaded. A mail that was clicked before that is shown now.
+    fn page_ready(&self) {
+        self.ready.set(true);
+        if self.open.get() != usize::MAX {
+            self.open(self.open.get());
+        }
+    }
+
+    /// The mail is on the screen. Now there is time to lay out the ones above and below it.
+    fn painted(&self, n: usize) {
+        crate::measure::painted(n);
+        if n == self.open.get() {
+            let next = (n + 1).min(CONVERSATIONS - 1);
+            self.run(&format!("{}{}", prepare(next), prepare(n.saturating_sub(1))));
+        }
+    }
+}

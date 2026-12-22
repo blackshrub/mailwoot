@@ -1,0 +1,8 @@
+[workspace]
+resolver = "3"
+members = ["mac"]
+
+[profile.release]
+lto = "thin"
+panic = "abort"
+strip = "none"

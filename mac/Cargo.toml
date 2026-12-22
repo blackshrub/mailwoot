@@ -1,0 +1,53 @@
+[package]
+name = "email-mac"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+description = "Native Mac mail window: AppKit, Core Text and one web view for the text of a mail"
+
+[[bin]]
+name = "email"
+path = "src/main.rs"
+
+# Only the parts in use: with every part of Apple's frameworks a build takes six times as long.
+[dependencies]
+block2 = "0.6.2"
+kurbo = "0.12"
+libc = "0.2"
+objc2 = "0.6.5"
+serde_json = "1"
+
+[dependencies.objc2-app-kit]
+version = "0.3.2"
+default-features = false
+features = ["std", "NSApplication", "NSAttributedString", "NSBitmapImageRep", "NSButton", "NSClipView", "NSColor", "NSControl", "NSEvent", "NSFont", "NSFontDescriptor", "NSGraphics", "NSGraphicsContext", "NSImageRep", "NSMenu", "NSMenuItem", "NSResponder", "NSRunningApplication", "NSScreen", "NSScrollView", "NSScroller", "NSTextField", "NSView", "NSWindow", "objc2-core-foundation", "objc2-core-graphics", "objc2-quartz-core"]
+
+[dependencies.objc2-core-foundation]
+version = "0.3.2"
+default-features = false
+features = ["std", "CFAttributedString", "CFCGTypes", "CFDictionary", "CFNumber", "CFString", "CFDate"]
+
+[dependencies.objc2-core-graphics]
+version = "0.3.2"
+default-features = false
+features = ["std", "CGAffineTransform", "CGColor", "CGColorSpace", "CGContext", "CGGradient", "CGImage", "CGPath"]
+
+[dependencies.objc2-core-text]
+version = "0.3.2"
+default-features = false
+features = ["std", "CTLine", "CTStringAttributes", "CTTypesetter", "objc2-core-graphics"]
+
+[dependencies.objc2-foundation]
+version = "0.3.2"
+default-features = false
+features = ["std", "NSAttributedString", "NSData", "NSDictionary", "NSGeometry", "NSNotification", "NSObjCRuntime", "NSRunLoop", "NSString", "NSURL", "NSValue", "objc2-core-foundation"]
+
+[dependencies.objc2-quartz-core]
+version = "0.3.2"
+default-features = false
+features = ["std", "CADisplayLink", "objc2-core-foundation"]
+
+[dependencies.objc2-web-kit]
+version = "0.3.2"
+default-features = false
+features = ["std", "WKNavigation", "WKScriptMessage", "WKScriptMessageHandler", "WKUserContentController", "WKUserScript", "WKWebView", "WKWebViewConfiguration", "WKWebsiteDataStore", "objc2-app-kit", "objc2-core-foundation", "block2"]
