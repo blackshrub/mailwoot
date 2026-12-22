@@ -1,5 +1,5 @@
 //! The CSS that mail uses, and the style of each node. What the engine does not know makes `unsure`, so that a browser can take over.
-use crate::html::{Dom, NONE, Tag};
+use super::html::{Dom, NONE, Tag};
 use foldhash::fast::FixedState;
 use hashbrown::HashMap;
 
@@ -1660,7 +1660,7 @@ pub fn complete(d: &mut Dom, s: &mut Vec<Style>) {
             }
             let prev = d.nodes[c as usize].prev;
             let after = d.nodes[last as usize].next;
-            d.nodes.push(crate::html::Node { tag: if wrap == Cell { Tag::Td } else { Tag::Div }, parent: n, first: c, last, next: after, prev, attrs: (0, 0), text: "" });
+            d.nodes.push(super::html::Node { tag: if wrap == Cell { Tag::Td } else { Tag::Div }, parent: n, first: c, last, next: after, prev, attrs: (0, 0), text: "" });
             if prev == NONE {
                 d.nodes[n as usize].first = id
             } else {

@@ -198,7 +198,10 @@ dependencies = [
  "base64",
  "encoding_rs",
  "flate2",
+ "foldhash",
+ "hashbrown 0.16.1",
  "libc",
+ "memchr",
  "memmap2",
  "rusqlite",
  "serde",
@@ -588,22 +591,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
-name = "page"
-version = "0.1.0"
-dependencies = [
- "anyrender",
- "anyrender_vello_cpu",
- "foldhash",
- "harfrust",
- "hashbrown 0.16.1",
- "kurbo",
- "memchr",
- "peniko",
- "png",
- "skrifa",
-]
-
-[[package]]
 name = "peniko"
 version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -660,6 +647,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1fbf4db142a473a8d80c26bbf18454ed458bf8d26c8219c331daecfdbd079001"
 dependencies = [
  "proc-macro2",
+]
+
+[[package]]
+name = "race"
+version = "0.1.0"
+dependencies = [
+ "anyrender",
+ "anyrender_vello_cpu",
+ "engine",
+ "harfrust",
+ "kurbo",
+ "peniko",
+ "png",
+ "skrifa",
 ]
 
 [[package]]

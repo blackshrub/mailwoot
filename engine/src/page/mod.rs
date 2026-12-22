@@ -1,6 +1,5 @@
 //! Lays out the HTML of a mail without a browser: reads it, gives every element its style and place, and leaves the drawing to the app.
 //! What it does not know (grid, animations, right to left text and the like) it reports, so that a browser can show that mail instead.
-#![forbid(unsafe_code)]
 pub mod html;
 pub mod layout;
 pub mod style;

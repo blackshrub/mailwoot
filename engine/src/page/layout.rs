@@ -1,5 +1,5 @@
 //! Places everything. Positions are relative to the box around, so that a cell or a block moves without touching what is in it.
-use crate::{
+use super::{
     html::{Dom, NONE, Tag, decode},
     style::*,
     text::{Fonts, face},

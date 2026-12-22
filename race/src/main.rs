@@ -1,10 +1,10 @@
-//! Our engine in the race of `page/race`: `cargo run --release -p page --example race <mails> <width|berat> <pictures> <fonts>`.
+//! Our engine in the race of `race`: `cargo run --release -p race -- <mails> <width|berat> <pictures> <fonts>`.
 use anyrender::{AntiAliasing, Glyph, ImageRenderer, PaintScene};
 use harfrust::{FontRef, ShaperData, UnicodeBuffer};
 use html::{NONE, Tag};
 use kurbo::{Affine, Rect as R, RoundedRect, RoundedRectRadii, Vec2};
 use layout::Page;
-use page::{html, layout, style, text};
+use engine::page::{html, layout, style, text};
 use peniko::{Blob, Color, Fill, FontData};
 use std::time::Instant;
 use std::{cell::RefCell, rc::Rc};

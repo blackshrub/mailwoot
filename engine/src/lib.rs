@@ -13,6 +13,7 @@ pub mod line;
 pub mod message;
 pub mod names;
 pub mod outbox;
+pub mod page;
 pub mod people;
 pub mod place;
 pub mod query;
