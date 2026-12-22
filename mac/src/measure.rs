@@ -72,6 +72,7 @@ struct Meter {
 }
 
 thread_local! {
+    static STEPS: RefCell<Vec<(&'static str, f64)>> = const { RefCell::new(vec![]) };
     static METER: OnceCell<Retained<Ticker>> = const { OnceCell::new() };
 }
 
@@ -97,6 +98,23 @@ define_class!(
         }
     }
 );
+
+/// When a step of the start was done, in milliseconds since the system started this process.
+pub fn mark(step: &'static str) {
+    if crate::option("--uji").is_some() {
+        STEPS.with_borrow_mut(|steps| steps.push((step, since_start_ms().round())));
+    }
+}
+
+fn steps() -> Value {
+    STEPS.with_borrow(|steps| json!(steps))
+}
+
+/// Complete or not at all, because the script waits for it.
+fn write(out: &str, result: &Value) {
+    let part = format!("{out}.part");
+    std::fs::write(&part, format!("{result:#}\n")).and_then(|()| std::fs::rename(&part, out)).expect("the result file can be written");
+}
 
 pub fn start(mtm: MainThreadMarker) {
     let mut args = std::env::args().skip_while(|a| a != "--uji").skip(1);
@@ -202,6 +220,12 @@ impl Ticker {
                 // The first tick comes before the first picture, the third one safely after it.
                 Step::Start(2) => {
                     run.start = since_start_ms();
+                    mark("gambar pertama");
+                    // Only the start is measured, many times in a row.
+                    if std::env::args().any(|a| a == "--mulai") {
+                        write(&self.ivars().out, &steps());
+                        std::process::exit(0);
+                    }
                     run.period = link.duration();
                     rest(1.5, Step::Click { far: false, done: 0 })
                 }
@@ -311,13 +335,11 @@ impl Ticker {
         let result = json!({
             "cari_ms": lists(true, |l| l.1), "cari_bagian_mesin_ms": lists(true, |l| l.2), "cari_terlama": slowest.map(|s| s.0),
             "pindah_tempat_ms": lists(false, |l| l.1),
-            "mulai_ms": run.start.round(), "layar_hz": (1.0 / run.period).round(),
+            "mulai_ms": run.start.round(), "mulai_tahap": steps(), "layar_hz": (1.0 / run.period).round(),
             "klik_pertama_ms": spread(&run.near[..1]), "klik_tetangga_ms": spread(&run.near[1..]), "klik_jauh_ms": spread(&run.far),
             "gulir": scrolling, "baris_hidup": rows(), "memori": run.memory, "cpu_diam_persen": run.idle,
         });
-        // The file appears complete or not at all, because the script waits for it.
-        let part = format!("{}.part", self.ivars().out);
-        std::fs::write(&part, format!("{result:#}\n")).and_then(|()| std::fs::rename(&part, &self.ivars().out)).expect("the result file can be written");
+        write(&self.ivars().out, &result);
     }
 }
 

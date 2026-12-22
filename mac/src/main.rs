@@ -133,7 +133,9 @@ define_class!(
         #[unsafe(method(applicationDidFinishLaunching:))]
         fn launched(&self, _note: &NSNotification) {
             let mtm = self.mtm();
+            measure::mark("app siap");
             let window = build(mtm);
+            measure::mark("jendela dibuat");
             window.header.name(title(START));
             // The first picture has mail in it: what was there last time, or on the very first start the real list.
             let mut kept = None;
@@ -148,6 +150,7 @@ define_class!(
             window.window.makeFirstResponder(Some(&window.list));
             NSApplication::sharedApplication(mtm).activate();
             WINDOW.with(|w| w.set(window).ok());
+            measure::mark("daftar terisi");
             // Answers that came before the window was there.
             with_window(Window::take_answers);
             measure::start(mtm);
@@ -251,7 +254,9 @@ fn main() {
         return;
     }
     let dir = option("--data").map_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join("Library/Application Support/local.email.trial"), PathBuf::from);
+    measure::mark("program");
     let mails = Mails::open(dir, START).expect("the mail on this Mac can be opened");
+    measure::mark("email dibuka");
     MAILS.with(|m| m.set(mails).ok());
 
     let mtm = MainThreadMarker::new().expect("main runs on the main thread");
