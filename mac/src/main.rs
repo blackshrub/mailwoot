@@ -37,6 +37,7 @@ mod stack;
 mod tiles;
 mod toast;
 mod touch;
+mod tour;
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::path::PathBuf;

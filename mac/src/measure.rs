@@ -215,6 +215,9 @@ pub fn start(mtm: MainThreadMarker) {
     if let Some(folder) = crate::option("--shots") {
         shots(folder);
     }
+    if let Some(folder) = crate::option("--tour") {
+        crate::tour::start(folder);
+    }
     if let Some(out) = crate::option("--memory") {
         memory(out);
     }
@@ -464,7 +467,7 @@ impl Ticker {
 }
 
 /// Saves a picture of our own window, which needs no permission. Newer systems may have dropped the call, so it is looked up first.
-fn shoot(window: &NSWindow, path: &str) {
+pub fn shoot(window: &NSWindow, path: &str) {
     type Call = unsafe extern "C" fn(CGRect, u32, u32, u32) -> *mut CGImage;
     const ONLY_THIS_WINDOW: u32 = 1 << 3;
     const WITHOUT_SHADOW_AND_SHARP: u32 = 1 | 1 << 3;

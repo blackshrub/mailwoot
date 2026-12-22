@@ -1,0 +1,274 @@
+//! `--tour <folder>`: the program presses its own controls, looks whether each did what it should, also at the invented Gmail, and takes pictures
+//! of its own windows. It never touches real mail: without `--data` and `--keys` it does not start. What only a hand can do, such as dragging,
+//! is not in it.
+use std::io::{BufRead, BufReader, Read, Write};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use dispatch2::DispatchQueue;
+use objc2::rc::Retained;
+use objc2::{MainThreadMarker, msg_send, sel};
+use objc2_app_kit::{NSApplication, NSEvent, NSEventModifierFlags as Held, NSEventType, NSMenu, NSToolbarItem, NSWindow};
+use objc2_foundation::{NSObjectProtocol, NSSize, NSString};
+use serde_json::{Value, json};
+
+use crate::composer::{self, Start};
+use crate::deed::Deed;
+use crate::keys::{self, What};
+use crate::prefs::{self, Tab};
+use crate::{measure, reader, settings, with_window};
+
+enum Good {
+    /// Something in our own windows.
+    Here(fn() -> bool),
+    /// What Gmail has now, beside what it had before.
+    Gmail(fn(&Value, &Value) -> bool),
+}
+use Good::{Gmail, Here};
+
+/// The window that is photographed.
+#[derive(Clone, Copy)]
+enum Of {
+    Main,
+    Front,
+    Nothing,
+}
+use Of::{Front, Main, Nothing};
+
+const PAGES: [(&str, Tab); 12] = [
+    ("general", Tab::General), ("notifications", Tab::Notifications), ("labels", Tab::Labels), ("accounts", Tab::Accounts), ("appearance", Tab::Appearance), ("actions", Tab::Actions),
+    ("shortcuts", Tab::Shortcuts), ("signatures", Tab::Signatures), ("templates", Tab::Templates), ("snooze", Tab::Snooze), ("schedule", Tab::Schedule), ("blocked", Tab::Blocked),
+];
+
+fn app() -> Retained<NSApplication> {
+    NSApplication::sharedApplication(MainThreadMarker::new().expect("steps run on the main thread"))
+}
+
+fn front() -> Option<Retained<NSWindow>> {
+    app().keyWindow()
+}
+
+/// Whether the window in front is another one than the one with the list.
+fn other() -> bool {
+    let mut other = false;
+    with_window(|w| other = front().is_some_and(|front| front != w.window));
+    other
+}
+
+fn chosen() -> usize {
+    let mut count = 0;
+    with_window(|w| count = w.list.meant().len());
+    count
+}
+
+fn mails() -> Vec<u32> {
+    let mut mails = vec![];
+    with_window(|w| mails = w.list.meant());
+    mails
+}
+
+fn sheet() -> Option<Retained<NSWindow>> {
+    let mut sheet = None;
+    with_window(|w| sheet = w.window.attachedSheet());
+    sheet
+}
+
+/// Presses a button of the toolbar of the window in front.
+fn press(name: &str) {
+    let items = front().and_then(|window| window.toolbar()).map(|bar| bar.items().to_vec()).unwrap_or_default();
+    let item = items.into_iter().find(|item: &Retained<NSToolbarItem>| item.label().to_string() == name && item.isEnabled());
+    if let Some(item) = item && let Some(action) = item.action() {
+        // SAFETY: the item knows its own target, and the action takes the item.
+        unsafe { app().sendAction_to_from(action, item.target().as_deref(), Some(&item)) };
+    }
+}
+
+/// A click on a row, as the mouse makes it.
+fn click(row: usize, held: Held) {
+    with_window(|w| {
+        let at = w.list.convertPoint_toView(w.list.middle(row), None);
+        for kind in [NSEventType::LeftMouseDown, NSEventType::LeftMouseUp] {
+            let event = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+                kind, at, held, 0.0, w.window.windowNumber(), None, 0, 1, 1.0,
+            );
+            event.inspect(|event| w.window.sendEvent(event));
+        }
+    });
+}
+
+/// A key with Command, which the menu bar answers.
+fn command(letter: &str) {
+    let text = NSString::from_str(letter);
+    let number = front().map_or(0, |window| window.windowNumber());
+    let event = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+        NSEventType::KeyDown, objc2_foundation::NSPoint::new(0.0, 0.0), Held::Command, 0.0, number, None, &text, &text, false, 0,
+    );
+    if let (Some(menu), Some(event)) = (app().mainMenu(), event) {
+        menu.performKeyEquivalent(&event);
+    }
+}
+
+fn typed(text: &str) {
+    if let Some(there) = front().and_then(|window| window.firstResponder()) && there.respondsToSelector(sel!(insertText:)) {
+        // SAFETY: it said that it has the method, which takes a string.
+        let () = unsafe { msg_send![&there, insertText: &*NSString::from_str(text)] };
+    }
+}
+
+fn shut() {
+    if let Some(sheet) = sheet() {
+        with_window(|w| w.window.endSheet(&sheet));
+    } else if other() {
+        front().inspect(|window| window.performClose(None));
+    }
+}
+
+fn theme(name: &str) {
+    settings::change(|settings| settings.theme = name.into());
+    crate::settle();
+}
+
+/// How many mails at Gmail have this label.
+fn have(all: &Value, label: &str) -> usize {
+    let accounts = all.as_array().into_iter().flatten();
+    accounts.flat_map(|one| one["mails"].as_array().into_iter().flatten()).filter(|mail| mail["labels"].as_array().is_some_and(|labels| labels.iter().any(|one| one == label))).count()
+}
+
+fn sent(all: &Value) -> u64 {
+    all.as_array().into_iter().flatten().filter_map(|one| one["sent"].as_u64()).sum()
+}
+
+type Step = (&'static str, fn(), Good, Of);
+
+const STEPS: [Step; 27] = [
+    ("start", || (), Here(|| { let mut any = false; with_window(|w| any = w.list.len() > 10); any }), Main),
+    ("a click opens a mail", || click(1, Held::empty()), Here(|| { let mut open = false; with_window(|w| open = reader::open_in(&w.window).is_some()); open }), Main),
+    ("a flag with its key", || command("s"), Gmail(|before, now| have(now, "STARRED") != have(before, "STARRED")), Nothing),
+    ("three picked", || { click(2, Held::Command); click(3, Held::Command); }, Here(|| chosen() == 3), Main),
+    ("trash in the toolbar", || press("Trash"), Gmail(|before, now| have(now, "TRASH") >= have(before, "TRASH") + 3), Main),
+    // SAFETY: `undo:` takes any sender or none.
+    ("taken back", || _ = unsafe { app().sendAction_to_from(sel!(undo:), None, None) }, Gmail(|before, now| have(now, "TRASH") < have(before, "TRASH")), Nothing),
+    ("unread in the toolbar", || { click(0, Held::empty()); press("Mark as Unread"); }, Gmail(|before, now| have(now, "UNREAD") != have(before, "UNREAD")), Nothing),
+    ("reply in the toolbar", || { click(4, Held::empty()); press("Reply"); }, Here(other), Nothing),
+    ("words in the reply", || typed("Thank you, this is the tour."), Here(other), Front),
+    ("send in the toolbar", || press("Send"), Gmail(|before, now| sent(now) > sent(before)), Main),
+    ("a new mail", || composer::open(Start::New), Here(other), Nothing),
+    ("somebody to write to", || typed("somebody@mail.example, "), Here(other), Front),
+    ("the new mail goes away", || press("Delete"), Here(|| !other()), Front),
+    ("find in the mail", || { click(1, Held::empty()); keys::run(What::Deed(Deed::Find)); typed("the"); }, Here(|| true), Main),
+    ("find ends", || reader::with_front(|reader| reader.stop_seeking()), Here(|| true), Nothing),
+    ("a window of its own", || crate::deed::run(Deed::Popout, &mails()), Here(|| reader::all().len() == 2 && other()), Front),
+    ("it closes", shut, Here(|| reader::all().len() == 1), Nothing),
+    ("snooze", || crate::deed::run(Deed::Snooze, &mails()), Here(|| sheet().is_some()), Front),
+    ("no snooze", shut, Here(|| sheet().is_none()), Nothing),
+    ("labels", || crate::deed::run(Deed::Labels, &mails()), Here(|| sheet().is_some()), Front),
+    ("no labels", shut, Here(|| sheet().is_none()), Nothing),
+    ("search", || with_window(|w| { w.header.focus(); w.header.search("invoice"); }), Here(|| { let mut any = false; with_window(|w| any = w.header.typed() == "invoice"); any }), Main),
+    ("search ends", || with_window(|w| w.header.search("")), Here(|| { let mut any = false; with_window(|w| any = w.list.len() > 10); any }), Nothing),
+    ("narrow", || with_window(|w| w.window.setContentSize(NSSize::new(960.0, 620.0))), Here(|| true), Main),
+    // SAFETY: `toggleSidebar:` takes any sender or none.
+    ("no sidebar", || _ = unsafe { app().sendAction_to_from(sel!(toggleSidebar:), None, None) }, Here(|| true), Main),
+    // SAFETY: as above.
+    ("the sidebar again", || { _ = unsafe { app().sendAction_to_from(sel!(toggleSidebar:), None, None) }; with_window(|w| w.window.setContentSize(NSSize::new(1440.0, 860.0))); }, Here(|| true), Nothing),
+    ("dark", || { theme("dark"); click(5, Held::empty()); }, Here(|| crate::draw::themed(|t| t.dark)), Main),
+];
+
+/// What the invented Gmail has now.
+fn told(from: &str) -> Option<Value> {
+    let place = from.strip_prefix("http://")?.trim_end_matches('/');
+    let mut line = std::net::TcpStream::connect(place).ok()?;
+    line.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
+    write!(line, "GET /told HTTP/1.1\r\nHost: {place}\r\nConnection: close\r\n\r\n").ok()?;
+    let (mut line, mut long, mut head) = (BufReader::new(line), 0, String::new());
+    // It keeps the line open after the answer, so the length says where that ends.
+    while line.read_line(&mut head).ok()? > 2 {
+        long = head.strip_prefix("Content-Length: ").map_or(long, |n| n.trim().parse().unwrap_or(0));
+        head.clear();
+    }
+    let mut body = vec![0; long];
+    line.read_exact(&mut body).ok()?;
+    serde_json::from_slice(&body).ok()
+}
+
+/// Does it on the main thread and waits for it.
+fn there<T: Send + 'static>(act: impl FnOnce() -> T + Send + 'static) -> T {
+    let (tell, hear) = mpsc::channel();
+    DispatchQueue::main().exec_async(move || _ = tell.send(act()));
+    hear.recv().expect("the main thread goes on")
+}
+
+fn picture(of: Of, path: String) {
+    there(move || {
+        let mut main = None;
+        with_window(|w| main = Some(w.window.clone()));
+        let window = match of {
+            Main => main,
+            Front => sheet().or_else(front).or(main),
+            Nothing => None,
+        };
+        window.inspect(|window| measure::shoot(window, &path));
+    });
+}
+
+fn menus(menu: &NSMenu) -> Vec<Value> {
+    menu.itemArray().to_vec().iter().map(|item| match item.submenu() {
+        Some(inner) => json!({ "name": inner.title().to_string(), "items": menus(&inner) }),
+        None => json!(format!("{}{}{}", item.title(), if item.keyEquivalent().length() > 0 { " *" } else { "" }, if item.image().is_some() { " +" } else { "" })),
+    }).collect()
+}
+
+pub fn start(folder: String) {
+    let (Some(data), Some(_)) = (crate::option("--data"), crate::option("--keys")) else { return eprintln!("the tour needs --data and --keys of invented accounts") };
+    let google: Option<Value> = std::fs::read(format!("{data}/google.json")).ok().and_then(|file| serde_json::from_slice(&file).ok());
+    let Some(at) = google.and_then(|file| Some(file["installed"]["api_uri"].as_str()?.to_string())) else { return eprintln!("the tour needs an invented Gmail") };
+    std::thread::spawn(move || {
+        let mut out = vec![];
+        let save = |out: &Vec<Value>| _ = std::fs::write(format!("{folder}/tour.json"), format!("{:#}\n", json!(out)));
+        // The first mails have to come in.
+        std::thread::sleep(Duration::from_secs(6));
+        there(|| {
+            // SAFETY: the method takes a flag.
+            let () = unsafe { msg_send![&app(), activateIgnoringOtherApps: true] };
+        });
+        for (n, (name, act, good, of)) in STEPS.into_iter().enumerate() {
+            let before = told(&at).unwrap_or_default();
+            // If the program stops here, this says where.
+            out.push(json!({ "step": name, "good": "stopped here" }));
+            save(&out);
+            let since = Instant::now();
+            there(act);
+            let mut fine = false;
+            while !fine && since.elapsed() < Duration::from_secs(if matches!(good, Gmail(_)) { 14 } else { 4 }) {
+                std::thread::sleep(Duration::from_millis(60));
+                fine = match good {
+                    Here(good) => there(good),
+                    Gmail(good) => told(&at).is_some_and(|now| good(&before, &now)),
+                };
+            }
+            *out.last_mut().expect("just added") = json!({ "step": name, "good": fine, "ms": since.elapsed().as_millis() as u64 });
+            if !matches!(of, Nothing) {
+                std::thread::sleep(Duration::from_millis(500));
+                picture(of, format!("{folder}/{n:02}-{}.png", name.replace(' ', "-")));
+            }
+        }
+        there(|| composer::open(Start::New));
+        std::thread::sleep(Duration::from_millis(500));
+        picture(Front, format!("{folder}/40-dark-writing.png"));
+        there(shut);
+        for (dark, pages) in [(true, &PAGES[4..5]), (false, &PAGES[..])] {
+            there(move || theme(if dark { "dark" } else { "light" }));
+            for (name, tab) in pages {
+                let tab = *tab;
+                there(move || prefs::open(tab, None));
+                std::thread::sleep(Duration::from_millis(350));
+                picture(Front, format!("{folder}/{}-settings-{name}.png", if dark { 41 } else { 42 }));
+            }
+        }
+        // `*`: has a key, `+`: has a symbol.
+        out.push(there(|| {
+            app().mainMenu().map_or(Value::Null, |menu| json!({ "menus": menus(&menu) }))
+        }));
+        save(&out);
+        std::process::exit(0);
+    });
+}

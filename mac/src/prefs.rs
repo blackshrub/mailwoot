@@ -225,7 +225,7 @@ pub fn open(tab: Tab, account: Option<u16>) {
         if let Some(own) = all().into_iter().find(|own| Some(own.id) == account) {
             *prefs.account.borrow_mut() = own.address;
         }
-        if !there || account.is_some() {
+        if !there || account.is_some() || tab != last() {
             prefs.show(tab, false);
         }
         if !there {

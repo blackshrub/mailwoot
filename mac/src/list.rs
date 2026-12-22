@@ -940,6 +940,12 @@ impl List {
         n < found.rows.len() && (found.heights.top(n)..found.heights.top(n + 1)).contains(&y)
     }
 
+    /// The middle of a row, for the tour.
+    pub fn middle(&self, n: usize) -> NSPoint {
+        let found = self.ivars().found.borrow();
+        NSPoint::new(self.wide() / 2.0, (found.heights.top(n) + found.heights.top(n + 1)) / 2.0)
+    }
+
     pub fn len(&self) -> usize {
         self.ivars().found.borrow().rows.len()
     }
