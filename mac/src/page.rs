@@ -14,7 +14,7 @@ pub fn prepare(mail: u32) -> String {
         );
         let body = format!("<!doctype html><style>body{{margin:0;font:14px -apple-system}}</style>{}", m.body);
         let json = |s: &str| to_string(s).expect("text always fits in JSON");
-        call = format!("prepare({mail},{},{});", json(&head), json(&body));
+        call = format!("prepare({mail},{},{},{});", json(&head), json(&body), m.pictures);
     });
     call
 }

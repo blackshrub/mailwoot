@@ -18,12 +18,13 @@ kurbo = "0.12"
 libc = "0.2"
 objc2 = "0.6.5"
 sample = { path = "../sample" }
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 [dependencies.objc2-app-kit]
 version = "0.3.2"
 default-features = false
-features = ["std", "NSAlert", "NSApplication", "NSAttributedString", "NSBitmapImageRep", "NSButton", "NSCell", "NSClipView", "NSColor", "NSControl", "NSDockTile", "NSEvent", "NSFont", "NSFontDescriptor", "NSGraphics", "NSGraphicsContext", "NSImageRep", "NSMenu", "NSMenuItem", "NSResponder", "NSRunningApplication", "NSScreen", "NSScrollView", "NSScroller", "NSText", "NSTextField", "NSTextView", "NSView", "NSWindow", "NSWorkspace", "block2", "objc2-core-foundation", "objc2-core-graphics", "objc2-quartz-core"]
+features = ["std", "NSAlert", "NSAnimation", "NSAnimationContext", "NSApplication", "NSAttributedString", "NSBitmapImageRep", "NSButton", "NSCell", "NSClipView", "NSColor", "NSControl", "NSDockTile", "NSEvent", "NSFont", "NSFontDescriptor", "NSGraphics", "NSGraphicsContext", "NSImageRep", "NSMenu", "NSMenuItem", "NSResponder", "NSRunningApplication", "NSScreen", "NSScrollView", "NSScroller", "NSText", "NSTextField", "NSTextView", "NSTrackingArea", "NSView", "NSWindow", "NSWorkspace", "block2", "objc2-core-foundation", "objc2-core-graphics", "objc2-quartz-core"]
 
 [dependencies.objc2-core-foundation]
 version = "0.3.2"
@@ -53,4 +54,4 @@ features = ["std", "CADisplayLink", "objc2-core-foundation"]
 [dependencies.objc2-web-kit]
 version = "0.3.2"
 default-features = false
-features = ["std", "WKNavigation", "WKScriptMessage", "WKScriptMessageHandler", "WKUserContentController", "WKUserScript", "WKWebView", "WKWebViewConfiguration", "WKWebsiteDataStore", "objc2-app-kit", "objc2-core-foundation", "block2"]
+features = ["std", "WKNavigation", "WKNavigationAction", "WKNavigationDelegate", "WKURLSchemeHandler", "WKURLSchemeTask", "WKScriptMessage", "WKScriptMessageHandler", "WKUserContentController", "WKUserScript", "WKWebView", "WKWebViewConfiguration", "WKWebsiteDataStore", "objc2-app-kit", "objc2-core-foundation", "block2"]

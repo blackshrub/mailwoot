@@ -9,7 +9,9 @@ mod net;
 mod notify;
 mod page;
 mod reader;
+mod settings;
 mod sidebar;
+mod touch;
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::path::PathBuf;
@@ -17,6 +19,7 @@ use std::time::Duration;
 
 use block2::{Block, RcBlock};
 use dispatch2::DispatchQueue;
+use engine::changes::Action;
 use engine::worker::Event;
 use objc2::rc::Retained;
 use objc2::runtime::{ProtocolObject, Sel};
@@ -29,7 +32,7 @@ use objc2_foundation::{NSNotification, NSObject, NSObjectProtocol, NSPoint, NSSi
 
 use crate::draw::rect;
 use crate::header::Header;
-use crate::list::List;
+use crate::list::{List, Shown};
 use crate::mails::{Answer, Mails, Place, START, title};
 use crate::reader::Reader;
 use crate::sidebar::{Places, Shadow, Sidebar};
@@ -44,6 +47,8 @@ pub struct Window {
     place: Cell<Place>,
     /// The conversation to open as soon as the list with it is there.
     wanted: RefCell<Vec<u32>>,
+    /// The person is putting a conversation away, so the next one may open.
+    acting: Cell<bool>,
 }
 
 impl Window {
@@ -105,6 +110,7 @@ impl Window {
     fn badge(&self, unread: u32) {
         let text = match unread {
             0 => None,
+            _ if settings::with(|settings| settings.count_badge == "hide") => None,
             1..100 => Some(unread.to_string()),
             _ => Some("99+".into()),
         };
@@ -112,19 +118,41 @@ impl Window {
         tile.setBadgeLabel(text.as_deref().map(NSString::from_str).as_deref());
     }
 
+    /// What the person said about notifications, or macOS for them. The number on the icon hangs on it too.
+    fn may_notify(&self, yes: bool) {
+        if yes {
+            let tile = NSApplication::sharedApplication(self.window.mtm()).dockTile();
+            let label = tile.badgeLabel();
+            tile.setBadgeLabel(None);
+            tile.setBadgeLabel(label.as_deref());
+        } else if !settings::with(|settings| settings.knows_silence) {
+            let text = "macOS holds back notifications from Email, and the unread number on its Dock icon. Choose Email in System Settings and turn on Allow Notifications.";
+            self.alert("Notifications are off", text, Some(("Open Settings", notify::open_settings)));
+        }
+        if settings::with(|settings| settings.knows_silence) == yes {
+            settings::change(|settings| settings.knows_silence = !yes);
+        }
+    }
+
+    /// Does something with the conversation of a mail. The list shows it at once, and Gmail soon after.
+    pub fn act(&self, mail: u32, action: Action) {
+        self.acting.set(true);
+        with_mails(|mails| mails.act(mail, action));
+    }
+
     /// Hangs on the window while mail keeps coming. macOS shows several one after the other.
-    fn alert(&self, title: &str, text: &str, again: Option<&str>) {
+    fn alert(&self, title: &str, text: &str, again: Option<(&str, fn())>) {
         let alert = NSAlert::new(self.window.mtm());
         alert.setMessageText(&NSString::from_str(title));
         alert.setInformativeText(&NSString::from_str(text));
-        if let Some(again) = again {
+        if let Some((again, _)) = again {
             alert.addButtonWithTitle(&NSString::from_str(again));
             alert.addButtonWithTitle(&NSString::from_str("Cancel"));
         }
-        let again = again.is_some();
+        let again = again.map(|(_, then)| then);
         let chosen = RcBlock::new(move |button: NSModalResponse| {
-            if again && button == NSAlertFirstButtonReturn {
-                with_window(Window::sign_in);
+            if let Some(then) = again.filter(|_| button == NSAlertFirstButtonReturn) {
+                then();
             }
         });
         alert.beginSheetModalForWindow_completionHandler(&self.window, Some(&chosen));
@@ -136,8 +164,14 @@ impl Window {
         match answer {
             Some(Answer::List(found)) => {
                 let took = found.took;
-                if !self.list.show(found) {
-                    self.reader.close(self.list.mail(0));
+                let next = self.acting.take() && settings::with(|settings| settings.action_after_remove != "return");
+                match self.list.show(found) {
+                    Shown::Same => {}
+                    Shown::Gone(n) if next && self.list.len() > 0 => {
+                        let before = settings::with(|settings| settings.action_after_remove == "previous");
+                        self.list.choose(n.saturating_sub(before.into()).min(self.list.len() - 1));
+                    }
+                    Shown::Gone(_) | Shown::Other => self.reader.close(self.list.mail(0)),
                 }
                 measure::listed(took);
                 if let Some(n) = self.list.find(&self.wanted.take()) {
@@ -155,7 +189,7 @@ impl Window {
             }
             Some(Answer::New(mails)) => notify::came(mails),
             // Edison's words.
-            Some(Answer::SignIn(address)) => self.alert(&format!("Cannot authenticate with {address}"), "", Some("Reconnect")),
+            Some(Answer::SignIn(address)) => self.alert(&format!("Cannot authenticate with {address}"), "", Some(("Reconnect", || with_window(Window::sign_in)))),
             Some(Answer::Trouble(trouble)) => self.alert("Email needs your attention", &trouble, None),
             None => return false,
         }
@@ -362,7 +396,7 @@ fn build(mtm: MainThreadMarker) -> Window {
             button.setFrameOrigin(NSPoint::new(9.0 + 20.0 * n as f64, button.frame().origin.y));
         }
     }
-    Window { window, header, places, list, reader, place: Cell::new(START), wanted: RefCell::default() }
+    Window { window, header, places, list, reader, place: Cell::new(START), wanted: RefCell::default(), acting: Cell::new(false) }
 }
 
 fn menu(app: &NSApplication, mtm: MainThreadMarker) {
@@ -405,6 +439,7 @@ fn main() {
         return;
     }
     let dir = option("--data").map_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join("Library/Application Support/local.email"), PathBuf::from);
+    settings::open(&dir);
     measure::mark("program");
     let mails = Mails::open(dir, START).expect("the mail on this Mac can be opened");
     measure::mark("email dibuka");

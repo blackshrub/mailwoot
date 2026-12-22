@@ -9,8 +9,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::Deserialize;
 
+use crate::changes::{Action, Undo};
 use crate::google::{Code, Google, Token};
 use crate::index::{INBOX, Mail, SENT, UNREAD};
+use crate::message::{Message, Picture, attached};
 use crate::store::{Account, Store};
 use crate::sync::{Call, Method, News, Reply, Sync};
 use crate::words::Words;
@@ -41,11 +43,23 @@ pub enum Event {
     /// The person looks at the window, or no longer does.
     Front(bool),
     Online(bool),
+    /// The person does something with these mails.
+    Act(Vec<u32>, Action),
+    /// Takes the last of these back.
+    Undo,
+    /// A picture that came with this mail, by its name there.
+    Picture(u32, String, Give),
+    Parts(u16, u64, Reply),
 }
+
+/// Takes the kind of a picture and its bytes, or nothing if it cannot be had now.
+pub type Give = Box<dyn FnOnce(Option<(String, Vec<u8>)>) + Send>;
 
 pub enum Tell {
     /// `new` has only what the person wants to hear about: unread mail from others that came into an Inbox after the start.
     News(News),
+    /// The person changed these mails. With `true` they were only read, and a list of unread mail keeps them for now.
+    Acted(Vec<Mail>, bool),
     Accounts(Vec<Account>),
     /// Google no longer takes the key of this address.
     SignIn(String),
@@ -91,6 +105,9 @@ pub struct Worker {
     every: i64,
     /// The last trouble that the person was told about.
     told: String,
+    undo: Option<Undo>,
+    /// Pictures that wait for their mail, so that each mail is fetched once for all of them.
+    waiting: BTreeMap<(u16, u64), Vec<(String, Give)>>,
 }
 
 /// So often Gmail is asked for changes while the person looks at the window, and while they do not, in milliseconds.
@@ -134,7 +151,7 @@ fn now() -> i64 {
 impl Worker {
     /// `back` leads to the receiver that `run` gets. Without `google` nothing goes out.
     pub fn new(store: Store, words: Arc<Words>, google: Option<Google>, keys: Keys, around: Around, back: Sender<Event>) -> Result<Self> {
-        let mut this = Self { store, words, fed: 0, google, keys, each: vec![], around, back, online: true, every: FRONT, told: String::new() };
+        let mut this = Self { store, words, fed: 0, google, keys, each: vec![], around, back, online: true, every: FRONT, told: String::new(), undo: None, waiting: BTreeMap::new() };
         let known = this.store.accounts()?;
         for account in known {
             let own = this.own(account);
@@ -336,8 +353,65 @@ impl Worker {
                 self.online = online;
                 self.poke();
             }
+            Event::Act(mails, action) => {
+                let (changed, undo) = self.store.act(&mails, action)?;
+                // Opening a mail must not stand in the way of taking back what was done before it.
+                let read = action == Action::Read;
+                if !read && !changed.is_empty() {
+                    self.undo = Some(undo);
+                }
+                if !read || !changed.is_empty() {
+                    self.acted(changed, read);
+                }
+            }
+            Event::Undo => {
+                if let Some(undo) = self.undo.take() {
+                    let changed = self.store.undo(&undo)?;
+                    self.acted(changed, false);
+                }
+            }
+            Event::Picture(mail, name, give) => {
+                let Ok((account, gmail)) = self.store.gmail(mail) else {
+                    give(None);
+                    return Ok(());
+                };
+                let waiting = self.waiting.entry((account, gmail)).or_default();
+                waiting.push((name, give));
+                if waiting.len() == 1 {
+                    let back = self.back.clone();
+                    self.get(account, &format!("messages/{gmail:x}?format=full"), Box::new(move |reply| drop(back.send(Event::Parts(account, gmail, reply)))));
+                }
+            }
+            Event::Parts(account, gmail, reply) => {
+                let mail = if let Reply::Answer(200, body) = &reply { serde_json::from_slice::<Message>(body).ok() } else { None };
+                for (name, give) in self.waiting.remove(&(account, gmail)).unwrap_or_default() {
+                    match mail.as_ref().and_then(|mail| mail.picture(&name)) {
+                        Some((kind, Picture::Here(bytes))) => give(Some((kind, bytes))),
+                        Some((kind, Picture::There(at))) => self.get(account, &format!("messages/{gmail:x}/attachments/{at}"), Box::new(move |reply| {
+                            give(if let Reply::Answer(200, body) = &reply { attached(body).map(|bytes| (kind, bytes)) } else { None });
+                        })),
+                        None => give(None),
+                    }
+                }
+            }
         }
         Ok(())
+    }
+
+    /// Tells the window at once, and Gmail as soon as there is a way.
+    fn acted(&mut self, changed: Vec<Mail>, read: bool) {
+        for own in self.each.iter_mut().filter(|own| changed.iter().any(|mail| mail.account == own.account.id)) {
+            own.next = 0;
+        }
+        (self.around.tell)(Tell::Acted(changed, read));
+    }
+
+    /// Reads something at Gmail that has nothing to do with what is kept here.
+    fn get(&self, account: u16, path: &str, done: Done) {
+        let own = self.each.iter().find(|own| own.account.id == account && !own.token.is_empty());
+        let (Some(google), Some(own)) = (self.google.as_ref().filter(|_| self.online), own) else { return done(Reply::Unsent) };
+        let url = format!("{}/gmail/v1/users/me/{path}", google.api_uri);
+        (self.around.send)(Request { method: Method::Get, url, token: own.token.clone(), kind: "", body: None }, done);
     }
 
     /// Asks all accounts for changes now.
@@ -358,7 +432,10 @@ impl Worker {
         let mut news = std::mem::take(&mut own.sync.news);
         let is_news = |mail: &Mail| mail.flags & (INBOX | UNREAD | SENT) == INBOX | UNREAD && i64::from(mail.date) * 1000 >= own.since;
         news.new.retain(|id| news.changed.iter().any(|mail| mail.id == *id && is_news(mail)));
-        // `told` and `posts` come from clicks and from mail to send, which the window does not have yet.
+        // `posts` comes from mail to send, which the window does not have yet.
+        if news.told.iter().any(|told| told.label != "UNREAD") {
+            self.trouble("Gmail did not accept a change. The list shows the mail as it is at Gmail.".into());
+        }
         if !news.changed.is_empty() || !news.gone.is_empty() {
             self.feed()?;
             (self.around.tell)(Tell::News(news));

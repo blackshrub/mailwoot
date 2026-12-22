@@ -8,7 +8,8 @@ use dispatch2::{DispatchQueue, DispatchTime};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Bool};
 use objc2::{class, msg_send};
-use objc2_foundation::{NSError, NSObject, NSString};
+use objc2_app_kit::NSWorkspace;
+use objc2_foundation::{NSError, NSObject, NSString, NSURL};
 
 #[link(name = "UserNotifications", kind = "framework")]
 unsafe extern "C" {}
@@ -32,9 +33,21 @@ pub fn listen(delegate: &AnyObject) {
 /// macOS asks the person once and remembers what they say.
 pub fn allow() {
     const BADGE_SOUND_ALERT: usize = 1 | 2 | 4;
-    let nothing = RcBlock::new(|_: Bool, _: *mut NSError| {});
+    // The number on the icon needs this permission too, and macOS does not show one that was set before.
+    let answered = RcBlock::new(|yes: Bool, _: *mut NSError| {
+        let yes = yes.as_bool();
+        DispatchQueue::main().exec_async(move || crate::with_window(|w| w.may_notify(yes)));
+    });
     // SAFETY: the types are the ones in Apple's documentation.
-    unsafe { msg_send![&center(), requestAuthorizationWithOptions: BADGE_SOUND_ALERT, completionHandler: &*nothing] }
+    unsafe { msg_send![&center(), requestAuthorizationWithOptions: BADGE_SOUND_ALERT, completionHandler: &*answered] }
+}
+
+/// The page of System Settings about this app.
+pub fn open_settings() {
+    let page = NSURL::URLWithString(&NSString::from_str("x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=local.email"));
+    if let Some(page) = page {
+        NSWorkspace::sharedWorkspace().openURL(&page);
+    }
 }
 
 /// These mails just came into an Inbox.

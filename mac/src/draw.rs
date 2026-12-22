@@ -2,7 +2,7 @@
 use std::ptr::null;
 
 use objc2::rc::Retained;
-use objc2_app_kit::{NSFont, NSFontWeightBold, NSFontWeightRegular, NSGraphicsContext};
+use objc2_app_kit::{NSFont, NSFontWeightBold, NSFontWeightRegular, NSFontWeightSemibold, NSGraphicsContext};
 use objc2_core_foundation::{
     CFAttributedString, CFDictionary, CFNumber, CFRange, CFRetained, CFString, CFType, CGAffineTransform, CGPoint, CGRect, CGSize, kCFBooleanTrue,
 };
@@ -44,12 +44,17 @@ pub struct Theme {
     pub draft: Color,
     pub field: Color,
     pub place: Color,
+    /// Behind a control under the pointer, and behind one that is held down.
+    pub over: Color,
+    pub down: Color,
     pub file: Color,
     pub title: Font,
     pub strong: Font,
     pub plain: Font,
     pub preview: Font,
     pub side: Font,
+    pub chosen: Font,
+    pub swipe: Font,
     pub compose: Font,
     pub time: Font,
     pub count: Font,
@@ -68,7 +73,7 @@ pub fn themed<R>(f: impl FnOnce(&Theme) -> R) -> R {
 impl Theme {
     fn light() -> Self {
         // SAFETY: these statics are plain numbers that AppKit exports.
-        let (regular, bold) = unsafe { (NSFontWeightRegular, NSFontWeightBold) };
+        let (regular, half, bold) = unsafe { (NSFontWeightRegular, NSFontWeightSemibold, NSFontWeightBold) };
         Self {
             white: rgb(0xffffff),
             text: rgb(0x000000),
@@ -82,12 +87,16 @@ impl Theme {
             draft: rgb(0xff485f),
             field: rgb(0xf8f8fa),
             place: rgb(0x59656f),
+            over: rgb(0xf3f4f5),
+            down: rgb(0xe3e6e8),
             file: rgb(0x606060),
             title: Font::system(32.0, bold, 0.0),
             strong: Font::system(15.0, bold, 0.25),
             plain: Font::system(15.0, regular, 0.24),
             preview: Font::system(14.0, regular, 0.18),
             side: Font::system(14.0, regular, -0.25),
+            chosen: Font::system(14.0, half, -0.25),
+            swipe: Font::system(12.0, regular, 0.0),
             compose: Font::system(13.0, bold, -0.44),
             time: Font::system(12.0, regular, 0.0),
             count: Font::system(11.0, regular, 0.0),

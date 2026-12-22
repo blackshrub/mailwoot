@@ -1,22 +1,28 @@
 //! The list of conversations. Only the rows near the screen exist. Each is one layer that is drawn once and then only moved, so scrolling
 //! costs almost nothing however long the list is.
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
+use std::ptr::{NonNull, null_mut};
 
+use block2::RcBlock;
+use engine::changes::Action;
 use engine::heights::ROW;
-use engine::index::place_of;
+use engine::index::{FLAGGED, INBOX, TRASH, UNREAD, place_of};
 use engine::line::Line;
 use engine::when;
+use engine::worker::Event;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSEvent, NSScrollElasticity, NSScrollView, NSScrollerStyle, NSView, NSViewBoundsDidChangeNotification,
-    NSViewFrameDidChangeNotification, NSViewLayerContentsRedrawPolicy,
+    NSAnimatablePropertyContainer, NSEvent, NSEventMask, NSEventPhase, NSScrollElasticity, NSScrollView, NSScrollerStyle, NSView, NSViewBoundsDidChangeNotification,
+    NSViewFrameDidChangeNotification, NSViewLayerContentsRedrawPolicy, NSWindowOrderingMode,
 };
 use objc2_foundation::{NSNotification, NSNotificationCenter, NSObjectProtocol, NSPoint, NSRect, NSSize};
 
-use crate::draw::{Pen, rect, themed};
+use crate::draw::{Pen, rect, rgb, themed};
 use crate::mails::Found;
+use crate::settings;
+use crate::touch::{fade, glide};
 
 pub const WIDTH: f64 = 542.0;
 /// Rows kept ready above and below the part that is visible.
@@ -132,11 +138,96 @@ fn draw_row(pen: &mut Pen, state: &RowState, height: f64) {
     });
 }
 
+/// A swipe that is under way.
+#[derive(Clone, Copy)]
+struct Swipe {
+    n: usize,
+    mail: u32,
+    /// How far the fingers have taken it.
+    x: f64,
+    /// What happens when they let go now.
+    does: Option<Action>,
+}
+
+/// The first bit of a swipe moves nothing, and from here on letting go does the short or the long action. From Edison's `swipe-container.jsx`.
+const SLACK: f64 = 25.0;
+const SHORT: f64 = 66.0;
+const LONG: f64 = SHORT * 1.6;
+
+/// What an action looks like behind a row, with Edison's words and colours.
+fn look(action: Action) -> (&'static str, u32) {
+    match action {
+        Action::Archive => ("Archive", 0x61d570),
+        Action::Trash => ("Trash", 0xe55049),
+        Action::Flag => ("Flag", 0xec994d),
+        Action::Unflag => ("Unflag", 0xec994d),
+        Action::Unread => ("Unread", 0x0098ff),
+        _ => ("Read", 0x0098ff),
+    }
+}
+
+/// The action behind the row, whether letting go does it, and whether the row went to the right.
+#[derive(Default)]
+pub struct UnderState(Cell<Option<(Action, bool, bool)>>);
+
+define_class!(
+    // SAFETY: NSView may be subclassed, and only methods meant for it are overridden.
+    #[unsafe(super(NSView))]
+    #[name = "EmailUnderRow"]
+    #[ivars = UnderState]
+    pub struct Under;
+
+    impl Under {
+        #[unsafe(method(isFlipped))]
+        fn is_flipped(&self) -> bool {
+            true
+        }
+
+        #[unsafe(method(drawRect:))]
+        fn draw_rect(&self, _dirty: NSRect) {
+            let (Some(pen), Some((action, sure, right))) = (Pen::current(), self.ivars().0.get()) else { return };
+            let (name, color) = look(action);
+            let (wide, middle) = (self.bounds().size.width, self.bounds().size.height / 2.0);
+            themed(|t| {
+                pen.fill(self.bounds(), &rgb(if sure { color } else { 0xe6e6e6 }));
+                let icon = match action {
+                    Action::Archive => &t.icons.archive,
+                    Action::Trash => &t.icons.trash,
+                    Action::Flag | Action::Unflag => &t.icons.flag,
+                    Action::Unread => &t.icons.unread,
+                    _ => &t.icons.read,
+                };
+                if right {
+                    pen.icon(icon, 10.0, middle - 22.0, 44.0, &t.white);
+                    pen.text(&t.swipe, &t.white, name, 54.0, middle - 8.0, 16.0, 96.0);
+                } else {
+                    pen.icon(icon, wide - 54.0, middle - 22.0, 44.0, &t.white);
+                    pen.text_right(&t.swipe, &t.white, name, wide - 54.0, middle - 8.0, 16.0);
+                }
+            });
+        }
+    }
+);
+
+/// What became of the list on the screen.
+pub enum Shown {
+    /// Another one took its place.
+    Other,
+    /// It is a newer state of the same one.
+    Same,
+    /// The same, but the open conversation is no longer in it. It was here.
+    Gone(usize),
+}
+
 #[derive(Default)]
 pub struct ListState {
     found: RefCell<Found>,
     rows: RefCell<Vec<Retained<Row>>>,
     selected: Cell<Option<usize>>,
+    swipe: Cell<Option<Swipe>>,
+    /// The fingers on the trackpad move sideways, so nothing scrolls until they are back.
+    sideways: Cell<bool>,
+    under: OnceCell<Retained<Under>>,
 }
 
 define_class!(
@@ -185,6 +276,12 @@ define_class!(
             }
         }
 
+        /// From the Edit menu, as long as nobody types.
+        #[unsafe(method(undo:))]
+        fn undo(&self, _sender: Option<&AnyObject>) {
+            crate::with_mails(|mails| mails.tell(Event::Undo));
+        }
+
         #[unsafe(method(keyDown:))]
         fn key_down(&self, event: &NSEvent) {
             match event.keyCode() {
@@ -220,14 +317,109 @@ impl List {
                 NSNotificationCenter::defaultCenter().addObserver_selector_name_object(&this, sel!(scrolled:), Some(change), Some(object));
             }
         }
+        let under = Under::alloc(mtm).set_ivars(UnderState::default());
+        // SAFETY: the usual way to make a view.
+        let under: Retained<Under> = unsafe { msg_send![super(under), initWithFrame: rect(0.0, 0.0, WIDTH, ROW)] };
+        under.setHidden(true);
+        this.addSubview_positioned_relativeTo(&under, NSWindowOrderingMode::Below, None);
+        this.ivars().under.set(under).ok();
+        // A view that overrides `scrollWheel:` loses AppKit's fast scrolling, so swipes are picked out before they get there.
+        let list = this.clone();
+        let first = RcBlock::new(move |event: NonNull<NSEvent>| {
+            // SAFETY: AppKit hands over a valid event.
+            if list.swiped(unsafe { event.as_ref() }) { null_mut() } else { event.as_ptr() }
+        });
+        // SAFETY: the block gives back the event that it got, or null. It stays for as long as the program runs.
+        std::mem::forget(unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::ScrollWheel, &first) });
         (scroll, this)
     }
 
-    /// Shows another list from its top. A newer state of the same list keeps what is open and what is on the screen in place, and then this
-    /// returns true.
-    pub fn show(&self, found: Found) -> bool {
+    fn row(&self, n: usize) -> Option<Retained<Row>> {
+        self.ivars().rows.borrow().iter().find(|row| row.ivars().n.get() == n).cloned()
+    }
+
+    /// Whether this event belongs to a swipe over a row and not to scrolling.
+    fn swiped(&self, event: &NSEvent) -> bool {
+        let (state, phase) = (self.ivars(), event.phase());
+        if phase.contains(NSEventPhase::Began) {
+            let at = self.convertPoint_fromView(event.locationInWindow(), None);
+            let n = state.found.borrow().heights.at(at.y);
+            let seen = self.visibleRect();
+            let here = event.window(self.mtm()) == self.window()
+                && (seen.origin.x..seen.origin.x + seen.size.width).contains(&at.x)
+                && (seen.origin.y..seen.origin.y + seen.size.height).contains(&at.y)
+                && self.contains(n, at.y);
+            let sideways = event.scrollingDeltaX().abs() > event.scrollingDeltaY().abs();
+            state.sideways.set(here && sideways && settings::with(|settings| settings.swipe_actions));
+            state.swipe.set(self.mail(n).filter(|_| state.sideways.get()).map(|mail| Swipe { n, mail, x: 0.0, does: None }));
+        }
+        if !state.sideways.get() || phase.is_empty() && event.momentumPhase().is_empty() {
+            return false;
+        }
+        if phase.intersects(NSEventPhase::Ended | NSEventPhase::Cancelled) {
+            self.let_go();
+        } else if !phase.is_empty() && let Some(swipe) = state.swipe.get() {
+            let speed = event.scrollingDeltaX() / if event.isDirectionInvertedFromDevice() { 3.0 } else { -3.0 };
+            self.pull(swipe, speed);
+        }
+        true
+    }
+
+    /// Moves the row with the fingers and shows what letting go would do.
+    fn pull(&self, mut swipe: Swipe, speed: f64) {
         let state = self.ivars();
-        let mut top = 0.0;
+        let (Some(row), Some(under)) = (self.row(swipe.n), state.under.get()) else { return };
+        let slack = |x: f64| (x.abs() - SLACK).max(0.0).copysign(x);
+        swipe.x = (swipe.x + speed).clamp(-WIDTH - SLACK, WIDTH + SLACK);
+        let (x, ahead) = (slack(swipe.x), slack(swipe.x) + speed * 8.0);
+        let right = x > 0.0;
+        let flags = state.found.borrow().rows[swipe.n].flags;
+        let named = |name: &str| match name {
+            "archive" if flags & INBOX != 0 => Some(Action::Archive),
+            "trash" if flags & TRASH == 0 => Some(Action::Trash),
+            "read" => Some(if flags & UNREAD == 0 { Action::Unread } else { Action::Read }),
+            "flag" => Some(if flags & FLAGGED == 0 { Action::Flag } else { Action::Unflag }),
+            _ => None,
+        };
+        let (short, long) = settings::with(|s| if right { (named(&s.right_short_action), named(&s.right_long_action)) } else { (named(&s.left_short_action), named(&s.left_long_action)) });
+        let action = if x.abs() > LONG { long.or(short) } else { short.or(long) };
+        let sure = ahead.abs() > SHORT && (ahead > 0.0) == right;
+        swipe.does = action.filter(|_| sure && x != 0.0);
+        state.swipe.set(Some(swipe));
+        // Without an action on this side the row stays.
+        let x = if action.is_some() { x } else { 0.0 };
+        let place = row.frame();
+        row.setFrameOrigin(NSPoint::new(x, place.origin.y));
+        let shown = action.filter(|_| x != 0.0).map(|action| (action, sure, right));
+        if under.ivars().0.replace(shown) != shown {
+            under.setFrame(rect(0.0, place.origin.y, WIDTH, place.size.height));
+            fade(under);
+        }
+        under.setHidden(shown.is_none());
+    }
+
+    /// The fingers are up. A row that leaves the list goes all the way, any other one comes back.
+    fn let_go(&self) {
+        let Some(swipe) = self.ivars().swipe.take() else { return };
+        let Some(row) = self.row(swipe.n) else { return };
+        let leaves = matches!(swipe.does, Some(Action::Archive | Action::Trash));
+        let to = NSPoint::new(if leaves { WIDTH.copysign(swipe.x) } else { 0.0 }, row.frame().origin.y);
+        glide(0.18, move || row.animator().setFrameOrigin(to), move || {
+            crate::with_window(|w| {
+                if let Some(action) = swipe.does {
+                    w.act(swipe.mail, action);
+                } else if w.list.ivars().swipe.get().is_none() {
+                    w.list.ivars().under.get().expect("made with the list").setHidden(true);
+                }
+            });
+        });
+    }
+
+    /// Shows another list from its top. A newer state of the same list keeps what is open and what is on the screen in place, and the rows
+    /// around a single change glide to their new places.
+    pub fn show(&self, found: Found) -> Shown {
+        let state = self.ivars();
+        let (mut top, mut moved, chosen) = (0.0, None, state.selected.get());
         let same = {
             let old = state.found.borrow();
             let same = !old.rows.is_empty() && old.number == found.number;
@@ -238,6 +430,13 @@ impl List {
                 let first = old.heights.at(seen);
                 top = now(first).map_or(seen, |n| found.heights.top(n) + seen - old.heights.top(first));
             }
+            if same && old.rows.len().abs_diff(found.rows.len()) == 1 {
+                let n = old.rows.iter().zip(found.rows.iter()).take_while(|(was, is)| was.thread == is.thread).count();
+                if n >= old.heights.at(seen.max(0.0)) {
+                    let long = if old.rows.len() > found.rows.len() { &old.heights } else { &found.heights };
+                    moved = Some((n, (long.top(n + 1) - long.top(n)).copysign(old.rows.len() as f64 - found.rows.len() as f64)));
+                }
+            }
             same
         };
         self.setFrameSize(NSSize::new(WIDTH, found.heights.top(found.rows.len()).max(1.0)));
@@ -245,9 +444,25 @@ impl List {
         for row in state.rows.borrow().iter() {
             row.ivars().n.set(usize::MAX);
         }
+        state.swipe.set(None);
+        if let Some(under) = state.under.get() {
+            under.setHidden(true);
+        }
         self.scroll_to(top);
         self.lay_out();
-        same
+        if let Some((from, by)) = moved {
+            // The row that is new shows as the others uncover it.
+            let from = if by < 0.0 { from + 1 } else { from };
+            let rows: Vec<_> = state.rows.borrow().iter().filter(|row| (from..usize::MAX).contains(&row.ivars().n.get())).cloned().collect();
+            let to = move |row: &Row, by: f64| NSPoint::new(0.0, row.frame().origin.y + by);
+            rows.iter().for_each(|row| row.setFrameOrigin(to(row, by)));
+            glide(0.2, move || rows.iter().for_each(|row| row.animator().setFrameOrigin(to(row, -by))), || {});
+        }
+        match (same, chosen, state.selected.get()) {
+            (false, ..) => Shown::Other,
+            (true, Some(n), None) => Shown::Gone(n),
+            _ => Shown::Same,
+        }
     }
 
     /// Gives every place near the screen a row and returns the part that is ready.

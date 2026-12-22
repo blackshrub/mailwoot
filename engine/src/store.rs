@@ -198,6 +198,11 @@ impl Store {
         })
     }
 
+    /// The account of a mail and its number at Gmail.
+    pub fn gmail(&self, mail: u32) -> Result<(u16, u64)> {
+        self.0.prepare_cached("SELECT account, gmail FROM mails WHERE id = ?")?.query_row([mail], |row| Ok((row.get(0)?, row.get::<_, i64>(1)?.cast_unsigned())))
+    }
+
     /// Every mail of the conversation that `mail` is part of, oldest first, the ones in Trash and Spam too.
     pub fn conversation(&self, mail: u32) -> Result<Vec<(Mail, Head)>> {
         let mut all = self.0.prepare_cached(

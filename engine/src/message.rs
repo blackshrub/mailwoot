@@ -44,9 +44,21 @@ struct Header {
 }
 
 #[derive(Debug, Default, Deserialize)]
-#[serde(default)]
+#[serde(rename_all = "camelCase", default)]
 struct Body {
     data: String,
+    attachment_id: String,
+}
+
+/// A picture that came with a mail: its bytes, or the name under which Gmail keeps them.
+pub enum Picture {
+    Here(Vec<u8>),
+    There(String),
+}
+
+/// The bytes in Gmail's answer about an attachment.
+pub fn attached(answer: &[u8]) -> Option<Vec<u8>> {
+    BASE64URL.decode(&serde_json::from_slice::<Body>(answer).ok()?.data).ok()
 }
 
 /// Gmail writes the numbers of mails and conversations in base 16.
@@ -143,6 +155,16 @@ fn to_html(text: &str) -> String {
 }
 
 impl Message {
+    /// The kind and the content of the picture that the text calls `cid:` and this name.
+    pub fn picture(&self, name: &str) -> Option<(String, Picture)> {
+        let mut parts = vec![];
+        self.payload.all(&mut parts);
+        let part = parts.into_iter().find(|part| part.header("Content-ID").trim().trim_matches(['<', '>']) == name)?;
+        let at = &part.body.attachment_id;
+        let picture = if at.is_empty() { Picture::Here(BASE64URL.decode(&part.body.data).ok()?) } else { Picture::There(at.clone()) };
+        Some((part.mime_type.clone(), picture))
+    }
+
     /// `flags` and `labels` are what `label_ids` mean in this account.
     pub fn read(&self, account: u16, flags: u16, labels: Vec<u32>) -> Option<New> {
         let mut parts = vec![];
@@ -183,6 +205,18 @@ pub fn encode(raw: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_the_pictures_in_a_mail() {
+        let mail = r#"{"payload":{"mimeType":"multipart/related","parts":[
+            {"mimeType":"image/png","headers":[{"name":"Content-Id","value":"<a@b>"}],"body":{"data":"AQI"}},
+            {"mimeType":"image/jpeg","headers":[{"name":"Content-ID","value":"ii_1"}],"body":{"attachmentId":"X1"}}]}}"#;
+        let mail: Message = serde_json::from_str(mail).unwrap();
+        assert!(matches!(mail.picture("a@b"), Some((kind, Picture::Here(bytes))) if kind == "image/png" && bytes == [1, 2]));
+        assert!(matches!(mail.picture("ii_1"), Some((_, Picture::There(at))) if at == "X1"));
+        assert!(mail.picture("ii_2").is_none());
+        assert_eq!(attached(br#"{"size":2,"data":"AQI"}"#), Some(vec![1, 2]));
+    }
 
     #[test]
     fn reads_headers_of_every_kind() {

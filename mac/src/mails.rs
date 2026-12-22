@@ -1,6 +1,7 @@
 //! The window's side of the engine. Lists and searches are worked out on a thread of their own, so typing and scrolling never wait for
 //! them. The texts of the few mails on the screen are read directly, which takes a tenth of a millisecond.
 use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -8,10 +9,11 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
 use dispatch2::DispatchQueue;
+use engine::changes::Action;
 use engine::first;
 use engine::google::Google;
 use engine::heights::Heights;
-use engine::index::Row;
+use engine::index::{Mail, Row, SPAM, TRASH, UNREAD, place_of};
 use engine::line::{Line, line};
 use engine::names::{picture, shown};
 use engine::people::addresses;
@@ -24,7 +26,7 @@ use engine::worker::{Around, Event, Tell, Worker};
 use objc2_app_kit::NSWorkspace;
 use objc2_foundation::{NSString, NSURL};
 
-use crate::net;
+use crate::{net, settings};
 
 /// Where the person is: a folder of one account or of all of them.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -106,6 +108,8 @@ pub struct Opened {
     pub letter: String,
     pub disc: (u32, u32),
     pub body: String,
+    /// Its pictures may be fetched.
+    pub pictures: bool,
 }
 
 impl Mails {
@@ -157,6 +161,20 @@ impl Mails {
     /// Starts asking Gmail.
     pub fn go_online(&self) {
         self.send(Ask::Gmail);
+    }
+
+    /// Does something with the conversation of a mail. In Trash and Spam that means the mails that lie there, elsewhere all the others.
+    pub fn act(&self, mail: u32, action: Action) {
+        let Ok(all) = self.store.conversation(mail) else { return };
+        let mut mails: Vec<_> = all.into_iter().map(|(mail, _)| mail).collect();
+        let aside = |mail: &Mail| mail.flags & (TRASH | SPAM) != 0;
+        let here = mails.iter().find(|one| one.id == mail).is_some_and(aside);
+        mails.retain(|mail| aside(mail) == here);
+        // A star belongs to one mail. Edison and Gmail put it on the newest.
+        if action == Action::Flag {
+            mails.drain(..mails.len().saturating_sub(1));
+        }
+        self.tell(Event::Act(mails.iter().map(|mail| mail.id).collect(), action));
     }
 
     /// For the thread that asks Gmail.
@@ -218,6 +236,7 @@ impl Mails {
         let about = self.store.mail(mail).ok();
         let (name, address) = addresses(&head.from).into_iter().next().unwrap_or_default();
         let (letter, disc) = picture(&name, &address);
+        let flags = about.as_ref().map_or(0, |mail| mail.flags);
         Opened {
             from: shown(&name, &address, false, about.as_ref().map_or(u16::MAX, |mail| mail.account), &self.accounts.borrow()),
             subject: head.subject,
@@ -225,6 +244,7 @@ impl Mails {
             letter,
             disc,
             body: self.store.body(mail).ok().flatten().unwrap_or_default(),
+            pictures: flags & SPAM == 0 && settings::with(|settings| settings.autoload_images),
         }
     }
 }
@@ -249,8 +269,10 @@ fn work(dir: &Path, asked: &Receiver<Ask>, answer: &Sender<Answer>, gmail: Gmail
     let mut words = None;
     let mut gmail = Some(gmail);
     let (mut number, mut place, mut text) = (0, START, String::new());
-    let (mut shown, mut counted, mut open) = (Arc::default(), Counts::default(), None);
+    let (mut shown, mut counted, mut open) = (Arc::<Vec<Row>>::default(), Counts::default(), None);
     let mut top = vec![];
+    // Conversations that were read while the list was open.
+    let mut read = HashSet::new();
     let (mut stale, mut refreshed, mut up) = (false, Instant::now(), false);
     loop {
         let next = if stale { asked.recv_timeout(PAUSE.saturating_sub(refreshed.elapsed())) } else { asked.recv().map_err(|_| RecvTimeoutError::Disconnected) };
@@ -260,7 +282,12 @@ fn work(dir: &Path, asked: &Receiver<Ask>, answer: &Sender<Answer>, gmail: Gmail
         let (mut list, mut counts) = (false, false);
         for ask in next.into_iter().chain(asked.try_iter()) {
             match ask {
-                Ask::List { number: n, place: p, text: t } => (list, number, place, text) = (true, n, p, t),
+                Ask::List { number: n, place: p, text: t } => {
+                    if (p, &t) != (place, &text) {
+                        read.clear();
+                    }
+                    (list, number, place, text) = (true, n, p, t);
+                }
                 Ask::Counts { open: account } => (counts, open) = (true, account),
                 Ask::Gmail => up = true,
                 Ask::Tell(Tell::News(news)) => {
@@ -270,6 +297,13 @@ fn work(dir: &Path, asked: &Receiver<Ask>, answer: &Sender<Answer>, gmail: Gmail
                         answer.send(Answer::New(news.new))?;
                     }
                     stale = true;
+                }
+                Ask::Tell(Tell::Acted(mails, only_read)) => {
+                    for mail in &mails {
+                        index.put(mail);
+                        if only_read { read.insert(index.thread(mail.id)) } else { read.remove(&index.thread(mail.id)) };
+                    }
+                    (list, counts) = (true, true);
                 }
                 Ask::Tell(Tell::Accounts(accounts)) => {
                     answer.send(Answer::Accounts(accounts))?;
@@ -295,7 +329,15 @@ fn work(dir: &Path, asked: &Receiver<Ask>, answer: &Sender<Answer>, gmail: Gmail
             };
             let rows = if text.is_empty() { None } else { search(&text, &mut index, open_words(&mut words, dir)?, &context) };
             let marks = marks(&text, &context);
-            let rows = Arc::new(rows.unwrap_or_else(|| index.place(&place.folder.filter(place.account, today))));
+            let mut rows = rows.unwrap_or_else(|| index.place(&place.folder.filter(place.account, today)));
+            // As in Edison, a mail that was just read stays among the unread ones until the person leaves the list.
+            for row in shown.iter().filter(|row| read.contains(&row.thread)) {
+                if place_of(*row, &rows).is_none() {
+                    let at = rows.partition_point(|other| index.date(other.mail) > index.date(row.mail));
+                    rows.insert(at, Row { flags: row.flags & !UNREAD, ..*row });
+                }
+            }
+            let rows = Arc::new(rows);
             if place == START && text.is_empty() {
                 top = rows[..rows.len().min(100)].to_vec();
             }

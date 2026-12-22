@@ -156,6 +156,7 @@ mod tests {
 
     use engine::bits::Bits;
     use engine::google::Google;
+    use engine::changes::Action;
     use engine::store::Store;
     use engine::words::{ANYWHERE, Words};
     use engine::worker::{Around, Done, Event, Keys, Request, Tell, Worker};
@@ -210,6 +211,7 @@ mod tests {
                         mails += news.changed.len();
                         self.new.set(self.new.get() + news.new.len());
                     }
+                    Tell::Acted(changed, _) => mails += changed.len(),
                     Tell::Accounts(accounts) => rest.push(format!("{} accounts", accounts.len())),
                     Tell::SignIn(address) => rest.push(format!("sign in {address}")),
                     Tell::Trouble(text) | Tell::Disk(text) => rest.push(text),
@@ -263,6 +265,23 @@ mod tests {
         let mut found = Bits::new(1000);
         words.find("contoh", false, ANYWHERE, &mut found);
         assert_eq!(found.count(), 21 * 30 + 1);
+
+        // Reading a mail, putting it away and taking that back all reach Gmail. A picture that the mail does not have is none.
+        let gmail = world.server.accounts[7].gmail.arrive(&["INBOX", "UNREAD"], "klik", None);
+        world.pass(6_000);
+        let store = Store::open(&dir.join("mail.db")).unwrap();
+        let mail = (1..1000).find(|mail| store.gmail(*mail).is_ok_and(|(_, number)| number == gmail)).unwrap();
+        for (event, labels) in [(Event::Act(vec![mail], Action::Read), "INBOX"), (Event::Act(vec![mail], Action::Archive), ""), (Event::Undo, "INBOX"), (Event::Undo, "INBOX")] {
+            back.send(event).unwrap();
+            world.pass(8_000);
+            let at_gmail: Vec<String> = world.server.accounts[7].gmail.labels(gmail).unwrap().iter().map(|label| label.to_string()).collect();
+            assert_eq!(at_gmail.join(" "), labels);
+        }
+        let (give, got) = channel();
+        back.send(Event::Picture(mail, "x@y".into(), Box::new(move |picture| give.send(picture.is_none()).unwrap()))).unwrap();
+        world.pass(100);
+        assert!(got.try_recv().unwrap());
+        world.told();
 
         // Google forgets a token early. A second later all is well again.
         world.server.accounts[3].token += 1;

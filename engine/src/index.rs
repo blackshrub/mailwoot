@@ -150,6 +150,11 @@ impl Index {
         self.account[id as usize]
     }
 
+    /// The number that `Row::thread` has for the conversation of a mail.
+    pub fn thread(&self, id: u32) -> u32 {
+        self.thread[id as usize]
+    }
+
     pub fn date(&self, id: u32) -> u32 {
         self.date[id as usize]
     }
