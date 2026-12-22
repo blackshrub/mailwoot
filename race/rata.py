@@ -1,8 +1,9 @@
 # The same mails without what is not about layout: fonts by a name that every engine finds, and a box of the same size for each picture.
+# `rata.py asli` makes `surat4/` with the same pictures and the fonts that the mail names, for the comparison on a Mac.
 # `rata.py gambar` makes `surat3/` instead: real pictures of one colour in the mail itself, each with a size of its own that the mail does not always tell.
 import base64, os, re, struct, sys, zlib
-real = sys.argv[1:] == ['gambar']
-to = 'surat3' if real else 'surat2'
+own = sys.argv[1:] == ['asli']; real = own or sys.argv[1:] == ['gambar']
+to = 'surat4' if own else 'surat3' if real else 'surat2'
 os.makedirs(to, exist_ok=True)
 def picture(name):
     k = zlib.crc32(name.encode()); w, h = (40, 120, 300, 600, 900, 1200)[k % 6], (30, 60, 100, 200, 400)[k // 6 % 5]
@@ -33,9 +34,10 @@ for n in os.listdir('surat'):
         s = re.sub(r'(<img\b[^>]*?\bsrc\s*=\s*)("[^"]*"|\'[^\']*\')', lambda m: f'{m[1]}"{picture(m[2])}"', s, flags=re.I)
     else:
         s = re.sub(r'url\([^)]*\)', 'none', s); s = re.sub(r'\bbackground\s*=\s*"[^"]*"', '', s)
-    s = re.sub(r'(font-family\s*:\s*)((?:&quot;|&#39;|[^;"}])*)', fam, s, flags=re.I)
-    s = re.sub(r'\bface\s*=\s*"[^"]*"', 'face="Liberation Sans"', s, flags=re.I)
+    if not own:
+        s = re.sub(r'(font-family\s*:\s*)((?:&quot;|&#39;|[^;"}])*)', fam, s, flags=re.I)
+        s = re.sub(r'\bface\s*=\s*"[^"]*"', 'face="Liberation Sans"', s, flags=re.I)
     if not real: s = re.sub(r'<img\b[^>]*>', img, s, flags=re.I)
-    s = re.sub(r'(<body)', r'<style>html{font-family:Liberation Serif}</style>\1', s, count=1, flags=re.I)
+    if not own: s = re.sub(r'(<body)', r'<style>html{font-family:Liberation Serif}</style>\1', s, count=1, flags=re.I)
     open(f'{to}/{n}', 'w').write(s)
 print(len(os.listdir(to)))

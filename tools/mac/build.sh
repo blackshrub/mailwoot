@@ -6,7 +6,7 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 kit=${MAC_KIT:-/scratch/work/mail_app-macbuild}
 out=${MAIL_OUT:-/scratch/work/mail_app-out}
 bin=$kit/rustup/toolchains/stable-x86_64-unknown-linux-gnu
-[ -f "$kit/stub/System/Library/Frameworks/Network.framework/Network.tbd" ] || python3 -I "$root/tools/mac/stubs.py" "$kit/stub"
+[ -f "$kit/stub/System/Library/Frameworks/ImageIO.framework/ImageIO.tbd" ] || python3 -I "$root/tools/mac/stubs.py" "$kit/stub"
 what=${1:-build}
 BOX_WORK=$root BOX_TARGET=$kit/target BOX_DIR=$root BOX_JOBS=24 BOX_ARGS="--ro-bind $kit/rustup $kit/rustup --bind $kit/cargo $kit/cargo --ro-bind $kit/stub $kit/stub \
  --setenv RUSTUP_HOME $kit/rustup --setenv CARGO_HOME $kit/cargo --setenv PATH $bin/bin:/usr/bin:/bin --setenv SDKROOT $kit/stub \

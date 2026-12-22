@@ -1,131 +1,28 @@
-//! The pane on the right. One web view shows the mail, and the neighbours of the open mail are laid out before anybody asks for them.
-use std::cell::{Cell, OnceCell, RefCell};
+//! The pane on the right: its bar of buttons, and the conversation under it. Our own engine lays the mails out and the pane draws them, so no
+//! browser is needed, and the neighbours of the open mail are laid out before anybody asks for them.
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::time::Duration;
 
-use block2::Block;
-use dispatch2::DispatchQueue;
 use engine::changes::Action;
-use engine::message::{Message, Picture};
+use engine::page::layout::Sizes;
 use engine::place::Folder;
-use engine::worker::Event;
 use objc2::rc::Retained;
-use objc2::runtime::ProtocolObject;
-use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
-use objc2_app_kit::{NSAutoresizingMaskOptions as Fit, NSEvent, NSView, NSWorkspace};
-use objc2_foundation::{NSData, NSError, NSNumber, NSObject, NSObjectProtocol, NSRect, NSString, NSURLResponse};
-use objc2_web_kit::{
-    WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate, WKNavigationType, WKURLSchemeHandler, WKURLSchemeTask,
-    WKScriptMessage, WKScriptMessageHandler, WKUserContentController, WKUserScript, WKUserScriptInjectionTime, WKWebView, WKWebViewConfiguration,
-};
+use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
+use objc2_app_kit::{NSEvent, NSScrollView, NSView};
+use objc2_foundation::NSRect;
 
 use crate::draw::{Pen, rect, themed};
-use crate::page::prepare;
+use crate::pages::Pages;
+use crate::paper::{BASE, Paper};
+use crate::pictures::Pictures;
 use crate::settings;
-use crate::touch::Touch;
+use crate::touch::{Touch, fade};
 
 const BAR: f64 = 40.0;
-
-define_class!(
-    // SAFETY: NSObject has no conditions for subclasses.
-    #[unsafe(super(NSObject))]
-    #[thread_kind = MainThreadOnly]
-    #[name = "EmailPainted"]
-    struct Painted;
-
-    // SAFETY: the protocol has no extra conditions.
-    unsafe impl NSObjectProtocol for Painted {}
-
-    // SAFETY: the method has the signature that WebKit calls.
-    unsafe impl WKNavigationDelegate for Painted {
-        /// Only our own page loads here. A link that the person clicks opens in the browser.
-        #[unsafe(method(webView:decidePolicyForNavigationAction:decisionHandler:))]
-        fn may_go(&self, _web: &WKWebView, going: &WKNavigationAction, answer: &Block<dyn Fn(WKNavigationActionPolicy)>) {
-            // SAFETY: WebKit hands over a valid action.
-            let (url, clicked) = unsafe { (going.request().URL(), going.navigationType() == WKNavigationType::LinkActivated) };
-            let kind = url.as_ref().and_then(|url| url.scheme()).map(|kind| kind.to_string().to_lowercase()).unwrap_or_default();
-            if let Some(url) = url.filter(|_| clicked && ["http", "https", "mailto"].contains(&&*kind)) {
-                NSWorkspace::sharedWorkspace().openURL(&url);
-            }
-            answer.call((if kind == "about" && !clicked { WKNavigationActionPolicy::Allow } else { WKNavigationActionPolicy::Cancel },));
-        }
-    }
-
-    // SAFETY: the methods have the signatures that WebKit calls.
-    unsafe impl WKURLSchemeHandler for Painted {
-        /// `cid:12/name` is the picture `name` that came with mail 12.
-        #[unsafe(method(webView:startURLSchemeTask:))]
-        fn fetch(&self, _web: &WKWebView, task: &ProtocolObject<dyn WKURLSchemeTask>) {
-            // shortcut: fetched again whenever the mail is opened. Keep the pictures on the disk together with the attachments.
-            // SAFETY: WebKit hands over a valid task.
-            let address = unsafe { task.request() }.URL().and_then(|url| url.absoluteString()).map(|url| url.to_string()).unwrap_or_default();
-            let (mail, name) = address.split_once(':').and_then(|(_, rest)| rest.split_once('/')).unwrap_or_default();
-            let name = NSString::from_str(name).stringByRemovingPercentEncoding().map_or_else(|| name.to_string(), |name| name.to_string());
-            let number = FETCHING.with_borrow_mut(|(last, tasks)| {
-                *last += 1;
-                tasks.push((*last, objc2::Message::retain(task)));
-                *last
-            });
-            let mail = mail.parse().unwrap_or(u32::MAX);
-            let give = Box::new(move |whole: Option<&Message>| {
-                let found = whole.and_then(|whole| whole.picture(&name));
-                DispatchQueue::main().exec_async(move || match found {
-                    Some((kind, Picture::Here(bytes))) => fetched(number, Some((kind, bytes))),
-                    Some((kind, Picture::There(at))) => {
-                        let give = Box::new(move |bytes: Option<Vec<u8>>| DispatchQueue::main().exec_async(move || fetched(number, bytes.map(|bytes| (kind, bytes)))));
-                        crate::with_mails(|mails| mails.tell(Event::Bytes(mail, at, give)));
-                    }
-                    None => fetched(number, None),
-                });
-            });
-            crate::with_mails(|mails| mails.tell(Event::Whole(mail, give)));
-        }
-
-        /// After this WebKit takes no answer any more.
-        #[unsafe(method(webView:stopURLSchemeTask:))]
-        fn stop(&self, _web: &WKWebView, task: &ProtocolObject<dyn WKURLSchemeTask>) {
-            FETCHING.with_borrow_mut(|(_, tasks)| tasks.retain(|(_, one)| !std::ptr::eq(&raw const **one, task)));
-        }
-    }
-
-    // SAFETY: the method has the signature that WebKit calls.
-    unsafe impl WKScriptMessageHandler for Painted {
-        #[unsafe(method(userContentController:didReceiveScriptMessage:))]
-        fn received(&self, _from: &WKUserContentController, message: &WKScriptMessage) {
-            // SAFETY: WebKit hands over a valid message.
-            if let Ok(id) = unsafe { message.body() }.downcast::<NSNumber>() {
-                crate::with_window(|w| match u32::try_from(id.as_isize()) {
-                    Ok(n) => w.reader.painted(n),
-                    Err(_) => w.reader.page_ready(),
-                });
-            }
-        }
-    }
-);
-
-type Fetching = (u64, Vec<(u64, Retained<ProtocolObject<dyn WKURLSchemeTask>>)>);
-
-thread_local! {
-    /// Pictures that WebKit waits for, under a number that threads can pass around.
-    static FETCHING: RefCell<Fetching> = RefCell::default();
-}
-
-fn fetched(number: u64, found: Option<(String, Vec<u8>)>) {
-    let task = FETCHING.with_borrow_mut(|(_, tasks)| tasks.iter().position(|(one, _)| *one == number).map(|at| tasks.swap_remove(at).1));
-    let Some(task) = task else { return };
-    // SAFETY: the calls come in the order that WebKit asks for, on the main thread, and the task was not stopped.
-    unsafe {
-        match (found, task.request().URL()) {
-            (Some((kind, bytes)), Some(url)) => {
-                let about = NSURLResponse::initWithURL_MIMEType_expectedContentLength_textEncodingName(
-                    NSURLResponse::alloc(), &url, Some(&NSString::from_str(&kind)), bytes.len().cast_signed(), None,
-                );
-                task.didReceiveResponse(&about);
-                task.didReceiveData(&NSData::with_bytes(&bytes));
-                task.didFinish();
-            }
-            _ => task.didFailWithError(&NSError::new(-1, &NSString::from_str("local.email"))),
-        }
-    }
-}
+/// So long the window waits for a page before it shows the head of the mail without it. Nearly every page takes less than one.
+const PATIENCE: Duration = Duration::from_millis(12);
 
 /// The middle of each button on the bar, from the right: spam, unread, trash, more and a window of its own.
 const BUTTONS: [f64; 5] = [237.0, 187.0, 137.0, 87.0, 36.0];
@@ -200,90 +97,163 @@ impl Bar {
 
 pub struct Reader {
     pub bar: Retained<Bar>,
-    /// Made after the first picture, which does not need it.
-    pub web: OnceCell<Retained<WKWebView>>,
+    pub scroll: Retained<NSScrollView>,
+    pub paper: Retained<Paper>,
+    pub pictures: Pictures,
+    pages: Pages,
     open: Cell<Option<u32>>,
-    ready: Cell<bool>,
+    /// The width that the pages on the paper were laid out for.
+    room: Cell<f32>,
+    /// With how many pictures each page was asked for last.
+    asked: RefCell<HashMap<u32, usize>>,
 }
 
 impl Reader {
-    pub fn new(mtm: MainThreadMarker, area: NSRect) -> Self {
+    pub fn new(mtm: MainThreadMarker, area: NSRect, data: PathBuf) -> Self {
         let (x, y, wide) = (area.origin.x, area.origin.y, area.size.width);
         // SAFETY: the usual way to make a view.
         let bar: Retained<Bar> = unsafe { msg_send![super(Bar::alloc(mtm).set_ivars(Touch::default())), initWithFrame: rect(x, y, wide, BAR)] };
         Touch::watch(&bar);
         bar.setHidden(true);
-        Self { bar, web: OnceCell::new(), open: Cell::new(None), ready: Cell::new(false) }
-    }
-
-    /// Makes the web view under the bar. A mail that is clicked before it is ready is shown as soon as it is.
-    pub fn load(&self) {
-        let (mtm, bar) = (self.bar.mtm(), self.bar.frame());
-        // SAFETY: the bar is in the window for as long as the program runs.
-        let Some(root) = (unsafe { self.bar.superview() }) else { return };
-        let (x, y, wide) = (bar.origin.x, bar.origin.y + BAR, bar.size.width);
-        // SAFETY: plain set-up calls on the main thread, with objects that live as long as the program.
-        let web = unsafe {
-            let setup = WKWebViewConfiguration::new(mtm);
-            let link = setup.userContentController();
-            let handler: Retained<Painted> = msg_send![Painted::alloc(mtm), init];
-            link.addScriptMessageHandler_name(ProtocolObject::from_ref(&*handler), &NSString::from_str("mail"));
-            setup.setURLSchemeHandler_forURLScheme(Some(ProtocolObject::from_ref(&*handler)), &NSString::from_str("cid"));
-            link.addUserScript(&WKUserScript::initWithSource_injectionTime_forMainFrameOnly(
-                WKUserScript::alloc(mtm), &NSString::from_str(include_str!("reader.js")), WKUserScriptInjectionTime::AtDocumentEnd, true,
-            ));
-            let web = WKWebView::initWithFrame_configuration(WKWebView::alloc(mtm), rect(x, y, wide, root.frame().size.height - y), &setup);
-            // The set-up holds on to the handler, which the web view itself does not.
-            web.setNavigationDelegate(Some(ProtocolObject::from_ref(&*handler)));
-            web.loadHTMLString_baseURL(&NSString::from_str(include_str!("reader.html")), None);
-            web
-        };
-        web.setAutoresizingMask(Fit::ViewWidthSizable | Fit::ViewHeightSizable);
-        root.addSubview(&web);
-        self.web.set(web).ok();
-    }
-
-    fn run(&self, script: &str) {
-        let Some(web) = self.web.get() else { return };
-        // SAFETY: the script is ours and nobody waits for an answer.
-        unsafe { web.evaluateJavaScript_completionHandler(&NSString::from_str(script), None) };
+        let (scroll, paper) = Paper::new(mtm, rect(x, y + BAR, wide, area.size.height - BAR));
+        let room = Cell::new(paper.room());
+        Self { bar, scroll, paper, pictures: Pictures::new(data), pages: Pages::new(), open: Cell::new(None), room, asked: RefCell::default() }
     }
 
     pub fn open(&self, mail: u32) {
         self.bar.setHidden(false);
         self.open.set(Some(mail));
-        if self.ready.get() {
-            self.run(&format!("{}show({mail})", prepare(mail)));
-        }
+        self.pictures.retry();
+        self.show(mail, false);
+    }
+
+    /// Puts the conversation of a mail on the paper. `all` brings the mails in Trash and Spam with it.
+    pub fn show(&self, mail: u32, all: bool) {
+        crate::with_mails(|mails| self.paper.show(Some(mails.talk(mail, all)), Some(mail)));
+        self.bring(true);
     }
 
     /// Another list is on the screen: no mail is open, and its first one is likely to be next.
     pub fn close(&self, next: Option<u32>) {
         self.open.set(None);
         self.bar.setHidden(true);
-        if self.ready.get() {
-            self.run(&format!("hide();{}", next.map(prepare).unwrap_or_default()));
+        self.paper.show(None, None);
+        self.paper.place(true);
+        next.into_iter().for_each(|mail| self.prepare(mail));
+    }
+
+    /// Fills the open mails with their pages, after one more was opened.
+    pub fn fill(&self) {
+        self.bring(false);
+    }
+
+    fn bring(&self, start: bool) {
+        let opened = self.paper.opened();
+        for (mail, _) in &opened {
+            match self.pages.get(*mail, self.room.get()) {
+                Some(page) => { self.paper.take(*mail, page); }
+                None => self.ask(*mail, Sizes::default()),
+            }
+        }
+        if let Some((newest, _)) = opened.first()
+            && self.pages.get(*newest, self.room.get()).is_none()
+        {
+            self.collect(Some((*newest, PATIENCE)));
+        }
+        self.paper.place(start);
+        self.settle();
+    }
+
+    fn ask(&self, mail: u32, sizes: Sizes) {
+        self.asked.borrow_mut().insert(mail, sizes.len());
+        crate::with_mails(|mails| self.pages.ask(mail, format!("<!doctype html>{BASE}{}", mails.body(mail)), self.room.get(), sizes));
+    }
+
+    /// Lays a mail out that nobody has asked for yet. Its pictures stay away until then, because fetching them tells the sender.
+    fn prepare(&self, mail: u32) {
+        if self.pages.get(mail, self.room.get()).is_none() {
+            self.ask(mail, Sizes::default());
         }
     }
 
-    /// Our page has loaded. A mail that was clicked before that is shown now.
-    fn page_ready(&self) {
-        self.ready.set(true);
-        match self.open.get() {
-            Some(mail) => self.open(mail),
-            // The first mail takes far longer than the rest. Laying one out now makes the first click as fast as any other.
-            None => crate::with_window(|w| self.close(w.list.mail(0))),
+    /// Takes the pages that are ready. Says whether one of them is on the paper.
+    fn collect(&self, wait: Option<(u32, Duration)>) -> bool {
+        let mut on = false;
+        for mail in self.pages.collect(wait) {
+            if let Some(page) = self.pages.get(mail, self.room.get()) {
+                on |= self.paper.take(mail, page);
+            }
         }
+        on
+    }
+
+    /// A page was laid out on the other thread.
+    pub fn laid(&self) {
+        if self.collect(None) {
+            fade(&self.paper);
+            self.paper.place(false);
+            self.settle();
+        }
+    }
+
+    /// Asks for the pictures of the open mails, and lays a mail out again once more of their sizes are known. Says whether it did.
+    fn settle(&self) -> Option<u32> {
+        let mut again = None;
+        for (mail, outside) in self.paper.opened() {
+            let Some(page) = self.paper.page(mail).filter(|page| !page.scene.unsure) else { continue };
+            self.pictures.fetch(mail, &page.scene.pictures, outside);
+            let sizes = self.pictures.sizes(mail, &page.scene.pictures);
+            if self.asked.borrow().get(&mail).is_none_or(|known| *known < sizes.len()) {
+                self.ask(mail, sizes);
+                again = Some(mail);
+            }
+        }
+        again
+    }
+
+    /// Some pictures have come.
+    pub fn pictured(&self) {
+        if let Some(mail) = self.settle()
+            && self.collect(Some((mail, PATIENCE)))
+        {
+            self.paper.place(false);
+        }
+        fade(&self.paper);
+    }
+
+    /// The pane has another width.
+    pub fn resized(&self) {
+        if self.room.replace(self.paper.room()) == self.paper.room() {
+            return;
+        }
+        let opened = self.paper.opened();
+        for (mail, _) in &opened {
+            let sizes = self.paper.page(*mail).map(|page| self.pictures.sizes(*mail, &page.scene.pictures)).unwrap_or_default();
+            self.ask(*mail, sizes);
+        }
+        if let Some((newest, _)) = opened.first() {
+            self.collect(Some((*newest, PATIENCE)));
+        }
+        self.paper.place(false);
     }
 
     /// The mail is on the screen. Now there is time to lay out the ones above and below it.
-    fn painted(&self, mail: u32) {
+    pub fn painted(&self, mail: u32) {
         crate::measure::painted(mail);
         if self.open.get() == Some(mail) {
             if settings::with(|settings| settings.mark_as_read_delay) >= 0 {
                 crate::with_mails(|mails| mails.act(mail, Action::Read));
             }
-            crate::with_window(|w| self.run(&w.list.neighbours().into_iter().map(prepare).collect::<String>()));
+            crate::with_window(|w| w.list.neighbours().into_iter().for_each(|mail| self.prepare(mail)));
         }
+    }
+
+    /// Starts an answer to a mail, or hands it on.
+    pub fn answer(&self, mail: u32, forward: bool) {
+        let _ = (mail, forward);
+    }
+
+    pub fn web_height(&self, high: f64) {
+        self.paper.web_height(high);
     }
 }

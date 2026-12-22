@@ -40,6 +40,14 @@ pub struct Theme {
     pub line: Color,
     pub selected: Color,
     pub mark: Color,
+    /// Behind text that the person has chosen.
+    pub chosen_text: Color,
+    /// Names, previews and dates of the older mails of a conversation.
+    pub older: Color,
+    pub oldest: Color,
+    pub pill: Color,
+    /// Behind the word that some mails of a conversation are not shown.
+    pub band: Color,
     pub flagged: Color,
     pub draft: Color,
     pub field: Color,
@@ -59,6 +67,10 @@ pub struct Theme {
     pub time: Font,
     pub count: Font,
     pub initial: Font,
+    pub subject: Font,
+    pub answer: Font,
+    pub tag: Font,
+    pub note: Font,
     pub icons: Icons,
 }
 
@@ -83,6 +95,11 @@ impl Theme {
             line: rgb(0xe8ebed),
             selected: rgb(0xdfedf9),
             mark: rgb(0xffd41a),
+            chosen_text: rgb(0xb3d7ff),
+            older: rgb(0x656565),
+            oldest: rgb(0xaeb0b2),
+            pill: rgb(0xe7e7e7),
+            band: rgb(0xe6f4ff),
             flagged: rgb(0xfd7e31),
             draft: rgb(0xff485f),
             field: rgb(0xf8f8fa),
@@ -101,6 +118,10 @@ impl Theme {
             time: Font::system(12.0, regular, 0.0),
             count: Font::system(11.0, regular, 0.0),
             initial: Font::system(20.0, regular, 0.0),
+            subject: Font::system(18.0, bold, -0.3),
+            answer: Font::system(15.0, bold, -0.2),
+            tag: Font::system(10.0, regular, -0.1),
+            note: Font::system(14.0, regular, 0.0),
             icons: Icons::load(),
         }
     }
@@ -149,13 +170,17 @@ fn width(line: &CTLine) -> f64 {
 }
 
 /// Draws into the view that is being drawn now. Words that begin like one of the marks get a yellow ground.
-pub struct Pen(Retained<CGContext>, pub Vec<String>);
+pub struct Pen(pub CFRetained<CGContext>, pub Vec<String>);
 
 impl Pen {
     pub fn current() -> Option<Self> {
-        let pen = Self(NSGraphicsContext::currentContext()?.CGContext(), vec![]);
-        CGContext::set_text_matrix(Some(&pen.0), CGAffineTransform { a: 1.0, b: 0.0, c: 0.0, d: -1.0, tx: 0.0, ty: 0.0 });
-        Some(pen)
+        Some(Self::on(NSGraphicsContext::currentContext()?.CGContext().into()))
+    }
+
+    /// Draws into any context whose y axis points down.
+    pub fn on(to: CFRetained<CGContext>) -> Self {
+        CGContext::set_text_matrix(Some(&to), CGAffineTransform { a: 1.0, b: 0.0, c: 0.0, d: -1.0, tx: 0.0, ty: 0.0 });
+        Self(to, vec![])
     }
 
     fn color(&self, color: &CGColor) {
@@ -304,6 +329,21 @@ impl Pen {
                     }
                 }
             }
+        }
+    }
+
+    /// How many lines the text takes at this width.
+    pub fn lines(font: &Font, s: &str, wide: f64) -> usize {
+        let end = s.encode_utf16().count() as isize;
+        // SAFETY: the string outlives the typesetter, and every place lies inside it.
+        unsafe {
+            let setter = CTTypesetter::with_attributed_string(&font.string(s));
+            let (mut at, mut lines) = (0, 0);
+            while at < end {
+                at += setter.suggest_line_break(at, wide).max(1);
+                lines += 1;
+            }
+            lines.max(1)
         }
     }
 

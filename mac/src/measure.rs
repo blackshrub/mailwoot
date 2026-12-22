@@ -417,7 +417,7 @@ fn since_start_ms() -> f64 {
 /// Memory of this program and of the web view's helpers, counted like Edison's was: with `ps`. Also their processor seconds so far.
 fn processes() -> (Value, Vec<(&'static str, f64)>) {
     let mut ids = vec![("app", std::process::id() as i32)];
-    crate::with_window(|w| ids.extend(w.reader.web.get().map_or(vec![], |web| helpers(web))));
+    crate::with_window(|w| ids.extend(w.reader.paper.web().map_or(vec![], |web| helpers(web))));
     let mut cpu = vec![];
     let list: Vec<Value> = ids.iter().map(|(name, id)| {
         let shown = Command::new("/bin/ps").args(["-o", "rss=,cputime=", "-p", &id.to_string()]).output();

@@ -556,22 +556,22 @@ impl<'a, 'f> Page<'a, 'f> {
             }
             let mut from = at;
             let plain = self.buf.as_bytes()[at..].iter().all(|c| *c < 128 && *c != b'-');
-            let mut cuts: [usize; 64] = [0; 64];
-            let mut cn = 0;
+            // Where a line may break inside: after a hyphen, and between signs of writing that has no spaces.
+            let mut cuts = vec![];
             if !plain {
                 let w = &self.buf[at..];
                 for (p, c) in w.char_indices() {
-                    if cn < 63 && p > 0 && (c >= '\u{2e80}' && c < '\u{fb00}' || c == '\u{200b}') {
-                        cuts[cn] = at + p;
-                        cn += 1;
-                    } else if cn < 63 && (c == '-' || c == '—') && p > 0 && p + c.len_utf8() < w.len() && w[p + c.len_utf8()..].starts_with(char::is_alphabetic) {
-                        cuts[cn] = at + p + c.len_utf8();
-                        cn += 1;
+                    let ends = matches!(c, '、' | '。' | '，' | '．' | '」' | '』' | '）' | '】' | '》' | '！' | '？' | '：' | '；' | 'ー');
+                    let after = w[..p].chars().next_back().is_some_and(|last| matches!(last, '「' | '『' | '（' | '【' | '《'));
+                    if p > 0 && !ends && !after && (('\u{2e80}'..'\u{fb00}').contains(&c) || c == '\u{200b}') {
+                        cuts.push(at + p);
+                    } else if (c == '-' || c == '—') && p > 0 && p + c.len_utf8() < w.len() && w[p + c.len_utf8()..].starts_with(char::is_alphabetic) {
+                        cuts.push(at + p + c.len_utf8());
                     }
                 }
             }
-            cuts[cn] = self.buf.len();
-            for to in &cuts[..=cn] {
+            cuts.push(self.buf.len());
+            for to in &cuts {
                 if *to <= from {
                     continue;
                 }

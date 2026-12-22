@@ -1616,12 +1616,11 @@ fn usual(d: &Dom, n: u32, s: &mut Look, up: &Look, out: &[Look]) {
         Button | Input => {}
         _ => {}
     }
-    if matches!(t, Table | Td | Th | Img | Hr | Col) {
-        if let Some(w) = a("width").and_then(attr_len)
-            && (w != Len::Px(0.0))
-        {
-            s.w = w;
-        }
+    if matches!(t, Table | Td | Th | Img | Hr | Col)
+        && let Some(w) = a("width").and_then(attr_len)
+        && w != Len::Px(0.0)
+    {
+        s.w = w;
     }
     if matches!(t, Table | Td | Th | Img | Tr)
         && let Some(h) = a("height").and_then(attr_len)

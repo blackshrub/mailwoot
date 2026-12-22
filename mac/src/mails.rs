@@ -100,16 +100,30 @@ pub struct Mails {
     first: Cell<Option<(Found, Counts)>>,
 }
 
-/// The top of an open mail.
-pub struct Opened {
+/// One mail of an open conversation, without its text.
+pub struct Letter {
+    pub id: u32,
     pub from: String,
-    pub subject: String,
+    /// "To: Me, Budi".
+    pub to: String,
     pub time: String,
+    /// The same, as short as in the list.
+    pub short: String,
     pub letter: String,
     pub disc: (u32, u32),
-    pub body: String,
-    /// Its pictures may be fetched.
-    pub pictures: bool,
+    pub preview: String,
+    pub files: Vec<String>,
+    pub unread: bool,
+    /// Its pictures may be fetched from the internet.
+    pub outside: bool,
+}
+
+pub struct Talk {
+    pub subject: String,
+    /// Oldest first.
+    pub mails: Vec<Letter>,
+    /// So many more lie in Trash or Spam.
+    pub aside: usize,
 }
 
 impl Mails {
@@ -231,21 +245,43 @@ impl Mails {
         Some((mails.first()?.0.account, mails.iter().map(|(mail, _)| mail.id).collect()))
     }
 
-    pub fn mail(&self, mail: u32) -> Opened {
-        let head = self.store.head(mail).unwrap_or_default();
-        let about = self.store.mail(mail).ok();
-        let (name, address) = addresses(&head.from).into_iter().next().unwrap_or_default();
-        let (letter, disc) = picture(&name, &address);
-        let flags = about.as_ref().map_or(0, |mail| mail.flags);
-        Opened {
-            from: shown(&name, &address, false, about.as_ref().map_or(u16::MAX, |mail| mail.account), &self.accounts.borrow()),
-            subject: head.subject,
-            time: about.map(|mail| when::in_mail(mail.date, when::now())).unwrap_or_default(),
-            letter,
-            disc,
-            body: self.store.body(mail).ok().flatten().unwrap_or_default(),
-            pictures: flags & SPAM == 0 && settings::with(|settings| settings.autoload_images),
-        }
+    /// The conversation of a mail. What lies in Trash or Spam is only in it when the mail itself does, or when `all` of it is wanted.
+    pub fn talk(&self, mail: u32, all: bool) -> Talk {
+        let (accounts, now) = (self.accounts.borrow(), when::now());
+        let found = self.store.conversation(mail).unwrap_or_default();
+        let aside = |mail: &Mail| mail.flags & (TRASH | SPAM) != 0;
+        let here = found.iter().find(|(one, _)| one.id == mail).is_some_and(|(one, _)| aside(one));
+        let subject = found.first().map(|(_, head)| head.subject.clone()).unwrap_or_default();
+        let shown_ones = found.iter().filter(|(one, _)| all || aside(one) == here).count();
+        let images = settings::with(|settings| settings.autoload_images);
+        let mails = found.iter().filter(|(one, _)| all || aside(one) == here).map(|(one, head)| {
+            let (name, address) = addresses(&head.from).into_iter().next().unwrap_or_default();
+            let (letter, disc) = picture(&name, &address);
+            let to: Vec<String> = addresses(&head.to).iter().map(|(name, address)| shown(name, address, false, one.account, &accounts)).collect();
+            Letter {
+                id: one.id,
+                from: shown(&name, &address, false, one.account, &accounts),
+                to: format!("To: {}", to.join(", ")),
+                time: when::in_mail(one.date, now),
+                short: when::in_list(one.date, now),
+                letter,
+                disc,
+                preview: head.preview.clone(),
+                files: head.files.lines().map(str::to_owned).collect(),
+                unread: one.flags & UNREAD != 0,
+                outside: images && one.flags & SPAM == 0,
+            }
+        }).collect();
+        Talk { subject, mails, aside: if here { 0 } else { found.len() - shown_ones } }
+    }
+
+    pub fn body(&self, mail: u32) -> String {
+        self.store.body(mail).ok().flatten().unwrap_or_default()
+    }
+
+    /// Where the app keeps what belongs to it.
+    pub fn dir(&self) -> &Path {
+        &self.dir
     }
 }
 

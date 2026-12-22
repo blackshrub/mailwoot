@@ -7,7 +7,13 @@ mod measure;
 mod mails;
 mod net;
 mod notify;
-mod page;
+mod gallery;
+mod letters;
+mod pages;
+mod paper;
+mod pictures;
+mod scenes;
+mod web;
 mod reader;
 mod settings;
 mod sidebar;
@@ -353,7 +359,7 @@ fn show(mtm: MainThreadMarker) {
     WINDOW.with(|w| w.set(window).ok());
     DispatchQueue::main().exec_async(|| {
         measure::mark("panel baca mulai");
-        with_window(|w| w.reader.load());
+        with_window(|w| w.reader.close(w.list.mail(0)));
         measure::mark("panel baca dibuat");
     });
 }
@@ -393,8 +399,11 @@ fn build(mtm: MainThreadMarker) -> Window {
     let (scroll, list) = List::new(mtm, rect(sidebar::WIDTH, top, list::WIDTH, high - top));
     add(&scroll, Fit::ViewHeightSizable);
     add(&header::Line::new(mtm, rect(middle, top, 1.0, high - top)), Fit::ViewHeightSizable);
-    let reader = Reader::new(mtm, rect(middle + 1.0, top, wide - middle - 1.0, high - top));
+    let mut data = PathBuf::new();
+    with_mails(|mails| data = mails.dir().into());
+    let reader = Reader::new(mtm, rect(middle + 1.0, top, wide - middle - 1.0, high - top), data);
     add(&reader.bar, Fit::ViewWidthSizable);
+    add(&reader.scroll, Fit::ViewWidthSizable | Fit::ViewHeightSizable);
     let header = Header::new(mtm, rect(sidebar::WIDTH, 0.0, wide - sidebar::WIDTH, top));
     add(&header, Fit::ViewWidthSizable);
     let (sidebar, places) = Sidebar::new(mtm, rect(0.0, 0.0, sidebar::WIDTH, high));
@@ -448,6 +457,9 @@ fn main() {
         let mails = Mails::open(dir.into(), START).expect("the new folder can be opened");
         while !matches!(mails.answered(Duration::from_secs(60)), Some(Answer::Counts(_)) | None) {}
         return;
+    }
+    if let Some(from) = option("--halaman") {
+        gallery::run(MainThreadMarker::new().expect("main runs on the main thread"), from.into(), option("--hasil").unwrap_or_default().into());
     }
     let dir = option("--data").map_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join("Library/Application Support/local.email"), PathBuf::from);
     settings::open(&dir);

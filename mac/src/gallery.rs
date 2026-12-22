@@ -1,0 +1,175 @@
+//! Measuring only: `--halaman <folder of mails> <folder for the results>` lays every mail out and draws it, once with our engine and once with
+//! WebKit, without a window on the screen. The pictures are compared on the server with `race/mirip.py`.
+use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
+use std::time::Instant;
+
+use block2::RcBlock;
+use engine::page::scene::Scene;
+use engine::page::text::Fonts;
+use objc2::rc::Retained;
+use objc2::runtime::ProtocolObject;
+use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
+use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep, NSApplication, NSImage};
+use objc2_core_foundation::CFRetained;
+use objc2_core_graphics::{CGBitmapContextCreate, CGBitmapContextCreateImage, CGColorSpace, CGContext, CGImage, CGImageAlphaInfo};
+use objc2_foundation::{NSDictionary, NSError, NSNumber, NSObject, NSObjectProtocol, NSString};
+use objc2_web_kit::{WKNavigation, WKNavigationDelegate, WKSnapshotConfiguration, WKWebView, WKWebViewConfiguration};
+
+use crate::draw::{Pen, rect, themed};
+use crate::letters::Letters;
+use crate::pages::Page;
+use crate::paper::BASE;
+use crate::pictures::Pictures;
+use crate::scenes;
+
+const WIDE: f64 = 700.0;
+const HIGHEST: f64 = 8000.0;
+
+struct State {
+    web: Retained<WKWebView>,
+    mails: Vec<(String, String)>,
+    at: Cell<usize>,
+    since: Cell<Instant>,
+    out: PathBuf,
+    lines: RefCell<Vec<String>>,
+}
+
+define_class!(
+    // SAFETY: NSObject has no conditions for subclasses.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "EmailGallery"]
+    #[ivars = State]
+    struct Gallery;
+
+    // SAFETY: the protocol has no extra conditions.
+    unsafe impl NSObjectProtocol for Gallery {}
+
+    // SAFETY: the method has the signature that WebKit calls.
+    unsafe impl WKNavigationDelegate for Gallery {
+        #[unsafe(method(webView:didFinishNavigation:))]
+        fn loaded(&self, web: &WKWebView, _going: Option<&WKNavigation>) {
+            let loaded = self.ivars().since.get().elapsed().as_secs_f64() * 1e3;
+            let this = objc2::Message::retain(self);
+            let sized = RcBlock::new(move |high: *mut objc2::runtime::AnyObject, _: *mut NSError| {
+                // SAFETY: WebKit hands over a valid object or nothing.
+                let high = unsafe { high.as_ref() }.and_then(|high| high.downcast_ref::<NSNumber>()).map_or(1.0, |high| high.as_f64());
+                this.shoot(loaded, high);
+            });
+            // SAFETY: the script is ours.
+            unsafe { web.evaluateJavaScript_completionHandler(&NSString::from_str("document.documentElement.offsetHeight"), Some(&sized)) };
+        }
+    }
+);
+
+impl Gallery {
+    fn shoot(&self, loaded: f64, high: f64) {
+        let state = self.ivars();
+        let web = &state.web;
+        web.setFrame(rect(0.0, 0.0, WIDE, high.clamp(1.0, HIGHEST)));
+        let this = objc2::Message::retain(self);
+        let done = RcBlock::new(move |image: *mut NSImage, _: *mut NSError| {
+            let state = this.ivars();
+            let name = &state.mails[state.at.get()].0;
+            // SAFETY: WebKit hands over a valid image or nothing.
+            if let Some(tiff) = unsafe { image.as_ref() }.and_then(NSImage::TIFFRepresentation)
+                && let Some(bitmap) = NSBitmapImageRep::imageRepWithData(&tiff)
+            {
+                save(&bitmap, &state.out.join("g-web").join(format!("{name}.png")));
+            }
+            state.lines.borrow_mut().push(format!("web {name} {loaded:.3} 0 {high:.0}"));
+            state.at.set(state.at.get() + 1);
+            this.next();
+        });
+        // SAFETY: plain calls with valid objects.
+        unsafe {
+            let how = WKSnapshotConfiguration::new(self.mtm());
+            how.setAfterScreenUpdates(true);
+            web.takeSnapshotWithConfiguration_completionHandler(Some(&how), &done);
+        }
+    }
+
+    fn next(&self) {
+        let state = self.ivars();
+        let Some((_, html)) = state.mails.get(state.at.get()) else {
+            let _ = std::fs::write(state.out.join("halaman.txt"), state.lines.borrow().join("\n") + "\n");
+            std::process::exit(0);
+        };
+        state.web.setFrame(rect(0.0, 0.0, WIDE, 900.0));
+        state.since.set(Instant::now());
+        // SAFETY: no address belongs to the text.
+        unsafe { state.web.loadHTMLString_baseURL(&NSString::from_str(html), None) };
+    }
+}
+
+fn save(bitmap: &NSBitmapImageRep, path: &std::path::Path) {
+    // SAFETY: no properties are given.
+    if let Some(png) = unsafe { bitmap.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new()) } {
+        std::fs::write(path, png.to_vec()).unwrap_or_else(|e| eprintln!("{}: {e}", path.display()));
+    }
+}
+
+/// Draws a page twice as sharp, as on the screen of a Mac. Gives the picture and the milliseconds for the first `high` points.
+fn draw(page: &Page, pictures: &Pictures, mail: u32, high: f64) -> Option<(CFRetained<CGImage>, f64)> {
+    let space = CGColorSpace::new_device_rgb()?;
+    // SAFETY: Core Graphics makes the memory itself.
+    let to = unsafe { CGBitmapContextCreate(std::ptr::null_mut(), WIDE as usize * 2, high as usize * 2, 8, 0, Some(&space), CGImageAlphaInfo::PremultipliedFirst.0 | 2 << 12) }?;
+    CGContext::translate_ctm(Some(&to), 0.0, high * 2.0);
+    CGContext::scale_ctm(Some(&to), 2.0, -2.0);
+    let pen = Pen::on(to.clone());
+    let start = Instant::now();
+    let area = rect(0.0, 0.0, WIDE, high);
+    themed(|t| pen.fill(area, &t.white));
+    scenes::draw(&pen, page, pictures, mail, (0.0, 0.0), area, None);
+    let took = start.elapsed().as_secs_f64() * 1e3;
+    CGBitmapContextCreateImage(Some(&to)).map(|image| (image, took))
+}
+
+pub fn run(mtm: MainThreadMarker, from: PathBuf, out: PathBuf) -> ! {
+    for name in ["g-kita", "g-web"] {
+        std::fs::create_dir_all(out.join(name)).expect("the folder for the results can be made");
+    }
+    let mut files: Vec<_> = std::fs::read_dir(&from).expect("the folder of mails is there").filter_map(|file| Some(file.ok()?.path())).filter(|file| file.extension().is_some_and(|kind| kind == "html")).collect();
+    files.sort();
+    let mails: Vec<(String, String)> = files.iter().map(|file| {
+        let name = file.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        (name, format!("<!doctype html>{BASE}{}", String::from_utf8_lossy(&std::fs::read(file).unwrap_or_default())))
+    }).collect();
+    let mut lines = vec![];
+    let start = Instant::now();
+    let mut fonts = Fonts::new(Box::new(Letters::default()));
+    lines.push(format!("huruf siap {:.3}", start.elapsed().as_secs_f64() * 1e3));
+    let pictures = Pictures::new(out.clone());
+    for (mail, (name, html)) in mails.iter().enumerate() {
+        let mail = mail as u32;
+        let ms = |since: Instant| since.elapsed().as_secs_f64() * 1e3;
+        let start = Instant::now();
+        let first = Scene::new(html, WIDE as f32, &mut fonts, &Default::default());
+        let cold = ms(start);
+        pictures.now(mail, &first.pictures);
+        let sizes = pictures.sizes(mail, &first.pictures);
+        let mut warm: Vec<f64> = (0..5).map(|_| { let start = Instant::now(); let _ = Scene::new(html, WIDE as f32, &mut fonts, &sizes); ms(start) }).collect();
+        warm.sort_by(f64::total_cmp);
+        let page = Page::new(Scene::new(html, WIDE as f32, &mut fonts, &sizes));
+        // As the pane does it: only what is on the screen, the first time with the lines still to be made.
+        let first_draw = draw(&page, &pictures, mail, 900.0).map_or(0.0, |drawn| drawn.1);
+        let again = draw(&page, &pictures, mail, 900.0).map_or(0.0, |drawn| drawn.1);
+        let high = f64::from(page.scene.height).clamp(1.0, HIGHEST).ceil();
+        if let Some((image, _)) = draw(&page, &pictures, mail, high) {
+            save(&NSBitmapImageRep::initWithCGImage(NSBitmapImageRep::alloc(), &image), &out.join("g-kita").join(format!("{name}.png")));
+        }
+        lines.push(format!("kita {name} {cold:.3} {:.3} {first_draw:.3} {again:.3} {high:.0}{}", warm[2], if page.scene.unsure { " ragu" } else { "" }));
+    }
+    // SAFETY: plain set-up calls on the main thread.
+    let gallery: Retained<Gallery> = unsafe {
+        let web = WKWebView::initWithFrame_configuration(WKWebView::alloc(mtm), rect(0.0, 0.0, WIDE, 900.0), &WKWebViewConfiguration::new(mtm));
+        let state = State { web, mails, at: Cell::new(0), since: Cell::new(Instant::now()), out, lines: RefCell::new(lines) };
+        msg_send![super(Gallery::alloc(mtm).set_ivars(state)), init]
+    };
+    // SAFETY: the gallery lives until the program ends.
+    unsafe { gallery.ivars().web.setNavigationDelegate(Some(ProtocolObject::from_ref(&*gallery))) };
+    gallery.next();
+    NSApplication::sharedApplication(mtm).run();
+    std::process::exit(1)
+}
