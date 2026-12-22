@@ -100,6 +100,8 @@ pub struct Sync {
     fetching: HashSet<u64>,
     units: f64,
     units_at: i64,
+    /// Nothing is waiting until then, as long as the store has had no more writes than this.
+    idle: (i64, u64),
     /// After trouble nothing is sent until then.
     quiet_until: i64,
     troubles: u32,
@@ -213,20 +215,20 @@ impl Sync {
     pub fn new(account: u16) -> Self {
         Self {
             account, every: 5_000, calls: 0, open: HashMap::new(), busy: HashSet::new(), posting: vec![], single: HashSet::new(), fetching: HashSet::new(), units: UNITS / 2.0,
-            units_at: 0, quiet_until: 0, troubles: 0, pass: Pass::default(), compare: None, labels_known: false, news: News::default(),
+            units_at: 0, idle: (0, 0), quiet_until: 0, troubles: 0, pass: Pass::default(), compare: None, labels_known: false, news: News::default(),
         }
     }
 
     /// Something may have changed: ask Gmail now. Also ends the wait after trouble, for when the Mac wakes up or the network comes back.
     pub fn poke(&mut self) {
-        (self.pass.due, self.quiet_until, self.troubles) = (0, 0, 0);
+        (self.pass.due, self.quiet_until, self.troubles, self.idle) = (0, 0, 0, (0, 0));
     }
 
     /// The next call to make now, or none. Call it until there is none, and again after each answer, after a click, and every second.
     pub fn next(&mut self, store: &mut Store, now: i64) -> Result<Option<Call>> {
         let rest = (now - self.units_at).clamp(0, 60_000) as f64 / 60_000.0;
         (self.units, self.units_at) = ((self.units + rest * UNITS * 0.9).min(UNITS / 2.0), now);
-        if now < self.quiet_until || self.units < 100.0 {
+        if now < self.quiet_until || self.units < 100.0 || now < self.idle.0 && store.writes() == self.idle.1 {
             return Ok(None);
         }
         let (history, mut listing, checked): (i64, Option<String>, i64) =
@@ -274,6 +276,12 @@ impl Sync {
         }
         let mut waiting = store.0.prepare_cached("SELECT gmail, rank FROM unfetched WHERE account = ? ORDER BY rank LIMIT 20")?;
         let waiting = waiting.query_map([self.account], |row| Ok((row.get::<_, i64>(0)?.cast_unsigned(), row.get::<_, i64>(1)?)))?.collect::<Result<Vec<_>>>()?;
+        if waiting.is_empty() && self.open.is_empty() {
+            let busy = "SELECT EXISTS (SELECT 1 FROM changes) OR EXISTS (SELECT 1 FROM outbox WHERE step != 4)";
+            if !store.0.prepare_cached(busy)?.query_row([], |row| row.get::<_, bool>(0))? {
+                self.idle = (self.pass.due.min(checked), store.writes());
+            }
+        }
         let next = waiting.into_iter().find(|(gmail, rank)| !self.fetching.contains(gmail) && (*rank < 0 || self.units > SPARE));
         Ok(next.map(|(gmail, _)| {
             self.fetching.insert(gmail);
@@ -387,6 +395,7 @@ impl Sync {
                     let top: u64 = read::<Profile>(body).and_then(|profile| profile.history_id.parse().ok()).unwrap_or(0);
                     self.pass = Pass::default();
                     store.step(|step| {
+                        changes::unsure(step, self.account, now)?;
                         step.execute("UPDATE accounts SET history = ?1, listing = ifnull(listing, ''), checked = ?2 WHERE id = ?3", params![top.cast_signed(), now + MARGIN, self.account]).map(|_| ())
                     })
                 }
@@ -443,10 +452,7 @@ impl Sync {
             // Gmail keeps them for about a week.
             Reply::Answer(404, _) => {
                 self.pass = Pass::default();
-                return store.step(|step| {
-                    changes::unsure(step, self.account)?;
-                    step.execute("UPDATE accounts SET history = 0, listing = 'compare' WHERE id = ?", [self.account]).map(|_| ())
-                });
+                return store.step(|step| step.execute("UPDATE accounts SET history = 0, listing = 'compare' WHERE id = ?", [self.account]).map(|_| ()));
             }
             _ => None,
         };
@@ -522,7 +528,7 @@ impl Sync {
                     pass.marks.pop_front();
                 }
                 if let Some((_, top)) = pass.marks.front().filter(|(began, _)| *began <= now - MARGIN) {
-                    step.prepare_cached("UPDATE accounts SET history = max(history, ?) WHERE id = ? AND history > 0")?.execute(params![top.cast_signed(), account])?;
+                    step.prepare_cached("UPDATE accounts SET history = ?1 WHERE id = ?2 AND history > 0 AND history < ?1")?.execute(params![top.cast_signed(), account])?;
                 }
             }
             step.prepare_cached("SELECT EXISTS (SELECT 1 FROM changes c JOIN mails m ON m.id = c.mail WHERE m.account = ? AND c.done = 0 AND c.at > 0 AND c.server IS NOT c.want)")?.query_row([account], |row| row.get::<_, bool>(0))

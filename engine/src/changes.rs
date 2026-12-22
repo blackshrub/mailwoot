@@ -333,9 +333,11 @@ pub(crate) fn settle(step: &Transaction, account: u16, began: i64, busy: &HashSe
     step.prepare_cached(&format!("DELETE FROM changes WHERE done = 1 AND late_on = 0 AND late_off = 0 AND NOT {moving} AND {mine}"))?.execute([account]).map(|_| ())
 }
 
-/// Some of what happened at Gmail can never be read any more. So nothing that was read before proves that a change was made.
-pub(crate) fn unsure(step: &Transaction, account: u16) -> Result<()> {
-    step.execute("UPDATE changes SET server = NULL, done = 0 WHERE mail IN (SELECT id FROM mails WHERE account = ?)", [account]).map(|_| ())
+/// Changes at Gmail are read from now on, and some earlier ones never will be. So nothing that was read before proves that a change was made,
+/// and what was sent gets its time to show once more before anyone looks.
+pub(crate) fn unsure(step: &Transaction, account: u16, now: i64) -> Result<()> {
+    let sent = "UPDATE changes SET server = NULL, at = iif(at > 0 OR done, ?2, 0), done = 0 WHERE mail IN (SELECT id FROM mails WHERE account = ?1)";
+    step.execute(sent, params![account, now]).map(|_| ())
 }
 
 /// Mails with a change that Gmail said yes to, and that did not show up among its changes.

@@ -140,6 +140,11 @@ impl Store {
         Ok(Self(db))
     }
 
+    /// How many rows were written so far. The same number again means that nothing changed.
+    pub fn writes(&self) -> u64 {
+        self.0.total_changes()
+    }
+
     pub fn accounts(&self) -> Result<Vec<Account>> {
         let mut all = self.0.prepare("SELECT id, name, address, color FROM accounts ORDER BY id")?;
         let accounts = all.query_map([], |row| Ok(Account { id: row.get(0)?, name: row.get(1)?, address: row.get(2)?, color: row.get(3)? }))?;
