@@ -101,6 +101,17 @@ impl Window {
         }
     }
 
+    /// The unread mail of all Inboxes on the icon in the Dock. From Edison's `badge-store.es6`.
+    fn badge(&self, unread: u32) {
+        let text = match unread {
+            0 => None,
+            1..100 => Some(unread.to_string()),
+            _ => Some("99+".into()),
+        };
+        let tile = NSApplication::sharedApplication(self.window.mtm()).dockTile();
+        tile.setBadgeLabel(text.as_deref().map(NSString::from_str).as_deref());
+    }
+
     /// Hangs on the window while mail keeps coming. macOS shows several one after the other.
     fn alert(&self, title: &str, text: &str, again: Option<&str>) {
         let alert = NSAlert::new(self.window.mtm());
@@ -133,7 +144,10 @@ impl Window {
                     self.open(n);
                 }
             }
-            Some(Answer::Counts(counts)) => self.places.count(counts),
+            Some(Answer::Counts(counts)) => {
+                self.badge(counts.unread.iter().sum());
+                self.places.count(counts);
+            }
             Some(Answer::Accounts(accounts)) => {
                 with_mails(|mails| *mails.accounts.borrow_mut() = accounts);
                 self.places.fit();
