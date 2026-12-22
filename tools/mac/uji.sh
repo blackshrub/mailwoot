@@ -28,7 +28,7 @@ main() {
     [ -z "$crash" ] || cp "$crash" "$dir/berhenti.ips"
   fi
   sw_vers >"$dir/mac.txt" 2>&1
-  COPYFILE_DISABLE=1 tar -czf - -C "$dir" --exclude Email.app --exclude data . | ssh -T build-server "cat >$to/masuk && mv $to/masuk $to/hasil-\$(date +%H%M%S).tgz" || { echo "Gagal mengirim hasil."; return 1; }
+  COPYFILE_DISABLE=1 tar -czf - -C "$dir" --exclude Email.app --exclude data --exclude WebKit . | ssh -T build-server "cat >$to/masuk && mv $to/masuk $to/hasil-\$(date +%H%M%S).tgz" || { echo "Gagal mengirim hasil."; return 1; }
   if [ -f "$dir/hasil.json" ]; then
     echo "Selesai. Mac bebas dipakai. Jendelanya boleh dicoba, tutup dengan Cmd-Q."
   else

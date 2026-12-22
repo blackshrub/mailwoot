@@ -55,5 +55,5 @@ icons! {
     pencil "pencil" refresh "refresh" clip "attachments" pdf "attachment-pdf" doc "attachment-doc" sheet "attachment-xls"
     picture "attachment-img" other "attachment-other" spam "junk" unread "unread" trash "trash" more "more"
     popout "popout" inbox "inbox" today "today" flag "flag" pin "pin" snoozed "snoozed" drafts "drafts"
-    search "search" email "email" close "close"
+    search "search" email "email" close "close" sent "sent"
 }

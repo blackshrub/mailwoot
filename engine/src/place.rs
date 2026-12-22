@@ -17,8 +17,8 @@ pub enum Folder {
 
 impl Folder {
     /// The ones under an open account, in Edison's order.
-    pub const LISTED: [Self; 9] =
-        [Self::Inbox, Self::Today, Self::Unread, Self::Flagged, Self::Pinned, Self::Snoozed, Self::Drafts, Self::Spam, Self::Trash];
+    pub const LISTED: [Self; 10] =
+        [Self::Inbox, Self::Today, Self::Unread, Self::Flagged, Self::Pinned, Self::Snoozed, Self::Drafts, Self::Spam, Self::Trash, Self::Sent];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -35,10 +35,13 @@ impl Folder {
         }
     }
 
+    /// The ones that gather the mail of all accounts, under "All Inboxes". Edison has them under the last account.
+    pub const GATHERED: [Self; 4] = [Self::Unread, Self::Spam, Self::Trash, Self::Sent];
+
     /// What a person may write after `in:`.
     pub fn named(name: &str) -> Option<Self> {
         let name = name.trim().to_lowercase();
-        Self::LISTED.into_iter().chain([Self::Sent]).find(|folder| {
+        Self::LISTED.into_iter().find(|folder| {
             let own = folder.name().to_lowercase();
             own == name || own.strip_suffix('s') == Some(&name) || matches!((folder, name.as_str()), (Self::Spam, "junk") | (Self::Trash, "bin" | "deleted") | (Self::Flagged, "starred"))
         })
@@ -76,7 +79,7 @@ mod tests {
         for (name, want) in [("inbox", Some(Folder::Inbox)), (" Trash ", Some(Folder::Trash)), ("draft", Some(Folder::Drafts)), ("junk", Some(Folder::Spam)), ("sen", None), ("", None)] {
             assert_eq!(Folder::named(name), want, "{name}");
         }
-        let rows = [UNREAD, 0, UNREAD | INBOX].map(|flags| Row { mail: 0, count: 1, flags });
+        let rows = [UNREAD, 0, UNREAD | INBOX].map(|flags| Row { mail: 0, count: 1, flags, thread: 0 });
         assert_eq!((Folder::Inbox.count(&rows), Folder::Drafts.count(&rows)), (2, 3));
     }
 }

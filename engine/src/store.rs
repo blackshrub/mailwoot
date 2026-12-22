@@ -54,6 +54,7 @@ const TABLES: &str = "
         labels BLOB NOT NULL,
         UNIQUE (account, gmail)
     );
+    CREATE INDEX conversations ON mails (account, thread);
     CREATE TABLE heads (
         mail INTEGER PRIMARY KEY REFERENCES mails (id) ON DELETE CASCADE,
         sender TEXT NOT NULL, recipients TEXT NOT NULL, subject TEXT NOT NULL, preview TEXT NOT NULL, files TEXT NOT NULL
@@ -150,6 +151,20 @@ impl Store {
         })
     }
 
+    /// Every mail of the conversation that `mail` is part of, oldest first, the ones in Trash and Spam too.
+    pub fn conversation(&self, mail: u32) -> Result<Vec<(Mail, Head)>> {
+        let mut all = self.0.prepare_cached(
+            "SELECT m.id, m.account, m.thread, m.date, m.flags, h.sender, h.recipients, h.subject, h.preview, h.files
+             FROM mails one JOIN mails m ON m.account = one.account AND m.thread = one.thread JOIN heads h ON h.mail = m.id
+             WHERE one.id = ? ORDER BY m.date, m.id",
+        )?;
+        let mails = all.query_map([mail], |row| {
+            let mail = Mail { id: row.get(0)?, account: row.get(1)?, thread: row.get::<_, i64>(2)?.cast_unsigned(), date: row.get(3)?, flags: row.get(4)?, labels: vec![] };
+            Ok((mail, Head { from: row.get(5)?, to: row.get(6)?, subject: row.get(7)?, preview: row.get(8)?, files: row.get(9)? }))
+        })?;
+        mails.collect()
+    }
+
     pub fn head(&self, mail: u32) -> Result<Head> {
         self.0.prepare_cached("SELECT sender, recipients, subject, preview, files FROM heads WHERE mail = ?")?.query_row([mail], |row| {
             Ok(Head { from: row.get(0)?, to: row.get(1)?, subject: row.get(2)?, preview: row.get(3)?, files: row.get(4)? })
@@ -232,6 +247,8 @@ mod tests {
         assert_eq!(store.head(mails[1].mail.id).unwrap().subject, "Stok");
         assert_eq!(store.body(mails[1].mail.id).unwrap().unwrap(), long);
         assert_eq!(store.body(99).unwrap(), None);
+        let talk: Vec<_> = store.conversation(2).unwrap().into_iter().map(|(mail, head)| (mail.id, head.subject)).collect();
+        assert_eq!(talk, [(3, "Botol".to_string()), (2, "Stok".to_string())]);
         let people = store.people().unwrap();
         let toko = people.suggest("toko", 0, &[], 9);
         assert_eq!(toko, [&Person { address: "toko@contoh.example".into(), name: "Toko".into(), sent: 0, received: 2, last: 1007 }]);

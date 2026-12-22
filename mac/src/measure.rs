@@ -113,6 +113,8 @@ pub fn start(mtm: MainThreadMarker) {
         acts.push(Act::Go(Place { account, ..START }));
     }
     acts.extend([Folder::Spam, Folder::Drafts, Folder::Unread].map(|folder| Act::Go(Place { account: Some(17), folder })));
+    acts.extend(Folder::GATHERED.map(|folder| Act::Go(Place { account: None, folder })));
+    acts.push(Act::Picture(4));
     acts.push(Act::Go(START));
     let run = Run {
         acts, lists: vec![], step: Step::Start(0), near: vec![], far: vec![], frames: vec![vec![]; SPEEDS.len()], last: 0.0, period: 0.0, start: 0.0, memory: Value::Null, idle: 0.0,

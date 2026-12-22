@@ -41,7 +41,7 @@ mod tests {
 
     #[test]
     fn every_height_belongs_to_the_row_that_covers_it() {
-        let rows: Vec<Row> = (0..20_000).map(|n| Row { mail: n, count: 1, flags: if n * 7919 % 10 < 3 { FILES } else { 0 } }).collect();
+        let rows: Vec<Row> = (0..20_000).map(|n| Row { mail: n, count: 1, flags: if n * 7919 % 10 < 3 { FILES } else { 0 }, thread: n }).collect();
         let heights = Heights::new(&rows);
         let mut top = 0.0;
         for (n, row) in rows.iter().enumerate() {

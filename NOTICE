@@ -9,6 +9,7 @@ itself a changed version of Mailspring (Copyright Foundry 376, LLC), also GPL-3.
 Taken from Edison Mail 1.24.886:
 - the outlines of the interface icons in mac/icons, unchanged
 - colours, sizes and spacing from its style sheets
+- how names, pictures and conversations are shown in the list, rewritten in Rust in engine/src/names.rs and engine/src/line.rs
 
 Changed on 22 December 2026: everything else is written anew in Rust for AppKit. Nothing from Edison's mail engine, name, logo,
 app icon, servers or keys is in this program, and it has no connection with the makers of Edison Mail, Mailspring or Nylas Mail.

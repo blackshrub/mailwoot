@@ -2,6 +2,10 @@
 //! costs almost nothing however long the list is.
 use std::cell::{Cell, RefCell};
 
+use engine::heights::ROW;
+use engine::index::place_of;
+use engine::line::Line;
+use engine::when;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
@@ -11,10 +15,8 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSNotification, NSNotificationCenter, NSObjectProtocol, NSPoint, NSRect, NSSize};
 
-use engine::heights::ROW;
-
 use crate::draw::{Pen, rect, themed};
-use crate::mails::{Found, Line};
+use crate::mails::Found;
 
 pub const WIDTH: f64 = 542.0;
 /// Rows kept ready above and below the part that is visible.
@@ -23,7 +25,9 @@ const AHEAD: f64 = 260.0;
 pub struct RowState {
     /// Its place in the list, and what it shows.
     n: Cell<usize>,
-    line: RefCell<Option<Line>>,
+    line: RefCell<Line>,
+    /// The colour of its account, where mail of several accounts is together.
+    bar: Cell<Option<u32>>,
     marks: RefCell<Vec<String>>,
     selected: Cell<bool>,
 }
@@ -49,8 +53,8 @@ define_class!(
         #[unsafe(method(drawRect:))]
         fn draw_rect(&self, _dirty: NSRect) {
             let state = self.ivars();
-            if let (Some(mut pen), Some(line)) = (Pen::current(), &*state.line.borrow()) {
-                draw_row(&mut pen, line, &state.marks.borrow(), state.selected.get(), self.frame().size.height);
+            if let Some(mut pen) = Pen::current() {
+                draw_row(&mut pen, state, self.frame().size.height);
             }
         }
     }
@@ -58,7 +62,7 @@ define_class!(
 
 impl Row {
     fn new(mtm: MainThreadMarker) -> Retained<Self> {
-        let this = Self::alloc(mtm).set_ivars(RowState { n: Cell::new(usize::MAX), line: RefCell::default(), marks: RefCell::default(), selected: Cell::new(false) });
+        let this = Self::alloc(mtm).set_ivars(RowState { n: Cell::new(usize::MAX), line: RefCell::default(), bar: Cell::new(None), marks: RefCell::default(), selected: Cell::new(false) });
         // SAFETY: the usual way to make a view.
         let this: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: rect(0.0, 0.0, WIDTH, ROW)] };
         this.setWantsLayer(true);
@@ -67,28 +71,42 @@ impl Row {
     }
 }
 
-fn draw_row(pen: &mut Pen, mail: &Line, marks: &[String], selected: bool, height: f64) {
+fn draw_row(pen: &mut Pen, state: &RowState, height: f64) {
+    let (mail, selected) = (&*state.line.borrow(), state.selected.get());
     themed(|t| {
         pen.fill(rect(0.0, 0.0, WIDTH, height), if selected { &t.selected } else { &t.white });
         let disc = rect(15.0, 13.0, 36.0, 36.0);
-        pen.gradient(disc, mail.disc.0, (mail.disc.1, 1.0), true, false, 1.0);
-        let initial = mail.from.chars().find(|c| c.is_alphanumeric()).unwrap_or('?').to_uppercase().to_string();
-        pen.text(&t.initial, &t.white, &initial, 33.0 - t.initial.width(&initial) / 2.0, 12.0, 38.0, 38.0);
+        pen.gradient(disc, mail.colors.0, (mail.colors.1, 1.0), true, false, 1.0);
+        pen.text(&t.initial, &t.white, &mail.letter, 33.0 - t.initial.width(&mail.letter) / 2.0, 12.0, 38.0, 38.0);
 
-        pen.round(rect(530.0, 10.0, 4.0, 24.0), 2.0, &crate::draw::rgb(mail.color));
-        let time = pen.text_right(&t.time, &t.grey, &mail.time, 523.0, 13.0, 14.0);
+        if let Some(color) = state.bar.get() {
+            pen.round(rect(530.0, 10.0, 4.0, 24.0), 2.0, &crate::draw::rgb(color));
+        }
+        let mut right = 523.0;
+        if mail.pinned {
+            right -= 26.0;
+            pen.icon(&t.icons.pin, right, 12.0, 16.0, &t.accent);
+        }
+        right -= pen.text_right(&t.time, &t.grey, &when::in_list(mail.date, when::now()), right, 13.0, 14.0) + 12.0;
         let head = if mail.unread { &t.strong } else { &t.plain };
         let mut x = 66.0;
-        if mail.unread {
-            pen.disc(rect(67.0, 17.0, 10.0, 10.0), &t.accent);
+        if mail.unread || mail.flagged {
+            pen.disc(rect(67.0, 17.0, 10.0, 10.0), if mail.flagged { &t.flagged } else { &t.accent });
             x = 85.0;
         }
-        let room = 523.0 - time - 12.0 - x - if mail.count.is_empty() { 0.0 } else { t.plain.width(&mail.count) + 4.0 };
-        x += pen.text(head, &t.text, &mail.from, x, 11.5, 18.0, room);
-        pen.text(&t.plain, &t.text, &mail.count, x + 4.0, 11.5, 18.0, 60.0);
+        for (text, font) in [(mail.count.as_str(), &t.plain), (if mail.draft { "Draft" } else { "" }, &t.preview)] {
+            right -= if text.is_empty() { 0.0 } else { font.width(text) + 4.0 };
+        }
+        x += pen.text(head, &t.text, &mail.names, x, 11.5, 18.0, right - x);
+        if !mail.count.is_empty() {
+            x += 4.0 + pen.text(&t.plain, &t.text, &mail.count, x + 4.0, 11.5, 18.0, 60.0);
+        }
+        if mail.draft {
+            pen.text(&t.preview, &t.draft, "Draft", x + 4.0, 11.5, 18.0, 60.0);
+        }
 
         let clip = !mail.files.is_empty();
-        pen.1 = marks.into();
+        pen.1.clone_from(&state.marks.borrow());
         pen.text(head, &t.text, &mail.subject, 66.0, 36.5, 18.0, if clip { 436.0 } else { 469.0 });
         if clip {
             pen.icon(&t.icons.clip, 512.0, 37.0, 18.0, &t.light);
@@ -97,10 +115,10 @@ fn draw_row(pen: &mut Pen, mail: &Line, marks: &[String], selected: bool, height
         pen.1.clear();
 
         let mut x = 66.0;
-        for name in &mail.files {
-            let wide = t.preview.width(name).min(150.0) + 50.0;
+        for (name, kind) in &mail.files {
+            let wide = t.preview.width(name) + 50.0;
             pen.border(rect(x, 121.0, wide, 32.0), 8.0, &t.line);
-            let icon = match name.rsplit('.').next().unwrap_or_default().to_lowercase().as_str() {
+            let icon = match kind.as_str() {
                 "pdf" => &t.icons.pdf,
                 "doc" | "docx" => &t.icons.doc,
                 "xls" | "xlsx" => &t.icons.sheet,
@@ -205,17 +223,31 @@ impl List {
         (scroll, this)
     }
 
-    /// Shows another list from its top.
-    pub fn show(&self, found: Found) {
+    /// Shows another list from its top. A newer state of the same list keeps what is open and what is on the screen in place, and then this
+    /// returns true.
+    pub fn show(&self, found: Found) -> bool {
         let state = self.ivars();
+        let mut top = 0.0;
+        let same = {
+            let old = state.found.borrow();
+            let same = !old.rows.is_empty() && old.number == found.number;
+            let now = |n: usize| old.rows.get(n).and_then(|was| place_of(*was, &found.rows));
+            state.selected.set(state.selected.get().filter(|_| same).and_then(now));
+            let seen = self.visibleRect().origin.y;
+            if same && seen > 0.0 {
+                let first = old.heights.at(seen);
+                top = now(first).map_or(seen, |n| found.heights.top(n) + seen - old.heights.top(first));
+            }
+            same
+        };
         self.setFrameSize(NSSize::new(WIDTH, found.heights.top(found.rows.len()).max(1.0)));
         *state.found.borrow_mut() = found;
-        state.selected.set(None);
         for row in state.rows.borrow().iter() {
             row.ivars().n.set(usize::MAX);
         }
-        self.scroll_to(0.0);
+        self.scroll_to(top);
         self.lay_out();
+        same
     }
 
     /// Gives every place near the screen a row and returns the part that is ready.
@@ -243,7 +275,9 @@ impl List {
                 let shown = row.ivars();
                 shown.n.set(n);
                 shown.selected.set(state.selected.get() == Some(n));
-                *shown.line.borrow_mut() = Some(mails.line(found.rows[n]));
+                let line = mails.line(found.rows[n]);
+                shown.bar.set(found.place.account.is_none().then(|| mails.color(line.account)));
+                *shown.line.borrow_mut() = line;
                 shown.marks.borrow_mut().clone_from(&found.marks);
                 row.setFrame(rect(0.0, top, WIDTH, found.heights.top(n + 1) - top));
                 row.setHidden(false);

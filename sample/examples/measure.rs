@@ -3,6 +3,8 @@ use std::path::Path;
 use std::time::Instant;
 
 use engine::index::{Filter, INBOX, UNREAD};
+use engine::line::line;
+use engine::place::Folder;
 use engine::query::{Context, search};
 use engine::store::{Account, Store};
 use engine::words::Words;
@@ -75,10 +77,12 @@ fn main() {
     spread("All Inboxes", five(|| index.place(&inbox)));
     spread("Inbox satu akun", five(|| index.place(&Filter { account: Some(3), ..inbox })));
     spread("Unread semua akun", five(|| index.place(&Filter { all: UNREAD, ..Filter::default() })));
+    spread("angka di kolom kiri", five(|| Folder::GATHERED.map(|f| f.count(&index.place(&f.filter(None, now))))));
     spread("satu label", five(|| index.place(&Filter { label: Some(7), ..Filter::default() })));
     let rows = index.place(&inbox);
+    let accounts = store.accounts().unwrap();
     println!("   All Inboxes berisi {} percakapan", rows.len());
-    spread("teks 14 baris yang tampak", (0..300).map(|k| { let t = Instant::now(); for r in &rows[k * 97 % (rows.len() - 14)..][..14] { std::hint::black_box(store.head(r.mail).unwrap()); } ms(t) }).collect());
+    spread("14 baris yang tampak, dengan percakapannya", (0..300).map(|k| { let t = Instant::now(); for r in &rows[k * 97 % (rows.len() - 14)..][..14] { std::hint::black_box(line(*r, &store.conversation(r.mail).unwrap(), &accounts)); } ms(t) }).collect());
     spread("isi satu email", (0..300).map(|k| { let t = Instant::now(); std::hint::black_box(store.body(rows[k * 641 % rows.len()].mail).unwrap()); ms(t) }).collect());
 
     let l = &words_list.list;

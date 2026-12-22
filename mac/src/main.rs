@@ -71,11 +71,12 @@ impl Window {
         match answer {
             Some(Answer::List(found)) => {
                 let took = found.took;
-                self.list.show(found);
-                self.reader.close(self.list.mail(0));
+                if !self.list.show(found) {
+                    self.reader.close(self.list.mail(0));
+                }
                 measure::listed(took);
             }
-            Some(Answer::Counts { unread, open }) => self.places.count(unread, open),
+            Some(Answer::Counts(counts)) => self.places.count(counts),
             None => return false,
         }
         true
@@ -134,8 +135,15 @@ define_class!(
             let mtm = self.mtm();
             let window = build(mtm);
             window.header.name(title(START));
-            // The first picture has mail in it. Only a very slow disk makes the window come first.
-            window.take_answer(Duration::from_millis(1500));
+            // The first picture has mail in it: what was there last time, or on the very first start the real list.
+            let mut kept = None;
+            with_mails(|mails| kept = mails.first());
+            if let Some((found, counts)) = kept {
+                window.list.show(found);
+                window.places.count(counts);
+            } else {
+                window.take_answer(Duration::from_millis(1500));
+            }
             window.window.makeKeyAndOrderFront(None);
             window.window.makeFirstResponder(Some(&window.list));
             NSApplication::sharedApplication(mtm).activate();
@@ -236,7 +244,11 @@ fn main() {
     // Trial only: fills a folder with invented mail and stops.
     if let Some(dir) = option("--contoh") {
         let count = option("--jumlah").and_then(|n| n.parse().ok()).unwrap_or(230_000);
-        return sample::fill(dir.as_ref(), count, engine::when::now()).expect("the folder can be filled");
+        sample::fill(dir.as_ref(), count, engine::when::now()).expect("the folder can be filled");
+        // One look at it, so that the trial starts as it would on any other day.
+        let mails = Mails::open(dir.into(), START).expect("the new folder can be opened");
+        while !matches!(mails.answered(Duration::from_secs(60)), Some(Answer::Counts(_)) | None) {}
+        return;
     }
     let dir = option("--data").map_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join("Library/Application Support/local.email.trial"), PathBuf::from);
     let mails = Mails::open(dir, START).expect("the mail on this Mac can be opened");

@@ -58,9 +58,16 @@ pub struct Row {
     pub count: u16,
     /// What any of its mails has.
     pub flags: u16,
+    /// The number of the conversation. It stays when a newer mail comes, but may be another one after a restart.
+    pub thread: u32,
 }
 
-const NONE: u32 = u32::MAX;
+/// Where the conversation of `was`, a row of an earlier list, is in `rows`.
+pub fn place_of(was: Row, rows: &[Row]) -> Option<usize> {
+    rows.iter().position(|row| row.mail == was.mail).or_else(|| rows.iter().position(|row| row.thread == was.thread))
+}
+
+pub(crate) const NONE: u32 = u32::MAX;
 
 #[derive(Default)]
 pub struct Index {
@@ -196,7 +203,7 @@ impl Index {
                 &mut NONE => {}
                 at if *at == WANTED => {
                     *at = rows.len() as u32;
-                    rows.push(Row { mail: *id, count: 1, flags });
+                    rows.push(Row { mail: *id, count: 1, flags, thread: self.thread[*id as usize] });
                 }
                 at => {
                     let row = &mut rows[*at as usize];
@@ -302,7 +309,7 @@ mod tests {
                     if seen.insert((hit.account, hit.thread)) {
                         let all: Vec<&Mail> = real.iter().flatten().filter(|m| (m.account, m.thread) == (hit.account, hit.thread) && fits(m, &shown)).collect();
                         let newest = all.iter().max_by_key(|m| (m.date, m.id)).unwrap();
-                        want.push(Row { mail: newest.id, count: all.len() as u16, flags: all.iter().fold(0, |f, m| f | m.flags) });
+                        want.push(Row { mail: newest.id, count: all.len() as u16, flags: all.iter().fold(0, |f, m| f | m.flags), thread: index.thread[newest.id as usize] });
                     }
                 }
                 want.sort_by_key(|r| std::cmp::Reverse((real[r.mail as usize].as_ref().unwrap().date, r.mail)));

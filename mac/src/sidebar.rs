@@ -9,13 +9,15 @@ use objc2_app_kit::{NSAutoresizingMaskOptions, NSEvent, NSScrollView, NSScroller
 use objc2_foundation::{NSPoint, NSRect, NSSize};
 
 use crate::draw::{Pen, rect, rgb, rgba, themed};
-use crate::mails::{Place, START};
+use crate::mails::{Counts, Place, START};
 
 pub const WIDTH: f64 = 250.0;
 /// Everything above "All Inboxes" stays when the accounts scroll.
 const TOP: f64 = 74.0;
 const ROW: f64 = 36.0;
-const ACCOUNTS_FROM: f64 = 135.0 - TOP;
+const ALL: f64 = 78.0 - TOP;
+/// The line between what gathers all accounts and the accounts.
+const LINE: f64 = ALL + ROW * (1 + Folder::GATHERED.len()) as f64 + 10.0;
 
 define_class!(
     // SAFETY: NSView may be subclassed, and only methods meant for it are overridden.
@@ -66,8 +68,7 @@ pub struct PlacesState {
     /// The account that shows its folders.
     open: Cell<Option<u16>>,
     chosen: Cell<Option<Place>>,
-    unread: RefCell<Vec<u32>>,
-    folders: RefCell<Vec<u32>>,
+    counts: RefCell<Counts>,
 }
 
 define_class!(
@@ -96,7 +97,7 @@ define_class!(
             let place = self.rows().into_iter().find(|(_, y)| (*y..y + ROW).contains(&at.y)).map(|(item, _)| match item {
                 Item::All => START,
                 Item::Account(n) => Place { account: Some(n), folder: Folder::Inbox },
-                Item::Folder(account, folder) => Place { account: Some(account), folder },
+                Item::Folder(account, folder) => Place { account, folder },
             });
             if let Some(place) = place {
                 self.choose(place);
@@ -108,7 +109,7 @@ define_class!(
 enum Item {
     All,
     Account(u16),
-    Folder(u16, Folder),
+    Folder(Option<u16>, Folder),
 }
 
 impl Places {
@@ -122,8 +123,9 @@ impl Places {
 
     /// Every line and where it starts.
     fn rows(&self) -> Vec<(Item, f64)> {
-        let mut rows = vec![(Item::All, 78.0 - TOP)];
-        let mut y = ACCOUNTS_FROM;
+        let mut rows = vec![(Item::All, ALL)];
+        rows.extend((1..).zip(Folder::GATHERED).map(|(n, folder)| (Item::Folder(None, folder), ALL + ROW * f64::from(n))));
+        let mut y = LINE + 11.0;
         let mut add = |item| {
             rows.push((item, y));
             y += ROW;
@@ -132,7 +134,7 @@ impl Places {
             for account in &mails.accounts {
                 add(Item::Account(account.id));
                 if self.ivars().open.get() == Some(account.id) {
-                    Folder::LISTED.into_iter().for_each(|folder| add(Item::Folder(account.id, folder)));
+                    Folder::LISTED.into_iter().for_each(|folder| add(Item::Folder(Some(account.id), folder)));
                 }
             }
         });
@@ -149,33 +151,33 @@ impl Places {
     pub fn choose(&self, place: Place) {
         let state = self.ivars();
         let again = state.chosen.replace(Some(place)) == Some(place);
-        if place.folder == Folder::Inbox && place.account.is_some() {
-            let open = if again && state.open.get() == place.account { None } else { place.account };
-            if state.open.replace(open) != open {
-                state.folders.borrow_mut().clear();
-                self.fit();
-                crate::with_mails(|mails| mails.counts(open));
-            }
-        }
         // The place that is chosen already is also the way out of a search.
         crate::with_window(|w| {
             if !again || !w.header.typed().is_empty() {
                 w.go(place);
             }
         });
+        if place.folder == Folder::Inbox && place.account.is_some() {
+            let open = if again && state.open.get() == place.account { None } else { place.account };
+            if state.open.replace(open) != open {
+                state.counts.borrow_mut().open.clear();
+                self.fit();
+                // Asked after the list, which must not wait for this.
+                crate::with_mails(|mails| mails.counts(open));
+            }
+        }
     }
 
-    pub fn count(&self, unread: Vec<u32>, folders: Vec<u32>) {
-        *self.ivars().unread.borrow_mut() = unread;
-        *self.ivars().folders.borrow_mut() = folders;
+    pub fn count(&self, counts: Counts) {
+        *self.ivars().counts.borrow_mut() = counts;
         self.setNeedsDisplay(true);
     }
 
     fn draw(&self, pen: &Pen, accounts: &[Account]) {
-        let (unread, folders) = (self.ivars().unread.borrow(), self.ivars().folders.borrow());
+        let counts = self.ivars().counts.borrow();
         themed(|t| {
             pen.fill(self.bounds(), &t.white);
-            pen.fill(rect(30.0, 124.0 - TOP, 220.0, 1.0), &t.line);
+            pen.fill(rect(30.0, LINE, 220.0, 1.0), &t.line);
             let count = |n: Option<&u32>, y: f64| {
                 if let Some(n) = n.filter(|n| **n > 0) {
                     pen.text_right(&t.count, &t.light, &n.to_string(), 234.0, y + 12.0, 14.0);
@@ -187,7 +189,7 @@ impl Places {
                         pen.disc(rect(19.0, y + 10.0, 18.0, 18.0), &t.accent);
                         pen.icon(&t.icons.email, 22.0, y + 13.0, 12.0, &t.white);
                         pen.text(&t.side, &t.grey, "All Inboxes", 49.0, y + 9.0, 17.0, 160.0);
-                        count(Some(&unread.iter().sum()), y);
+                        count(Some(&counts.unread.iter().sum()), y);
                     }
                     Item::Account(id) => {
                         let Some(account) = accounts.iter().find(|a| a.id == id) else { continue };
@@ -196,12 +198,13 @@ impl Places {
                         pen.disc(rect(24.5, y + 13.0, 7.0, 7.0), &rgb(0x4374e0));
                         pen.round(rect(22.0, y + 21.0, 12.0, 6.0), 3.0, &rgb(0x4374e0));
                         pen.text(&t.side, &t.grey, &account.name, 49.0, y + 9.0, 17.0, 168.0);
-                        count(unread.get(usize::from(id)), y);
+                        count(counts.unread.get(usize::from(id)), y);
                     }
-                    Item::Folder(_, folder) => {
+                    Item::Folder(account, folder) => {
                         let i = &t.icons;
                         let icon = match folder {
-                            Folder::Inbox | Folder::Sent => &i.inbox,
+                            Folder::Inbox => &i.inbox,
+                            Folder::Sent => &i.sent,
                             Folder::Today => &i.today,
                             Folder::Unread => &i.unread,
                             Folder::Flagged => &i.flag,
@@ -211,9 +214,12 @@ impl Places {
                             Folder::Spam => &i.spam,
                             Folder::Trash => &i.trash,
                         };
-                        pen.icon(icon, 31.0, y + 10.0, 18.0, &t.place);
-                        pen.text(&t.side, &t.grey, folder.name(), 61.0, y + 9.0, 17.0, 150.0);
-                        count(Folder::LISTED.iter().position(|f| *f == folder).and_then(|n| folders.get(n)), y);
+                        // The folders of an account are set in under its name.
+                        let (x, listed, numbers): (_, &[Folder], _) =
+                            if account.is_some() { (31.0, &Folder::LISTED, &counts.open) } else { (19.0, &Folder::GATHERED, &counts.gathered) };
+                        pen.icon(icon, x, y + 10.0, 18.0, &t.place);
+                        pen.text(&t.side, &t.grey, folder.name(), x + 30.0, y + 9.0, 17.0, 150.0);
+                        count(listed.iter().position(|f| *f == folder).and_then(|n| numbers.get(n)), y);
                     }
                 }
             }

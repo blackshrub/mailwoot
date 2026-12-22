@@ -65,7 +65,9 @@ line stands between list and reader. The sidebar has no line, it throws a soft s
 - Rows are 36 high. "All Inboxes" is the first at y 78, then a line from x 30 to 248 at y 124, then the accounts from y 135.
 - Account row: colour bar 2 x 22 at x 12, logo 18 at x 19, name at x 49 cut with "...", count right-aligned at x 234.
 - Open account: its folders follow, icon at x 31, name at x 61. Order: Inbox, Today, Unread, Flagged, Pinned, Snoozed, Drafts,
-  Spam, Trash, then more that was not on screen.
+  Spam, Trash, Sent (from the source; it was not on screen), then Scheduled and the account's own labels.
+- Ours differs on purpose: Unread, Spam, Trash and Sent of all accounts stand right under "All Inboxes", icon at x 19 and
+  name at x 49, then the line and the accounts. Edison has such a list at the very bottom, after the last account.
 - The chosen place has no highlight of its own.
 
 ### List

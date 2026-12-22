@@ -97,7 +97,7 @@ pub fn fill(dir: &Path, count: usize, now: u32) -> Result<(), Box<dyn Error>> {
     let mut store = Store::open(&dir.join("mail.db"))?;
     let index = Words::open(&dir.join("words"))?;
     for (id, (name, color)) in ACCOUNTS.into_iter().enumerate() {
-        store.add_account(&Account { id: id as u16, name: name.into(), address: address(id), color })?;
+        store.add_account(&Account { id: id as u16, name: name.into(), address: engine::people::addresses(&address(id)).remove(0).1, color })?;
     }
     let words = corpus::Words::new(300_000);
     let mut after = 0;

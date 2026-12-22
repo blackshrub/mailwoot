@@ -2,8 +2,11 @@
 //! and `people` suggests whom to write to.
 pub mod bits;
 mod hash;
+pub mod first;
 pub mod heights;
 pub mod index;
+pub mod line;
+pub mod names;
 pub mod people;
 pub mod place;
 pub mod query;
