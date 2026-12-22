@@ -5,6 +5,7 @@ mod icons;
 mod list;
 mod measure;
 mod mails;
+mod net;
 mod page;
 mod reader;
 mod sidebar;
@@ -13,13 +14,15 @@ use std::cell::{Cell, OnceCell};
 use std::path::PathBuf;
 use std::time::Duration;
 
+use block2::RcBlock;
 use dispatch2::DispatchQueue;
+use engine::worker::Event;
 use objc2::rc::Retained;
 use objc2::runtime::{ProtocolObject, Sel};
 use objc2::{MainThreadMarker, MainThreadOnly, class, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSAutoresizingMaskOptions as Fit, NSBackingStoreType, NSColor, NSMenu,
-    NSMenuItem, NSScreen, NSView, NSWindow, NSWindowButton, NSWindowStyleMask, NSWindowTitleVisibility,
+    NSAlert, NSAlertFirstButtonReturn, NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSApplicationOcclusionState, NSAutoresizingMaskOptions as Fit, NSBackingStoreType, NSColor, NSMenu,
+    NSMenuItem, NSModalResponse, NSScreen, NSView, NSWindow, NSWindowButton, NSWindowStyleMask, NSWindowTitleVisibility,
 };
 use objc2_foundation::{NSNotification, NSObject, NSObjectProtocol, NSPoint, NSSize, NSString};
 
@@ -66,6 +69,33 @@ impl Window {
         while self.take_answer(Duration::ZERO) {}
     }
 
+    /// Lets the person sign in to one more account, or again to one that they have.
+    fn sign_in(&self) {
+        with_mails(|mails| {
+            if let Err(trouble) = mails.sign_in() {
+                self.alert("The account could not be added", &trouble, None);
+            }
+        });
+    }
+
+    /// Hangs on the window while mail keeps coming. macOS shows several one after the other.
+    fn alert(&self, title: &str, text: &str, again: Option<&str>) {
+        let alert = NSAlert::new(self.window.mtm());
+        alert.setMessageText(&NSString::from_str(title));
+        alert.setInformativeText(&NSString::from_str(text));
+        if let Some(again) = again {
+            alert.addButtonWithTitle(&NSString::from_str(again));
+            alert.addButtonWithTitle(&NSString::from_str("Cancel"));
+        }
+        let again = again.is_some();
+        let chosen = RcBlock::new(move |button: NSModalResponse| {
+            if again && button == NSAlertFirstButtonReturn {
+                with_window(Window::sign_in);
+            }
+        });
+        alert.beginSheetModalForWindow_completionHandler(&self.window, Some(&chosen));
+    }
+
     fn take_answer(&self, wait: Duration) -> bool {
         let mut answer = None;
         with_mails(|mails| answer = mails.answered(wait));
@@ -78,6 +108,13 @@ impl Window {
                 measure::listed(took);
             }
             Some(Answer::Counts(counts)) => self.places.count(counts),
+            Some(Answer::Accounts(accounts)) => {
+                with_mails(|mails| *mails.accounts.borrow_mut() = accounts);
+                self.places.fit();
+            }
+            // Edison's words.
+            Some(Answer::SignIn(address)) => self.alert(&format!("Cannot authenticate with {address}"), "", Some("Reconnect")),
+            Some(Answer::Trouble(trouble)) => self.alert("Email needs your attention", &trouble, None),
             None => return false,
         }
         true
@@ -140,7 +177,24 @@ define_class!(
             with_window(|w| w.window.makeKeyAndOrderFront(None));
             // Answers that came before the window was there.
             with_window(Window::take_answers);
+            net::watch(|online| with_mails(|mails| mails.tell(Event::Online(online))));
             measure::start(mtm);
+        }
+
+        #[unsafe(method(applicationDidBecomeActive:))]
+        fn to_front(&self, _note: &NSNotification) {
+            self.front();
+        }
+
+        #[unsafe(method(applicationDidResignActive:))]
+        fn to_back(&self, _note: &NSNotification) {
+            self.front();
+        }
+
+        // Also when the display goes off or the Mac wakes up.
+        #[unsafe(method(applicationDidChangeOcclusionState:))]
+        fn covered(&self, _note: &NSNotification) {
+            self.front();
         }
 
         #[unsafe(method(applicationShouldTerminateAfterLastWindowClosed:))]
@@ -148,7 +202,23 @@ define_class!(
             true
         }
     }
+
+    impl Delegate {
+        #[unsafe(method(addAccount:))]
+        fn add_account(&self, _sender: Option<&NSObject>) {
+            with_window(Window::sign_in);
+        }
+    }
 );
+
+impl Delegate {
+    /// New mail is asked for more often while the person looks at the window.
+    fn front(&self) {
+        let app = NSApplication::sharedApplication(self.mtm());
+        let front = app.isActive() && app.occlusionState().contains(NSApplicationOcclusionState::Visible);
+        with_mails(|mails| mails.tell(Event::Front(front)));
+    }
+}
 
 /// Puts the window on the screen. macOS takes a tenth of a second to get an app going, so this happens before that and not after it.
 fn show(mtm: MainThreadMarker) {
@@ -228,7 +298,7 @@ fn build(mtm: MainThreadMarker) -> Window {
 
 fn menu(app: &NSApplication, mtm: MainThreadMarker) {
     let bar = NSMenu::new(mtm);
-    let app_menu: &[(&str, Sel, &str)] = &[("Close Window", sel!(performClose:), "w"), ("Quit Email", sel!(terminate:), "q")];
+    let app_menu: &[(&str, Sel, &str)] = &[("Add Account...", sel!(addAccount:), ""), ("Close Window", sel!(performClose:), "w"), ("Quit Email", sel!(terminate:), "q")];
     // Without these entries the usual keys do nothing in the search field.
     let edit: &[(&str, Sel, &str)] = &[
         ("Undo", sel!(undo:), "z"), ("Redo", sel!(redo:), "Z"), ("Cut", sel!(cut:), "x"), ("Copy", sel!(copy:), "c"), ("Paste", sel!(paste:), "v"),

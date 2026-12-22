@@ -87,7 +87,7 @@ define_class!(
         #[unsafe(method(drawRect:))]
         fn draw_rect(&self, _dirty: NSRect) {
             if let Some(pen) = Pen::current() {
-                crate::with_mails(|mails| self.draw(&pen, &mails.accounts));
+                crate::with_mails(|mails| self.draw(&pen, &mails.accounts.borrow()));
             }
         }
 
@@ -131,7 +131,7 @@ impl Places {
             y += ROW;
         };
         crate::with_mails(|mails| {
-            for account in &mails.accounts {
+            for account in mails.accounts.borrow().iter() {
                 add(Item::Account(account.id));
                 if self.ivars().open.get() == Some(account.id) {
                     Folder::LISTED.into_iter().for_each(|folder| add(Item::Folder(Some(account.id), folder)));
@@ -141,7 +141,7 @@ impl Places {
         rows
     }
 
-    fn fit(&self) {
+    pub fn fit(&self) {
         let end = self.rows().last().map_or(0.0, |(_, y)| y + ROW + 10.0);
         self.setFrameSize(NSSize::new(WIDTH, end));
         self.setNeedsDisplay(true);

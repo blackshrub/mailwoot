@@ -226,7 +226,7 @@ mod tests {
         let around = Around {
             send: Box::new({ let sent = sent.clone(); move |request, done| sent.borrow_mut().push((request, done)) }),
             tell: Box::new({ let told = told.clone(); move |tell| told.borrow_mut().push(tell) }),
-            keep: Box::new({ let kept = kept.clone(); move |keys| *kept.borrow_mut() = keys.clone() }),
+            keep: Box::new({ let kept = kept.clone(); move |keys| { *kept.borrow_mut() = keys.clone(); true } }),
         };
         let words = Arc::new(Words::open(&dir.join("words")).unwrap());
         // Twenty accounts are known from before, one signs in now.

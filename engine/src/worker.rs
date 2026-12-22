@@ -34,7 +34,7 @@ pub enum Event {
     Answers(Vec<(u16, u64)>, Reply),
     Token(u16, Reply),
     /// The three steps of signing in.
-    Code(Code),
+    Code(Google, Code),
     Exchanged(Reply),
     Known(Token, Reply),
     /// The person looks at the window, or no longer does.
@@ -58,7 +58,7 @@ pub struct Around {
     pub send: Box<dyn Fn(Request, Done)>,
     pub tell: Box<dyn Fn(Tell)>,
     /// Keeps the keys in a safe place.
-    pub keep: Box<dyn Fn(&Keys)>,
+    pub keep: Box<dyn Fn(&Keys) -> bool>,
 }
 
 struct Own {
@@ -133,7 +133,11 @@ impl Worker {
         let mut this = Self { store, words, fed: 0, google, keys, each: vec![], around, back, online: true, every: FRONT, told: String::new() };
         let known = this.store.accounts()?;
         for account in known {
-            this.own(account);
+            let own = this.own(account);
+            if own.key.is_empty() {
+                let address = own.account.address.clone();
+                (this.around.tell)(Tell::SignIn(address));
+            }
         }
         // An address with a key and no account, for when the folder with the mail was thrown away.
         for address in this.keys.keys().cloned().collect::<Vec<_>>() {
@@ -278,11 +282,10 @@ impl Worker {
                     }
                 }
             }
-            Event::Code(code) => {
-                if let Some(google) = &self.google {
-                    let back = self.back.clone();
-                    (self.around.send)(google.exchange(&code), Box::new(move |reply| drop(back.send(Event::Exchanged(reply)))));
-                }
+            Event::Code(google, code) => {
+                let back = self.back.clone();
+                (self.around.send)(google.exchange(&code), Box::new(move |reply| drop(back.send(Event::Exchanged(reply)))));
+                self.google = Some(google);
             }
             Event::Exchanged(reply) => match &reply {
                 Reply::Answer(200, body) if let Some(token) = serde_json::from_slice::<Token>(body).ok().filter(Token::is_enough) => {
@@ -305,7 +308,9 @@ impl Worker {
                     return Ok(());
                 }
                 self.keys.insert(address.clone(), token.refresh_token.clone());
-                (self.around.keep)(&self.keys);
+                if !(self.around.keep)(&self.keys) {
+                    self.trouble("macOS did not let Email save this account in the Keychain. It has to sign in again after the next start.".into());
+                }
                 let own = self.account(&address)?;
                 (own.key, own.token, own.ends, own.next) = (token.refresh_token, token.access_token, now + token.expires_in * 1000, 0);
                 own.sync.poke();

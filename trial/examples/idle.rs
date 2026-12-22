@@ -31,7 +31,7 @@ fn main() {
             }));
         }),
         tell: Box::new(|_| {}),
-        keep: Box::new(|_| {}),
+        keep: Box::new(|_| true),
     };
     let (back, events) = channel();
     let keys: Keys = (0..21).map(|n| (format!("akun{n}@contoh.example"), "kunci".into())).collect();
