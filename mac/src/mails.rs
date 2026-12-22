@@ -47,6 +47,8 @@ pub enum Ask {
     List { number: u64, place: Place, text: String },
     /// The numbers in the sidebar, with those of the folders of the open account.
     Counts { open: Option<u16> },
+    /// The program is up. Before that nothing may take time from it.
+    Gmail,
     /// From the thread that keeps the accounts the same as Gmail.
     Tell(Tell),
 }
@@ -152,6 +154,11 @@ impl Mails {
         Ok(())
     }
 
+    /// Starts asking Gmail.
+    pub fn go_online(&self) {
+        self.send(Ask::Gmail);
+    }
+
     /// For the thread that asks Gmail.
     pub fn tell(&self, event: Event) {
         let _ = self.events.send(event);
@@ -244,7 +251,7 @@ fn work(dir: &Path, asked: &Receiver<Ask>, answer: &Sender<Answer>, gmail: Gmail
     let (mut number, mut place, mut text) = (0, START, String::new());
     let (mut shown, mut counted, mut open) = (Arc::default(), Counts::default(), None);
     let mut top = vec![];
-    let (mut stale, mut refreshed) = (false, Instant::now());
+    let (mut stale, mut refreshed, mut up) = (false, Instant::now(), false);
     loop {
         let next = if stale { asked.recv_timeout(PAUSE.saturating_sub(refreshed.elapsed())) } else { asked.recv().map_err(|_| RecvTimeoutError::Disconnected) };
         if matches!(next, Err(RecvTimeoutError::Disconnected)) {
@@ -255,6 +262,7 @@ fn work(dir: &Path, asked: &Receiver<Ask>, answer: &Sender<Answer>, gmail: Gmail
             match ask {
                 Ask::List { number: n, place: p, text: t } => (list, number, place, text) = (true, n, p, t),
                 Ask::Counts { open: account } => (counts, open) = (true, account),
+                Ask::Gmail => up = true,
                 Ask::Tell(Tell::News(news)) => {
                     news.changed.iter().for_each(|mail| index.put(mail));
                     news.gone.iter().for_each(|mail| index.remove(*mail));
@@ -317,7 +325,7 @@ fn work(dir: &Path, asked: &Receiver<Ask>, answer: &Sender<Answer>, gmail: Gmail
         }
         // The first list is out. Now there is time to get the search ready, and then to ask Gmail.
         let words = open_words(&mut words, dir)?;
-        if let Some(gmail) = gmail.take() {
+        if up && let Some(gmail) = gmail.take() {
             let (dir, words) = (dir.to_path_buf(), words.clone());
             std::thread::Builder::new().name("gmail".into()).spawn(move || ask_gmail(&dir, words, &gmail))?;
         }

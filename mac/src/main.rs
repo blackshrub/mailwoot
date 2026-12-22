@@ -196,6 +196,11 @@ define_class!(
 
     // SAFETY: the methods have the signatures that AppKit calls.
     unsafe impl NSApplicationDelegate for Delegate {
+        #[unsafe(method(applicationWillFinishLaunching:))]
+        fn launching(&self, _note: &NSNotification) {
+            measure::mark("app mulai");
+        }
+
         #[unsafe(method(applicationDidFinishLaunching:))]
         fn launched(&self, _note: &NSNotification) {
             let mtm = self.mtm();
@@ -208,6 +213,7 @@ define_class!(
             net::watch(|online| with_mails(|mails| mails.tell(Event::Online(online))));
             notify::listen(self);
             notify::stay_awake();
+            with_mails(Mails::go_online);
             measure::start(mtm);
         }
 
@@ -286,7 +292,11 @@ fn show(mtm: MainThreadMarker) {
     measure::mark("gambar terkirim");
     measure::proof(&window.window);
     WINDOW.with(|w| w.set(window).ok());
-    DispatchQueue::main().exec_async(|| with_window(|w| w.reader.load()));
+    DispatchQueue::main().exec_async(|| {
+        measure::mark("panel baca mulai");
+        with_window(|w| w.reader.load());
+        measure::mark("panel baca dibuat");
+    });
 }
 
 fn build(mtm: MainThreadMarker) -> Window {

@@ -357,7 +357,7 @@ impl Ticker {
             "cari_ms": lists(true, |l| l.1), "cari_bagian_mesin_ms": lists(true, |l| l.2), "cari_terlama": slowest.map(|s| s.0),
             "pindah_tempat_ms": lists(false, |l| l.1),
             "mulai_ms": run.start.round(), "mulai_tahap": steps(), "layar_hz": (1.0 / run.period).round(),
-            "klik_pertama_ms": spread(&run.near[..1]), "klik_tetangga_ms": spread(&run.near[1..]), "klik_jauh_ms": spread(&run.far),
+            "klik_pertama_ms": spread(run.near.get(..1).unwrap_or_default()), "klik_tetangga_ms": spread(run.near.get(1..).unwrap_or_default()), "klik_jauh_ms": spread(&run.far),
             "gulir": scrolling, "baris_hidup": rows(), "memori": run.memory, "cpu_diam_persen": spread(&run.idle.iter().map(|part| part.iter().map(|(_, used)| used).sum()).collect::<Vec<_>>()), "cpu_diam_per_proses": run.idle,
         });
         write(&self.ivars().out, &result);

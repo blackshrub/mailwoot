@@ -39,6 +39,13 @@ main() {
   du -sk "$dir/data"/* >>"$dir/isi.txt"
   echo "Jendela email akan terbuka dan bergerak sendiri sekitar 1 menit."
   echo "Mohon jangan sentuh Mac sampai muncul tulisan Selesai di sini."
+  # The start alone, eight times. The first one is after macOS has checked the new app, the others are like any other day.
+  for i in 1 2 3 4 5 6 7 8; do
+    open -n --stdout "$dir/catatan.txt" --stderr "$dir/catatan.txt" "$dir/Email.app" --args --data "$dir/data" --uji "$dir/mulai-$i.json" --mulai 2>>"$dir/buka.txt"
+    n=0
+    while [ ! -f "$dir/mulai-$i.json" ] && [ $n -lt 40 ]; do sleep 0.25; n=$((n + 1)); done
+    sleep 1
+  done
   open -n --stdout "$dir/catatan.txt" --stderr "$dir/catatan.txt" "$dir/Email.app" --args --data "$dir/data" --uji "$dir/hasil.json" 2>>"$dir/buka.txt"
   n=0
   while [ ! -f "$dir/hasil.json" ] && [ $n -lt 150 ]; do
