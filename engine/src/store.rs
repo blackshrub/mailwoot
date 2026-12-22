@@ -279,6 +279,11 @@ impl Store {
         Ok(done)
     }
 
+    /// The word index starts from nothing, so all mails wait for it again.
+    pub fn feed_all(&self) -> Result<()> {
+        self.0.execute("INSERT OR IGNORE INTO unread_words SELECT id FROM mails", []).map(drop)
+    }
+
     /// These mails are in the word index for good.
     pub fn fed(&mut self, mails: &[u32]) -> Result<()> {
         self.step(|step| {
@@ -390,6 +395,16 @@ mod tests {
         assert_eq!(store.feed(&words, &mut 0, 100).unwrap(), 3);
         store.fed(&words.flush().unwrap()).unwrap();
         assert_eq!(store.feed(&words, &mut 0, 100).unwrap(), 0);
+        assert!(!words.is_new());
+        // Word files of an earlier version are thrown away, and everything is read again.
+        for file in std::fs::read_dir(dir.join("words")).unwrap() {
+            std::fs::write(file.unwrap().path(), "a list and wrd1").unwrap();
+        }
+        let again = Words::open(&dir.join("words")).unwrap();
+        assert!(again.is_new() && std::fs::read_dir(dir.join("words")).unwrap().next().is_none());
+        store.feed_all().unwrap();
+        assert_eq!(store.feed(&again, &mut 0, 100).unwrap(), 3);
+        store.fed(&again.flush().unwrap()).unwrap();
         assert_eq!(hits(&Words::open(&dir.join("words")).unwrap(), "same"), 1);
         std::fs::remove_dir_all(&dir).unwrap();
     }

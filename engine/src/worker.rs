@@ -177,6 +177,9 @@ impl Worker {
     /// `back` leads to the receiver that `run` gets. Without `google` nothing goes out.
     pub fn new(store: Store, words: Arc<Words>, google: Option<Google>, keys: Keys, around: Around, back: Sender<Event>) -> Result<Self> {
         let mut this = Self { store, words, fed: 0, google, keys, each: vec![], around, back, online: true, every: FRONT, told: String::new(), undo: None, waiting: BTreeMap::new(), search: 0 };
+        if this.words.is_new() {
+            this.store.feed_all()?;
+        }
         let known = this.store.accounts()?;
         for account in known {
             let own = this.own(account);

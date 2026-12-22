@@ -1,19 +1,21 @@
 //! Which mails hold a word that starts like this? Asked again at every key, so it has to be done within one picture of the screen.
 //!
 //! Sorted files that never change once written, plus the newest mails in memory. A file has the words in order and one list of mails
-//! for each. Everything here can be made again from the store. On 230,000 mails this was ten times as fast as Tantivy and twenty times
-//! as fast as SQLite's FTS5 (22 December 2026, see the plan), with the same results.
-use std::collections::HashMap;
+//! for each. Everything here can be made again from the store. On 230,000 mails 95 of 100 keys were answered within 3.9 ms, against 73
+//! for SQLite's FTS5 and 147 for Tantivy, from a smaller file than theirs and with the same results (22 December 2026, `race/search`).
+use std::cmp::Ordering as Order;
 use std::fs::{self, File};
+use std::hash::Hasher;
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use memmap2::Mmap;
 use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
 use crate::bits::Bits;
-use crate::hash::Quick;
+use crate::hash::Hash;
 
 /// The parts of a mail, one bit each.
 pub const FROM: u8 = 1;
@@ -85,107 +87,529 @@ pub fn marked(text: &str, marks: &[String]) -> Vec<(usize, usize)> {
     found
 }
 
-/// The newest mails. An entry is the number of a mail and four bits for its parts.
+/// The newest mails. Every word has a number, and the entries lie in the order in which they came, so that adding one writes to one place
+/// and does not look for the list of its word. An entry is the number of a word, and the number of a mail with four bits for its parts.
 #[derive(Default)]
 struct Fresh {
-    lists: HashMap<Box<str>, Vec<u32>, Quick>,
+    /// The number of a word plus one, at the place that its hash gives.
+    slots: Vec<u32>,
+    terms: Vec<Term>,
+    letters: Vec<u8>,
+    entries: Vec<(u32, u32)>,
     mails: Vec<u32>,
-    size: usize,
+}
+
+struct Term {
+    hash: u32,
+    at: u32,
+    /// Its newest entry.
+    last: u32,
 }
 
 impl Fresh {
+    fn word(&self, n: usize) -> &[u8] {
+        &self.letters[self.terms[n].at as usize..self.terms.get(n + 1).map_or(self.letters.len(), |next| next.at as usize)]
+    }
+
+    /// The number of a word, or the free slot where it belongs.
+    fn seek(&self, word: &[u8], hash: u32) -> Result<usize, usize> {
+        let last = self.slots.len() - 1;
+        let mut slot = hash as usize & last;
+        while let Some(n) = (self.slots[slot] as usize).checked_sub(1) {
+            if self.terms[n].hash == hash && self.word(n) == word {
+                return Ok(n);
+            }
+            slot = (slot + 1) & last;
+        }
+        Err(slot)
+    }
+
+    fn grow(&mut self) {
+        let size = (self.slots.len() * 2).max(1 << 12);
+        self.slots = vec![0; size];
+        for (n, term) in self.terms.iter().enumerate() {
+            let mut slot = term.hash as usize & (size - 1);
+            while self.slots[slot] != 0 {
+                slot = (slot + 1) & (size - 1);
+            }
+            self.slots[slot] = n as u32 + 1;
+        }
+    }
+
     fn add(&mut self, mail: u32, part: u8, text: &str) {
         split(text, |word| {
-            if !self.lists.contains_key(word) {
-                self.lists.insert(word.into(), vec![]);
-                self.size += 64 + word.len();
+            if self.terms.len() * 2 >= self.slots.len() {
+                self.grow();
             }
-            let list = self.lists.get_mut(word).expect("it was put there");
-            match list.last_mut() {
-                Some(last) if *last >> 4 == mail => *last |= u32::from(part),
+            let hash = hash(word.as_bytes());
+            let n = self.seek(word.as_bytes(), hash).unwrap_or_else(|slot| {
+                self.terms.push(Term { hash, at: self.letters.len() as u32, last: u32::MAX });
+                self.letters.extend(word.as_bytes());
+                self.slots[slot] = self.terms.len() as u32;
+                self.terms.len() - 1
+            });
+            let last = &mut self.terms[n].last;
+            match self.entries.get_mut(*last as usize) {
+                Some(entry) if entry.1 >> 4 == mail => entry.1 |= u32::from(part),
                 _ => {
-                    list.push(mail << 4 | u32::from(part));
-                    self.size += 6;
+                    *last = self.entries.len() as u32;
+                    self.entries.push((n as u32, mail << 4 | u32::from(part)));
                 }
             }
         });
     }
 
-    fn write(&self, path: &Path) -> io::Result<()> {
-        let mut words: Vec<_> = self.lists.iter().collect();
-        words.sort_unstable();
-        let mut out = Writer::new(path)?;
-        for (word, list) in words {
-            let mut list = list.clone();
-            // Mails come in any order, and the same one may come twice after a crash.
-            list.sort_unstable();
-            out.list(word.as_bytes(), list.into_iter())?;
+    fn size(&self) -> usize {
+        self.entries.len() * 8 + self.terms.len() * 12 + self.slots.len() * 4 + self.letters.len()
+    }
+
+    /// As a file has them.
+    fn pack(&self) -> io::Result<Vec<u8>> {
+        // Where the list of each word starts, then all entries by word.
+        let mut ends = vec![0u32; self.terms.len() + 1];
+        self.entries.iter().for_each(|(n, _)| ends[*n as usize + 1] += 1);
+        for n in 1..ends.len() {
+            ends[n] += ends[n - 1];
         }
-        out.close()
+        let starts = ends.clone();
+        let mut lists = vec![0; self.entries.len()];
+        for (n, entry) in &self.entries {
+            let at = &mut ends[*n as usize];
+            lists[*at as usize] = *entry;
+            *at += 1;
+        }
+        let mut words: Vec<(u64, u32)> = (0..self.terms.len()).map(|n| (key(self.word(n)), n as u32)).collect();
+        words.sort_unstable_by(|(a, n), (b, m)| a.cmp(b).then_with(|| self.word(*n as usize).cmp(self.word(*m as usize))));
+        let (mut out, mut packed) = (Writer::new(vec![]), vec![]);
+        for (_, n) in words {
+            let n = n as usize;
+            pack(&mut lists[starts[n] as usize..starts[n + 1] as usize], &mut packed);
+            out.word(self.word(n), &packed)?;
+        }
+        out.close(vec![])
+    }
+
+    fn find(&self, word: &[u8], whole: bool, mark: &mut impl FnMut(u32)) {
+        let hits: Vec<bool> = (0..self.terms.len()).map(|n| if whole { self.word(n) == word } else { self.word(n).starts_with(word) }).collect();
+        self.entries.iter().filter(|(n, _)| hits[*n as usize]).for_each(|(_, entry)| mark(*entry));
     }
 }
 
-/// lists | words | where each word starts | where each list starts | number of words, bytes of words, bytes of lists, mark
-struct Writer {
-    out: BufWriter<File>,
-    path: PathBuf,
-    words: Vec<u8>,
-    word_at: Vec<u8>,
-    list_at: Vec<u8>,
-    at: usize,
-    list: Vec<u8>,
+fn hash(word: &[u8]) -> u32 {
+    let mut hash = Hash::default();
+    hash.write(word);
+    hash.finish() as u32
 }
 
-const MARK: &[u8; 4] = b"wrd1";
+fn four_letters(word: &[u8]) -> [u8; 4] {
+    std::array::from_fn(|n| word.get(n).copied().unwrap_or(0))
+}
+
+/// The first eight letters as a number that sorts like the word.
+fn key(word: &[u8]) -> u64 {
+    let mut eight = [0; 8];
+    let len = word.len().min(8);
+    eight[..len].copy_from_slice(&word[..len]);
+    u64::from_be_bytes(eight)
+}
+
+/// Where a list begins: how many low bits of a distance are written as they are, which part most entries have, and whether all have it.
+/// Then for each entry the high bits of the distance to the mail before it as so many zeros and a one, its low bits, and the parts: a one
+/// for the usual part, or a zero and the four bits. Zeros up to the end of the list are no entry. (Rice's code, which comes within a few
+/// hundredths of what lists of numbers like these need at least.) One mail with the word in its text is the most common list by far, and
+/// is three bytes.
+fn pack(entries: &mut [u32], out: &mut Vec<u8>) {
+    out.clear();
+    // Mails come in any order, and the same one may come twice after a crash.
+    if !entries.is_sorted_by(|a, b| a >> 4 < b >> 4) {
+        entries.sort_unstable();
+    }
+    let (mut count, mut of) = (0, [0; 16]);
+    for n in 0..entries.len() {
+        if count > 0 && entries[count - 1] >> 4 == entries[n] >> 4 {
+            of[entries[count - 1] as usize & 15] -= 1;
+            entries[count - 1] |= entries[n];
+        } else {
+            entries[count] = entries[n];
+            count += 1;
+        }
+        of[entries[count - 1] as usize & 15] += 1;
+    }
+    let entries = &entries[..count];
+    let Some(last) = entries.last().map(|entry| entry >> 4) else { return };
+    if count == 1 && last >> 24 == 0 && entries[0] & 15 == u32::from(BODY) {
+        return out.extend(&last.to_le_bytes()[..3]);
+    }
+    let usual = (0..4).max_by_key(|at| of[1 << at]).expect("there are four parts");
+    let same = of[1 << usual] == count;
+    let low = ((u64::from(last) + 1) * 7 / 10 / count as u64).max(1).ilog2();
+    out.push((low | usual << 5 | u32::from(same) << 7) as u8);
+    // Not one byte at a time: this is where most of the time of building goes.
+    let (mut bits, mut full) = (0u64, 0);
+    let mut put = |value: u64, count: u32| {
+        bits |= value << full;
+        full += count;
+        if full >= 32 {
+            out.extend((bits as u32).to_le_bytes());
+            bits >>= 32;
+            full -= 32;
+        }
+    };
+    let mut next = 0;
+    for entry in entries {
+        let far = (entry >> 4) - next;
+        next = (entry >> 4) + 1;
+        let mut high = far >> low;
+        while high > 31 {
+            put(0, 32);
+            high -= 32;
+        }
+        put(1 << high, high + 1);
+        let (rest, parts) = (u64::from(far) & ((1 << low) - 1), entry & 15);
+        if same {
+            put(rest, low);
+        } else if parts == 1 << usual {
+            put(rest | 1 << low, low + 1);
+        } else {
+            put(rest | u64::from(parts) << (low + 1), low + 5);
+        }
+    }
+    out.extend(&bits.to_le_bytes()[..full.div_ceil(8) as usize]);
+    // Three bytes mean something else.
+    while out.len() < 4 {
+        out.push(0);
+    }
+}
+
+#[inline]
+fn unpack(list: &[u8], mut each: impl FnMut(u32)) {
+    if let [a, b, c] = *list {
+        return each(u32::from_le_bytes([a, b, c, 0]) << 4 | u32::from(BODY));
+    }
+    let Some((&head, bits)) = list.split_first() else { return };
+    let (low, usual, same) = (u32::from(head & 31), 1 << (head >> 5 & 3), head >> 7 == 1);
+    // At least 57 bits from `at` on, with zeros after the end.
+    let look = |at: usize| {
+        let from = at >> 3;
+        let eight = match bits.get(from..from + 8) {
+            Some(eight) => eight.try_into().expect("eight bytes"),
+            None => {
+                let (mut eight, rest) = ([0; 8], bits.get(from..).unwrap_or_default());
+                eight[..rest.len()].copy_from_slice(rest);
+                eight
+            }
+        };
+        u64::from_le_bytes(eight) >> (at & 7)
+    };
+    let (mut at, mut next) = (0, 0u32);
+    loop {
+        let (mut seen, mut high) = (look(at), 0);
+        while seen == 0 {
+            let zeros = 64 - (at & 7);
+            at += zeros;
+            high += zeros as u32;
+            if at >> 3 >= bits.len() {
+                return;
+            }
+            seen = look(at);
+        }
+        let zeros = seen.trailing_zeros();
+        at += zeros as usize + 1;
+        // Low bits and parts are 32 at most.
+        seen = if zeros < 24 { seen >> (zeros + 1) } else { look(at) };
+        let mail = next.wrapping_add((high + zeros) << low | seen as u32 & ((1 << low) - 1));
+        next = mail.wrapping_add(1);
+        at += low as usize;
+        seen >>= low;
+        let parts = if same {
+            usual
+        } else if seen & 1 == 1 {
+            at += 1;
+            usual
+        } else {
+            at += 5;
+            seen as u32 >> 1 & 15
+        };
+        each(mail << 4 | parts);
+    }
+}
+
+/// So many words lie together. Each is written as what differs from the one before it.
+const BLOCK: usize = 32;
+/// A beginning of up to three letters whose words have lists of more bytes than this gets one list of its own, if that is much shorter.
+const WIDE: usize = 64 << 10;
+/// Only in files from this size on. In smaller ones the lists themselves are read soon enough.
+const LARGE: usize = 8 << 20;
+
+/// blocks | lists of beginnings | first eight letters of each block | where each block starts | the beginnings with their lists |
+/// number of words, of blocks and of beginnings, mark. A block: bytes of its words | words, each with the length of its list | lists.
+struct Writer<W> {
+    out: W,
+    at: usize,
+    count: usize,
+    keys: Vec<u8>,
+    starts: Vec<u8>,
+    words: Vec<u8>,
+    lists: Vec<u8>,
+    last: Vec<u8>,
+}
+
+const MARK: &[u8; 4] = b"wrd2";
+const OLD: &[u8; 4] = b"wrd1";
 const FOOT: usize = 16;
 
 fn small(n: usize) -> io::Result<[u8; 4]> {
     u32::try_from(n).map(u32::to_le_bytes).map_err(|_| io::Error::other("a word file may not pass 4 GB"))
 }
 
-impl Writer {
-    fn new(path: &Path) -> io::Result<Self> {
-        let out = BufWriter::with_capacity(1 << 20, File::create(path.with_extension("part"))?);
-        Ok(Self { out, path: path.into(), words: vec![], word_at: vec![], list_at: vec![], at: 0, list: vec![] })
+impl<W: Write> Writer<W> {
+    fn new(out: W) -> Self {
+        Self { out, at: 0, count: 0, keys: vec![], starts: vec![], words: vec![], lists: vec![], last: vec![] }
     }
 
-    /// Words must come in rising order, and so must the entries. Entries of the same mail become one.
-    fn list(&mut self, word: &[u8], entries: impl Iterator<Item = u32>) -> io::Result<()> {
-        self.list.clear();
-        let mut entries = entries.peekable();
-        let mut before = 0;
-        while let Some(mut entry) = entries.next() {
-            while let Some(same) = entries.next_if(|next| next >> 4 == entry >> 4) {
-                entry |= same;
-            }
-            let mut n = entry - (before << 4);
-            before = entry >> 4;
-            while n >= 128 {
-                self.list.push(n as u8 | 128);
-                n >>= 7;
-            }
-            self.list.push(n as u8);
+    /// Words must come in rising order.
+    fn word(&mut self, word: &[u8], list: &[u8]) -> io::Result<()> {
+        if self.count.is_multiple_of(BLOCK) {
+            self.block()?;
+            self.keys.extend(key(word).to_le_bytes());
+            self.starts.extend(small(self.at)?);
+            self.last.clear();
         }
-        self.word_at.extend(small(self.words.len())?);
-        self.list_at.extend(small(self.at)?);
-        self.words.extend(word);
-        self.at += self.list.len();
-        self.out.write_all(&self.list)
+        let shared = word.iter().zip(&self.last).take_while(|(a, b)| a == b).count();
+        let own = word.len() - shared;
+        if shared < 16 && own < 16 {
+            self.words.push((shared << 4 | own) as u8);
+        } else {
+            self.words.extend([0, shared as u8, own as u8]);
+        }
+        self.words.extend(&word[shared..]);
+        let mut len = list.len();
+        while len >= 128 {
+            self.words.push(len as u8 | 128);
+            len >>= 7;
+        }
+        self.words.push(len as u8);
+        self.lists.extend(list);
+        self.last.truncate(shared);
+        self.last.extend(&word[shared..]);
+        self.count += 1;
+        Ok(())
     }
 
-    fn close(mut self) -> io::Result<()> {
-        let count = self.word_at.len() / 4;
-        self.word_at.extend(small(self.words.len())?);
-        self.list_at.extend(small(self.at)?);
-        for part in [&self.words, &self.word_at, &self.list_at] {
+    fn block(&mut self) -> io::Result<()> {
+        if !self.words.is_empty() {
+            self.out.write_all(&(self.words.len() as u16).to_le_bytes())?;
+            self.out.write_all(&self.words)?;
+            self.out.write_all(&self.lists)?;
+            self.at += 2 + self.words.len() + self.lists.len();
+            self.words.clear();
+            self.lists.clear();
+        }
+        Ok(())
+    }
+
+    fn close(mut self, wide: Vec<Wide>) -> io::Result<W> {
+        self.block()?;
+        self.starts.extend(small(self.at)?);
+        let mut table = vec![];
+        for (start, list) in &wide {
+            table.extend(start);
+            table.extend(small(self.at)?);
+            table.extend(small(list.len())?);
+            self.out.write_all(list)?;
+            self.at += list.len();
+        }
+        for part in [&self.keys, &self.starts, &table] {
             self.out.write_all(part)?;
         }
-        for n in [count, self.words.len(), self.at] {
+        for n in [self.count, self.keys.len() / 8, wide.len()] {
             self.out.write_all(&small(n)?)?;
         }
         self.out.write_all(MARK)?;
-        self.out.into_inner()?.sync_all()?;
-        fs::rename(self.path.with_extension("part"), &self.path)
+        Ok(self.out)
+    }
+}
+
+/// A beginning, and the list of all mails that have a word like that.
+type Wide = ([u8; 4], Vec<u8>);
+
+/// The lists for beginnings, each first letter on its own, by as many threads as there are processors.
+fn wide(blocks: Blocks) -> Vec<Wide> {
+    let letters: Vec<u8> = (b'0'..=b'9').chain(b'a'..=b'z').collect();
+    let (next, done) = (AtomicUsize::new(0), Mutex::new(vec![]));
+    std::thread::scope(|threads| {
+        for _ in 0..std::thread::available_parallelism().map_or(1, |n| n.get().min(8)) {
+            threads.spawn(|| {
+                let (mut parts, mut entries) = (vec![], vec![]);
+                while let Some(first) = letters.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    let mut starts = vec![vec![*first]];
+                    while let Some(start) = starts.pop() {
+                        if blocks.bytes_of(&start) < WIDE {
+                            continue;
+                        }
+                        if start.len() < 3 {
+                            starts.extend(letters.iter().map(|next| [&start[..], &[*next]].concat()));
+                        }
+                        let mut bytes = 0;
+                        parts.fill(0u8);
+                        blocks.each(&start, false, |found| {
+                            bytes += found.len();
+                            unpack(found, |entry| {
+                                let mail = entry as usize >> 4;
+                                if mail >= parts.len() {
+                                    parts.resize(mail + mail / 4 + 1, 0);
+                                }
+                                parts[mail] |= entry as u8 & 15;
+                            });
+                        });
+                        entries.clear();
+                        entries.extend(parts.iter().enumerate().filter(|(_, parts)| **parts != 0).map(|(mail, parts)| (mail as u32) << 4 | u32::from(*parts)));
+                        let mut list = vec![];
+                        pack(&mut entries, &mut list);
+                        if bytes > WIDE && list.len() * 4 < bytes {
+                            done.lock().expect("no thread panics while it holds this").push((four_letters(&start), list));
+                        }
+                    }
+                }
+            });
+        }
+    });
+    done.into_inner().expect("no thread panics while it holds this")
+}
+
+/// Makes a file that is either whole or not there.
+fn keep(path: &Path, write: impl FnOnce(File) -> io::Result<File>) -> io::Result<()> {
+    let part = path.with_extension("part");
+    write(File::options().read(true).write(true).create(true).truncate(true).open(&part)?)?.sync_all()?;
+    fs::rename(part, path)
+}
+
+fn four(bytes: &[u8], n: usize) -> usize {
+    u32::from_le_bytes(bytes[4 * n..4 * n + 4].try_into().expect("four bytes")) as usize
+}
+
+/// The words of a file and their lists.
+#[derive(Clone, Copy)]
+struct Blocks<'a> {
+    bytes: &'a [u8],
+    keys: &'a [u8],
+    starts: &'a [u8],
+    count: usize,
+}
+
+impl<'a> Blocks<'a> {
+    /// The first block whose first word does not come before `word`.
+    fn seek(&self, word: &[u8]) -> usize {
+        let (mut low, mut high, wanted) = (0, self.keys.len() / 8, key(word));
+        while low < high {
+            let middle = low.midpoint(high);
+            let first = u64::from_le_bytes(self.keys[8 * middle..8 * middle + 8].try_into().expect("eight bytes"));
+            let before = first < wanted || first == wanted && word.len() > 8 && {
+                let mut words = self.from(middle);
+                words.next() && words.word.as_slice() < word
+            };
+            if before { low = middle + 1 } else { high = middle }
+        }
+        low
+    }
+
+    fn from(self, block: usize) -> Cursor<'a> {
+        Cursor { all: self, block, left: 0, words: &[], lists: &[], word: Vec::with_capacity(LONGEST), key: 0, list: &[] }
+    }
+
+    /// About how many bytes the words that begin like this have in the file, or somewhat more.
+    fn bytes_of(&self, start: &[u8]) -> usize {
+        let mut after = start.to_vec();
+        *after.last_mut().expect("at least one letter") += 1;
+        four(self.starts, self.seek(&after)) - four(self.starts, self.seek(start).saturating_sub(1))
+    }
+
+    /// Hands over the list of `word`, or of every word that begins like it.
+    fn each(&self, word: &[u8], whole: bool, mut each: impl FnMut(&'a [u8])) {
+        let mut words = self.from(self.seek(word).saturating_sub(1));
+        while words.next() {
+            if words.word.starts_with(word) && (!whole || words.word.len() == word.len()) {
+                each(words.list);
+            } else if words.word.as_slice() > word {
+                return;
+            }
+        }
+    }
+}
+
+struct Cursor<'a> {
+    all: Blocks<'a>,
+    /// The next block, and what is left of this one.
+    block: usize,
+    left: usize,
+    words: &'a [u8],
+    lists: &'a [u8],
+    word: Vec<u8>,
+    /// The start of the word as a number, which is faster to compare.
+    key: u64,
+    list: &'a [u8],
+}
+
+impl Cursor<'_> {
+    fn next(&mut self) -> bool {
+        if self.left == 0 {
+            if self.block * BLOCK >= self.all.count {
+                return false;
+            }
+            let block = &self.all.bytes[four(self.all.starts, self.block)..four(self.all.starts, self.block + 1)];
+            (self.words, self.lists) = block[2..].split_at(usize::from(u16::from_le_bytes([block[0], block[1]])));
+            self.left = (self.all.count - self.block * BLOCK).min(BLOCK);
+            self.block += 1;
+            self.word.clear();
+        }
+        self.left -= 1;
+        let (shared, own, at) = match self.words[0] {
+            0 => (usize::from(self.words[1]), usize::from(self.words[2]), 3),
+            both => (usize::from(both >> 4), usize::from(both & 15), 1),
+        };
+        self.word.truncate(shared);
+        self.word.extend(&self.words[at..at + own]);
+        self.key = key(&self.word);
+        self.words = &self.words[at + own..];
+        let (mut len, mut shift) = (0, 0);
+        loop {
+            let byte = self.words[0];
+            self.words = &self.words[1..];
+            len |= usize::from(byte & 127) << shift;
+            shift += 7;
+            if byte < 128 {
+                break;
+            }
+        }
+        (self.list, self.lists) = self.lists.split_at(len);
+        true
+    }
+}
+
+/// Where the parts of a file are.
+#[derive(Clone, Copy)]
+struct Layout {
+    count: usize,
+    keys: usize,
+    starts: usize,
+    wide: usize,
+}
+
+impl Layout {
+    fn of(bytes: &[u8]) -> io::Result<Self> {
+        let broken = || io::Error::other("this word file is damaged");
+        let foot = bytes.len().checked_sub(FOOT).filter(|_| bytes.ends_with(MARK)).ok_or_else(broken)?;
+        let [count, blocks, wides] = [0, 1, 2].map(|n| four(&bytes[foot..], n));
+        let keys = foot.checked_sub(12 * wides + 4 * (blocks + 1) + 8 * blocks).ok_or_else(broken)?;
+        let starts = keys + 8 * blocks;
+        if count.div_ceil(BLOCK) != blocks || four(&bytes[starts..], blocks) > keys {
+            return Err(broken());
+        }
+        Ok(Self { count, keys, starts, wide: starts + 4 * (blocks + 1) })
+    }
+
+    fn blocks(self, bytes: &[u8]) -> Blocks<'_> {
+        Blocks { bytes, keys: &bytes[self.keys..self.starts], starts: &bytes[self.starts..self.wide], count: self.count }
     }
 }
 
@@ -194,92 +618,74 @@ struct Segment {
     path: PathBuf,
     /// The first and last of the numbered files that went into this one.
     span: (u32, u32),
-    count: usize,
-    words: usize,
-    word_at: usize,
-    list_at: usize,
+    layout: Layout,
 }
 
 impl Segment {
-    fn open(path: PathBuf, span: (u32, u32)) -> io::Result<Self> {
+    /// None for a file of an earlier version.
+    fn open(path: PathBuf, span: (u32, u32)) -> io::Result<Option<Self>> {
         // SAFETY: only this program writes the file, and never again once it has this name.
         let map = unsafe { Mmap::map(&File::open(&path)?)? };
-        let broken = || io::Error::other("this word file is damaged");
-        let foot = map.len().checked_sub(FOOT).map(|at| &map[at..]).filter(|foot| foot.ends_with(MARK)).ok_or_else(broken)?;
-        let [count, words, lists] = [0, 4, 8].map(|at| u32::from_le_bytes(foot[at..at + 4].try_into().expect("four bytes")) as usize);
-        if map.len() != lists + words + 8 * (count + 1) + FOOT {
-            return Err(broken());
+        if map.ends_with(OLD) {
+            return Ok(None);
         }
-        let word_at = lists + words;
-        Ok(Self { words: lists, word_at, list_at: word_at + 4 * (count + 1), map, path, span, count })
+        Ok(Some(Self { layout: Layout::of(&map)?, map, path, span }))
     }
 
-    fn number(&self, table: usize, n: usize) -> usize {
-        let at = table + 4 * n;
-        u32::from_le_bytes(self.map[at..at + 4].try_into().expect("four bytes")) as usize
-    }
-
-    fn word(&self, n: usize) -> &[u8] {
-        &self.map[self.words + self.number(self.word_at, n)..self.words + self.number(self.word_at, n + 1)]
-    }
-
-    fn list(&self, n: usize) -> Entries<'_> {
-        Entries { bytes: &self.map[self.number(self.list_at, n)..self.number(self.list_at, n + 1)], mail: 0 }
-    }
-
-    /// The first word from `from` on for which `before` no longer holds.
-    fn seek(&self, from: usize, before: impl Fn(&[u8]) -> bool) -> usize {
-        let (mut low, mut high) = (from, self.count);
-        while low < high {
-            let middle = low.midpoint(high);
-            if before(self.word(middle)) { low = middle + 1 } else { high = middle }
+    fn find(&self, word: &[u8], whole: bool, mark: &mut impl FnMut(u32)) {
+        let start = four_letters(word);
+        let mut wide = self.map[self.layout.wide..self.map.len() - FOOT].chunks_exact(12);
+        match wide.find(|wide| !whole && word.len() < 4 && wide[..4] == start) {
+            Some(wide) => unpack(&self.map[four(wide, 1)..four(wide, 1) + four(wide, 2)], mark),
+            None => self.layout.blocks(&self.map).each(word, whole, |list| unpack(list, &mut *mark)),
         }
-        low
     }
 }
 
-/// Each entry is stored as its distance from the start of the mail before it, seven bits to a byte.
-struct Entries<'a> {
-    bytes: &'a [u8],
-    mail: u32,
-}
-
-impl Iterator for Entries<'_> {
-    type Item = u32;
-
-    #[inline]
-    fn next(&mut self) -> Option<u32> {
-        let (mut n, mut shift) = (0, 0);
-        loop {
-            let (&byte, rest) = self.bytes.split_first()?;
-            self.bytes = rest;
-            n |= u32::from(byte & 127) << shift;
-            if byte < 128 {
-                break;
+fn merge(parts: &[Blocks], path: &Path) -> io::Result<()> {
+    keep(path, |file| {
+        let mut out = Writer::new(BufWriter::with_capacity(1 << 18, file));
+        let mut parts: Vec<Cursor> = parts.iter().map(|part| part.from(0)).collect();
+        parts.retain_mut(Cursor::next);
+        let (mut word, mut entries, mut packed, mut same) = (vec![], vec![], vec![], vec![]);
+        while let Some(first) = parts.iter().map(|part| part.key).min() {
+            same.clear();
+            for n in (0..parts.len()).filter(|n| parts[*n].key == first) {
+                match same.first().map_or(Order::Equal, |best: &usize| parts[n].word.cmp(&parts[*best].word)) {
+                    Order::Less => same = vec![n],
+                    Order::Equal => same.push(n),
+                    Order::Greater => {}
+                }
             }
-            shift = (shift + 7).min(28);
-        }
-        let entry = (self.mail << 4).wrapping_add(n);
-        self.mail = entry >> 4;
-        Some(entry)
-    }
-}
-
-fn merge(parts: &[Arc<Segment>], path: &Path) -> io::Result<()> {
-    let mut out = Writer::new(path)?;
-    let mut at = vec![0; parts.len()];
-    while let Some(word) = parts.iter().zip(&at).filter(|(part, n)| **n < part.count).map(|(part, n)| part.word(*n)).min() {
-        let mut entries = vec![];
-        for (part, n) in parts.iter().zip(&mut at) {
-            if *n < part.count && part.word(*n) == word {
-                entries.extend(part.list(*n));
-                *n += 1;
+            word.clone_from(&parts[same[0]].word);
+            if let [only] = same[..] {
+                // A word of one file only is taken over as it is.
+                out.word(&word, parts[only].list)?;
+            } else {
+                entries.clear();
+                same.iter().for_each(|n| unpack(parts[*n].list, |entry| entries.push(entry)));
+                pack(&mut entries, &mut packed);
+                out.word(&word, &packed)?;
+            }
+            // From the back, so that the numbers of the others still hold when one is through.
+            for n in same.iter().rev() {
+                if !parts[*n].next() {
+                    parts.remove(*n);
+                }
             }
         }
-        entries.sort();
-        out.list(word, entries.into_iter())?;
-    }
-    out.close()
+        out.block()?;
+        let lists = if out.at < LARGE {
+            vec![]
+        } else {
+            out.out.flush()?;
+            // SAFETY: only this program writes the file, and from here on only behind what is read.
+            let map = unsafe { Mmap::map(out.out.get_ref())? };
+            let starts = [&out.starts[..], &small(out.at)?].concat();
+            wide(Blocks { bytes: &map, keys: &out.keys, starts: &starts, count: out.count })
+        };
+        Ok(out.close(lists)?.into_inner()?)
+    })
 }
 
 #[derive(Default)]
@@ -307,7 +713,10 @@ impl Words {
             let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
             let span = name.strip_suffix(".words").and_then(|n| n.split_once('-')).and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)));
             match span {
-                Some(span) => files.push(Segment::open(path, span)?),
+                Some(span) => match Segment::open(path.clone(), span)? {
+                    Some(file) => files.push(file),
+                    None => fs::remove_file(path)?,
+                },
                 None if name.ends_with(".part") => fs::remove_file(path)?,
                 None => {}
             }
@@ -337,10 +746,10 @@ impl Words {
     }
 
     pub fn is_full(&self) -> bool {
-        self.state.read().expect("no thread panics while it holds this").fresh.size > FULL
+        self.state.read().expect("no thread panics while it holds this").fresh.size() > FULL
     }
 
-    /// Writes the newest mails to a file, joins files of about the same size, and returns the mails that are now safely on disk.
+    /// Writes the newest mails to a file, together with files of about the same size, and returns the mails that are now safely on disk.
     pub fn flush(&self) -> io::Result<Vec<u32>> {
         let _one_at_a_time = self.writing.lock().expect("no thread panics while it holds this");
         let state = || self.state.write().expect("no thread panics while it holds this");
@@ -354,38 +763,42 @@ impl Words {
         if closing.mails.is_empty() {
             return Ok(vec![]);
         }
-        let path = self.dir.join(format!("{n}-{n}.words"));
-        closing.write(&path)?;
-        let file = Arc::new(Segment::open(path, (n, n))?);
-        let files = {
-            let mut state = state();
-            state.files.push(file);
-            state.closing = Arc::default();
-            state.next = n + 1;
-            state.files.clone()
-        };
+        let packed = closing.pack()?;
+        let files = state().files.clone();
         // Joining only files of about the same size keeps their number small and rewrites each mail just a few times.
-        let (mut from, mut size) = (files.len() - 1, files[files.len() - 1].map.len());
+        let (mut from, mut size) = (files.len(), packed.len());
         while from > 0 && files[from - 1].map.len() < 2 * size {
             from -= 1;
             size += files[from].map.len();
         }
-        if from + 1 < files.len() {
-            let span = (files[from].span.0, n);
-            let path = self.dir.join(format!("{}-{}.words", span.0, span.1));
-            merge(&files[from..], &path)?;
-            let joined = Arc::new(Segment::open(path, span)?);
-            state().files.splice(from.., [joined]);
-            for old in &files[from..] {
-                fs::remove_file(&old.path)?;
-            }
+        let span = (files.get(from).map_or(n, |file| file.span.0), n);
+        let path = self.dir.join(format!("{}-{}.words", span.0, span.1));
+        if from == files.len() {
+            keep(&path, |mut file| file.write_all(&packed).map(|()| file))?;
+        } else {
+            let mut parts: Vec<Blocks> = files[from..].iter().map(|file| file.layout.blocks(&file.map)).collect();
+            parts.push(Layout::of(&packed)?.blocks(&packed));
+            merge(&parts, &path)?;
+        }
+        let file = Arc::new(Segment::open(path, span)?.expect("it was just written"));
+        {
+            let mut state = state();
+            state.files.splice(from.., [file]);
+            state.closing = Arc::default();
+            state.next = n + 1;
+        }
+        for old in &files[from..] {
+            fs::remove_file(&old.path)?;
         }
         Ok(closing.mails.clone())
     }
 
     /// Marks every mail with a word that is `word`, or only starts like it, in one of `parts`.
     pub fn find(&self, word: &str, whole: bool, parts: u8, found: &mut Bits) {
-        let word = &word[..word.floor_char_boundary(LONGEST)];
+        let word = &word.as_bytes()[..word.floor_char_boundary(LONGEST)];
+        if word.is_empty() {
+            return;
+        }
         let mut mark = |entry: u32| {
             if entry & u32::from(parts) != 0 {
                 found.set(entry >> 4);
@@ -397,23 +810,12 @@ impl Words {
             (state.files.clone(), state.closing.clone())
         };
         closing.find(word, whole, &mut mark);
-        for file in files {
-            let first = file.seek(0, |w| w < word.as_bytes());
-            let end = if whole { file.seek(first, |w| w == word.as_bytes()) } else { file.seek(first, |w| w.starts_with(word.as_bytes())) };
-            for n in first..end {
-                file.list(n).for_each(&mut mark);
-            }
-        }
+        files.iter().for_each(|file| file.find(word, whole, &mut mark));
     }
-}
 
-impl Fresh {
-    fn find(&self, word: &str, whole: bool, mark: &mut impl FnMut(u32)) {
-        if whole {
-            self.lists.get(word).into_iter().flatten().copied().for_each(mark);
-        } else {
-            self.lists.iter().filter(|(w, _)| w.starts_with(word)).flat_map(|(_, list)| list).copied().for_each(mark);
-        }
+    /// Nothing is kept yet, or it was of an earlier version and is gone. The store then has to hand over all mails again.
+    pub fn is_new(&self) -> bool {
+        self.state.read().expect("no thread panics while it holds this").next == 0
     }
 }
 
@@ -484,6 +886,50 @@ mod tests {
             assert!(words.state.read().unwrap().files.len() < 9);
         }
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn lists_come_back_as_they_went() {
+        let mut state = 7u64;
+        let mut random = |below: u64| {
+            state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (state >> 33) % below
+        };
+        for round in 0..400 {
+            // From one mail to thousands, side by side or with the largest gaps there are.
+            let (count, far, own) = (1 + random(1 << (round % 13)), 1 + random(1 << (round % 28)), random(3));
+            let (mut mail, mut entries) = (random(1 << (round % 28)), vec![]);
+            for _ in 0..count {
+                if mail >= 1 << 28 {
+                    break;
+                }
+                entries.push((mail as u32) << 4 | if random(3) < own { 1 + random(15) as u32 } else { u32::from(BODY) });
+                mail += 1 + if random(9) == 0 { random(far) } else { random(1 + far / 99) };
+            }
+            let (mut list, mut back) = (vec![], vec![]);
+            pack(&mut entries.clone(), &mut list);
+            unpack(&list, |entry| back.push(entry));
+            assert_eq!(back, entries, "round {round}");
+        }
+    }
+
+    #[test]
+    fn lists_of_beginnings_hold_what_their_words_hold() {
+        let mut fresh = Fresh::default();
+        for n in 0..90_000u32 {
+            fresh.add(n * 7919 % 20_000, [FROM, SUBJECT, BODY][n as usize % 3], &format!("ab{n} c{}", n % 5));
+        }
+        let packed = fresh.pack().unwrap();
+        let blocks = Layout::of(&packed).unwrap().blocks(&packed);
+        let lists = wide(blocks);
+        assert!(lists.iter().any(|(start, _)| start == b"ab\0\0") && !lists.iter().any(|(start, _)| start[0] == b'c'));
+        for (start, list) in lists {
+            let word: Vec<u8> = start.into_iter().take_while(|letter| *letter != 0).collect();
+            let (mut one, mut all) = (std::collections::BTreeMap::new(), std::collections::BTreeMap::new());
+            unpack(&list, |entry| *one.entry(entry >> 4).or_insert(0) |= entry & 15);
+            blocks.each(&word, false, |list| unpack(list, |entry| *all.entry(entry >> 4).or_insert(0) |= entry & 15));
+            assert_eq!(one, all);
+        }
     }
 
     #[test]
