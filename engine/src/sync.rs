@@ -224,7 +224,18 @@ impl Sync {
         (self.pass.due, self.quiet_until, self.troubles, self.idle) = (0, 0, 0, (0, 0));
     }
 
-    /// The next call to make now, or none. Call it until there is none, and again after each answer, after a click, and every second.
+    /// Forgets the calls underway, for after a disk error. Their answers are ignored when they still come.
+    pub fn again(&mut self) {
+        *self = Self { every: self.every, calls: self.calls, ..Self::new(self.account) };
+    }
+
+    /// When to call `next` again if nothing comes in and nobody clicks. Asked after `next` had nothing more to do.
+    pub fn until(&self, now: i64) -> i64 {
+        let until = self.quiet_until.max(self.idle.0);
+        if until > now { until } else { now + 1_000 }
+    }
+
+    /// The next call to make now, or none. Call it until there is none, and again after each answer, after a click, and at `until`.
     pub fn next(&mut self, store: &mut Store, now: i64) -> Result<Option<Call>> {
         let rest = (now - self.units_at).clamp(0, 60_000) as f64 / 60_000.0;
         (self.units, self.units_at) = ((self.units + rest * UNITS * 0.9).min(UNITS / 2.0), now);
@@ -533,7 +544,8 @@ impl Sync {
             }
             step.prepare_cached("SELECT EXISTS (SELECT 1 FROM changes c JOIN mails m ON m.id = c.mail WHERE m.account = ? AND c.done = 0 AND c.at > 0 AND c.server IS NOT c.want)")?.query_row([account], |row| row.get::<_, bool>(0))
         })?;
-        self.pass.due = if last { now + if waiting { 1_000.min(self.every) } else { self.every } } else { now };
+        // All accounts ask at the same moments, so that one request and one wake-up serve them all.
+        self.pass.due = if !last { now } else if waiting { now + 1_000.min(self.every) } else { (now / self.every + 1) * self.every };
         Ok(())
     }
 

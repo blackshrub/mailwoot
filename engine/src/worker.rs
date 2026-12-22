@@ -1,0 +1,391 @@
+//! Runs all accounts on one thread that sleeps until something is due. The questions "what changed?" of all accounts go out in one request,
+//! so 21 accounts cost the network and the battery as much as one.
+use std::collections::BTreeMap;
+use std::error::Error;
+use std::fmt::Write;
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use serde::Deserialize;
+
+use crate::google::{Code, Google, Token};
+use crate::store::{Account, Store};
+use crate::sync::{Call, Method, News, Reply, Sync};
+use crate::words::Words;
+
+pub struct Request {
+    pub method: Method,
+    pub url: String,
+    /// Who asks. Empty when the body says so.
+    pub token: String,
+    pub kind: &'static str,
+    pub body: Option<Vec<u8>>,
+}
+
+pub type Done = Box<dyn FnOnce(Reply) + Send>;
+
+/// The key of each address, which Google gave when the person signed in.
+pub type Keys = BTreeMap<String, String>;
+
+pub enum Event {
+    Answer(u16, u64, Reply),
+    /// To several calls in one request.
+    Answers(Vec<(u16, u64)>, Reply),
+    Token(u16, Reply),
+    /// The three steps of signing in.
+    Code(Code),
+    Exchanged(Reply),
+    Known(Token, Reply),
+    /// The person looks at the window, or no longer does.
+    Front(bool),
+    Online(bool),
+}
+
+pub enum Tell {
+    News(News),
+    Accounts(Vec<Account>),
+    /// Google no longer takes the key of this address.
+    SignIn(String),
+    /// In words for the person.
+    Trouble(String),
+    /// The disk failed. What was told before may be wrong.
+    Disk(String),
+}
+
+/// What the system around the engine does for it.
+pub struct Around {
+    pub send: Box<dyn Fn(Request, Done)>,
+    pub tell: Box<dyn Fn(Tell)>,
+    /// Keeps the keys in a safe place.
+    pub keep: Box<dyn Fn(&Keys)>,
+}
+
+struct Own {
+    account: Account,
+    sync: Sync,
+    key: String,
+    token: String,
+    /// When the token ends.
+    ends: i64,
+    asking: bool,
+    /// Not before this time, in milliseconds.
+    next: i64,
+    troubles: u32,
+}
+
+pub struct Worker {
+    store: Store,
+    words: Arc<Words>,
+    fed: u32,
+    google: Option<Google>,
+    keys: Keys,
+    each: Vec<Own>,
+    around: Around,
+    back: Sender<Event>,
+    online: bool,
+    every: i64,
+    /// The last trouble that the person was told about.
+    told: String,
+}
+
+/// So often Gmail is asked for changes while the person looks at the window, and while they do not, in milliseconds.
+const FRONT: i64 = 5_000;
+const BACK: i64 = 30_000;
+const HOUR: i64 = 3_600_000;
+/// Google's advice for one request.
+const TOGETHER: usize = 50;
+const MARK: &str = "bagian-surat";
+
+/// Edison's colours for accounts, in its order.
+pub const COLORS: [u32; 21] = [
+    0xa1887f, 0x6d4c41, 0xffcc80, 0xfb8c00, 0xfff59d, 0xfdd835, 0xc5e1a5, 0x43a047, 0x80deea, 0x00acc1, 0xb3e5fc, 0x1e88e5, 0x9fa8da, 0x3949ab, 0xce93d8, 0x8e24aa,
+    0xf48fb1, 0xec407a, 0xef9a9a, 0xe53935, 0xb0bec5,
+];
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct Profile {
+    email_address: String,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct No {
+    error: Why,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Why {
+    message: String,
+}
+
+type Result<T> = std::result::Result<T, Box<dyn Error>>;
+
+fn now() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis() as i64)
+}
+
+impl Worker {
+    /// `back` leads to the receiver that `run` gets. Without `google` nothing goes out.
+    pub fn new(store: Store, words: Arc<Words>, google: Option<Google>, keys: Keys, around: Around, back: Sender<Event>) -> Result<Self> {
+        let mut this = Self { store, words, fed: 0, google, keys, each: vec![], around, back, online: true, every: FRONT, told: String::new() };
+        let known = this.store.accounts()?;
+        for account in known {
+            this.own(account);
+        }
+        // An address with a key and no account, for when the folder with the mail was thrown away.
+        for address in this.keys.keys().cloned().collect::<Vec<_>>() {
+            this.account(&address)?;
+        }
+        Ok(this)
+    }
+
+    fn own(&mut self, account: Account) -> &mut Own {
+        let key = self.keys.get(&account.address).cloned().unwrap_or_default();
+        let mut sync = Sync::new(account.id);
+        sync.every = self.every;
+        self.each.push(Own { account, sync, key, token: String::new(), ends: 0, asking: false, next: 0, troubles: 0 });
+        self.each.last_mut().expect("just added")
+    }
+
+    /// The account of an address, which is a new one if need be.
+    fn account(&mut self, address: &str) -> Result<&mut Own> {
+        if let Some(n) = self.each.iter().position(|own| own.account.address == address) {
+            return Ok(&mut self.each[n]);
+        }
+        let id = self.each.iter().map(|own| own.account.id + 1).max().unwrap_or(1);
+        let account = Account { id, name: address.into(), address: address.into(), color: COLORS[self.each.len() % COLORS.len()] };
+        self.store.add_account(&account)?;
+        let own = self.own(account);
+        own.next = 0;
+        self.tell_accounts();
+        Ok(self.each.last_mut().expect("just added"))
+    }
+
+    fn tell_accounts(&self) {
+        (self.around.tell)(Tell::Accounts(self.each.iter().map(|own| own.account.clone()).collect()));
+    }
+
+    /// Runs as long as the program.
+    pub fn run(&mut self, events: &Receiver<Event>) {
+        while let Err(trouble) = self.work(events) {
+            (self.around.tell)(Tell::Disk(trouble.to_string()));
+            std::thread::sleep(Duration::from_secs(10));
+            for own in &mut self.each {
+                own.sync.again();
+                (own.asking, own.next) = (false, 0);
+            }
+        }
+    }
+
+    fn work(&mut self, events: &Receiver<Event>) -> Result<()> {
+        let mut wake = self.round(now())?;
+        self.feed()?;
+        // The words from last time are in now, which can change what a search finds.
+        (self.around.tell)(Tell::News(News::default()));
+        loop {
+            match events.recv_timeout(Duration::from_millis((wake - now()).max(0).cast_unsigned())) {
+                Ok(event) => {
+                    self.take(event, now())?;
+                    for event in events.try_iter() {
+                        self.take(event, now())?;
+                    }
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return Ok(()),
+            }
+            wake = self.round(now())?;
+        }
+    }
+
+    /// Sends what is due and says when to come back.
+    pub fn round(&mut self, now: i64) -> Result<i64> {
+        let mut wake = now + HOUR;
+        let Some(google) = self.google.as_ref().filter(|_| self.online) else { return Ok(wake) };
+        let mut questions = vec![];
+        for own in self.each.iter_mut().filter(|own| !own.asking && !own.key.is_empty()) {
+            if own.next <= now && own.ends <= now + 60_000 {
+                own.asking = true;
+                let (id, back) = (own.account.id, self.back.clone());
+                (self.around.send)(google.refresh(&own.key), Box::new(move |reply| drop(back.send(Event::Token(id, reply)))));
+                continue;
+            }
+            if own.next <= now {
+                while let Some(call) = own.sync.next(&mut self.store, now)? {
+                    if call.path.starts_with("history?") || call.path == "profile" {
+                        questions.push((own.account.id, call.number, call.path, own.token.clone()));
+                        continue;
+                    }
+                    let (id, back) = (own.account.id, self.back.clone());
+                    let Call { number, method, path, body } = call;
+                    let request = Request {
+                        method, url: format!("{}/gmail/v1/users/me/{path}", google.api_uri), token: own.token.clone(), kind: "application/json", body: body.map(String::into_bytes),
+                    };
+                    (self.around.send)(request, Box::new(move |reply| drop(back.send(Event::Answer(id, number, reply)))));
+                }
+                own.next = own.sync.until(now);
+            }
+            wake = wake.min(own.next);
+        }
+        for some in questions.chunks(TOGETHER) {
+            let (calls, back) = (some.iter().map(|(id, number, ..)| (*id, *number)).collect(), self.back.clone());
+            let mut body = String::new();
+            for (n, (_, _, path, token)) in some.iter().enumerate() {
+                let _ = write!(body, "--{MARK}\r\nContent-Type: application/http\r\nContent-ID: <{n}>\r\n\r\nGET /gmail/v1/users/me/{path} HTTP/1.1\r\nAuthorization: Bearer {token}\r\n\r\n\r\n");
+            }
+            let _ = write!(body, "--{MARK}--\r\n");
+            let request = Request {
+                method: Method::Post, url: format!("{}/batch/gmail/v1", google.api_uri), token: String::new(), kind: "multipart/mixed; boundary=bagian-surat", body: Some(body.into_bytes()),
+            };
+            (self.around.send)(request, Box::new(move |reply| drop(back.send(Event::Answers(calls, reply)))));
+        }
+        Ok(wake)
+    }
+
+    pub fn take(&mut self, event: Event, now: i64) -> Result<()> {
+        match event {
+            Event::Answer(id, number, reply) => self.answer(id, number, &reply, now)?,
+            Event::Answers(calls, reply) => {
+                for ((id, number), reply) in calls.iter().zip(apart(&reply, calls.len())) {
+                    self.answer(*id, *number, &reply, now)?;
+                    if let Reply::Answer(403, body) = &reply
+                        && !reply.is_refused_for_now()
+                        && let Some(own) = self.each.iter_mut().find(|own| own.account.id == *id)
+                    {
+                        // Such as a client that may not use the Gmail API. Asking again soon does not help.
+                        own.next = now + 60_000;
+                        let trouble = format!("{}: {}", own.account.address, why(body));
+                        self.trouble(trouble);
+                    }
+                }
+            }
+            Event::Token(id, reply) => {
+                let Some(own) = self.each.iter_mut().find(|own| own.account.id == id) else { return Ok(()) };
+                own.asking = false;
+                match &reply {
+                    Reply::Answer(200, body) if let Ok(token) = serde_json::from_slice::<Token>(body) => {
+                        (own.token, own.ends, own.next, own.troubles) = (token.access_token, now + token.expires_in * 1000, 0, 0);
+                    }
+                    Reply::Answer(400 | 401, body) if String::from_utf8_lossy(body).contains("invalid_grant") => {
+                        own.key.clear();
+                        (self.around.tell)(Tell::SignIn(own.account.address.clone()));
+                    }
+                    _ => {
+                        own.next = now + (1_000 << own.troubles.min(6)).min(60_000);
+                        own.troubles += 1;
+                    }
+                }
+            }
+            Event::Code(code) => {
+                if let Some(google) = &self.google {
+                    let back = self.back.clone();
+                    (self.around.send)(google.exchange(&code), Box::new(move |reply| drop(back.send(Event::Exchanged(reply)))));
+                }
+            }
+            Event::Exchanged(reply) => match &reply {
+                Reply::Answer(200, body) if let Some(token) = serde_json::from_slice::<Token>(body).ok().filter(Token::is_enough) => {
+                    let api = self.google.as_ref().map_or("", |google| &google.api_uri);
+                    let request = Request { method: Method::Get, url: format!("{api}/gmail/v1/users/me/profile"), token: token.access_token.clone(), kind: "", body: None };
+                    let back = self.back.clone();
+                    (self.around.send)(request, Box::new(move |reply| drop(back.send(Event::Known(token, reply)))));
+                }
+                Reply::Answer(200, _) => self.trouble("Email needs all the permissions on Google's page. Please add the account again and leave them ticked.".into()),
+                _ => self.trouble("Google did not finish signing in. Please try again.".into()),
+            },
+            Event::Known(token, reply) => {
+                let address = match &reply {
+                    Reply::Answer(200, body) => serde_json::from_slice::<Profile>(body).unwrap_or_default().email_address,
+                    _ => String::new(),
+                };
+                if address.is_empty() {
+                    let reason = if let Reply::Answer(_, body) = &reply { why(body) } else { "There was no answer.".into() };
+                    self.trouble(format!("The account could not be added. {reason}"));
+                    return Ok(());
+                }
+                self.keys.insert(address.clone(), token.refresh_token.clone());
+                (self.around.keep)(&self.keys);
+                let own = self.account(&address)?;
+                (own.key, own.token, own.ends, own.next) = (token.refresh_token, token.access_token, now + token.expires_in * 1000, 0);
+                own.sync.poke();
+            }
+            Event::Front(front) => {
+                self.every = if front { FRONT } else { BACK };
+                self.each.iter_mut().for_each(|own| own.sync.every = self.every);
+                if front {
+                    self.poke();
+                }
+            }
+            Event::Online(online) => {
+                self.online = online;
+                self.poke();
+            }
+        }
+        Ok(())
+    }
+
+    /// Asks all accounts for changes now.
+    fn poke(&mut self) {
+        for own in &mut self.each {
+            own.sync.poke();
+            (own.next, own.troubles) = (0, 0);
+        }
+    }
+
+    fn answer(&mut self, id: u16, number: u64, reply: &Reply, now: i64) -> Result<()> {
+        let Some(own) = self.each.iter_mut().find(|own| own.account.id == id) else { return Ok(()) };
+        if matches!(reply, Reply::Answer(401, _)) {
+            own.ends = 0;
+        }
+        own.next = 0;
+        own.sync.answer(&mut self.store, number, reply, now)?;
+        let news = std::mem::take(&mut own.sync.news);
+        // `told` and `posts` come from clicks and from mail to send, which the window does not have yet.
+        if !news.changed.is_empty() || !news.gone.is_empty() {
+            self.feed()?;
+            (self.around.tell)(Tell::News(news));
+        }
+        Ok(())
+    }
+
+    /// Hands the words of new mails to the search.
+    fn feed(&mut self) -> Result<()> {
+        while self.store.feed(&self.words, &mut self.fed, 1000)? > 0 {
+            if self.words.is_full() {
+                self.store.fed(&self.words.flush()?)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The same trouble again is not worth another word.
+    fn trouble(&mut self, trouble: String) {
+        if self.told != trouble {
+            (self.around.tell)(Tell::Trouble(trouble.clone()));
+            self.told = trouble;
+        }
+    }
+}
+
+fn why(body: &[u8]) -> String {
+    serde_json::from_slice::<No>(body).unwrap_or_default().error.message
+}
+
+/// The answers in one. Without the one that belongs to a call, that call counts as lost.
+fn apart(reply: &Reply, count: usize) -> Vec<Reply> {
+    let Reply::Answer(200, body) = reply else { return vec![reply.clone(); count] };
+    let mut all = vec![Reply::Lost; count];
+    let text = String::from_utf8_lossy(body);
+    let mark = text.trim_start().lines().next().filter(|mark| mark.starts_with("--")).unwrap_or("--");
+    for part in text.split(mark) {
+        let mut parts = part.splitn(3, "\r\n\r\n");
+        let (Some(head), Some(status), Some(json)) = (parts.next(), parts.next(), parts.next()) else { continue };
+        let n = head.split_once("<response-").and_then(|(_, rest)| rest.split_once('>')?.0.parse::<usize>().ok());
+        let code = status.split(' ').nth(1).and_then(|code| code.parse().ok());
+        if let (Some(slot), Some(code)) = (n.and_then(|n| all.get_mut(n)), code) {
+            *slot = Reply::Answer(code, json.trim_end().into());
+        }
+    }
+    all
+}

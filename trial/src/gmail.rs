@@ -79,6 +79,7 @@ pub struct Habits {
 pub struct Gmail {
     pub r: Random,
     pub now: i64,
+    address: String,
     pub habits: Habits,
     mails: BTreeMap<u64, Mail>,
     records: Vec<Record>,
@@ -104,7 +105,13 @@ impl Gmail {
             lag: *r.of(&[0, 0, 300, 5_000, 20_000]), early: r.chance(50), drops: r.chance(50), two: r.chance(50), page: *r.of(&[1, 2, 3, 100]), strict: r.chance(50),
             lies: *r.of(&[0, 0, 20]), forgets: r.chance(20), fixed: 0,
         };
-        Self { r, now, habits, mails: BTreeMap::new(), records: vec![], drafts: BTreeMap::new(), sent: HashMap::new(), next: 0x18f0_0000_0000, history: 1000, oldest: 0, lied: 0 }
+        Self { r, now, address: String::new(), habits, mails: BTreeMap::new(), records: vec![], drafts: BTreeMap::new(), sent: HashMap::new(), next: 0x18f0_0000_0000, history: 1000, oldest: 0, lied: 0 }
+    }
+
+    /// Without surprises, for trials of what is around the engine.
+    pub fn honest(r: Random, now: i64, address: &str) -> Self {
+        let habits = Habits { lag: 0, early: false, drops: true, two: false, page: 500, strict: false, lies: 0, forgets: false, fixed: 0 };
+        Self { habits, address: address.into(), ..Self::new(r, now) }
     }
 
     pub fn calm(&mut self) {
@@ -208,7 +215,7 @@ impl Gmail {
         let parts: Vec<&str> = path.split('/').collect();
         let hex = |text: &str| u64::from_str_radix(text, 16).unwrap_or(0);
         match (call.method, &parts[..]) {
-            (Method::Get, ["profile"]) => ok(json!({ "historyId": self.top().to_string() })),
+            (Method::Get, ["profile"]) => ok(json!({ "emailAddress": self.address, "historyId": self.top().to_string() })),
             (Method::Get, ["labels"]) => {
                 let labels = ["INBOX", "SENT", "Label_1", "Label_2"].map(|id| json!({ "id": id, "name": id.to_lowercase() }));
                 ok(json!({ "labels": labels }))
