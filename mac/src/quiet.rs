@@ -13,6 +13,8 @@ use objc2_app_kit::NSApplication;
 
 use crate::{measure, option, with_mails, with_window};
 
+/// So long after the last window was closed. Whoever comes back sooner finds everything as it was.
+const PATIENCE: Duration = Duration::from_secs(120);
 /// Google's page is given up after this.
 const SIGNING_IN: Duration = Duration::from_secs(900);
 
@@ -37,8 +39,8 @@ pub fn look() {
     if !alone() {
         return;
     }
-    // shortcut: only in trials, with `--leave <seconds>`. For everybody, after two minutes, once a Mac has shown that the Dock keeps the icon.
-    let Some(patience) = option("--leave").and_then(|seconds| seconds.parse().ok()).map(Duration::from_secs) else { return };
+    // Trials do not wait two minutes.
+    let patience = option("--leave").and_then(|seconds| seconds.parse().ok()).map_or(PATIENCE, Duration::from_secs);
     let _ = DispatchQueue::main().after(DispatchTime::try_from(patience).unwrap_or(DispatchTime::NOW), move || {
         if TURN.get() != turn || !alone() {
             return;

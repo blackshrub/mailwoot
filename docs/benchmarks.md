@@ -2,7 +2,7 @@
 
 What each part of Pulse Mail is built on, what other mail apps use for the same part, and how the two compare on the same mails.
 
-The figures below race the parts, not the finished apps. A race of whole apps on one Mac (memory, start, click to mail, idle load) has not been run yet, so this page claims nothing about it.
+The races below are between parts, not finished apps. A race of whole apps on one Mac has not been run yet. The section [On a Mac](#on-a-mac) has figures of Pulse Mail alone.
 
 All races ran on 22 December 2026 on one server (Xeon Gold 6138, 2.0 GHz, Linux), one engine after the other. The numbers are in [benchmarks.json](benchmarks.json), and `python3 race/charts.py` draws the charts from it.
 
@@ -72,6 +72,31 @@ Our index was once slower than the quickest way to ask FTS5. Three changes turne
 <picture><source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="images/race-lists-narrow-dark.svg"><source media="(max-width: 600px)" srcset="images/race-lists-narrow-light.svg"><source media="(prefers-color-scheme: dark)" srcset="images/race-lists-dark.svg"><img alt="Bar charts: listing an inbox and counting unread conversations, our index against SQLite" src="images/race-lists-light.svg"></picture>
 
 The same 230,000 mails in 21 accounts. SQLite had an index that covers the whole question. Ours keeps the few fields that a list needs side by side in one file, so a list is one pass through memory.
+
+## On a Mac
+
+MacBook Pro with M4 Pro, macOS 27.2, 120 Hz, a window of 1728 x 1084 points, 60,000 invented mails in 21 accounts, 22 December 2026. The app opens, types and scrolls by itself, and takes the time until the new picture is handed to macOS. Memory is what the `footprint` tool of macOS says. The invented accounts have no connection to Gmail, so what 21 open connections add is not in these figures.
+
+| | Middle | Slowest 5 % | Worst |
+| --- | --- | --- | --- |
+| Click to the next mail, 29 times | 14.6 ms | 18.2 ms | 19.3 ms |
+| Click to a mail far away, 30 times | 20.8 ms | 25.0 ms | 33.2 ms |
+| A key in the search field to the new list | 2.9 ms | 4.2 ms | 6.4 ms |
+| Another folder or account | 8.8 ms | 10.5 ms | 10.5 ms |
+| Start to the first picture, 11 times | 230 ms | | 284 ms |
+
+The start leaves out the very first one after the app was installed, which took 468 ms.
+
+| Memory | |
+| --- | --- |
+| After 60 mails were read | 59 MB |
+| The window covered or hidden | 60 MB |
+| Started again without a window, 3 seconds later | 20 MB |
+| The window made again after that | 45 MB |
+
+Scrolling through the list at four speeds and through a mail takes 1,800 pictures. Three runs that day missed 5, 4 and none. The click, search and memory figures are from the last of the three, which has the newest build. In the trial the app starts itself again 2 seconds after the window was closed instead of 120.
+
+To repeat it: [tools/mac/memory.sh](../tools/mac/memory.sh).
 
 ## Where we use what the others use
 

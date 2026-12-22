@@ -312,6 +312,8 @@ define_class!(
             notify::listen(self);
             notify::stay_awake();
             with_mails(Mails::go_online);
+            // Without a window nobody looks, and Gmail is asked less often.
+            front();
             measure::log("ready");
             measure::start(mtm);
         }

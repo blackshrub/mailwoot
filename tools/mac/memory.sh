@@ -33,7 +33,6 @@ again() {
   app=$(pgrep -f "$dir/Pulse Mail.app/Contents/MacOS/email" | head -1)
   lsappinfo info -app local.email.trial >"$dir/results/again-info.txt" 2>&1
   look "$app" again-quiet
-  screencapture -x "$dir/results/again-dock.png" 2>/dev/null
   open "$dir/Pulse Mail.app"; sleep 3
   look "$app" again-back
   kill "$app" 2>/dev/null
