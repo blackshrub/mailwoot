@@ -35,7 +35,8 @@ enum Step {
     Act(usize),
     Listing { act: usize, since: Instant },
     Scroll { speed: usize, frame: usize },
-    Idle { since: Instant, before: f64 },
+    /// Three times in a row, with the processor seconds of each process before it.
+    Idle { since: Instant, before: Vec<(&'static str, f64)> },
     /// Pictures of the window: the first mail open, and the far end of the list.
     First,
     End,
@@ -62,7 +63,7 @@ struct Run {
     period: f64,
     start: f64,
     memory: Value,
-    idle: f64,
+    idle: Vec<Vec<(&'static str, f64)>>,
 }
 
 struct Meter {
@@ -142,7 +143,7 @@ pub fn start(mtm: MainThreadMarker) {
     acts.push(Act::Picture(4));
     acts.push(Act::Go(START));
     let run = Run {
-        acts, lists: vec![], step: Step::Start(0), near: vec![], far: vec![], frames: vec![vec![]; SPEEDS.len()], last: 0.0, period: 0.0, start: 0.0, memory: Value::Null, idle: 0.0,
+        acts, lists: vec![], step: Step::Start(0), near: vec![], far: vec![], frames: vec![vec![]; SPEEDS.len()], last: 0.0, period: 0.0, start: 0.0, memory: Value::Null, idle: vec![],
     };
     let this = Ticker::alloc(mtm).set_ivars(Meter { out, run: RefCell::new(run), link: OnceCell::new() });
     // SAFETY: the usual way to make an object.
@@ -269,22 +270,26 @@ impl Ticker {
                     } else if speed + 1 < SPEEDS.len() {
                         rest(0.5, Step::Scroll { speed: speed + 1, frame: 0 })
                     } else {
-                        rest(3.0, Step::Idle { since: Instant::now(), before: -1.0 })
+                        rest(3.0, Step::Idle { since: Instant::now(), before: vec![] })
                     }
                 }
-                Step::Idle { before, .. } if before < 0.0 => {
-                    let (memory, cpu) = processes();
-                    run.memory = memory;
-                    // The meter itself wakes the program 120 times a second, so it sleeps meanwhile.
-                    link.setPaused(true);
-                    // SAFETY: `resume` exists above and ignores the empty argument.
-                    let () = unsafe { msg_send![self, performSelector: sel!(resume), withObject: std::ptr::null::<NSObject>(), afterDelay: 10.0] };
-                    Step::Idle { since: Instant::now(), before: cpu }
-                }
                 Step::Idle { since, before } => {
-                    let used = (processes().1 - before) / since.elapsed().as_secs_f64() * 100.0;
-                    run.idle = used;
-                    Step::End
+                    let (memory, cpu) = processes();
+                    let seconds = since.elapsed().as_secs_f64();
+                    if before.is_empty() {
+                        run.memory = memory;
+                    } else {
+                        run.idle.push(cpu.iter().zip(&before).map(|((name, now), (_, then))| (*name, ((now - then) / seconds * 1000.0).round() / 10.0)).collect());
+                    }
+                    if run.idle.len() == 3 {
+                        Step::End
+                    } else {
+                        // The meter itself wakes the program 120 times a second, so it sleeps meanwhile.
+                        link.setPaused(true);
+                        // SAFETY: `resume` exists above and ignores the empty argument.
+                        let () = unsafe { msg_send![self, performSelector: sel!(resume), withObject: std::ptr::null::<NSObject>(), afterDelay: 8.0] };
+                        Step::Idle { since: Instant::now(), before: cpu }
+                    }
                 }
                 Step::First => {
                     picture = Some(1);
@@ -344,7 +349,7 @@ impl Ticker {
             "pindah_tempat_ms": lists(false, |l| l.1),
             "mulai_ms": run.start.round(), "mulai_tahap": steps(), "layar_hz": (1.0 / run.period).round(),
             "klik_pertama_ms": spread(&run.near[..1]), "klik_tetangga_ms": spread(&run.near[1..]), "klik_jauh_ms": spread(&run.far),
-            "gulir": scrolling, "baris_hidup": rows(), "memori": run.memory, "cpu_diam_persen": run.idle,
+            "gulir": scrolling, "baris_hidup": rows(), "memori": run.memory, "cpu_diam_persen": spread(&run.idle.iter().map(|part| part.iter().map(|(_, used)| used).sum()).collect::<Vec<_>>()), "cpu_diam_per_proses": run.idle,
         });
         write(&self.ivars().out, &result);
     }
@@ -401,16 +406,16 @@ fn since_start_ms() -> f64 {
 }
 
 /// Memory of this program and of the web view's helpers, counted like Edison's was: with `ps`. Also their processor seconds so far.
-fn processes() -> (Value, f64) {
+fn processes() -> (Value, Vec<(&'static str, f64)>) {
     let mut ids = vec![("app", std::process::id() as i32)];
     crate::with_window(|w| ids.extend(w.reader.web.get().map_or(vec![], |web| helpers(web))));
-    let mut cpu = 0.0;
+    let mut cpu = vec![];
     let list: Vec<Value> = ids.iter().map(|(name, id)| {
         let shown = Command::new("/bin/ps").args(["-o", "rss=,cputime=", "-p", &id.to_string()]).output();
         let shown = shown.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
         let mut parts = shown.split_whitespace();
         let rss = parts.next().and_then(|r| r.parse::<f64>().ok()).unwrap_or(0.0) / 1024.0;
-        cpu += parts.next().unwrap_or("0").split(':').fold(0.0, |sum, p| sum * 60.0 + p.parse::<f64>().unwrap_or(0.0));
+        cpu.push((*name, parts.next().unwrap_or("0").split(':').fold(0.0, |sum, p| sum * 60.0 + p.parse::<f64>().unwrap_or(0.0))));
         json!({ "proses": name, "ps_mb": rss.round(), "nyata_mb": footprint(*id).round() })
     }).collect();
     (json!(list), cpu)
