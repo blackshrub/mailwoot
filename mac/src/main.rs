@@ -32,7 +32,7 @@ use objc2::runtime::{ProtocolObject, Sel};
 use objc2::{MainThreadMarker, MainThreadOnly, class, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSApplicationOcclusionState, NSAutoresizingMaskOptions as Fit, NSBackingStoreType, NSColor, NSMenu,
-    NSMenuItem, NSModalResponse, NSScreen, NSView, NSWindow, NSWindowButton, NSWindowStyleMask, NSWindowTitleVisibility,
+    NSMenuItem, NSModalResponse, NSScreen, NSView, NSWindow, NSWindowButton, NSWindowDepth, NSWindowStyleMask, NSWindowTitleVisibility,
 };
 use objc2_foundation::{NSNotification, NSObject, NSObjectProtocol, NSPoint, NSSize, NSString};
 
@@ -329,9 +329,47 @@ impl Delegate {
     /// New mail is asked for more often while the person looks at the window.
     fn front(&self) {
         let app = NSApplication::sharedApplication(self.mtm());
-        let front = app.isActive() && app.occlusionState().contains(NSApplicationOcclusionState::Visible);
-        with_mails(|mails| mails.tell(Event::Front(front)));
+        let seen = app.occlusionState().contains(NSApplicationOcclusionState::Visible);
+        with_mails(|mails| mails.tell(Event::Front(app.isActive() && seen)));
+        look(seen);
     }
+}
+
+/// So long the window has to be out of sight before it lets go of what it has drawn.
+const UNSEEN: Duration = Duration::from_secs(20);
+
+thread_local! {
+    /// Counts how often the window came into sight or went out of it, and whether it is at rest.
+    static SIGHT: Cell<(u32, bool)> = const { Cell::new((0, false)) };
+}
+
+/// Drawing the window again takes a few milliseconds, and keeping its pictures takes many times the memory of the mail itself. So a window that
+/// nobody sees keeps none.
+fn look(seen: bool) {
+    let (turn, rests) = SIGHT.get();
+    SIGHT.set((turn + 1, rests && !seen));
+    if seen && rests {
+        with_window(|w| {
+            w.window.contentView().inspect(|root| each(root, &|view| view.setNeedsDisplay(true)));
+            w.reader.wake();
+        });
+    } else if !seen && !rests {
+        let soon = DispatchTime::try_from(UNSEEN).unwrap_or(DispatchTime::NOW);
+        let _ = DispatchQueue::main().after(soon, move || if SIGHT.get() == (turn + 1, false) {
+            SIGHT.set((turn + 1, true));
+            with_window(|w| {
+                w.reader.rest();
+                // SAFETY: a layer may lose its picture at any time.
+                w.window.contentView().inspect(|root| each(root, &|view| drop(view.layer().inspect(|layer| unsafe { layer.setContents(None) }))));
+            });
+            engine::give_back();
+        });
+    }
+}
+
+fn each(view: &NSView, f: &dyn Fn(&NSView)) {
+    f(view);
+    view.subviews().to_vec().iter().for_each(|view| each(view, f));
 }
 
 /// Puts the window on the screen. macOS takes a tenth of a second to get an app going, so this happens before that and not after it.
@@ -383,6 +421,10 @@ fn build(mtm: MainThreadMarker) -> Window {
     window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
     window.setBackgroundColor(Some(&NSColor::whiteColor()));
     window.setMinSize(NSSize::new(1100.0, 500.0));
+    // Eight bits for each colour, as mails have. On its own macOS may take sixteen, which is twice the memory.
+    if option("--warna").is_none() {
+        window.setDepthLimit(NSWindowDepth::TwentyfourBitRGB);
+    }
 
     let (wide, high) = (area.size.width, area.size.height);
     // SAFETY: the usual way to make a view.

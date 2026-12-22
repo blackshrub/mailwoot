@@ -23,3 +23,21 @@ pub mod text;
 pub mod when;
 pub mod words;
 pub mod worker;
+
+/// Hands memory that nobody uses any more back to the system. Without this it stays with the program, and the peak of a busy minute would
+/// count as in use for the rest of the day.
+pub fn give_back() {
+    #[cfg(target_vendor = "apple")]
+    {
+        unsafe extern "C" {
+            fn malloc_zone_pressure_relief(zone: *mut libc::c_void, goal: usize) -> usize;
+        }
+        // SAFETY: no zone and no goal mean: everything, in all zones. It may be called at any time.
+        unsafe { malloc_zone_pressure_relief(std::ptr::null_mut(), 0) };
+    }
+    #[cfg(target_env = "gnu")]
+    // SAFETY: it may be called at any time.
+    unsafe {
+        libc::malloc_trim(0);
+    }
+}

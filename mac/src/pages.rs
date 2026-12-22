@@ -95,6 +95,11 @@ impl Pages {
         }
     }
 
+    /// Nobody sees the window. The page on the paper stays, all others are laid out again when they are needed.
+    pub fn rest(&self) {
+        self.kept.borrow_mut().clear();
+    }
+
     pub fn get(&self, mail: u32, width: f32) -> Option<Rc<Page>> {
         self.kept.borrow().iter().find(|(one, wide, _)| *one == mail && *wide == width).map(|(.., page)| page.clone())
     }

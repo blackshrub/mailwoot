@@ -45,7 +45,7 @@ pub struct Pictures {
 }
 
 /// So much of decoded pictures is kept, besides those of the open mail.
-const MOST: usize = 96 << 20;
+const MOST: usize = 32 << 20;
 /// No pane shows more dots side by side than this, so a photo is made smaller while it is decoded.
 const WIDEST: usize = 2000;
 
@@ -105,7 +105,6 @@ impl Pictures {
 
     /// Gets those that are not there yet. `outside` allows the internet, which tells the sender that the mail was opened.
     pub fn fetch(&self, mail: u32, addresses: &[String], outside: bool) {
-        self.clock.set(self.clock.get() + 1);
         let now = self.clock.get();
         for address in addresses {
             let name = key(mail, address);
@@ -193,8 +192,15 @@ impl Pictures {
         }
     }
 
+    /// Nobody sees the window: every picture goes. They come back from the disk.
+    pub fn rest(&self) {
+        self.all.borrow_mut().retain(|_, (_, state)| matches!(state, State::Coming));
+    }
+
     /// What did not come is asked for again when the mail is opened next, as after a time without a network.
     pub fn retry(&self) {
+        // All mails of one conversation count as used now, so that none of them pushes out the pictures of another.
+        self.clock.set(self.clock.get() + 1);
         self.all.borrow_mut().retain(|_, (_, state)| !matches!(state, State::Gone));
     }
 }

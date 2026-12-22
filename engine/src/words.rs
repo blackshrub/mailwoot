@@ -23,7 +23,7 @@ pub const BODY: u8 = 8;
 pub const ANYWHERE: u8 = 15;
 
 /// So much of the newest mail stays in memory, in bytes, before it becomes a file.
-const FULL: usize = 32 << 20;
+const FULL: usize = 4 << 20;
 /// Longer words are cut. Nobody types more, and such "words" are codes and addresses.
 const LONGEST: usize = 40;
 

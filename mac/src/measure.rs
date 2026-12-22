@@ -129,7 +129,37 @@ fn write(out: &str, result: &Value) {
     std::fs::write(&part, format!("{result:#}\n")).and_then(|()| std::fs::rename(&part, out)).expect("the result file can be written");
 }
 
+/// `--memori <file>`: what the program takes after the start, after reading, and out of sight. Ends by itself.
+fn memory(out: String) {
+    std::thread::spawn(move || {
+        let taken = std::sync::Arc::new(std::sync::Mutex::new(vec![]));
+        let on = |wait: u64, what: &'static str, act: fn(&crate::Window)| {
+            std::thread::sleep(std::time::Duration::from_millis(wait));
+            dispatch2::DispatchQueue::main().exec_sync(move || crate::with_window(act));
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            if !what.is_empty() {
+                taken.lock().expect("no other thread").push(json!({ "saat": what, "mb": footprint(std::process::id() as i32).round() }));
+            }
+        };
+        on(3000, "sesudah mulai", |_| ());
+        (0..60).for_each(|_| on(0, "", |w| w.list.step(1)));
+        on(0, "sesudah 60 email", |_| ());
+        on(0, "dikembalikan", |_| engine::give_back());
+        // Time for the script to look at it with the tools of macOS.
+        let _ = std::fs::write(format!("{out}.siap"), "");
+        on(6000, "", |w| w.window.orderOut(None));
+        on(24_000, "tidak terlihat", |_| ());
+        on(0, "", |w| w.window.makeKeyAndOrderFront(None));
+        on(1500, "terlihat lagi", |_| ());
+        write(&out, &json!(*taken.lock().expect("no other thread")));
+        std::process::exit(0);
+    });
+}
+
 pub fn start(mtm: MainThreadMarker) {
+    if let Some(out) = crate::option("--memori") {
+        memory(out);
+    }
     let mut args = std::env::args().skip_while(|a| a != "--uji").skip(1);
     let Some(out) = args.next() else { return };
     let mut acts = vec![];

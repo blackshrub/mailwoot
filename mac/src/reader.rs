@@ -253,6 +253,16 @@ impl Reader {
         let _ = (mail, forward);
     }
 
+    /// The window is out of sight for a while, or back in it.
+    pub fn rest(&self) {
+        self.pages.rest();
+        self.pictures.rest();
+    }
+
+    pub fn wake(&self) {
+        self.settle();
+    }
+
     pub fn web_height(&self, high: f64) {
         self.paper.web_height(high);
     }

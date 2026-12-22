@@ -5,7 +5,7 @@ use std::error::Error;
 use std::fmt::Write;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::Deserialize;
 
@@ -122,6 +122,8 @@ pub struct Worker {
 const FRONT: i64 = 5_000;
 const BACK: i64 = 15_000;
 const HOUR: i64 = 3_600_000;
+/// How often memory goes back to the system while mail comes in.
+const TIDY: Duration = Duration::from_secs(30);
 /// So many mails of one account a search at Gmail brings here at once. The others come with the rest of the mail.
 const MOST_FOUND: usize = 500;
 /// Google's advice for one request.
@@ -234,6 +236,7 @@ impl Worker {
     fn work(&mut self, events: &Receiver<Event>) -> Result<()> {
         let mut wake = self.round(now())?;
         self.feed()?;
+        let mut tidied = (Instant::now(), 0);
         // The words from last time are in now, which can change what a search finds.
         (self.around.tell)(Tell::News(News::default()));
         loop {
@@ -248,6 +251,11 @@ impl Worker {
                 Err(RecvTimeoutError::Disconnected) => return Ok(()),
             }
             wake = self.round(now())?;
+            // Fetching takes far more room than what is kept of it.
+            if self.store.writes() != tidied.1 && tidied.0.elapsed() > TIDY {
+                crate::give_back();
+                tidied = (Instant::now(), self.store.writes());
+            }
         }
     }
 
