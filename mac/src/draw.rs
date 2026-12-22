@@ -10,7 +10,7 @@ use objc2_core_graphics::{CGColor, CGColorSpace, CGContext, CGGradient, CGGradie
 use objc2_core_text::{
     CTLine, CTLineTruncationType, CTTypesetter, kCTFontAttributeName, kCTForegroundColorFromContextAttributeName, kCTKernAttributeName,
 };
-use objc2_quartz_core::kCAContentsFormatRGBA8Uint;
+use objc2_quartz_core::{kCAContentsFormatGray8Uint, kCAContentsFormatRGBA8Uint};
 
 use engine::words::marked;
 
@@ -173,11 +173,13 @@ fn width(line: &CTLine) -> f64 {
 /// Draws into the view that is being drawn now. Words that begin like one of the marks get a yellow ground.
 pub struct Pen(pub CFRetained<CGContext>, pub Vec<String>);
 
-/// Gives the picture of a view four bytes for each point of the screen. macOS takes eight, for colours that no mail has.
+/// Gives the picture of a view four bytes for each point of the screen. macOS takes eight, for colours that no mail has. `--gray` tries
+/// one byte, to see what macOS makes of it.
 pub fn thin(view: &NSView) {
     view.setWantsLayer(true);
     // SAFETY: the name of the format is always there.
-    view.layer().inspect(|layer| layer.setContentsFormat(unsafe { kCAContentsFormatRGBA8Uint }));
+    let format = unsafe { if std::env::args().any(|a| a == "--gray") { kCAContentsFormatGray8Uint } else { kCAContentsFormatRGBA8Uint } };
+    view.layer().inspect(|layer| layer.setContentsFormat(format));
 }
 
 impl Pen {
