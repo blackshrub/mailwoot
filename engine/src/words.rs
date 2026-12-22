@@ -1,8 +1,8 @@
 //! Which mails hold a word that starts like this? Asked again at every key, so it has to be done within one picture of the screen.
 //!
 //! Sorted files that never change once written, plus the newest mails in memory. A file has the words in order and one list of mails
-//! for each. Everything here can be made again from the store. On 230,000 mails the median key took 0.04 ms and the slowest 1.1, against
-//! 1.3 and 64 for the quickest way to ask SQLite's FTS5, which then finds only the newest 50 (22 December 2026, `race/search`).
+//! for each. Everything here can be made again from the store. On 230,000 mails the median key took 0.04 ms and the slowest 2.1, against
+//! 1.1 and 63 for the quickest way to ask SQLite's FTS5, which then finds only the newest 50 (22 December 2026, `race/search`).
 use std::cmp::Ordering as Order;
 use std::fs::{self, File};
 use std::hash::Hasher;
@@ -10,6 +10,7 @@ use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
+use std::thread;
 
 use memmap2::Mmap;
 use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
@@ -304,16 +305,20 @@ impl Put<'_> {
 /// In a list with more than one mail in five there are no low bits. The high bits are then one bit for each mail there is, and a search
 /// takes them over 64 at a time.
 const LONG: usize = 256;
-/// In the place of the number of low bits: this list is in pieces. Then follow the number of low bits, of entries, and of bytes of high bits.
+/// In the place of the number of low bits: this list is in pieces. Then follow the number of low bits, the number of entries, the number of
+/// bytes of high bits, and the mail from which the distances count. Without that one, a file that begins with mail 200,000 would have no
+/// dense list at all.
 const PIECES: u8 = 31;
 
 fn split_up(entries: &[u32], usual: u32, same: bool, out: &mut Vec<u8>) {
-    let (count, all) = (entries.len(), (entries[entries.len() - 1] as usize >> 4) + 1);
+    let first = entries[0] >> 4 & !63;
+    let (count, all) = (entries.len(), ((entries[entries.len() - 1] >> 4) - first) as usize + 1);
     let low = if count * 5 >= all { 0 } else { (all * 7 / 10 / count).max(2).ilog2() };
     out.extend([PIECES | (usual << 5) as u8 | u8::from(same) << 7, low as u8]);
     out.extend((count as u32).to_le_bytes());
     out.extend([0; 4]);
-    let far = || entries.iter().scan(0, |next, entry| Some((entry >> 4) - std::mem::replace(next, (entry >> 4) + 1)));
+    out.extend(first.to_le_bytes());
+    let far = || entries.iter().scan(first, |next, entry| Some((entry >> 4) - std::mem::replace(next, (entry >> 4) + 1)));
     let mut to = Put { out, bits: 0, full: 0 };
     if low > 0 {
         far().for_each(|far| to.put(u64::from(far) & ((1 << low) - 1), low));
@@ -344,6 +349,7 @@ fn split_up(entries: &[u32], usual: u32, same: bool, out: &mut Vec<u8>) {
 /// A list in pieces.
 struct Long<'a> {
     low: usize,
+    first: u32,
     usual: u32,
     same: bool,
     lows: &'a [u8],
@@ -353,16 +359,16 @@ struct Long<'a> {
 
 impl<'a> Long<'a> {
     fn of(list: &'a [u8]) -> Option<Self> {
-        let (head, rest) = list.split_at_checked(10).filter(|(head, _)| head[0] & 31 == PIECES)?;
+        let (head, rest) = list.split_at_checked(14).filter(|(head, _)| head[0] & 31 == PIECES)?;
         let low = usize::from(head[1] & 31);
         let (lows, rest) = rest.split_at_checked((four(&head[2..], 0) * low).div_ceil(8))?;
         let (highs, parts) = rest.split_at_checked(four(&head[2..], 1))?;
-        Some(Self { low, usual: 1 << (head[0] >> 5 & 3), same: head[0] >> 7 == 1, lows, highs, parts })
+        Some(Self { low, first: four(&head[2..], 2) as u32, usual: 1 << (head[0] >> 5 & 3), same: head[0] >> 7 == 1, lows, highs, parts })
     }
 
     #[inline]
     fn mails(&self, mut each: impl FnMut(u32)) {
-        let (mut n, mut sum, keep) = (0, 0u32, (1 << self.low) - 1);
+        let (mut n, mut sum, keep) = (0, self.first, (1 << self.low) - 1);
         for (eight, at) in self.highs.chunks(8).zip((0u32..).step_by(64)) {
             let mut ones = look(eight, 0);
             while ones != 0 {
@@ -397,7 +403,7 @@ fn mark(list: &[u8], parts: u8, found: &mut Bits) {
     match Long::of(list) {
         Some(long) if long.same && long.usual & u32::from(parts) == 0 => {}
         Some(long) if long.same || parts == ANYWHERE => {
-            if long.low == 0 { found.or_bytes(long.highs) } else { long.mails(|mail| found.set(mail)) }
+            if long.low == 0 { found.or_bytes(long.first, long.highs) } else { long.mails(|mail| found.set(mail)) }
         }
         _ => unpack(list, |entry| {
             if entry & u32::from(parts) != 0 {
@@ -457,10 +463,9 @@ fn unpack(list: &[u8], mut each: impl FnMut(u32)) {
 
 /// So many words lie together. Each is written as what differs from the one before it.
 const BLOCK: usize = 32;
-/// A beginning of up to three letters whose words have lists of more bytes than this gets one list of its own, if that is much shorter.
-const WIDE: usize = 64 << 10;
-/// Only in files from this size on. In smaller ones the lists themselves are read soon enough.
-const LARGE: usize = 8 << 20;
+/// A beginning of up to three letters whose words have lists that are more than this part of the file gets one list of its own, if that is much
+/// shorter. A part and not a size, because the files of one index differ in size, and one without such lists would hold up all others.
+const WIDE: usize = 800;
 
 /// blocks | lists of beginnings | first eight letters of each block | where each block starts | the beginnings with their lists |
 /// number of words, of blocks and of beginnings, mark. A block: bytes of its words | words, each with the length of its list | lists.
@@ -554,7 +559,7 @@ impl<W: Write> Writer<W> {
 type Wide = ([u8; 4], Vec<u8>);
 
 /// The lists for beginnings, each first letter on its own, by as many threads as there are processors.
-fn wide(blocks: Blocks) -> Vec<Wide> {
+fn wide(blocks: Blocks, most: usize) -> Vec<Wide> {
     let letters: Vec<u8> = (b'0'..=b'9').chain(b'a'..=b'z').collect();
     let (next, done) = (AtomicUsize::new(0), Mutex::new(vec![]));
     std::thread::scope(|threads| {
@@ -564,7 +569,7 @@ fn wide(blocks: Blocks) -> Vec<Wide> {
                 while let Some(first) = letters.get(next.fetch_add(1, Ordering::Relaxed)) {
                     let mut starts = vec![vec![*first]];
                     while let Some(start) = starts.pop() {
-                        if blocks.bytes_of(&start) < WIDE {
+                        if blocks.bytes_of(&start) < most {
                             continue;
                         }
                         if start.len() < 3 {
@@ -586,7 +591,7 @@ fn wide(blocks: Blocks) -> Vec<Wide> {
                         entries.extend(parts.iter().enumerate().filter(|(_, parts)| **parts != 0).map(|(mail, parts)| (mail as u32) << 4 | u32::from(*parts)));
                         let mut list = vec![];
                         pack(&mut entries, &mut list);
-                        if bytes > WIDE && list.len() * 4 < bytes {
+                        if bytes > most && list.len() * 4 < bytes {
                             done.lock().expect("no thread panics while it holds this").push((four_letters(&start), list));
                         }
                     }
@@ -795,15 +800,11 @@ fn merge(parts: &[Blocks], path: &Path) -> io::Result<()> {
             }
         }
         out.block()?;
-        let lists = if out.at < LARGE {
-            vec![]
-        } else {
-            out.out.flush()?;
-            // SAFETY: only this program writes the file, and from here on only behind what is read.
-            let map = unsafe { Mmap::map(out.out.get_ref())? };
-            let starts = [&out.starts[..], &small(out.at)?].concat();
-            wide(Blocks { bytes: &map, keys: &out.keys, starts: &starts, count: out.count })
-        };
+        out.out.flush()?;
+        // SAFETY: only this program writes the file, and from here on only behind what is read.
+        let map = unsafe { Mmap::map(out.out.get_ref())? };
+        let starts = [&out.starts[..], &small(out.at)?].concat();
+        let lists = wide(Blocks { bytes: &map, keys: &out.keys, starts: &starts, count: out.count }, (out.at / WIDE).max(1 << 10));
         Ok(out.close(lists)?.into_inner()?)
     })
 }
@@ -869,8 +870,36 @@ impl Words {
         self.state.read().expect("no thread panics while it holds this").fresh.size() > FULL
     }
 
-    /// Writes the newest mails to a file, together with files of about the same size, and returns the mails that are now safely on disk.
+    /// Takes in mails for as long as `more` adds some. A second thread writes the files meanwhile, and `more` hears which mails are now safely
+    /// on disk.
+    pub fn fill<E: From<io::Error>>(&self, mut more: impl FnMut(&[u32]) -> Result<bool, E>) -> Result<(), E> {
+        thread::scope(|scope| {
+            let (mut writing, mut kept) = (None::<thread::ScopedJoinHandle<io::Result<Vec<u32>>>>, vec![]);
+            let written = |writing: thread::ScopedJoinHandle<_>| writing.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+            while more(&std::mem::take(&mut kept))? {
+                if self.is_full() {
+                    if let Some(writing) = writing.take() {
+                        kept = written(writing)?;
+                    }
+                    writing = Some(scope.spawn(|| self.write(false)));
+                }
+            }
+            if let Some(writing) = writing {
+                more(&written(writing)?)?;
+                more(&self.flush()?)?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Writes the newest mails to a file and returns the mails that are now safely on disk.
     pub fn flush(&self) -> io::Result<Vec<u32>> {
+        self.write(true)
+    }
+
+    /// Joins the new file with files of about the same size, which keeps their number small and rewrites each mail just a few times. While more
+    /// is to come, that waits for three of them. The last file takes all small ones along, because only joined files have lists of beginnings.
+    fn write(&self, last: bool) -> io::Result<Vec<u32>> {
         let _one_at_a_time = self.writing.lock().expect("no thread panics while it holds this");
         let state = || self.state.write().expect("no thread panics while it holds this");
         let (closing, n) = {
@@ -880,24 +909,30 @@ impl Words {
             }
             (state.closing.clone(), state.next)
         };
-        if closing.mails.is_empty() {
-            return Ok(vec![]);
-        }
-        let packed = closing.pack()?;
+        let nothing = closing.mails.is_empty();
+        let packed = if nothing { vec![] } else { closing.pack()? };
         let files = state().files.clone();
-        // Joining only files of about the same size keeps their number small and rewrites each mail just a few times.
         let (mut from, mut size) = (files.len(), packed.len());
-        while from > 0 && files[from - 1].map.len() < 2 * size {
+        while from > 0 && files[from - 1].map.len() < if last { (2 * size).max(FULL) } else { 2 * size } {
             from -= 1;
             size += files[from].map.len();
         }
+        if !last && files.len() - from < 3 {
+            from = files.len();
+        }
+        if nothing && files.len() - from < 2 {
+            return Ok(vec![]);
+        }
+        let n = if nothing { n - 1 } else { n };
         let span = (files.get(from).map_or(n, |file| file.span.0), n);
         let path = self.dir.join(format!("{}-{}.words", span.0, span.1));
         if from == files.len() {
             keep(&path, |mut file| file.write_all(&packed).map(|()| file))?;
         } else {
             let mut parts: Vec<Blocks> = files[from..].iter().map(|file| file.layout.blocks(&file.map)).collect();
-            parts.push(Layout::of(&packed)?.blocks(&packed));
+            if !nothing {
+                parts.push(Layout::of(&packed)?.blocks(&packed));
+            }
             merge(&parts, &path)?;
         }
         let file = Arc::new(Segment::open(path, span)?.expect("it was just written"));
@@ -1009,6 +1044,31 @@ mod tests {
     }
 
     #[test]
+    fn filling_keeps_every_mail_once() {
+        let dir = std::env::temp_dir().join(format!("words-fill-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let words = Words::open(&dir).unwrap();
+        let (mut next, mut kept) = (0u32, vec![]);
+        words.fill(|safe| {
+            kept.extend(safe);
+            let from = next;
+            next = (next + 500).min(20_000);
+            (from..next).for_each(|mail| words.add(mail, &[(BODY, &(0..90).map(|n| format!("w{} ", mail * 7 % 1000 + n)).collect::<String>())]));
+            Ok::<_, io::Error>(from < next)
+        })
+        .unwrap();
+        assert!(words.state.read().unwrap().next > 1, "it takes more than one file");
+        kept.extend(words.flush().unwrap());
+        assert_eq!(kept, (0..20_000).collect::<Vec<_>>());
+        let files = words.state.read().unwrap().files.iter().filter(|file| file.map.len() < FULL).count();
+        assert!(files < 2, "{files} small files are left");
+        let mut found = Bits::new(20_000);
+        words.find("w0", true, ANYWHERE, &mut found);
+        assert_eq!(found.count(), 20);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn lists_come_back_as_they_went() {
         let mut state = 7u64;
         let mut random = |below: u64| {
@@ -1041,7 +1101,7 @@ mod tests {
         }
         let packed = fresh.pack().unwrap();
         let blocks = Layout::of(&packed).unwrap().blocks(&packed);
-        let lists = wide(blocks);
+        let lists = wide(blocks, 64 << 10);
         assert!(lists.iter().any(|(start, _)| start == b"ab\0\0") && !lists.iter().any(|(start, _)| start[0] == b'c'));
         for (start, list) in lists {
             let word: Vec<u8> = start.into_iter().take_while(|letter| *letter != 0).collect();

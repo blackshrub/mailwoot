@@ -1,6 +1,7 @@
 """Draws the bar charts of docs/benchmarks.md from docs/benchmarks.json, for light and dark pages, and once more for narrow screens.
 usage: python3 race/charts.py"""
 import json
+import math
 from html import escape
 from pathlib import Path
 
@@ -66,8 +67,36 @@ def slowed(chart, ours, look, wide):
                       f'<style>@media (prefers-reduced-motion:no-preference){{{"".join(style)}}}</style>', f'<rect width="100%" height="100%" fill="{look["ground"]}"/>', *out, '</svg>', ''])
 
 
+def dots(chart, ours, look, wide):
+    """A dot for every key. Each step to the right is ten times as long, and the band is one frame of a screen with 120 pictures a second."""
+    left, lane, row, first, size = (150, 590, 58, 64, 15) if wide else (8, 388, 74, 74, 13)
+    low, frame = first + row * len(chart['rows']), 1000 / 120
+    place = lambda ms: left + (math.log10(max(ms, .01)) + 2) / 5.24 * lane
+    out = [f'<rect x="{left}" y="{first - 14}" width="{place(frame) - left:.1f}" height="{low - first + 14}" fill="{look["ours"]}" fill-opacity=".1"/>',
+           f'<text x="{place(frame) - 8:.1f}" y="{first - 24}" text-anchor="end" fill="{look["ink"]}" font-size="{size}" font-weight="600">One frame at 120 Hz</text>']
+    if wide:
+        out.append(f'<text x="{left + lane + 20}" y="{first - 24}" fill="{look["soft"]}" font-size="{size - 2}">in one frame</text>')
+    for power in range(-2, 4):
+        x = place(10 ** power)
+        name = {-2: '≤ 0.01 ms', 3: '1,000 ms'}.get(power, f'{10 ** power:g}')
+        out += [f'<path d="M{x:.1f} {first - 14}V{low}" stroke="{look["soft"]}" stroke-opacity=".25"/>',
+                f'<text x="{x:.1f}" y="{low + 22}" text-anchor="{"middle" if wide or -2 < power < 3 else "start" if power < 0 else "end"}" fill="{look["soft"]}" font-size="{size - 2}">{name}</text>']
+    for n, (name, keys) in enumerate(chart['rows'].items()):
+        mine, y = name == ours, first + n * row + (row / 2 - 4 if wide else 46)
+        weight, inside = ' font-weight="600"' if mine else '', sum(ms <= frame for ms in keys)
+        ink = f'fill="{look["ink"]}" font-size="{size}"{weight}'
+        out += [f'<text x="{left - 14}" y="{y + 5}" text-anchor="end" {ink}>{escape(name)}</text>', f'<text x="{left + lane + 20}" y="{y + 5}" {ink}>{inside} of {len(keys)} keys</text>'] if wide else [
+            f'<text x="{left}" y="{y - 24}" {ink}>{escape(name)}</text>', f'<text x="{left + lane}" y="{y - 24}" text-anchor="end" {ink}>{inside} of {len(keys)} keys in one frame</text>']
+        # Four heights in turn, so that keys with the same time do not hide each other.
+        out += [f'<circle cx="{place(ms):.1f}" cy="{y + (-7.5, 2.5, -2.5, 7.5)[k % 4]:.1f}" r="4.5" fill="{look["ours"] if mine else look["other"]}" fill-opacity=".72"/>' for k, ms in enumerate(sorted(keys))]
+    told = '. '.join(f'{name}: {sum(ms <= frame for ms in keys)} of {len(keys)} keys within one frame, slowest {max(keys):.0f} ms' for name, keys in chart['rows'].items())
+    return '\n'.join([f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {876 if wide else 404} {low + 34}" role="img" aria-label="{escape(told)}" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif">',
+                      f'<rect width="100%" height="100%" fill="{look["ground"]}"/>', *out, '</svg>', ''])
+
+
 data = json.loads((DOCS / 'benchmarks.json').read_text())
 ours = data.pop('ours')
+keys = data.pop('keys')
 for name, charts in data.items():
     for chart in charts:
         ranked = sorted(chart['rows'].values(), reverse=bool(chart.get('more')))
@@ -75,5 +104,6 @@ for name, charts in data.items():
 for mode, look in LOOKS.items():
     for shape, wide in (('', True), ('-narrow', False)):
         (DOCS / 'images' / f'race{shape}-{mode}.svg').write_text(slowed(data['layout'][0], ours, look, wide))
+        (DOCS / 'images' / f'keys{shape}-{mode}.svg').write_text(dots(keys, ours, look, wide))
         for name, charts in data.items():
             (DOCS / 'images' / f'race-{name}{shape}-{mode}.svg').write_text(draw(charts, ours, look, 2 if wide else 1))

@@ -1,0 +1,17 @@
+<!doctype html>
+<!-- Mails as our engine has drawn them, from the race. m*.jpg are templates of Sendwithus (Apache License 2.0), their photos replaced by boxes. -->
+<meta charset="utf-8">
+<style>
+  :root { --ground: #0b66e0 } :root.dark { --ground: #06357f }
+  body { margin: 0; width: 1792px; height: 860px; position: relative; overflow: hidden; background: linear-gradient(160deg, #1b8cf8, #0747b4) }
+  .dark body { background: linear-gradient(160deg, #0f4fa0, #071f4a) }
+  main { position: absolute; left: -190px; top: -330px; display: flex; gap: 26px; transform: rotate(-9deg); transform-origin: 50% 50% }
+  section { width: 250px; display: flex; flex-direction: column; gap: 26px } section:nth-child(even) { margin-top: -130px }
+  img { width: 250px; display: block; border-radius: 9px; box-shadow: 0 2px 4px #00193f59, 0 16px 34px #00193f66 }
+  .narrow body { width: 1080px; height: 1000px } .narrow main { left: -360px; top: -260px }
+</style>
+<main id="all"></main>
+<script>
+  let n = 0
+  document.getElementById('all').innerHTML = Array.from({ length: 8 }, () => `<section>${Array.from({ length: 5 }, () => `<img src="m${n++}.jpg">`).join('')}</section>`).join('')
+</script>

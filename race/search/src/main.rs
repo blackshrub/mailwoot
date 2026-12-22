@@ -23,6 +23,7 @@ fn report(name: &str, queries: &[String], build: f64, size: f64, mut run: impl F
         best.sort_by(f64::total_cmp); (best[2], q.as_str(), found)
     }).collect();
     let sum: usize = times.iter().map(|t| t.2).sum();
+    times.iter().for_each(|(ms, q, _)| eprintln!("{name}\t{q}\t{ms:.4}"));
     times.sort_by(|a, b| a.0.total_cmp(&b.0));
     let at = |p: f64| times[((times.len() as f64 * p) as usize).min(times.len() - 1)].0;
     println!("{name:22} built in {build:7.0} ms  disk {size:6.1} MB  per key: median {:7.3}  p95 {:7.3}  worst {:7.3} ms ('{}', {} found)  found in all {sum}", at(0.5), at(0.95), times.last().unwrap().0, times.last().unwrap().1, times.last().unwrap().2);
@@ -58,10 +59,8 @@ fn own_index(mails: &[corpus::Mail], queries: &[String], dir: &str) {
     std::fs::create_dir_all(&path).unwrap();
     let t = Instant::now();
     let index = Words::open(&path).unwrap();
-    for (n, m) in mails.iter().enumerate() {
-        index.add(n as u32, &[(1, &m.from), (2, &m.to), (4, &m.subject), (8, &m.body)]);
-        if index.is_full() { index.flush().unwrap(); }
-    }
+    let mut left = mails.iter().enumerate();
+    index.fill(|_| Ok::<_, std::io::Error>(left.by_ref().take(1000).map(|(n, m)| index.add(n as u32, &[(1, &m.from), (2, &m.to), (4, &m.subject), (8, &m.body)])).count() > 0)).unwrap();
     index.flush().unwrap();
     let build = ms(t);
     report("Pulse Mail", queries, build, disk(path.to_str().unwrap()), |q| {

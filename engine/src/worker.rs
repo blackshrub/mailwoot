@@ -518,12 +518,12 @@ impl Worker {
 
     /// Hands the words of new mails to the search.
     fn feed(&mut self) -> Result<()> {
-        while self.store.feed(&self.words, &mut self.fed, 1000)? > 0 {
-            if self.words.is_full() {
-                self.store.fed(&self.words.flush()?)?;
+        self.words.fill(|kept| {
+            if !kept.is_empty() {
+                self.store.fed(kept)?;
             }
-        }
-        Ok(())
+            Ok(self.store.feed(&self.words, &mut self.fed, 1000)? > 0)
+        })
     }
 
     /// The same trouble again is not worth another word.

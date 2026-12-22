@@ -8,6 +8,6 @@ Compares this engine with WebKit, Chromium and others on the same mails, with th
 4. `cargo run --release -p race -- mail2 700 g-ours fonts` measures ours. With `heavy` in place of the width it reads hostile, huge and broken mails.
 5. `python3 compare.py ours` tells how far the pictures are from WebKit's.
 
-The race of the word indexes is in `search/`: `race-search <own|tantivy|fts5|lists> 230000 <folder>`. For Xapian, `race-search mails 230000 <folder>` writes the mails, and `search/xapian.cpp` says how to go on.
+The race of the word indexes is in `search/`: `race-search <own|tantivy|fts5|lists> 230000 <folder>`. Every engine writes the time of each key to stderr, and those are the dots in the report. For Xapian, `race-search mails 230000 <folder>` writes the mails, and `search/xapian.cpp` says how to go on.
 
 The results are in [docs/benchmarks.md](../docs/benchmarks.md).

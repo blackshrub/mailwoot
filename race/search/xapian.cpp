@@ -54,6 +54,7 @@ int main(int, char **a) {
         times.emplace_back(best[2], text);
         all += found;
     }
+    for (auto &[ms, text] : times) fprintf(stderr, "Xapian\t%s\t%.4f\n", text.c_str(), ms);
     std::sort(times.begin(), times.end());
     auto at = [&](double p) { return times[std::min(times.size() - 1, size_t(times.size() * p))].first; };
     printf("Xapian                 built in %7.0f ms  per key: median %7.2f  p95 %7.2f  worst %7.2f ms ('%s')  found in all %zu\n", built, at(.5), at(.95), times.back().first, times.back().second.c_str(), all);

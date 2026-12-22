@@ -7,15 +7,54 @@
   </picture>
 </p>
 
+<h3 align="center">A Gmail app for the Mac that brings its own engines</h3>
+
 <p align="center">
-  <a href="docs/benchmarks.md">Benchmarks</a> &nbsp;·&nbsp; <a href="#why-it-is-fast">Why it is fast</a> &nbsp;·&nbsp; <a href="#take-a-number-and-make-it-smaller">Take a number and make it smaller</a>
+  <a href="#the-engine-in-your-mail-app">Benchmarks</a> &nbsp;·&nbsp; <a href="#a-closer-look">A closer look</a> &nbsp;·&nbsp; <a href="#what-works-today">What works today</a> &nbsp;·&nbsp; <a href="CONTRIBUTING.md">Contribute</a>
 </p>
 
-Pulse Mail is a Gmail app for the Mac, written in Rust on AppKit. It has its own layout engine for mail, its own word index and its own list index, because mail deserves better than a browser with a mailbox in it.
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-0a74ea?style=flat" alt="license: GPL-3.0"></a>
+  <img src="https://img.shields.io/badge/language-Rust-0a74ea?style=flat" alt="language: Rust">
+  <img src="https://img.shields.io/badge/platform-macOS-0a74ea?style=flat" alt="platform: macOS">
+  <img src="https://img.shields.io/badge/Electron-none-0a74ea?style=flat" alt="Electron: none">
+</p>
+
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/images/numbers-narrow-dark.webp">
+  <source media="(max-width: 600px)" srcset="docs/images/numbers-narrow-light.webp">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/numbers-dark.webp">
+  <img src="docs/images/numbers-light.webp" width="896" alt="Pulse Mail is 9 times as fast as Chromium at laying out a mail, 500 times as fast as SQLite full-text search for each key, 15 times as fast as SQLite at listing an inbox, and 125 of 125 test mails look as they do in WebKit.">
+</picture>
+
+Eight of the ten mail apps [below](#what-other-mail-apps-are-built-on) show your mail in a web browser engine. Pulse Mail is a real Mac app, written in Rust on AppKit. It draws your mail, finds it and lists it with engines we wrote for mail and nothing else. We raced each of them against the ones other apps use, on the same mails and the same machine. They came first in every chart on this page.
 
 It is young. It reads, sorts and searches your mail today. Writing mail is being built, and there is no download yet.
 
-## One mail, eight engines, slowed down 1,000 times
+## A closer look
+
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/images/closer-narrow-dark.webp">
+  <source media="(max-width: 600px)" srcset="docs/images/closer-narrow-light.webp">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/closer-dark.webp">
+  <img src="docs/images/closer-light.webp" width="896" alt="The list of Pulse Mail with four marks: every account in one list with a coloured edge, files on the card, unread mail of all accounts at once, and six mails of one conversation on one card.">
+</picture>
+
+## Why Pulse Mail
+
+| You get | Because |
+| --- | --- |
+| **A mail that is open when you click** | While you read one mail, the app lays out its neighbours in the list. Your click only has to put a finished page on the screen. |
+| **Results before your finger is up** | A key takes 0.04 ms in 230,000 mails, and you see every mail that fits. |
+| **Newsletters as they were designed** | All 125 test mails look as they do in WebKit, the engine behind Apple Mail. |
+| **One inbox for 21 accounts** | Unread, Spam, Trash and Sent work across all of them too. |
+| **Old mail without the download** | Search also asks Gmail for the mail that is not on your Mac. |
+| **Mail that stays yours** | There is no server of ours. Your mail is on your Mac and at Gmail. |
+| **Numbers you can check** | Every race is in this repository. Run it on your own machine. |
+
+## The engine in your mail app
+
+One mail, eight engines, slowed down 1,000 times:
 
 <picture>
   <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/images/race-narrow-dark.svg">
@@ -24,9 +63,18 @@ It is young. It reads, sorts and searches your mail today. Writing mail is being
   <img src="docs/images/race-light.svg" width="896" alt="A race from HTML to finished layout. Pulse Mail 0.37 ms, PlutoBook 1.74, Blitz 2.4, Blitz in Flectar 2.94, Chromium 3.42, WebKit 3.67, Gecko 4.33, litehtml 9.65.">
 </picture>
 
-From the HTML of a mail to its finished layout: the median of 125 public newsletters and receipts, on one machine. Our engine is through after 0.37 ms. Chromium, which draws the mail in every Electron app, needs 3.42 ms.
+| Engine | Found in | One mail | Next to ours | Looks like WebKit |
+| --- | --- | ---: | ---: | ---: |
+| **Pulse Mail** | | **0.37 ms** | | **125 of 125** |
+| Blitz in Flectar | Flectar Mail | 2.94 ms | 7.9 × as long | 27 |
+| Chromium | Mailspring, KMail | 3.42 ms | 9.2 × as long | 121 |
+| WebKit | Apple Mail, Evolution, Geary | 3.67 ms | 9.9 × as long | the measure |
+| Gecko | Thunderbird | 4.33 ms | 11.7 × as long | 86 |
+| litehtml | Hyperbox, with changes of its own | 9.65 ms | 26 × as long | 87 |
 
-## And it looks right
+From the HTML of a mail to its finished layout, the median of 125 public newsletters and receipts.
+
+### Speed is worth nothing if the mail looks wrong
 
 <picture>
   <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/images/likeness-narrow-dark.webp">
@@ -35,26 +83,40 @@ From the HTML of a mail to its finished layout: the median of 125 public newslet
   <img src="docs/images/likeness-light.webp" width="896" alt="The same newsletter four times. WebKit and Pulse Mail draw it the same way. litehtml moves the pictures to the left, and Blitz breaks a row of four products into two rows.">
 </picture>
 
-WebKit is the engine behind Apple Mail, so it is our measure. All 125 mails look like they do there. Chromium manages 121, litehtml 87 and Blitz 13. The mail above is one of the 125, chosen because it shows what goes wrong. The grey boxes stand in for its photos.
+WebKit is the engine behind Apple Mail, so it is our measure. The mail above is one of the 125, chosen because it shows what goes wrong elsewhere. The grey boxes stand in for its photos.
 
-## Why it is fast
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/images/wall-narrow-dark.webp">
+  <source media="(max-width: 600px)" srcset="docs/images/wall-narrow-light.webp">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/wall-dark.webp">
+  <img src="docs/images/wall-light.webp" width="896" alt="Forty newsletters and receipts in rows, all drawn by the layout engine of Pulse Mail.">
+</picture>
 
-### The next mail is ready before you ask
+Forty of the 125, drawn by our engine.
 
-While you read one mail, Pulse Mail lays out its neighbours in the list. Your click only has to put a finished page on the screen.
+## Search that keeps up with your fingers
 
-### Search answers every key
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/images/keys-narrow-dark.svg">
+  <source media="(max-width: 600px)" srcset="docs/images/keys-narrow-light.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/keys-dark.svg">
+  <img src="docs/images/keys-light.svg" width="896" alt="Every key of the search race as a dot on a scale from 0.01 to 1,000 ms. Within one frame of a 120 Hz screen: Pulse Mail 76 of 76 keys, FTS5 for the newest 50 mails 51, FTS5 with prefix lists 26, Tantivy 25, Xapian 21, FTS5 21.">
+</picture>
+
+Each dot is one key, typed into 230,000 mails. A fast screen shows a new picture every 8.3 ms. **All 76 of our keys are done before the next one. The runner-up manages 51**, and only by stopping after 50 mails.
+
+Half-typed words are the hard part: "s" fits tens of thousands of words. Our index has those lists ready, one bit for each mail. It finds the same 6,390,283 mails as the others and is still the smallest on disk and the quickest to build.
 
 <picture>
   <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/images/race-search-narrow-dark.svg">
   <source media="(max-width: 600px)" srcset="docs/images/race-search-narrow-light.svg">
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/race-search-dark.svg">
-  <img src="docs/images/race-search-light.svg" width="896" alt="Our word index against Tantivy, FTS5 and Xapian: 0.04 ms per key in the median, 0.74 ms for the slowest 5 %, 54.4 MB on disk, built in 17.5 s">
+  <img src="docs/images/race-search-light.svg" width="896" alt="Our word index against Tantivy, FTS5 and Xapian: 0.04 ms per key in the median, 1.06 ms for the slowest 5 %, 59.1 MB on disk, built in 13.3 s">
 </picture>
 
-In 230,000 mails, a key takes 0.04 ms, and the slowest one 1.1. Half-typed words are the hard part: "s" fits tens of thousands of words. Our index has those lists ready, one bit for each mail, and still takes less room on disk than SQLite's FTS5, which most mail apps use. It took 2.07 ms before [one change in how the bits lie](docs/benchmarks.md#searching).
+SQLite's FTS5 is what Mailspring, Geary, Godwit, Nimbra, Flectar Mail and Hyperbox search with. KMail uses Xapian. "FTS5, newest 50" may stop after 50 mails, and all others find every mail. The first picture says 500 times: that is FTS5 with prefix lists, finding every mail. Our median was 2.07 ms before [three changes](docs/benchmarks.md#from-207-to-004-ms).
 
-### An inbox is one pass through memory
+## An inbox is one pass through memory
 
 <picture>
   <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/images/race-lists-narrow-dark.svg">
@@ -79,7 +141,9 @@ A list needs a date, an account, a folder and a few marks. We keep just those si
 | Flectar Mail | Blitz | Slint | SQLite FTS5 |
 | Hyperbox | litehtml | Qt Quick | SQLite FTS5 |
 
-They do things we do not: more kinds of accounts, other systems than the Mac, calendars. [The benchmarks](docs/benchmarks.md) say how each figure was measured, and where we are behind.
+They do things we do not: more kinds of accounts, other systems than the Mac, calendars.
+
+**Not raced yet:** whole apps on one Mac, with their memory, their start and the time from click to mail. Until that is done, this page claims nothing about it. [The benchmarks](docs/benchmarks.md) say how each figure was measured.
 
 ## What works today
 
@@ -87,7 +151,6 @@ They do things we do not: more kinds of accounts, other systems than the Mac, ca
 - Whole conversations, with the pictures of the mail
 - Swipe to archive, flag, mark as read or throw away, and undo
 - Search on your Mac and in the old mail that is still only at Gmail
-- No server of ours: your mail is on your Mac and at Gmail
 
 Next come writing and answering mail, labels, keyboard shortcuts and the Preferences window.
 
@@ -97,7 +160,7 @@ Every change here is judged by a figure, so it is easy to see whether yours is a
 
 | Number | Now | Where | A way in |
 | --- | --- | --- | --- |
-| Building the word index | 17.5 s for 230,000 mails | [`words.rs`](engine/src/words.rs) | Cut the text into words on several cores |
+| Building the word index | 13.3 s for 230,000 mails | [`words.rs`](engine/src/words.rs) | Join its files on several cores |
 | Memory of the window | 8 bytes a pixel | [`draw.rs`](mac/src/draw.rs) | Draw into surfaces of our own: text on white needs one byte |
 | Memory of the list index | 6.6 MB for 100,000 mails | [`index.rs`](engine/src/index.rs) | Read it straight from the file |
 | Mails we hand to WebKit | right-to-left text | [`page`](engine/src/page) | Order the words of a line in both directions |

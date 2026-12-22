@@ -28,11 +28,12 @@ impl Bits {
         self.0.iter_mut().zip(&other.0).for_each(|(a, b)| *a |= b);
     }
 
-    /// The same for bits that lie in a file, the first mail in the lowest bit of the first byte.
-    pub fn or_bytes(&mut self, bytes: &[u8]) {
+    /// The same for bits that lie in a file. The lowest bit of the first byte is mail `from`, which is a multiple of 64.
+    pub fn or_bytes(&mut self, from: u32, bytes: &[u8]) {
         let (eights, rest) = bytes.as_chunks::<8>();
-        self.0.iter_mut().zip(eights).for_each(|(a, b)| *a |= u64::from_le_bytes(*b));
-        if let Some(last) = self.0.get_mut(eights.len()) {
+        let own = self.0.get_mut(from as usize / 64..).unwrap_or_default();
+        own.iter_mut().zip(eights).for_each(|(a, b)| *a |= u64::from_le_bytes(*b));
+        if let Some(last) = own.get_mut(eights.len()) {
             rest.iter().enumerate().for_each(|(n, byte)| *last |= u64::from(*byte) << (8 * n));
         }
     }
