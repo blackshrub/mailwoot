@@ -114,7 +114,10 @@ impl Reader {
     /// Our page has loaded. A mail that was clicked before that is shown now.
     fn page_ready(&self) {
         self.ready.set(true);
-        if self.open.get() != usize::MAX {
+        if self.open.get() == usize::MAX {
+            // The first mail takes far longer than the rest. Laying one out now makes the first click as fast as any other.
+            self.run(&prepare(0));
+        } else {
             self.open(self.open.get());
         }
     }

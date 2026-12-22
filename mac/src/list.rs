@@ -66,13 +66,13 @@ fn draw_row(pen: &Pen, n: usize, selected: bool, height: f64) {
     let mail = sample::mail(n);
     themed(|t| {
         pen.fill(rect(0.0, 0.0, WIDTH, height), if selected { &t.selected } else { &t.white });
-        let disc = rect(14.0, 12.0, 38.0, 38.0);
+        let disc = rect(15.0, 13.0, 36.0, 36.0);
         pen.gradient(disc, mail.disc.0, (mail.disc.1, 1.0), true, false, 1.0);
         let initial = &mail.from[..1];
         pen.text(&t.initial, &t.white, initial, 33.0 - t.initial.width(initial) / 2.0, 12.0, 38.0, 38.0);
 
         pen.round(rect(530.0, 10.0, 4.0, 24.0), 2.0, &crate::draw::rgb(mail.color));
-        let time = pen.text_right(&t.time, &t.grey, &mail.time, 523.0, 14.0, 14.0);
+        let time = pen.text_right(&t.time, &t.grey, &mail.time, 523.0, 13.0, 14.0);
         let head = if mail.unread { &t.strong } else { &t.plain };
         let mut x = 66.0;
         if mail.unread {
@@ -81,15 +81,15 @@ fn draw_row(pen: &Pen, n: usize, selected: bool, height: f64) {
         }
         let count = if mail.count > 1 { format!("({})", mail.count) } else { String::new() };
         let room = 523.0 - time - 12.0 - x - if mail.count > 1 { t.plain.width(&count) + 4.0 } else { 0.0 };
-        x += pen.text(head, &t.text, mail.from, x, 12.0, 18.0, room);
-        pen.text(&t.plain, &t.text, &count, x + 4.0, 12.0, 18.0, 60.0);
+        x += pen.text(head, &t.text, mail.from, x, 11.5, 18.0, room);
+        pen.text(&t.plain, &t.text, &count, x + 4.0, 11.5, 18.0, 60.0);
 
         let clip = !mail.files.is_empty();
-        pen.text(head, &t.text, mail.subject, 66.0, 37.0, 18.0, if clip { 436.0 } else { 469.0 });
+        pen.text(head, &t.text, mail.subject, 66.0, 36.5, 18.0, if clip { 436.0 } else { 469.0 });
         if clip {
             pen.icon(&t.icons.clip, 512.0, 37.0, 18.0, &t.light);
         }
-        pen.paragraph(&t.preview, &t.grey, mail.preview, 66.0, 61.0, 18.0, 469.0, 3);
+        pen.paragraph(&t.preview, &t.grey, mail.preview, 66.0, 59.5, 18.0, 469.0, 3);
 
         let mut x = 66.0;
         for (kind, name) in mail.files {

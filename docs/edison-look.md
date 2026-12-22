@@ -14,13 +14,13 @@ points. Our app matches this. Any difference that is not named here is a defect.
 | Use | Value |
 | --- | --- |
 | Every background | `#ffffff` |
-| Accent: buttons, links, unread dot, ticks | `#1093fd` |
+| Accent: buttons, links, unread dot, ticks | `#1293fd` |
 | Titles, sender, subject | `#000000` |
 | Second text: preview, time, sidebar names, Reply and Forward | `#797d80` |
 | Toolbar icons, counts, placeholders, section headings | `#b6bdc2` |
 | Sidebar folder icons | `#59656f` |
 | Selected row | `#dfedf9` |
-| Lines, card and button borders, all 1 pt | `#e7ebed` |
+| Lines, card and button borders, all 1 pt | `#e8ebed` |
 | Search field, selected settings page | `#f8f8fa` |
 | Label pill | `#e7e7e7` with `#797d80` text |
 | Block button | `#f4f6f8` with accent text |
@@ -35,14 +35,22 @@ System font. Sizes are worked out from line heights, so check them on the Mac ag
 "Inbox" title 83 x 38, "All Inboxes" 68 x 17, "Compose" 59 x 15, "Search all emails" 102 x 17, "Reply" 40 x 18,
 "Forward" 58 x 18, "11:58" 30 x 14, "Unread" 46 x 17, "Snoozed" 55 x 17.
 
-| Text | Size and weight |
-| --- | --- |
-| Page title | 32 bold |
-| Sender, subject in the list | 15, bold when unread, else regular |
-| Preview, sidebar names, search field | 14, preview lines 18 apart |
-| Compose | 13 semibold |
-| Time in the list | 12 |
-| Counts | 11 |
+Edison ships its own older cut of the system font in two shapes, "text" and "display". We use the font of macOS and set the space between
+letters so that lines come out as wide. Widths of Edison's text were worked out from its style sheets and agree with the pictures to 0.3 pt.
+
+| Text | Size and weight | Shape | Space between letters in our font |
+| --- | --- | --- | --- |
+| Page title | 32 bold | display | not checked yet |
+| Sender, subject in the list | 15 regular, unread 15 bold | text | +0.24, bold +0.25 |
+| Preview, attachment names | 14 regular, lines 18 apart | text | +0.18 |
+| Sidebar names | 14 regular | display | -0.25 |
+| Search field | 14 regular | display | -0.47 |
+| Compose | 13 bold | display | -0.44, not checked yet |
+| Time in the list | 12 regular | text | 0 |
+| Counts | 11 | text | 0 |
+| Reply, Forward | 15 bold | display | -0.2 |
+
+Baselines in a row, from its top: sender 26.5, subject 51.5, preview 74, 92 and 110.
 
 ## Main window
 
@@ -94,7 +102,7 @@ line stands between list and reader. The sidebar has no line, it throws a soft s
 Its own window, 1728 x 542 when the main window is full size, bottom corners rounded. Positions count from its top left.
 
 - Traffic lights as in the main window. No title.
-- Four fields, 44 high each, the first from y 34, lines `#e7ebed` from x 10 to 10 before the right edge: TO, CC, FROM, Subject.
+- Four fields, 44 high each, the first from y 34, lines `#e8ebed` from x 10 to 10 before the right edge: TO, CC, FROM, Subject.
 - "TO", "CC", "FROM": 13 semibold capitals, `#797d80`, at x 20. "BCC" the same at the right end of the TO line. "Subject" is a placeholder,
   `#b6bdc2`, at x 20. The cursor stands in TO, 1 x 18, accent colour.
 - FROM: name and address in black at x 78, a small triangle 8 wide after it. Signature icon 23 at the right end, `#b6bdc2`.
@@ -183,6 +191,10 @@ From a recording at 15 pictures a second, so each figure is good to 0.07 seconds
 | Until the list stops changing | 4.7 s |
 | Clear the search until the Inbox is back | 0.7 s |
 | Click Compose until the window is there | 0.9 s |
+
+Ours, first native window with invented mail on the same Mac, 22 December 2026 (`tools/mac/uji.sh`): start to the first picture 0.29 s, click to a
+neighbouring mail 0.022 s, to any other mail 0.039 s, no missed picture in 1,440 at 120 Hz while scrolling, processor at rest 0.1%, memory 324 MB in
+four processes by `ps` (260 MB without shared pages).
 
 Memory: 780 MB in 26 processes with 21 accounts, added up with `ps` on 22 December 2026. `ps` counts memory that processes share
 more than once, so ours is measured with the same command. The main process alone had 118 MB.

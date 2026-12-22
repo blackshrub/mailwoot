@@ -2,22 +2,22 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-src about:">
 <style>
 body { margin: 0; background: #fff; font: 14px -apple-system; color: #000; -webkit-user-select: none; cursor: default }
-section { padding: 24px 30px 30px; box-sizing: border-box; width: 100% }
+section { padding: 21px 30px 30px; box-sizing: border-box; width: 100% }
 section.waiting { position: absolute; top: 0; left: 0; visibility: hidden; height: 0; overflow: hidden }
-h1 { font-size: 18px; line-height: 22px; margin: 0; display: inline }
-.label { background: #e7e7e7; color: #797d80; font-size: 12px; border-radius: 5px; padding: 3px 10px; margin-left: 14px }
-header { display: flex; margin: 19px 0 34px; height: 40px }
+h1 { font-size: 18px; line-height: 22px; letter-spacing: -.3px; margin: 0; display: inline }
+.label { background: #e7e7e7; color: #797d80; font: 10px/12px -apple-system; letter-spacing: -.1px; border-radius: 5px; padding: 3px 7px 3px 12px; margin-left: 14px; vertical-align: 2px }
+header { display: flex; margin: 22px 0 34px; height: 40px }
 .disc { width: 40px; height: 40px; border-radius: 50%; color: #fff; font-size: 20px; line-height: 40px; text-align: center; margin-right: 16px }
 .who { flex: 1; line-height: 20px; padding-top: 4px; font-size: 14px }
 .who b { display: block; font-size: 15px }
 .who span, .when { color: #797d80; font-size: 14px }
-.when { padding-top: 2px }
+.when { padding-top: 3px; letter-spacing: -.55px }
 iframe { border: 0; width: 100%; height: 0; display: block; -webkit-user-select: text }
 footer { margin-top: 30px }
-button { width: 150px; height: 45px; margin: 0 20px 0 0; padding: 0 0 0 22px; border: 1px solid #e8ebed; border-radius: 5px; background: none; color: #797d80; font: 600 15px -apple-system }
-button::before { content: ''; float: left; width: 20px; height: 20px; background: #b6bdc2; -webkit-mask: var(--icon) center / contain no-repeat }
+button { width: 150px; height: 45px; margin: 0 20px 0 0; padding: 0 0 0 23px; text-align: left; letter-spacing: -.2px; border: 1px solid #e8ebed; border-radius: 5px; background: none; color: #797d80; font: 700 15px -apple-system }
+button::before { content: ''; float: left; margin-right: 17px; width: 20px; height: 20px; background: #b6bdc2; -webkit-mask: var(--icon) center / contain no-repeat }
 .reply { --icon: url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 96 96%22%3E  %3Ctitle%3Ereply%3C/title%3E  %3Cpath d=%22M39.64%2C34v-6a3.8%2C3.8%2C0%2C0%2C0-6.48-2.69l-17.4%2C17.4a3.78%2C3.78%2C0%2C0%2C0%2C0%2C5.35l17.4%2C17.4a3.79%2C3.79%2C0%2C0%2C0%2C6.48-2.65V56.33c19%2C0%2C32.23%2C2.28%2C41.71%2C15.55C77.56%2C52.92%2C66.19%2C37.75%2C39.64%2C34Z%22 fill=%22%23fff%22/%3E  %3Crect width=%2296%22 height=%2296%22 fill=%22none%22/%3E%3C/svg%3E") }
 .forward { --icon: url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 96 96%22%3E  %3Ctitle%3Eforward%3C/title%3E  %3Cpath d=%22M49.77%2C32.85v-6a3.81%2C3.81%2C0%2C0%2C1%2C6.49-2.69L77.45%2C45.32a3.78%2C3.78%2C0%2C0%2C1%2C0%2C5.35L56.26%2C71.86a3.8%2C3.8%2C0%2C0%2C1-6.49-2.65v-6H23.23a3.81%2C3.81%2C0%2C0%2C1-3.79-3.79V36.64a3.8%2C3.8%2C0%2C0%2C1%2C3.79-3.79Z%22 fill=%22%23fff%22/%3E  %3Crect width=%2296%22 height=%2296%22 fill=%22none%22/%3E%3C/svg%3E") }
-.tool { width: 24px; height: 24px; margin: -2px 0 0 20px; background: #b6bdc2; -webkit-mask: var(--icon) center / contain no-repeat }
-.more { --icon: url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 96 96%22%3E  %3Ctitle%3Emore%3C/title%3E  %3Cpath d=%22M55.28%2C25.57A7.29%2C7.29%2C0%2C1%2C0%2C48%2C32.71a7.21%2C7.21%2C0%2C0%2C0%2C7.28-7.14Zm0%2C22.43A7.29%2C7.29%2C0%2C1%2C0%2C48%2C55.14%2C7.21%2C7.21%2C0%2C0%2C0%2C55.28%2C48Zm0%2C22.43A7.29%2C7.29%2C0%2C1%2C0%2C48%2C77.57a7.21%2C7.21%2C0%2C0%2C0%2C7.28-7.14Z%22 fill=%22%23fff%22/%3E  %3Crect width=%2296%22 height=%2296%22 fill=%22none%22/%3E%3C/svg%3E"); margin-right: -12px }
+.tool { width: 24px; height: 24px; margin: 0 0 0 20px; background: #b6bdc2; -webkit-mask: var(--icon) center / contain no-repeat }
+.more { --icon: url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 96 96%22%3E  %3Ctitle%3Emore%3C/title%3E  %3Cpath d=%22M55.28%2C25.57A7.29%2C7.29%2C0%2C1%2C0%2C48%2C32.71a7.21%2C7.21%2C0%2C0%2C0%2C7.28-7.14Zm0%2C22.43A7.29%2C7.29%2C0%2C1%2C0%2C48%2C55.14%2C7.21%2C7.21%2C0%2C0%2C0%2C55.28%2C48Zm0%2C22.43A7.29%2C7.29%2C0%2C1%2C0%2C48%2C77.57a7.21%2C7.21%2C0%2C0%2C0%2C7.28-7.14Z%22 fill=%22%23fff%22/%3E  %3Crect width=%2296%22 height=%2296%22 fill=%22none%22/%3E%3C/svg%3E"); margin: 0 -6px 0 16px }
 </style>

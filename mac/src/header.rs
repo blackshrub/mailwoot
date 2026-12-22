@@ -3,9 +3,9 @@ use objc2::rc::Retained;
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
     NSAutoresizingMaskOptions, NSColor, NSFocusRingType, NSFont, NSFontAttributeName, NSFontWeightRegular,
-    NSForegroundColorAttributeName, NSTextField, NSView,
+    NSForegroundColorAttributeName, NSKernAttributeName, NSTextField, NSView,
 };
-use objc2_foundation::{NSAttributedString, NSDictionary, NSRect, NSString};
+use objc2_foundation::{NSAttributedString, NSDictionary, NSNumber, NSRect, NSString};
 
 use crate::draw::{Pen, rect, themed};
 
@@ -33,7 +33,7 @@ define_class!(
             themed(|t| {
                 pen.fill(self.bounds(), &t.white);
                 pen.fill(rect(0.0, HEIGHT - 1.0, wide, 1.0), &t.line);
-                pen.text(&t.title, &t.text, "All Inboxes", 20.0, 15.0, 38.0, wide - FROM_RIGHT - 40.0);
+                pen.text(&t.title, &t.text, "All Inboxes", 20.0, 14.0, 38.0, wide - FROM_RIGHT - 40.0);
                 let x = wide - FROM_RIGHT;
                 pen.round(rect(x, 14.0, WIDE, 40.0), 6.0, &t.field);
                 pen.icon(&t.icons.search, x + 7.0, 24.0, 20.0, &t.light);
@@ -52,7 +52,10 @@ impl Header {
         let light = NSColor::colorWithSRGBRed_green_blue_alpha(182.0 / 255.0, 189.0 / 255.0, 194.0 / 255.0, 1.0);
         // SAFETY: both keys hold the type of object that AppKit expects.
         let place = unsafe {
-            let looks = NSDictionary::from_slices(&[NSFontAttributeName, NSForegroundColorAttributeName], &[font.as_ref(), light.as_ref()]);
+            let kern = NSNumber::new_f64(-0.47);
+            let looks = NSDictionary::from_slices(
+                &[NSFontAttributeName, NSForegroundColorAttributeName, NSKernAttributeName], &[font.as_ref(), light.as_ref(), kern.as_ref()],
+            );
             NSAttributedString::new_with_attributes(&NSString::from_str("Search all emails"), &looks)
         };
         field.setFont(Some(&font));

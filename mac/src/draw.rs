@@ -2,13 +2,13 @@
 use std::ptr::null;
 
 use objc2::rc::Retained;
-use objc2_app_kit::{NSFont, NSFontWeightBold, NSFontWeightRegular, NSFontWeightSemibold, NSGraphicsContext};
+use objc2_app_kit::{NSFont, NSFontWeightBold, NSFontWeightRegular, NSGraphicsContext};
 use objc2_core_foundation::{
-    CFAttributedString, CFDictionary, CFRange, CFRetained, CFString, CFType, CGAffineTransform, CGPoint, CGRect, CGSize, kCFBooleanTrue,
+    CFAttributedString, CFDictionary, CFNumber, CFRange, CFRetained, CFString, CFType, CGAffineTransform, CGPoint, CGRect, CGSize, kCFBooleanTrue,
 };
 use objc2_core_graphics::{CGColor, CGColorSpace, CGContext, CGGradient, CGGradientDrawingOptions, CGPath};
 use objc2_core_text::{
-    CTLine, CTLineTruncationType, CTTypesetter, kCTFontAttributeName, kCTForegroundColorFromContextAttributeName,
+    CTLine, CTLineTruncationType, CTTypesetter, kCTFontAttributeName, kCTForegroundColorFromContextAttributeName, kCTKernAttributeName,
 };
 
 use crate::icons::{Icon, Icons};
@@ -44,6 +44,7 @@ pub struct Theme {
     pub strong: Font,
     pub plain: Font,
     pub preview: Font,
+    pub side: Font,
     pub compose: Font,
     pub time: Font,
     pub count: Font,
@@ -62,7 +63,7 @@ pub fn themed<R>(f: impl FnOnce(&Theme) -> R) -> R {
 impl Theme {
     fn light() -> Self {
         // SAFETY: these statics are plain numbers that AppKit exports.
-        let (regular, semibold, bold) = unsafe { (NSFontWeightRegular, NSFontWeightSemibold, NSFontWeightBold) };
+        let (regular, bold) = unsafe { (NSFontWeightRegular, NSFontWeightBold) };
         Self {
             white: rgb(0xffffff),
             text: rgb(0x000000),
@@ -74,14 +75,15 @@ impl Theme {
             field: rgb(0xf8f8fa),
             place: rgb(0x59656f),
             file: rgb(0x606060),
-            title: Font::system(32.0, bold),
-            strong: Font::system(15.0, bold),
-            plain: Font::system(15.0, regular),
-            preview: Font::system(14.0, regular),
-            compose: Font::system(13.0, semibold),
-            time: Font::system(12.0, regular),
-            count: Font::system(11.0, regular),
-            initial: Font::system(20.0, regular),
+            title: Font::system(32.0, bold, 0.0),
+            strong: Font::system(15.0, bold, 0.25),
+            plain: Font::system(15.0, regular, 0.24),
+            preview: Font::system(14.0, regular, 0.18),
+            side: Font::system(14.0, regular, -0.25),
+            compose: Font::system(13.0, bold, -0.44),
+            time: Font::system(12.0, regular, 0.0),
+            count: Font::system(11.0, regular, 0.0),
+            initial: Font::system(20.0, regular, 0.0),
             icons: Icons::load(),
         }
     }
@@ -94,14 +96,17 @@ pub struct Font {
 }
 
 impl Font {
-    fn system(size: f64, weight: f64) -> Self {
+    /// Edison ships an older cut of the system font. `kern` is what makes a line as wide here as it is there.
+    fn system(size: f64, weight: f64, kern: f64) -> Self {
         let font = NSFont::systemFontOfSize_weight(size, weight);
         // SAFETY: NSFont is toll-free bridged to CTFont, and every such object is a CFType.
         let as_cf: &CFType = unsafe { &*Retained::as_ptr(&font).cast() };
         // SAFETY: constants exported by Core Text and Core Foundation.
-        let (font_key, color_key, yes) =
-            unsafe { (kCTFontAttributeName, kCTForegroundColorFromContextAttributeName, kCFBooleanTrue.unwrap()) };
-        let attributes = CFDictionary::from_slices(&[font_key, color_key], &[as_cf, yes.as_ref()]);
+        let (font_key, color_key, kern_key, yes) = unsafe {
+            (kCTFontAttributeName, kCTForegroundColorFromContextAttributeName, kCTKernAttributeName, kCFBooleanTrue.expect("Core Foundation has it"))
+        };
+        let kern = CFNumber::new_f64(kern);
+        let attributes = CFDictionary::from_slices(&[font_key, color_key, kern_key], &[as_cf, yes.as_ref(), kern.as_ref()]);
         Self { attributes, ascent: font.ascender(), descent: -font.descender() }
     }
 

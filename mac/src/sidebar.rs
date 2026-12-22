@@ -85,7 +85,7 @@ define_class!(
                 let all = 78.0 - TOP;
                 pen.disc(rect(19.0, all + 10.0, 18.0, 18.0), &t.accent);
                 pen.icon(&t.icons.email, 22.0, all + 13.0, 12.0, &t.white);
-                pen.text(&t.preview, &t.grey, "All Inboxes", 49.0, all + 10.0, 17.0, 160.0);
+                pen.text(&t.side, &t.grey, "All Inboxes", 49.0, all + 9.0, 17.0, 160.0);
                 count(ACCOUNTS.iter().map(|a| a.unread).sum(), all);
                 pen.fill(rect(30.0, 124.0 - TOP, 220.0, 1.0), &t.line);
 
@@ -95,7 +95,7 @@ define_class!(
                     pen.disc(rect(19.0, y + 10.0, 18.0, 18.0), &rgb(0xa0c3ff));
                     pen.disc(rect(24.5, y + 13.0, 7.0, 7.0), &rgb(0x4374e0));
                     pen.round(rect(22.0, y + 21.0, 12.0, 6.0), 3.0, &rgb(0x4374e0));
-                    pen.text(&t.preview, &t.grey, account.name, 49.0, y + 10.0, 17.0, 168.0);
+                    pen.text(&t.side, &t.grey, account.name, 49.0, y + 9.0, 17.0, 168.0);
                     count(account.unread, y);
                     y += ROW;
                     if n != OPEN_ACCOUNT {
@@ -108,7 +108,7 @@ define_class!(
                     ];
                     for (icon, name, number) in folders {
                         pen.icon(icon, 31.0, y + 10.0, 18.0, &t.place);
-                        pen.text(&t.preview, &t.grey, name, 61.0, y + 10.0, 17.0, 150.0);
+                        pen.text(&t.side, &t.grey, name, 61.0, y + 9.0, 17.0, 150.0);
                         count(number, y);
                         y += ROW;
                     }
