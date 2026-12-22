@@ -36,7 +36,7 @@ pub fn allow() {
     // The number on the icon needs this permission too, and macOS does not show one that was set before.
     let answered = RcBlock::new(|yes: Bool, _: *mut NSError| {
         let yes = yes.as_bool();
-        DispatchQueue::main().exec_async(move || crate::with_window(|w| w.may_notify(yes)));
+        DispatchQueue::main().exec_async(move || crate::may_notify(yes));
     });
     // SAFETY: the types are the ones in Apple's documentation.
     unsafe { msg_send![&center(), requestAuthorizationWithOptions: BADGE_SOUND_ALERT, completionHandler: &*answered] }

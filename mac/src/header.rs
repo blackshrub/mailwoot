@@ -11,6 +11,7 @@ use objc2_app_kit::{
 use objc2_foundation::{NSAttributedString, NSDictionary, NSNotification, NSNumber, NSObjectProtocol, NSRect, NSString};
 
 use crate::draw::{Pen, rect, themed};
+use crate::tiles;
 
 pub const HEIGHT: f64 = 68.0;
 /// From the left edge of the search field to the right edge of the window, and how wide the field is.
@@ -36,20 +37,26 @@ define_class!(
             true
         }
 
-        #[unsafe(method(drawRect:))]
-        fn draw_rect(&self, _dirty: NSRect) {
-            let Some(pen) = Pen::current() else { return };
-            let wide = self.bounds().size.width;
-            themed(|t| {
-                pen.fill(self.bounds(), &t.white);
-                pen.fill(rect(0.0, HEIGHT - 1.0, wide, 1.0), &t.line);
-                pen.text(&t.title, &t.text, &self.ivars().title.borrow(), 20.0, 14.0, 38.0, wide - FROM_RIGHT - 40.0);
-                let x = wide - FROM_RIGHT;
-                pen.round(rect(x, 14.0, WIDE, 40.0), 6.0, &t.field);
-                pen.icon(&t.icons.search, x + 7.0, 24.0, 20.0, &t.light);
-                if !self.typed().is_empty() {
-                    pen.icon(&t.icons.close, x + 355.0, 24.0, 20.0, &t.light);
-                }
+        #[unsafe(method(wantsUpdateLayer))]
+        fn wants_layer(&self) -> bool {
+            true
+        }
+
+        #[unsafe(method(updateLayer))]
+        fn update_layer(&self) {
+            tiles::show(self, self.bounds(), true, &|pen, _| {
+                let wide = self.bounds().size.width;
+                themed(|t| {
+                    pen.fill(self.bounds(), &t.white);
+                    pen.fill(rect(0.0, HEIGHT - 1.0, wide, 1.0), &t.line);
+                    pen.text(&t.title, &t.text, &self.ivars().title.borrow(), 20.0, 14.0, 38.0, wide - FROM_RIGHT - 40.0);
+                    let x = wide - FROM_RIGHT;
+                    pen.round(rect(x, 14.0, WIDE, 40.0), 6.0, &t.field);
+                    pen.icon(&t.icons.search, x + 7.0, 24.0, 20.0, &t.light);
+                    if !self.typed().is_empty() {
+                        pen.icon(&t.icons.close, x + 355.0, 24.0, 20.0, &t.light);
+                    }
+                });
             });
         }
 

@@ -11,6 +11,7 @@ use objc2_foundation::{NSPoint, NSRect, NSSize};
 
 use crate::draw::{Pen, rect, rgb, rgba, themed};
 use crate::mails::{Counts, Place, START};
+use crate::tiles;
 use crate::touch::{Touch, fade};
 
 pub const WIDTH: f64 = 250.0;
@@ -34,18 +35,24 @@ define_class!(
             true
         }
 
-        #[unsafe(method(drawRect:))]
-        fn draw_rect(&self, _dirty: NSRect) {
-            let Some(pen) = Pen::current() else { return };
-            themed(|t| {
-                pen.fill(self.bounds(), &t.white);
-                let pill = rect(13.0, 30.0, 116.0, 33.0);
-                pen.shadowed(1.0, 5.0, &rgba(0, 0.2), || pen.round(pill, 16.5, &t.white));
-                self.ivars().draw(&pen, t, COMPOSE, pill, 16.5);
-                self.ivars().draw(&pen, t, REFRESH, rect(206.0, 31.0, 32.0, 32.0), 8.0);
-                pen.icon(&t.icons.pencil, 26.0, 36.5, 20.0, &t.accent);
-                pen.text(&t.compose, &t.accent, "Compose", 53.0, 39.0, 15.0, 70.0);
-                pen.icon(&t.icons.refresh, 210.0, 35.0, 24.0, &t.light);
+        #[unsafe(method(wantsUpdateLayer))]
+        fn wants_layer(&self) -> bool {
+            true
+        }
+
+        #[unsafe(method(updateLayer))]
+        fn update_layer(&self) {
+            tiles::show(self, self.bounds(), true, &|pen, _| {
+                themed(|t| {
+                    pen.fill(self.bounds(), &t.white);
+                    let pill = rect(13.0, 30.0, 116.0, 33.0);
+                    pen.shadowed(1.0, 5.0, &rgba(0, 0.2), || pen.round(pill, 16.5, &t.white));
+                    self.ivars().draw(pen, t, COMPOSE, pill, 16.5);
+                    self.ivars().draw(pen, t, REFRESH, rect(206.0, 31.0, 32.0, 32.0), 8.0);
+                    pen.icon(&t.icons.pencil, 26.0, 36.5, 20.0, &t.accent);
+                    pen.text(&t.compose, &t.accent, "Compose", 53.0, 39.0, 15.0, 70.0);
+                    pen.icon(&t.icons.refresh, 210.0, 35.0, 24.0, &t.light);
+                });
             });
         }
 
@@ -132,11 +139,14 @@ define_class!(
             true
         }
 
-        #[unsafe(method(drawRect:))]
-        fn draw_rect(&self, _dirty: NSRect) {
-            if let Some(pen) = Pen::current() {
-                crate::with_mails(|mails| self.draw(&pen, &mails.accounts.borrow()));
-            }
+        #[unsafe(method(wantsUpdateLayer))]
+        fn wants_layer(&self) -> bool {
+            true
+        }
+
+        #[unsafe(method(updateLayer))]
+        fn update_layer(&self) {
+            crate::with_mails(|mails| tiles::show(self, self.bounds(), true, &|pen, _| self.draw(pen, &mails.accounts.borrow())));
         }
 
         #[unsafe(method(mouseMoved:))]

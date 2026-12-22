@@ -22,6 +22,7 @@ use objc2_foundation::{NSNotification, NSNotificationCenter, NSObjectProtocol, N
 use crate::draw::{Pen, rect, rgb, themed};
 use crate::mails::Found;
 use crate::settings;
+use crate::tiles;
 use crate::touch::{fade, glide};
 
 pub const WIDTH: f64 = 542.0;
@@ -56,12 +57,14 @@ define_class!(
             true
         }
 
-        #[unsafe(method(drawRect:))]
-        fn draw_rect(&self, _dirty: NSRect) {
-            let state = self.ivars();
-            if let Some(mut pen) = Pen::current() {
-                draw_row(&mut pen, state, self.frame().size.height);
-            }
+        #[unsafe(method(wantsUpdateLayer))]
+        fn wants_layer(&self) -> bool {
+            true
+        }
+
+        #[unsafe(method(updateLayer))]
+        fn update_layer(&self) {
+            tiles::show(self, self.bounds(), true, &|pen, _| draw_row(pen, self.ivars(), self.frame().size.height));
         }
     }
 );

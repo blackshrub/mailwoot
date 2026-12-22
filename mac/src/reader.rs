@@ -13,11 +13,12 @@ use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_se
 use objc2_app_kit::{NSEvent, NSScrollView, NSView};
 use objc2_foundation::NSRect;
 
-use crate::draw::{Pen, rect, themed};
+use crate::draw::{rect, themed};
 use crate::pages::Pages;
 use crate::paper::{BASE, Paper};
 use crate::pictures::Pictures;
 use crate::settings;
+use crate::tiles;
 use crate::touch::{Touch, fade};
 
 const BAR: f64 = 40.0;
@@ -40,18 +41,24 @@ define_class!(
             true
         }
 
-        #[unsafe(method(drawRect:))]
-        fn draw_rect(&self, _dirty: NSRect) {
-            let Some(pen) = Pen::current() else { return };
-            let wide = self.bounds().size.width;
-            themed(|t| {
-                pen.fill(self.bounds(), &t.white);
-                let icons = [&t.icons.spam, &t.icons.unread, &t.icons.trash, &t.icons.more, &t.icons.popout];
-                for (n, (from_right, icon)) in BUTTONS.into_iter().zip(icons).enumerate() {
-                    self.ivars().draw(&pen, t, n, rect(wide - from_right - 16.0, 4.0, 32.0, 32.0), 8.0);
-                    pen.icon(icon, wide - from_right - 12.0, 8.0, 24.0, &t.light);
-                }
-                pen.fill(rect(wide - 62.0, 5.0, 1.0, 30.0), &t.line);
+        #[unsafe(method(wantsUpdateLayer))]
+        fn wants_layer(&self) -> bool {
+            true
+        }
+
+        #[unsafe(method(updateLayer))]
+        fn update_layer(&self) {
+            tiles::show(self, self.bounds(), true, &|pen, _| {
+                let wide = self.bounds().size.width;
+                themed(|t| {
+                    pen.fill(self.bounds(), &t.white);
+                    let icons = [&t.icons.spam, &t.icons.unread, &t.icons.trash, &t.icons.more, &t.icons.popout];
+                    for (n, (from_right, icon)) in BUTTONS.into_iter().zip(icons).enumerate() {
+                        self.ivars().draw(pen, t, n, rect(wide - from_right - 16.0, 4.0, 32.0, 32.0), 8.0);
+                        pen.icon(icon, wide - from_right - 12.0, 8.0, 24.0, &t.light);
+                    }
+                    pen.fill(rect(wide - 62.0, 5.0, 1.0, 30.0), &t.line);
+                });
             });
         }
 
@@ -257,6 +264,17 @@ impl Reader {
     pub fn rest(&self) {
         self.pages.rest();
         self.pictures.rest();
+    }
+
+    /// For trials: so far down the mail, and up again from its end.
+    pub fn scroll_to(&self, y: f64) {
+        let end = (self.paper.frame().size.height - self.scroll.contentSize().height).max(1.0);
+        let turn = y % (2.0 * end);
+        self.paper.scrollPoint(objc2_foundation::NSPoint::new(0.0, if turn > end { 2.0 * end - turn } else { turn }));
+    }
+
+    pub fn ahead(&self) {
+        self.paper.ahead();
     }
 
     pub fn wake(&self) {

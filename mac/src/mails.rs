@@ -98,6 +98,8 @@ pub struct Mails {
     number: Cell<u64>,
     /// What the first list looked like when the program last ran.
     first: Cell<Option<(Found, Counts)>>,
+    /// When a page of Google was opened in the browser. Only this program can take its answer.
+    pub signing_in: Cell<Option<Instant>>,
 }
 
 /// One mail of an open conversation, without its text.
@@ -146,7 +148,7 @@ impl Mails {
         std::thread::Builder::new().name("engine".into())
             // shortcut: a disk that cannot be read ends the program. One that cannot be written to is told and tried again.
             .spawn(move || work(&folder, &asked, &answer, gmail).expect("the mail on this Mac can be read"))?;
-        Ok(Self { accounts: RefCell::new(accounts), dir, store, ask, events, answers, number: Cell::new(0), first: Cell::new(kept) })
+        Ok(Self { accounts: RefCell::new(accounts), dir, store, ask, events, answers, number: Cell::new(0), first: Cell::new(kept), signing_in: Cell::new(None) })
     }
 
     /// Lets the person sign in with Google in their browser. The account comes by itself after that.
@@ -163,6 +165,7 @@ impl Mails {
         if !NSWorkspace::sharedWorkspace().openURL(&page) {
             return Err("The browser did not open.".into());
         }
+        self.signing_in.set(Some(Instant::now()));
         let events = self.events.clone();
         std::thread::spawn(move || {
             if let Ok(Some(code)) = door.wait() {
@@ -439,7 +442,7 @@ fn ask_gmail(dir: &Path, words: Arc<Words>, gmail: &Gmail) {
 }
 
 fn tell_window() {
-    DispatchQueue::main().exec_async(|| crate::with_window(crate::Window::take_answers));
+    DispatchQueue::main().exec_async(crate::take_answers);
 }
 
 /// The heading over the list.

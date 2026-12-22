@@ -12,11 +12,13 @@ mod letters;
 mod pages;
 mod paper;
 mod pictures;
+mod quiet;
 mod scenes;
 mod web;
 mod reader;
 mod settings;
 mod sidebar;
+mod tiles;
 mod touch;
 
 use std::cell::{Cell, OnceCell, RefCell};
@@ -31,15 +33,16 @@ use objc2::rc::Retained;
 use objc2::runtime::{ProtocolObject, Sel};
 use objc2::{MainThreadMarker, MainThreadOnly, class, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSAlert, NSAlertFirstButtonReturn, NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSAutoresizingMaskOptions as Fit, NSBackingStoreType, NSColor, NSMenu,
-    NSMenuItem, NSModalResponse, NSScreen, NSView, NSWindow, NSWindowButton, NSWindowDidChangeOcclusionStateNotification, NSWindowOcclusionState, NSWindowStyleMask, NSWindowTitleVisibility,
+    NSAlert, NSAlertFirstButtonReturn, NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSApplicationDidHideNotification, NSApplicationDidUnhideNotification, NSAutoresizingMaskOptions as Fit, NSBackingStoreType, NSColor, NSMenu,
+    NSMenuItem, NSModalResponse, NSScreen, NSView, NSWindow, NSWindowButton, NSWindowDidChangeOcclusionStateNotification, NSWindowDidDeminiaturizeNotification,
+    NSWindowDidMiniaturizeNotification, NSWindowOcclusionState, NSWindowStyleMask, NSWindowWillCloseNotification, NSWindowTitleVisibility,
 };
 use objc2_foundation::{NSNotification, NSNotificationCenter, NSObject, NSObjectProtocol, NSPoint, NSSize, NSString};
 
 use crate::draw::rect;
 use crate::header::Header;
 use crate::list::{List, Shown};
-use crate::mails::{Answer, Mails, Place, START, title};
+use crate::mails::{Answer, Found, Mails, Place, START, title};
 use crate::reader::Reader;
 use crate::sidebar::{Places, Shadow, Sidebar};
 
@@ -89,11 +92,6 @@ impl Window {
         let _ = DispatchQueue::main().after(DispatchTime::try_from(Duration::from_millis(300)).expect("a moment fits"), ask);
     }
 
-    /// The engine has something. Runs on the main thread soon after.
-    pub fn take_answers(&self) {
-        while self.take_answer(Duration::ZERO) {}
-    }
-
     /// Lets the person sign in to one more account, or again to one that they have.
     fn sign_in(&self) {
         with_mails(|mails| {
@@ -110,8 +108,6 @@ impl Window {
 
     /// Brings the window up, with the conversation of a mail if there is one to open.
     fn come_up(&self, mail: Option<u32>) {
-        NSApplication::sharedApplication(self.window.mtm()).activate();
-        self.window.makeKeyAndOrderFront(None);
         let mut conversation = None;
         with_mails(|mails| conversation = mail.and_then(|mail| mails.conversation(mail)));
         let Some((account, mails)) = conversation else { return };
@@ -120,34 +116,6 @@ impl Window {
         } else {
             *self.wanted.borrow_mut() = mails;
             self.places.choose(Place { account: Some(account), ..START });
-        }
-    }
-
-    /// The unread mail of all Inboxes on the icon in the Dock. From Edison's `badge-store.es6`.
-    fn badge(&self, unread: u32) {
-        let text = match unread {
-            0 => None,
-            _ if settings::with(|settings| settings.count_badge == "hide") => None,
-            1..100 => Some(unread.to_string()),
-            _ => Some("99+".into()),
-        };
-        let tile = NSApplication::sharedApplication(self.window.mtm()).dockTile();
-        tile.setBadgeLabel(text.as_deref().map(NSString::from_str).as_deref());
-    }
-
-    /// What the person said about notifications, or macOS for them. The number on the icon hangs on it too.
-    fn may_notify(&self, yes: bool) {
-        if yes {
-            let tile = NSApplication::sharedApplication(self.window.mtm()).dockTile();
-            let label = tile.badgeLabel();
-            tile.setBadgeLabel(None);
-            tile.setBadgeLabel(label.as_deref());
-        } else if !settings::with(|settings| settings.knows_silence) {
-            let text = "macOS holds back notifications from Pulse Mail, and the unread number on its Dock icon. Choose Pulse Mail in System Settings and turn on Allow Notifications.";
-            self.alert("Notifications are off", text, Some(("Open Settings", notify::open_settings)));
-        }
-        if settings::with(|settings| settings.knows_silence) == yes {
-            settings::change(|settings| settings.knows_silence = !yes);
         }
     }
 
@@ -179,48 +147,107 @@ impl Window {
         alert.beginSheetModalForWindow_completionHandler(&self.window, Some(&chosen));
     }
 
-    fn take_answer(&self, wait: Duration) -> bool {
-        let mut answer = None;
-        with_mails(|mails| answer = mails.answered(wait));
-        match answer {
-            Some(Answer::List(found)) => {
-                let took = found.took;
-                let next = self.acting.take() && settings::with(|settings| settings.action_after_remove != "return");
-                match self.list.show(found) {
-                    Shown::Same => {}
-                    Shown::Gone(n) if next && self.list.len() > 0 => {
-                        let before = settings::with(|settings| settings.action_after_remove == "previous");
-                        self.list.choose(n.saturating_sub(before.into()).min(self.list.len() - 1));
-                    }
-                    Shown::Gone(_) | Shown::Other => self.reader.close(self.list.mail(0)),
-                }
-                measure::listed(took);
-                if let Some(n) = self.list.find(&self.wanted.take()) {
-                    self.open(n);
-                }
+    fn listed(&self, found: Found) {
+        let took = found.took;
+        let next = self.acting.take() && settings::with(|settings| settings.action_after_remove != "return");
+        match self.list.show(found) {
+            Shown::Same => {}
+            Shown::Gone(n) if next && self.list.len() > 0 => {
+                let before = settings::with(|settings| settings.action_after_remove == "previous");
+                self.list.choose(n.saturating_sub(before.into()).min(self.list.len() - 1));
             }
-            Some(Answer::Counts(counts)) => {
-                self.badge(counts.unread.iter().sum());
-                self.places.count(counts);
-            }
-            Some(Answer::Accounts(accounts)) => {
-                with_mails(|mails| *mails.accounts.borrow_mut() = accounts);
-                self.places.fit();
-                notify::allow();
-            }
-            Some(Answer::New(mails)) => notify::came(mails),
-            // Edison's words.
-            Some(Answer::SignIn(address)) => self.alert(&format!("Cannot authenticate with {address}"), "", Some(("Reconnect", || with_window(Window::sign_in)))),
-            Some(Answer::Trouble(trouble)) => self.alert("Pulse Mail needs your attention", &trouble, None),
-            None => return false,
+            Shown::Gone(_) | Shown::Other => self.reader.close(self.list.mail(0)),
         }
-        true
+        measure::listed(took);
+        if let Some(n) = self.list.find(&self.wanted.take()) {
+            self.open(n);
+        }
+    }
+}
+
+/// Something the person has to know, with a button that helps if there is one.
+struct Word {
+    title: String,
+    text: String,
+    help: Option<(&'static str, fn())>,
+}
+
+/// Tells it now, or as soon as there is a window again.
+fn say(title: &str, text: &str, help: Option<(&'static str, fn())>) {
+    let mut told = false;
+    with_window(|w| {
+        w.alert(title, text, help);
+        told = true;
+    });
+    if !told {
+        UNTOLD.with_borrow_mut(|all| {
+            all.retain(|word| word.title != title);
+            all.push(Word { title: title.into(), text: text.into(), help });
+        });
+    }
+}
+
+/// The engine has something. Runs on the main thread soon after, also when there is no window.
+pub fn take_answers() {
+    while take_answer(Duration::ZERO) {}
+}
+
+fn take_answer(wait: Duration) -> bool {
+    let mut answer = None;
+    with_mails(|mails| answer = mails.answered(wait));
+    match answer {
+        Some(Answer::List(found)) => with_window(|w| w.listed(found)),
+        Some(Answer::Counts(counts)) => {
+            badge(counts.unread.iter().sum());
+            with_window(|w| w.places.count(counts));
+        }
+        Some(Answer::Accounts(accounts)) => {
+            with_mails(|mails| *mails.accounts.borrow_mut() = accounts);
+            with_window(|w| w.places.fit());
+            notify::allow();
+        }
+        Some(Answer::New(mails)) => notify::came(mails),
+        // Edison's words.
+        Some(Answer::SignIn(address)) => say(&format!("Cannot authenticate with {address}"), "", Some(("Reconnect", || with_window(Window::sign_in)))),
+        Some(Answer::Trouble(trouble)) => say("Pulse Mail needs your attention", &trouble, None),
+        None => return false,
+    }
+    true
+}
+
+/// The unread mail of all Inboxes on the icon in the Dock. From Edison's `badge-store.es6`.
+fn badge(unread: u32) {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let text = match unread {
+        0 => None,
+        _ if settings::with(|settings| settings.count_badge == "hide") => None,
+        1..100 => Some(unread.to_string()),
+        _ => Some("99+".into()),
+    };
+    NSApplication::sharedApplication(mtm).dockTile().setBadgeLabel(text.as_deref().map(NSString::from_str).as_deref());
+}
+
+/// What the person said about notifications, or macOS for them. The number on the icon hangs on it too.
+fn may_notify(yes: bool) {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    if yes {
+        let tile = NSApplication::sharedApplication(mtm).dockTile();
+        let label = tile.badgeLabel();
+        tile.setBadgeLabel(None);
+        tile.setBadgeLabel(label.as_deref());
+    } else if !settings::with(|settings| settings.knows_silence) {
+        let text = "macOS holds back notifications from Pulse Mail, and the unread number on its Dock icon. Choose Pulse Mail in System Settings and turn on Allow Notifications.";
+        say("Notifications are off", text, Some(("Open Settings", notify::open_settings)));
+    }
+    if settings::with(|settings| settings.knows_silence) == yes {
+        settings::change(|settings| settings.knows_silence = !yes);
     }
 }
 
 thread_local! {
     static MAILS: OnceCell<Mails> = const { OnceCell::new() };
     static WINDOW: OnceCell<Window> = const { OnceCell::new() };
+    static UNTOLD: RefCell<Vec<Word>> = const { RefCell::new(vec![]) };
 }
 
 pub fn with_mails(f: impl FnOnce(&Mails)) {
@@ -274,47 +301,53 @@ define_class!(
         fn launched(&self, _note: &NSNotification) {
             let mtm = self.mtm();
             measure::mark("app ready");
-            NSApplication::sharedApplication(mtm).activate();
+            if !quiet::on() {
+                NSApplication::sharedApplication(mtm).activate();
+            }
             // Now that the app is active, the window can take the keyboard.
             with_window(|w| w.window.makeKeyAndOrderFront(None));
             // Answers that came before the window was there.
-            with_window(Window::take_answers);
+            take_answers();
             net::watch(|online| with_mails(|mails| mails.tell(Event::Online(online))));
             notify::listen(self);
             notify::stay_awake();
             with_mails(Mails::go_online);
+            measure::log("ready");
             measure::start(mtm);
         }
 
         #[unsafe(method(applicationDidBecomeActive:))]
         fn to_front(&self, _note: &NSNotification) {
-            self.front();
+            front();
         }
 
         #[unsafe(method(applicationDidResignActive:))]
         fn to_back(&self, _note: &NSNotification) {
-            self.front();
+            front();
         }
 
         /// Closing the window leaves the program running, as in Edison, so that new mail is still told. The Dock icon brings the window back.
         #[unsafe(method(applicationShouldHandleReopen:hasVisibleWindows:))]
         fn reopen(&self, _app: &NSApplication, visible: bool) -> bool {
             if !visible {
-                with_window(|w| w.window.makeKeyAndOrderFront(None));
+                bring();
             }
             true
         }
     }
 
     impl Delegate {
-        /// The window is covered or hidden, or seen again. Also when the display goes off or the Mac wakes up.
+        /// A window is covered, hidden, closed or put into the Dock, or seen again. Also when the display goes off or the Mac wakes up. Some of
+        /// these come before the change and not after it.
         #[unsafe(method(covered:))]
-        fn covered(&self, _note: &NSNotification) {
-            self.front();
+        fn covered(&self, note: &NSNotification) {
+            measure::log(&format!("{} {}", note.name(), in_sight()));
+            DispatchQueue::main().exec_async(front);
         }
 
         #[unsafe(method(addAccount:))]
         fn add_account(&self, _sender: Option<&NSObject>) {
+            bring();
             with_window(Window::sign_in);
         }
 
@@ -327,25 +360,46 @@ define_class!(
         #[unsafe(method(userNotificationCenter:didReceiveNotificationResponse:withCompletionHandler:))]
         fn clicked(&self, _center: &NSObject, response: &NSObject, done: &Block<dyn Fn()>) {
             let mail = notify::clicked(response);
-            DispatchQueue::main().exec_async(move || with_window(|w| w.come_up(mail)));
+            DispatchQueue::main().exec_async(move || {
+                bring();
+                with_window(|w| w.come_up(mail));
+            });
             done.call(());
         }
     }
 );
 
-impl Delegate {
-    /// New mail is asked for more often while the person looks at the window.
-    fn front(&self) {
-        // The window is asked and not the app: the app counts as seen for as long as its menu bar is.
-        let mut seen = false;
-        with_window(|w| seen = w.window.isVisible() && w.window.occlusionState().contains(NSWindowOcclusionState::Visible));
-        with_mails(|mails| mails.tell(Event::Front(NSApplication::sharedApplication(self.mtm()).isActive() && seen)));
-        look(seen);
+/// The window is asked and not the app: the app counts as seen for as long as its menu bar is.
+fn in_sight() -> bool {
+    let mut seen = false;
+    with_window(|w| seen = w.window.isVisible() && w.window.occlusionState().contains(NSWindowOcclusionState::Visible));
+    seen
+}
+
+/// New mail is asked for more often while the person looks at the window.
+fn front() {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let seen = in_sight();
+    with_mails(|mails| mails.tell(Event::Front(NSApplication::sharedApplication(mtm).isActive() && seen)));
+    look(seen);
+    quiet::look();
+}
+
+/// The window, in front of everything else. Makes it if the program ran without one.
+fn bring() {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    NSApplication::sharedApplication(mtm).activate();
+    let mut there = false;
+    with_window(|_| there = true);
+    if !there {
+        show(mtm);
     }
+    with_window(|w| w.window.makeKeyAndOrderFront(None));
+    measure::log(if there { "window back" } else { "window made" });
 }
 
 /// So long the window has to be out of sight before it lets go of what it has drawn.
-const UNSEEN: Duration = Duration::from_secs(20);
+const UNSEEN: u64 = 20;
 
 thread_local! {
     /// Counts how often the window came into sight or went out of it, and whether it is at rest.
@@ -363,13 +417,20 @@ fn look(seen: bool) {
             w.reader.wake();
         });
     } else if !seen && !rests {
-        let soon = DispatchTime::try_from(UNSEEN).unwrap_or(DispatchTime::NOW);
-        let _ = DispatchQueue::main().after(soon, move || if SIGHT.get() == (turn + 1, false) {
+        // Trials do not wait that long.
+        let unseen = option("--unseen").and_then(|seconds| seconds.parse().ok()).unwrap_or(UNSEEN);
+        let soon = DispatchTime::try_from(Duration::from_secs(unseen)).unwrap_or(DispatchTime::NOW);
+        // Asked again then: a window that is seen after all must never stay empty.
+        let _ = DispatchQueue::main().after(soon, move || if SIGHT.get() == (turn + 1, false) && !in_sight() {
             SIGHT.set((turn + 1, true));
+            measure::log("rests");
             with_window(|w| {
                 w.reader.rest();
                 // SAFETY: a layer may lose its picture at any time.
-                w.window.contentView().inspect(|root| each(root, &|view| drop(view.layer().inspect(|layer| unsafe { layer.setContents(None) }))));
+                w.window.contentView().inspect(|root| each(root, &|view| {
+                    tiles::drop_all(view);
+                    view.layer().inspect(|layer| unsafe { layer.setContents(None) });
+                }));
             });
             engine::give_back();
         });
@@ -388,31 +449,40 @@ fn each(view: &NSView, f: &dyn Fn(&NSView)) {
 
 /// Puts the window on the screen. macOS takes a tenth of a second to get an app going, so this happens before that and not after it.
 fn show(mtm: MainThreadMarker) {
-    let window = build(mtm);
+    WINDOW.with(|w| w.set(build(mtm)).ok());
     measure::mark("window made");
-    window.header.name(title(START));
-    // The first picture has mail in it: what was there last time, or on the very first start the real list.
+    with_window(|w| w.header.name(title(START)));
+    // The first picture has mail in it: what was there last time, or on the very first start the real list. A program that ran without a window
+    // for hours asks for the list of now.
     let mut kept = None;
-    with_mails(|mails| kept = mails.first());
+    with_mails(|mails| if quiet::on() { mails.list(START, "") } else { kept = mails.first() });
     if let Some((found, counts)) = kept {
-        window.list.show(found);
-        window.places.count(counts);
+        with_window(|w| {
+            w.list.show(found);
+            w.places.count(counts);
+        });
     } else {
-        window.take_answer(Duration::from_millis(1500));
+        let (since, mut empty) = (std::time::Instant::now(), true);
+        while empty && let Some(left) = Duration::from_millis(1500).checked_sub(since.elapsed()) && take_answer(left) {
+            with_window(|w| empty = w.list.len() == 0);
+        }
+        with_mails(|mails| mails.counts(None));
     }
-    window.window.makeKeyAndOrderFront(None);
-    window.window.makeFirstResponder(Some(&window.list));
-    measure::mark("list filled");
-    window.window.displayIfNeeded();
-    // SAFETY: the method takes nothing and gives nothing back.
-    let () = unsafe { msg_send![class!(CATransaction), flush] };
-    measure::mark("picture sent");
-    measure::proof(&window.window);
-    WINDOW.with(|w| w.set(window).ok());
+    with_window(|w| {
+        w.window.makeKeyAndOrderFront(None);
+        w.window.makeFirstResponder(Some(&w.list));
+        measure::mark("list filled");
+        w.window.displayIfNeeded();
+        // SAFETY: the method takes nothing and gives nothing back.
+        let () = unsafe { msg_send![class!(CATransaction), flush] };
+        measure::mark("picture sent");
+        measure::proof(&w.window);
+    });
     DispatchQueue::main().exec_async(|| {
         measure::mark("reader starts");
         with_window(|w| w.reader.close(w.list.mail(0)));
         measure::mark("reader made");
+        UNTOLD.take().into_iter().for_each(|word| say(&word.title, &word.text, word.help));
     });
 }
 
@@ -516,24 +586,30 @@ fn main() {
     let dir = option("--data").map_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join("Library/Application Support/local.email"), PathBuf::from);
     settings::open(&dir);
     measure::mark("program");
+    let mtm = MainThreadMarker::new().expect("main runs on the main thread");
     let mails = Mails::open(dir, START).expect("the mail on this Mac can be opened");
     measure::mark("mail opened");
     MAILS.with(|m| m.set(mails).ok());
 
-    let mtm = MainThreadMarker::new().expect("main runs on the main thread");
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
     menu(&app, mtm);
     // SAFETY: the usual way to make an object.
     let delegate: Retained<Delegate> = unsafe { msg_send![Delegate::alloc(mtm), init] };
     app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
-    // `--quiet` makes no window: what the program takes while it only keeps the mail in step.
-    if !std::env::args().any(|a| a == "--quiet") {
+    if quiet::on() {
+        measure::log("runs without a window");
+    } else {
         show(mtm);
     }
     // SAFETY: `covered:` exists above and takes a notification. The delegate lives as long as the program.
-    with_window(|w| unsafe {
-        NSNotificationCenter::defaultCenter().addObserver_selector_name_object(&delegate, sel!(covered:), Some(NSWindowDidChangeOcclusionStateNotification), Some(&w.window));
-    });
+    unsafe {
+        for change in [
+            NSWindowDidChangeOcclusionStateNotification, NSWindowWillCloseNotification, NSWindowDidMiniaturizeNotification, NSWindowDidDeminiaturizeNotification,
+            NSApplicationDidHideNotification, NSApplicationDidUnhideNotification,
+        ] {
+            NSNotificationCenter::defaultCenter().addObserver_selector_name_object(&delegate, sel!(covered:), Some(change), None);
+        }
+    }
     app.run();
 }

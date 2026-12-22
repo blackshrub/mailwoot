@@ -59,7 +59,7 @@ features = ["std", "IOSurfaceRef", "IOSurfaceTypes", "bitflags", "libc", "objc2"
 [dependencies.objc2-quartz-core]
 version = "0.3.2"
 default-features = false
-features = ["std", "objc2-core-graphics", "CADisplayLink", "objc2-core-foundation"]
+features = ["std", "objc2-core-graphics", "CADisplayLink", "CATransaction", "objc2-core-foundation"]
 
 [dependencies.objc2-web-kit]
 version = "0.3.2"

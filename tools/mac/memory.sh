@@ -1,44 +1,69 @@
 #!/bin/sh
 # MAIL_SERVER is the name in ~/.ssh/config of the machine that builds the app.
-# Runs on the test Mac for about 4 minutes: what the app takes after the start, after 60 mails and out of sight, and how long
-# eight starts take. Invented mail only, in a cache folder of its own. No other app is touched.
-# One look at the memory. The second one also shows window pictures of our own, to see which kinds macOS takes. The third has no window.
+# Runs on the test Mac for about 2 minutes: how long a start takes, what the app takes after the start, after 60 mails, out of sight and
+# without a window, what happens when it starts itself again without one, and how fast it opens mail and scrolls.
+# Invented mail only, in a cache folder of its own. No other app is touched, except that the Finder comes to the front once.
+email() { "$dir/Pulse Mail.app/Contents/MacOS/email" "$@"; }
+until_there() { n=0; while [ ! -f "$1" ] && [ $n -lt $(($2 * 4)) ]; do sleep 0.25; n=$((n + 1)); done; }
+look() {
+  footprint "$1" >"$dir/results/$2.txt" 2>&1
+  vmmap "$1" 2>&1 | grep -E 'IOSurface|IOAccelerator|CoreAnimation' >"$dir/results/$2-surfaces.txt"
+}
+# One look at the memory. The app ends by itself.
 pass() {
-  name=$1; shift
-  "$dir/Pulse Mail.app/Contents/MacOS/email" --data "$dir/data" --memory "$dir/results/$name.json" --proof "$dir/results/$name.png" "$@" 2>"$dir/results/$name.txt" &
-  app=$!; n=0
-  while [ ! -f "$dir/results/$name.json.ready" ] && kill -0 $app 2>/dev/null && [ $n -lt 50 ]; do sleep 1; n=$((n + 1)); done
-  footprint $app >"$dir/results/$name-footprint.txt" 2>&1
-  vmmap $app 2>&1 | grep -E 'IOSurface|IOAccelerator|CoreAnimation' >"$dir/results/$name-surfaces.txt"
-  [ $name != memory ] || heap -s $app 2>&1 | head -80 >"$dir/results/heap.txt"
-  while [ ! -f "$dir/results/$name.json.hidden" ] && kill -0 $app 2>/dev/null && [ $n -lt 100 ]; do sleep 1; n=$((n + 1)); done
-  footprint $app >"$dir/results/$name-footprint-hidden.txt" 2>&1
-  vmmap $app 2>&1 | grep -E 'IOSurface|IOAccelerator|CoreAnimation' >"$dir/results/$name-surfaces-hidden.txt"
-  while kill -0 $app 2>/dev/null && [ $n -lt 110 ]; do sleep 1; n=$((n + 1)); done
+  name=$1; data=$2; shift 2
+  email --data "$data" --memory "$dir/results/$name.json" --log "$dir/results/$name.log" "$@" 2>"$dir/results/$name.txt" &
+  app=$!
+  until_there "$dir/results/$name.json.ready" 40; look $app "$name-open"
+  [ $name != memory ] || heap -s $app 2>&1 | head -60 >"$dir/results/heap.txt"
+  until_there "$dir/results/$name.json.hidden" 40; look $app "$name-hidden"
+  until_there "$dir/results/$name.json" 20
   kill $app 2>/dev/null
+}
+# The window is closed, the Finder comes to the front, and the program starts itself again. Does macOS keep it as the same app all the time?
+again() {
+  log="$dir/results/again.log"
+  open -n "$dir/Pulse Mail.app" --args --data "$dir/data" --log "$log" --leave 2
+  until_there "$log" 10; sleep 3; open -a Finder
+  n=0; while [ $n -lt 60 ]; do echo "$(perl -MTime::HiRes=time -e 'printf "%d", time*1000') $(lsappinfo find bundleid=local.email.trial | tr '\n' ' ')"; n=$((n + 1)); done >"$dir/results/again-apps.txt"
+  app=$(pgrep -f "$dir/Pulse Mail.app/Contents/MacOS/email" | head -1)
+  lsappinfo info -app local.email.trial >"$dir/results/again-info.txt" 2>&1
+  look "$app" again-quiet
+  screencapture -x "$dir/results/again-dock.png" 2>/dev/null
+  open "$dir/Pulse Mail.app"; sleep 3
+  look "$app" again-back
+  kill "$app" 2>/dev/null
 }
 main() {
   dir="$HOME/Library/Caches/local.email.trial/memory"
-  rm -rf "$dir" && mkdir -p "$dir/results" || return 1
+  rm -rf "$dir" && mkdir -p "$dir/results/shots" || return 1
   ssh -T "${MAIL_SERVER:-build-server}" "cat /scratch/work/mail_app-out/PulseMail.tgz" </dev/null | tar -xzf - -C "$dir" || { echo "The test app could not be fetched from the server."; return 1; }
   plutil -replace CFBundleIdentifier -string local.email.trial "$dir/Pulse Mail.app/Contents/Info.plist"
   codesign --force -s - "$dir/Pulse Mail.app" 2>/dev/null
-  echo "Filling in invented mail. Then a test window opens and closes by itself eleven times. About 4 minutes."
-  "$dir/Pulse Mail.app/Contents/MacOS/email" --sample "$dir/data" --count 60000 2>"$dir/results/fill.txt" || return 1
-  for i in 1 2 3 4 5 6 7 8; do
-    open -n "$dir/Pulse Mail.app" --args --data "$dir/data" --measure "$dir/results/start-$i.json" --start-only; n=0
-    while [ ! -f "$dir/results/start-$i.json" ] && [ $n -lt 40 ]; do sleep 0.25; n=$((n + 1)); done
-    sleep 1
+  echo "Filling in invented mail. Then a test window opens, moves and closes by itself. About 2 minutes. Please leave the Mac alone until it says Done."
+  start=$(date +%s)
+  email --sample "$dir/data" --count 60000 2>"$dir/results/fill.txt" || return 1
+  cp -Rc "$dir/data" "$dir/data2"
+  echo "$(($(date +%s) - start)) seconds for 60000 mails" >>"$dir/results/fill.txt"
+  for i in 1 2 3 4 5 6; do
+    open -n "$dir/Pulse Mail.app" --args --data "$dir/data" --measure "$dir/results/start-$i.json" --start-only
+    until_there "$dir/results/start-$i.json" 10; sleep 0.5
   done
-  mkdir -p "$dir/results/shots"
-  open -n "$dir/Pulse Mail.app" --args --data "$dir/data" --shots "$dir/results/shots"; n=0
-  while [ ! -f "$dir/results/shots/search.png" ] && [ $n -lt 20 ]; do sleep 1; n=$((n + 1)); done
-  sleep 1
-  pass memory
-  pass kinds --kinds "$dir/results/kinds.png"
-  pass quiet --quiet
+  open -n "$dir/Pulse Mail.app" --args --data "$dir/data" --shots "$dir/results/shots"
+  until_there "$dir/results/shots/search.png" 15; sleep 0.5
+  # The one without a window takes no notice of the other, so both run at once.
+  pass quiet "$dir/data2" --quiet &
+  pass memory "$dir/data" --unseen 3 --again "$dir/results/seen-again.png"
+  wait
+  again
+  # Nothing else runs while the speed is measured.
+  open -n "$dir/Pulse Mail.app" --args --data "$dir/data" --measure "$dir/results/speed.json" --short
+  until_there "$dir/results/speed.json" 60
+  pkill -f "$dir/Pulse Mail.app/Contents/MacOS/email"
+  crash=$(find "$HOME/Library/Logs/DiagnosticReports" -name 'email-*.ips' -mmin -5 2>/dev/null | tail -1)
+  [ -z "$crash" ] || cp "$crash" "$dir/results/stopped.ips"
   COPYFILE_DISABLE=1 tar -czf - -C "$dir" results | ssh -T "${MAIL_SERVER:-build-server}" "cat >/scratch/work/mail_app-results/incoming && mv /scratch/work/mail_app-results/incoming /scratch/work/mail_app-results/memory-\$(date +%H%M%S).tgz" || { echo "The results could not be sent."; return 1; }
   rm -rf "$dir"
-  echo "Done."
+  echo "Done in $(($(date +%s) - start)) seconds."
 }
 main

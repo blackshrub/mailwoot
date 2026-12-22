@@ -17,6 +17,7 @@ pub mod page;
 pub mod people;
 pub mod place;
 pub mod query;
+pub mod runs;
 pub mod store;
 pub mod sync;
 pub mod text;

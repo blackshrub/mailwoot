@@ -1,29 +1,29 @@
 //! Measures the running window. Does nothing unless the program was started with `--measure <file>`.
 use std::cell::{OnceCell, RefCell};
+use std::io::Write;
 use std::process::Command;
 use std::ptr::NonNull;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use objc2::rc::Retained;
-use objc2::runtime::AnyObject;
 use objc2::{AllocAnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep, NSWindow};
-use objc2_core_foundation::{CFDictionary, CFNumber, CFRetained, CGPoint, CGRect, CGSize};
-use objc2_core_graphics::{CGBitmapContextCreate, CGColorSpace, CGContext, CGImage, CGImageAlphaInfo, kCGColorSpaceSRGB};
+use objc2_core_foundation::{CFRetained, CGPoint, CGRect, CGSize};
+use objc2_core_graphics::CGImage;
 use objc2_foundation::{NSDictionary, NSObject, NSRunLoop, NSRunLoopCommonModes};
-use objc2_io_surface::{IOSurfaceLockOptions, IOSurfaceRef, kIOSurfaceBytesPerElement, kIOSurfaceHeight, kIOSurfacePixelFormat, kIOSurfaceWidth};
-use objc2_quartz_core::{CADisplayLink, CALayer};
+use objc2_quartz_core::CADisplayLink;
 use objc2_web_kit::WKWebView;
 use serde_json::{Value, json};
 
 use engine::worker::Event;
 use engine::place::Folder;
 
-use crate::draw::{Pen, themed};
 use crate::mails::{Place, START};
 
-/// Points per frame at 120 pictures a second: reading, a quick swipe, a hard fling, and dragging the scroller through the whole list.
-const SPEEDS: [(&str, f64); 4] = [("slow", 10.0), ("fast", 50.0), ("fling", 400.0), ("scroller", 50_000.0)];
+/// Points per frame at 120 pictures a second: reading, a quick swipe, a hard fling, and dragging the scroller through the whole list. The last
+/// one goes up and down in the open mail.
+const SPEEDS: [(&str, f64); 5] = [("slow", 10.0), ("fast", 50.0), ("fling", 400.0), ("scroller", 50_000.0), ("mail", 20.0)];
+/// Half of them with `--short`, which also leaves out the look at the idle program.
 const CLICKS: usize = 60;
 /// Typed letter by letter, as a person would.
 const TYPED: [&str; 7] = ["invoice december", "thursday meeting", "from:hannah bottles", "is:unread", "n", "stock report has:attachment", "hannah whit"];
@@ -115,11 +115,29 @@ pub fn mark(step: &'static str) {
     }
 }
 
+/// With `--log <file>` what happens to the window and to the program, each with its time.
+pub fn log(what: &str) {
+    if let Some(path) = crate::option("--log")
+        && let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path)
+    {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis());
+        let _ = writeln!(file, "{now} {} {what}", std::process::id());
+    }
+}
+
 /// With `--proof` a picture of what the screen has of the window at this moment.
 pub fn proof(window: &NSWindow) {
     if let Some(path) = crate::option("--proof") {
         shoot(window, &path);
     }
+}
+
+fn short() -> bool {
+    std::env::args().any(|a| a == "--short")
+}
+
+fn clicks() -> usize {
+    if short() { CLICKS / 2 } else { CLICKS }
 }
 
 fn live() -> bool {
@@ -136,64 +154,6 @@ fn write(out: &str, result: &Value) {
     std::fs::write(&part, format!("{result:#}\n")).and_then(|()| std::fs::rename(&part, out)).expect("the result file can be written");
 }
 
-/// `--kinds <png>`: four window pictures that we make ourselves, to see which kinds macOS takes: four bytes a point, one byte of gray, one
-/// byte of ink, and one byte of ink as the mask of a coloured layer.
-fn kinds(w: &crate::Window) {
-    const SIZE: CGSize = CGSize { width: 400.0, height: 80.0 };
-    let Some(root) = w.window.contentView() else { return };
-    root.setWantsLayer(true);
-    for (n, (name, bytes)) in [(b"BGRA", 4), (b"L008", 1), (b"A008", 1), (b"A008", 1)].into_iter().enumerate() {
-        let (wide, high) = (SIZE.width as usize * 2, SIZE.height as usize * 2);
-        let number = |n: usize| CFNumber::new_i64(n as i64);
-        // SAFETY: the names are always there, and the numbers say what the memory is then used as.
-        let Some(picture) = (unsafe {
-            let keys = [kIOSurfaceWidth, kIOSurfaceHeight, kIOSurfaceBytesPerElement, kIOSurfacePixelFormat];
-            let values = [number(wide), number(high), number(bytes), number(u32::from_be_bytes(*name) as usize)];
-            IOSurfaceRef::new(CFDictionary::from_slices(&keys, &values.each_ref().map(|v| &**v)).as_opaque())
-        }) else {
-            eprintln!("kind {n}: macOS makes no such picture");
-            continue;
-        };
-        let (space, how) = match bytes {
-            4 => (CGColorSpace::with_name(Some(unsafe { kCGColorSpaceSRGB })), CGImageAlphaInfo::PremultipliedFirst.0 | 2 << 12),
-            _ if n == 1 => (CGColorSpace::new_device_gray(), CGImageAlphaInfo::None.0),
-            _ => (None, CGImageAlphaInfo::Only.0),
-        };
-        // SAFETY: the memory is locked while it is drawn into, and it is as large as the rows say.
-        unsafe {
-            picture.lock(IOSurfaceLockOptions::empty(), std::ptr::null_mut());
-            if let Some(to) = CGBitmapContextCreate(picture.base_address().as_ptr(), wide, high, 8, picture.bytes_per_row(), space.as_deref(), how) {
-                CGContext::translate_ctm(Some(&to), 0.0, high as f64);
-                CGContext::scale_ctm(Some(&to), 2.0, -2.0);
-                let pen = Pen::on(to);
-                themed(|t| {
-                    if n < 2 {
-                        pen.fill(CGRect::new(CGPoint::ZERO, SIZE), &t.white);
-                    }
-                    pen.text(&t.compose, if n == 0 { &t.accent } else { &t.text }, "Window picture of our own", 12.0, 24.0, 20.0, 380.0);
-                });
-            } else {
-                eprintln!("kind {n}: nothing can be drawn into it");
-            }
-            picture.unlock(IOSurfaceLockOptions::empty(), std::ptr::null_mut());
-        }
-        let shown = CALayer::new();
-        shown.setFrame(CGRect::new(CGPoint::ZERO, SIZE));
-        // SAFETY: a layer takes a surface as its picture.
-        unsafe { shown.setContents(Some(&*std::ptr::from_ref(&*picture).cast::<AnyObject>())) };
-        let layer = CALayer::new();
-        layer.setFrame(CGRect::new(CGPoint::new(820.0, 160.0 + 100.0 * n as f64), SIZE));
-        if n == 3 {
-            themed(|t| layer.setBackgroundColor(Some(&t.accent)));
-            // SAFETY: the mask belongs to no other layer.
-            unsafe { layer.setMask(Some(&shown)) };
-        } else {
-            layer.addSublayer(&shown);
-        }
-        root.layer().inspect(|ground| ground.addSublayer(&layer));
-    }
-}
-
 /// `--memory <file>`: what the program takes after the start, after reading, and out of sight. Ends by itself.
 fn memory(out: String) {
     std::thread::spawn(move || {
@@ -201,27 +161,23 @@ fn memory(out: String) {
         let on = |wait: u64, what: &'static str, act: fn(&crate::Window)| {
             std::thread::sleep(std::time::Duration::from_millis(wait));
             dispatch2::DispatchQueue::main().exec_sync(move || crate::with_window(act));
-            std::thread::sleep(std::time::Duration::from_millis(400));
+            std::thread::sleep(std::time::Duration::from_millis(if what.is_empty() { 120 } else { 400 }));
             if !what.is_empty() {
                 taken.lock().expect("no other thread").push(json!({ "when": what, "mb": footprint(std::process::id() as i32).round(), "rests": crate::rests() }));
             }
         };
         on(3000, "after the start", |_| ());
-        if crate::option("--kinds").is_some() {
-            on(0, "", kinds);
-            on(600, "", |w| shoot(&w.window, &crate::option("--kinds").unwrap_or_default()));
-        }
         (0..60).for_each(|_| on(0, "", |w| w.list.step(1)));
         on(0, "after 60 mails", |_| ());
         on(5000, "5 seconds later", |_| ());
-        on(0, "given back", |_| engine::give_back());
         // Time for the script to look at it with the tools of macOS.
         let _ = std::fs::write(format!("{out}.ready"), "");
-        on(6000, "", |w| w.window.orderOut(None));
-        on(24_000, "out of sight", |_| ());
+        // As the red button does it. With `--unseen 3` the pictures go three seconds later.
+        on(7000, "", |w| w.window.performClose(None));
+        on(6000, "out of sight", |_| ());
         let _ = std::fs::write(format!("{out}.hidden"), "");
-        on(6000, "", |w| w.window.makeKeyAndOrderFront(None));
-        on(1500, "seen again", |_| ());
+        on(5000, "", |w| w.window.makeKeyAndOrderFront(None));
+        on(1500, "seen again", |w| if let Some(path) = crate::option("--again") { shoot(&w.window, &path) });
         write(&out, &json!(*taken.lock().expect("no other thread")));
         std::process::exit(0);
     });
@@ -229,16 +185,20 @@ fn memory(out: String) {
 
 /// `--shots <folder>`: the pictures of the window for the README. A mail that is open, a newsletter, and a search. Ends by itself.
 fn shots(folder: String) {
+    fn look_for(w: &crate::Window, text: &str) {
+        w.header.write(text);
+        w.search(text);
+    }
     std::thread::spawn(move || {
         let steps: [(&str, fn(&crate::Window)); 6] = [
             ("", |w| w.list.step(1)), ("mail", |_| ()),
-            ("", |w| w.search("weekly newsletter")), ("newsletter", |w| w.list.step(1)),
-            ("", |w| w.search("invoice december")), ("search", |w| w.list.step(1)),
+            ("", |w| look_for(w, "subject:newsletter")), ("newsletter", |w| w.list.step(1)),
+            ("", |w| look_for(w, "invoice december")), ("search", |w| w.list.step(1)),
         ];
-        std::thread::sleep(std::time::Duration::from_secs(3));
+        std::thread::sleep(std::time::Duration::from_secs(2));
         for (name, act) in steps {
             dispatch2::DispatchQueue::main().exec_sync(move || crate::with_window(act));
-            std::thread::sleep(std::time::Duration::from_millis(1500));
+            std::thread::sleep(std::time::Duration::from_millis(1000));
             if !name.is_empty() {
                 let path = format!("{folder}/{name}.png");
                 dispatch2::DispatchQueue::main().exec_sync(move || crate::with_window(|w| shoot(&w.window, &path)));
@@ -254,6 +214,11 @@ pub fn start(mtm: MainThreadMarker) {
     }
     if let Some(out) = crate::option("--memory") {
         memory(out);
+    }
+    // `--leave <seconds>`: closes the window, so that the program starts again without one as soon as another app is in front.
+    if crate::option("--leave").is_some() && !crate::quiet::on() {
+        let soon = dispatch2::DispatchTime::try_from(std::time::Duration::from_secs(2)).unwrap_or(dispatch2::DispatchTime::NOW);
+        let _ = dispatch2::DispatchQueue::main().after(soon, || crate::with_window(|w| w.window.performClose(None)));
     }
     let mut args = std::env::args().skip_while(|a| a != "--measure").skip(1);
     let Some(out) = args.next() else { return };
@@ -302,7 +267,7 @@ pub fn painted(shown: u32) {
             if far { run.far.push(took) } else { run.near.push(took) }
             let next = if !far && done == 0 {
                 Step::First
-            } else if done + 1 < CLICKS {
+            } else if done + 1 < clicks() {
                 Step::Click { far, done: done + 1 }
             } else if far {
                 Step::Act(0)
@@ -389,7 +354,7 @@ impl Ticker {
                 },
                 Step::Wait { far, done, since, .. } if since.elapsed().as_secs() >= 5 => {
                     if far { run.far.push(5000.0) } else { run.near.push(5000.0) }
-                    if done + 1 < CLICKS { Step::Click { far, done: done + 1 } } else { Step::Act(0) }
+                    if done + 1 < clicks() { Step::Click { far, done: done + 1 } } else { Step::Act(0) }
                 }
                 Step::Scroll { speed, frame } => {
                     if frame > 0 {
@@ -400,6 +365,9 @@ impl Ticker {
                         Step::Scroll { speed, frame: frame + 1 }
                     } else if speed + 1 < SPEEDS.len() {
                         rest(0.5, Step::Scroll { speed: speed + 1, frame: 0 })
+                    } else if short() {
+                        run.memory = processes().0;
+                        Step::End
                     } else {
                         rest(3.0, Step::Idle { since: Instant::now(), before: vec![] })
                     }
@@ -452,7 +420,10 @@ impl Ticker {
             }
             if let Some((speed, frame)) = scroll {
                 let step = SPEEDS[speed].1;
-                w.list.scroll_to(100_000.0 * speed as f64 + step * frame as f64);
+                match SPEEDS[speed].0 {
+                    "mail" => w.reader.scroll_to(step * frame as f64),
+                    _ => w.list.scroll_to(100_000.0 * speed as f64 + step * frame as f64),
+                }
             }
             if end {
                 w.places.choose(Place { account: Some(17), ..START });

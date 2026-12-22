@@ -5,14 +5,15 @@ use std::rc::Rc;
 use engine::changes::Action;
 use objc2::rc::Retained;
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
-use objc2_app_kit::{NSAutoresizingMaskOptions, NSCursor, NSEvent, NSMenu, NSMenuItem, NSPasteboard, NSPasteboardTypeString, NSScrollElasticity, NSScrollView, NSScrollerStyle, NSView, NSWorkspace};
+use objc2_app_kit::{NSAutoresizingMaskOptions, NSCursor, NSEvent, NSMenu, NSMenuItem, NSPasteboard, NSPasteboardTypeString, NSScrollElasticity, NSScrollView, NSScrollerStyle, NSView, NSWorkspace, NSViewBoundsDidChangeNotification};
 use objc2_core_foundation::CGRect;
-use objc2_foundation::{NSPoint, NSRect, NSSize, NSString, NSURL};
+use objc2_foundation::{NSPoint, NSRect, NSSize, NSString, NSURL, NSNotification, NSNotificationCenter};
 
 use crate::draw::{Pen, rect, themed};
 use crate::mails::{Letter, Talk};
 use crate::pages::Page;
 use crate::scenes::{self, Spot};
+use crate::tiles;
 use crate::touch::{Touch, fade};
 use crate::web::Web;
 
@@ -77,7 +78,12 @@ pub struct State {
     web: OnceCell<Retained<Web>>,
     /// The mail whose first picture on the screen has not been told yet.
     fresh: Cell<Option<u32>>,
+    /// The part beyond the screen is about to be drawn.
+    ahead: Cell<bool>,
 }
+
+/// So much of a window is kept ready above and below it.
+const AHEAD: f64 = 0.5;
 
 define_class!(
     // SAFETY: NSView may be subclassed, and only methods meant for it are overridden.
@@ -112,22 +118,33 @@ define_class!(
             true
         }
 
-        /// AppKit would draw several windows ahead and keep all of it. Half a window on each side is enough, because a page is drawn in a few
-        /// milliseconds.
-        #[unsafe(method(prepareContentInRect:))]
-        fn prepare_content(&self, _area: NSRect) {
-            let seen = self.visibleRect();
-            let more = seen.size.height / 2.0;
-            let ready = rect(seen.origin.x, seen.origin.y - more, seen.size.width, seen.size.height + 2.0 * more);
-            // SAFETY: the method of the superclass takes the same rectangle.
-            unsafe { msg_send![super(self), prepareContentInRect: ready] }
+        #[unsafe(method(wantsUpdateLayer))]
+        fn wants_layer(&self) -> bool {
+            true
         }
 
-        #[unsafe(method(drawRect:))]
-        fn draw_rect(&self, dirty: NSRect) {
-            if let Some(pen) = Pen::current() {
-                self.paint(&pen, dirty);
+        /// What is on the screen comes first. The rest follows in a moment, unless this one is old again by then.
+        #[unsafe(method(updateLayer))]
+        fn update_layer(&self) {
+            self.cover(0.0, true);
+            if !self.ivars().ahead.replace(true) {
+                let soon = dispatch2::DispatchTime::try_from(std::time::Duration::from_millis(100)).unwrap_or(dispatch2::DispatchTime::NOW);
+                let _ = dispatch2::DispatchQueue::main().after(soon, || crate::with_window(|w| w.reader.ahead()));
             }
+        }
+
+        #[unsafe(method(scrolled:))]
+        fn scrolled(&self, _note: &NSNotification) {
+            self.cover(AHEAD, false);
+        }
+
+        /// AppKit would have several windows ahead ready and keep all of it. Half a window on each side is enough, because a page is drawn in a
+        /// few milliseconds.
+        #[unsafe(method(prepareContentInRect:))]
+        fn prepare_content(&self, _area: NSRect) {
+            let ready = self.cover(AHEAD, false);
+            // SAFETY: the method of the superclass takes the same rectangle.
+            unsafe { msg_send![super(self), prepareContentInRect: ready] }
         }
 
         #[unsafe(method(mouseMoved:))]
@@ -330,8 +347,29 @@ impl Paper {
         scroll.setVerticalScrollElasticity(NSScrollElasticity::Allowed);
         scroll.setDrawsBackground(false);
         scroll.setDocumentView(Some(&this));
+        let clip = scroll.contentView();
+        clip.setPostsBoundsChangedNotifications(true);
+        let object: &objc2::runtime::AnyObject = &clip;
+        // SAFETY: `scrolled:` exists above and takes a notification. The paper lives as long as the program.
+        unsafe {
+            NSNotificationCenter::defaultCenter().addObserver_selector_name_object(&this, objc2::sel!(scrolled:), Some(NSViewBoundsDidChangeNotification), Some(object));
+        }
         this.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
         (scroll, this)
+    }
+
+    /// Has the part on the screen ready, with `more` windows of it above and below.
+    fn cover(&self, more: f64, again: bool) -> NSRect {
+        let seen = self.visibleRect();
+        let more = seen.size.height * more;
+        let ready = rect(seen.origin.x, seen.origin.y - more, seen.size.width, seen.size.height + 2.0 * more);
+        tiles::show(self, ready, again, &|pen, dirty| self.paint(pen, dirty));
+        ready
+    }
+
+    pub fn ahead(&self) {
+        self.ivars().ahead.set(false);
+        self.cover(AHEAD, false);
     }
 
     /// How wide the text of a mail may be.

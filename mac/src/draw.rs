@@ -217,10 +217,11 @@ impl Pen {
         CGContext::stroke_path(Some(&self.0));
     }
 
-    /// Runs `draw` with a soft shadow under everything it draws. Core Graphics counts the offset upwards.
+    /// Runs `draw` with a soft shadow under everything it draws. Core Graphics counts the offset upwards, and both in points of light.
     pub fn shadowed(&self, down: f64, blur: f64, color: &CGColor, draw: impl FnOnce()) {
         CGContext::save_g_state(Some(&self.0));
-        CGContext::set_shadow_with_color(Some(&self.0), CGSize::new(0.0, -down), blur, Some(color));
+        let scale = CGContext::ctm(Some(&self.0)).a;
+        CGContext::set_shadow_with_color(Some(&self.0), CGSize::new(0.0, -down * scale), blur * scale, Some(color));
         draw();
         CGContext::restore_g_state(Some(&self.0));
     }

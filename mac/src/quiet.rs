@@ -1,0 +1,87 @@
+//! The program without a window. What macOS sets up to show a window takes many times the memory of the mail, and a program never gets it
+//! back while it runs. So some time after the window was closed the program starts itself again without one: it keeps the mail in step,
+//! tells about new mail, and makes the window when the person wants it back.
+use std::cell::Cell;
+use std::ffi::{CString, c_char, c_int};
+use std::os::unix::ffi::OsStringExt;
+use std::ptr::null;
+use std::time::Duration;
+
+use dispatch2::{DispatchQueue, DispatchTime};
+use objc2::MainThreadMarker;
+use objc2_app_kit::NSApplication;
+
+use crate::{measure, option, with_mails, with_window};
+
+/// So long after the last window was closed. Whoever comes back sooner finds everything as it was.
+const PATIENCE: Duration = Duration::from_secs(120);
+/// Google's page is given up after this.
+const SIGNING_IN: Duration = Duration::from_secs(900);
+
+unsafe extern "C" {
+    static environ: *const *mut c_char;
+    fn posix_spawn_file_actions_addinherit_np(actions: *mut libc::posix_spawn_file_actions_t, file: c_int) -> c_int;
+}
+
+thread_local! {
+    static TURN: Cell<u32> = const { Cell::new(0) };
+}
+
+/// Whether this program was started without a window.
+pub fn on() -> bool {
+    std::env::args().any(|a| a == "--quiet")
+}
+
+/// Something changed about the windows, or about which app is in front.
+pub fn look() {
+    let turn = TURN.get() + 1;
+    TURN.set(turn);
+    if !alone() {
+        return;
+    }
+    // Trials do not wait two minutes.
+    let patience = option("--leave").and_then(|seconds| seconds.parse().ok()).map_or(PATIENCE, Duration::from_secs);
+    let _ = DispatchQueue::main().after(DispatchTime::try_from(patience).unwrap_or(DispatchTime::NOW), move || {
+        if TURN.get() != turn || !alone() {
+            return;
+        }
+        let mut busy = false;
+        with_mails(|mails| busy = mails.signing_in.get().is_some_and(|since| since.elapsed() < SIGNING_IN));
+        if busy { look() } else { again() }
+    });
+}
+
+/// There was a window, now there is none, and the person works in another app.
+fn alone() -> bool {
+    let Some(mtm) = MainThreadMarker::new() else { return false };
+    let app = NSApplication::sharedApplication(mtm);
+    let mut had = false;
+    with_window(|_| had = true);
+    had && !app.isActive() && !app.isHidden() && app.windows().to_vec().iter().all(|window| !window.isVisible() && !window.isMiniaturized())
+}
+
+/// Puts a fresh copy of the program in the place of this one. The mail is safe at any moment, so nothing has to be finished first.
+fn again() {
+    measure::log("starts again without a window");
+    let mut words = vec!["--quiet".to_string()];
+    for name in ["--data", "--keys", "--log", "--leave"] {
+        words.extend(option(name).into_iter().flat_map(|value| [name.to_string(), value]));
+    }
+    let Ok(path) = std::env::current_exe().map(|path| path.into_os_string().into_vec()) else { return };
+    let words: Vec<_> = std::iter::once(path).chain(words.into_iter().map(String::into_bytes)).filter_map(|word| CString::new(word).ok()).collect();
+    let mut list: Vec<_> = words.iter().map(|word| word.as_ptr().cast_mut()).collect();
+    list.push(null::<c_char>().cast_mut());
+    // SAFETY: as Apple's documentation shows it. Every text lives until the call, which only comes back when it failed. All files but the usual
+    // three are closed on the way, so the new program finds the mail free.
+    let trouble = unsafe {
+        let (mut how, mut files) = (std::mem::zeroed(), std::mem::zeroed());
+        libc::posix_spawnattr_init(&raw mut how);
+        libc::posix_spawnattr_setflags(&raw mut how, (libc::POSIX_SPAWN_SETEXEC | libc::POSIX_SPAWN_CLOEXEC_DEFAULT) as i16);
+        libc::posix_spawn_file_actions_init(&raw mut files);
+        for file in 0..3 {
+            posix_spawn_file_actions_addinherit_np(&raw mut files, file);
+        }
+        libc::posix_spawn(std::ptr::null_mut(), words[0].as_ptr(), &raw const files, &raw const how, list.as_ptr(), environ)
+    };
+    measure::log(&format!("could not start again: {trouble}"));
+}
