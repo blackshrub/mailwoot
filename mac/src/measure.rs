@@ -101,6 +101,10 @@ define_class!(
     }
 );
 
+pub fn on() -> bool {
+    ["--uji", "--memori"].iter().any(|name| crate::option(name).is_some())
+}
+
 /// When a step of the start was done, in milliseconds since the system started this process.
 pub fn mark(step: &'static str) {
     if crate::option("--uji").is_some() {

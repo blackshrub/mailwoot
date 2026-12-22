@@ -32,7 +32,7 @@ use objc2::runtime::{ProtocolObject, Sel};
 use objc2::{MainThreadMarker, MainThreadOnly, class, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSApplicationOcclusionState, NSAutoresizingMaskOptions as Fit, NSBackingStoreType, NSColor, NSMenu,
-    NSMenuItem, NSModalResponse, NSScreen, NSView, NSWindow, NSWindowButton, NSWindowDepth, NSWindowStyleMask, NSWindowTitleVisibility,
+    NSMenuItem, NSModalResponse, NSScreen, NSView, NSWindow, NSWindowButton, NSWindowStyleMask, NSWindowTitleVisibility,
 };
 use objc2_foundation::{NSNotification, NSObject, NSObjectProtocol, NSPoint, NSSize, NSString};
 
@@ -159,6 +159,10 @@ impl Window {
 
     /// Hangs on the window while mail keeps coming. macOS shows several one after the other.
     fn alert(&self, title: &str, text: &str, again: Option<(&str, fn())>) {
+        // Its animation held up the first picture for half a second in every trial.
+        if measure::on() {
+            return eprintln!("{title}: {text}");
+        }
         let alert = NSAlert::new(self.window.mtm());
         alert.setMessageText(&NSString::from_str(title));
         alert.setInformativeText(&NSString::from_str(text));
@@ -298,8 +302,12 @@ define_class!(
             self.front();
         }
 
-        #[unsafe(method(applicationShouldTerminateAfterLastWindowClosed:))]
-        fn quit_with_window(&self, _app: &NSApplication) -> bool {
+        /// Closing the window leaves the program running, as in Edison, so that new mail is still told. The Dock icon brings the window back.
+        #[unsafe(method(applicationShouldHandleReopen:hasVisibleWindows:))]
+        fn reopen(&self, _app: &NSApplication, visible: bool) -> bool {
+            if !visible {
+                with_window(|w| w.window.makeKeyAndOrderFront(None));
+            }
             true
         }
     }
@@ -421,10 +429,6 @@ fn build(mtm: MainThreadMarker) -> Window {
     window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
     window.setBackgroundColor(Some(&NSColor::whiteColor()));
     window.setMinSize(NSSize::new(1100.0, 500.0));
-    // Eight bits for each colour, as mails have. On its own macOS may take sixteen, which is twice the memory.
-    if option("--warna").is_none() {
-        window.setDepthLimit(NSWindowDepth::TwentyfourBitRGB);
-    }
 
     let (wide, high) = (area.size.width, area.size.height);
     // SAFETY: the usual way to make a view.
