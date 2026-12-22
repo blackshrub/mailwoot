@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["race", "engine", "mac", "sample", "trial"]
+exclude = ["race/search"]
 
 [profile.release]
 lto = "thin"

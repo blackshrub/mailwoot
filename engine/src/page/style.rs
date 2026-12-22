@@ -141,6 +141,8 @@ pub struct Style {
     pub collapse: bool,
     pub gaps: (f32, f32),
     pub list: u8,
+    /// The mark of a list item is the first word of its text.
+    pub inside: bool,
     pub brk: bool,
     pub unseen: bool,
     pub rtl: bool,
@@ -197,6 +199,7 @@ pub const ROOT: Style = Style {
     collapse: false,
     gaps: (0.0, 0.0),
     list: 1,
+    inside: false,
     brk: false,
     unseen: false,
     rtl: false,
@@ -974,7 +977,16 @@ fn apply(s: &mut Style, up: &Style, d: &Decl, vw: f32, unsure: &mut bool, ground
         }
         "color" => set!(color, color(v)),
         "font-family" => set!(family, family(v)),
-        "font-weight" => set!(bold, Some(eq(v, "bold") || eq(v, "bolder") || v.parse::<u32>().is_ok_and(|w| w >= 600))),
+        // A word that is no weight, such as "regular", changes nothing.
+        "font-weight" => set!(
+            bold,
+            match v.parse::<u32>() {
+                Ok(w) => Some(w >= 600),
+                _ if eq(v, "bold") || eq(v, "bolder") => Some(true),
+                _ if eq(v, "normal") || eq(v, "lighter") => Some(false),
+                _ => None,
+            }
+        ),
         "font-style" => set!(italic, Some(eq(v, "italic") || eq(v, "oblique"))),
         "line-height" => set!(
             lh,
@@ -1076,8 +1088,12 @@ fn apply(s: &mut Style, up: &Style, d: &Decl, vw: f32, unsure: &mut bool, ground
             }
         }
         "table-layout" => s.fixed = eq(v, "fixed"),
+        "list-style-position" => s.inside = eq(v, "inside"),
         "list-style" | "list-style-type" => {
             let l = v.to_ascii_lowercase();
+            if n == "list-style" {
+                s.inside = l.contains("inside");
+            }
             s.list = if l.contains("none") {
                 0
             } else if l.contains("decimal") {
@@ -1287,6 +1303,7 @@ pub fn styles<'a>(d: &Dom<'a>, sheet: &mut Sheet<'a>, vw: f32) -> Vec<Style> {
             collapse: up.collapse,
             gaps: up.gaps,
             list: up.list,
+            inside: up.inside,
             brk: up.brk,
             unseen: up.unseen,
             rtl: up.rtl,
@@ -1746,6 +1763,7 @@ pub fn complete(d: &mut Dom, s: &mut Vec<Style>) {
                 collapse: up.collapse,
                 gaps: up.gaps,
                 list: up.list,
+                inside: up.inside,
                 brk: up.brk,
                 unseen: up.unseen,
                 rtl: up.rtl,

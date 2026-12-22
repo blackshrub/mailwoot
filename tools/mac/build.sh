@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds the Mac app on this Linux server: no Mac and no Apple files needed. Third-party build scripts run in the box, without network.
-# usage: tools/mac/build.sh [check|build|clippy]   result: Email.app and Email.tgz in /scratch/work/mail_app-out
+# usage: tools/mac/build.sh [check|build|clippy]   result: Pulse Mail.app and PulseMail.tgz in /scratch/work/mail_app-out
 set -e
 root=$(cd "$(dirname "$0")/../.." && pwd)
 kit=${MAC_KIT:-/scratch/work/mail_app-macbuild}
@@ -14,10 +14,10 @@ BOX_WORK=$root BOX_TARGET=$kit/target BOX_DIR=$root BOX_JOBS=24 BOX_ARGS="--ro-b
  --setenv CARGO_ENCODED_RUSTFLAGS $(printf -- '-Clinker-flavor=ld64.lld\037-Clink-arg=-undefined\037-Clink-arg=dynamic_lookup\037-Clink-arg=-S')" \
  /scratch/work/mail_app-tools/box.sh cargo "$what" --release --target aarch64-apple-darwin -p email-mac
 [ "$what" = build ] || exit 0
-app=$out/Email.app
+app="$out/Pulse Mail.app"
 rm -rf "$app"; mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$kit/target/aarch64-apple-darwin/release/email" "$app/Contents/MacOS/email"
 cp "$root/mac/Info.plist" "$app/Contents/Info.plist"
-cp "$root/mac/Email.icns" "$app/Contents/Resources/Email.icns"
-tar -C "$out" -czf "$out/Email.tgz" Email.app
-ls -la "$out/Email.tgz"
+cp "$root/mac/PulseMail.icns" "$app/Contents/Resources/PulseMail.icns"
+tar -C "$out" -czf "$out/PulseMail.tgz" "Pulse Mail.app"
+ls -la "$out/PulseMail.tgz"

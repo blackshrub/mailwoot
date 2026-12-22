@@ -1,0 +1,18 @@
+[package]
+name = "race-search"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+description = "Races our word index and list index against FTS5, Tantivy and SQLite on the same mails"
+
+# On its own, so that the app never builds what it races against.
+[workspace]
+
+[dependencies]
+engine = { path = "../../engine" }
+sample = { path = "../../sample" }
+rusqlite = { version = "0.44", features = ["bundled"] }
+tantivy = { version = "0.25", default-features = false, features = ["mmap"] }
+
+[profile.release]
+lto = "thin"

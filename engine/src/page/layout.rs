@@ -629,7 +629,13 @@ impl<'a, 'f> Page<'a, 'f> {
             let t = self.buf[at as usize..].to_string();
             let mw = self.fonts.width(f, &t) * s.size / self.fonts.faces[f].upem;
             let to = self.buf.len() as u32;
-            self.put(n, Frag { node: n, text: (at, to), x: x0 - mw - if s.list == 2 { 5.0 } else { s.size * 0.5 }, y: y0 + su, w: mw, h: 0.0, next: NONE });
+            if s.inside && !it.is_empty() {
+                let face = &self.fonts.faces[f];
+                let w = if s.list == 2 { mw + s.size / 4.0 } else { (face.up * s.size / face.upem).round() };
+                it.insert(0, Item { kind: Kind::Word(at, to), node: n, w, up: 0.0, down: 0.0, split: false });
+            } else {
+                self.put(n, Frag { node: n, text: (at, to), x: x0 - mw - if s.list == 2 { 5.0 } else { s.size * 0.5 }, y: y0 + su, w: mw, h: 0.0, next: NONE });
+            }
         }
         while i < it.len() {
             let (l, r) = if fl.0.is_empty() {
@@ -773,8 +779,14 @@ impl<'a, 'f> Page<'a, 'f> {
         let direct = |t: &Item| self.d.nodes[t.node as usize].parent == n;
         // In old mails a <br> after a picture does not make the line higher.
         let br = !self.almost || !it.iter().any(|t| matches!(t.kind, Kind::Box));
-        let words = it[..end.max(hard as usize * it.len())]
+        // Nor does a space at the end of the line.
+        let line = &it[..end.max(hard as usize * it.len())];
+        let content = line.iter().rposition(|t| !matches!(t.kind, Kind::Space | Kind::Break | Kind::Close)).map_or(0, |at| at + 1);
+        let words = line
             .iter()
+            .enumerate()
+            .filter(|(at, t)| *at < content || !matches!(t.kind, Kind::Space))
+            .map(|(_, t)| t)
             .any(|t| (matches!(t.kind, Kind::Word(..)) || br && matches!(t.kind, Kind::Break) || matches!(t.kind, Kind::Space) && t.w > 0.0) && direct(t));
         let (mut up, mut down) = if words || !self.almost { (su, sd) } else { (0.0, 0.0) };
         let mut tall: f32 = 0.0;

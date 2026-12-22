@@ -92,6 +92,16 @@ mod tests {
     }
 
     #[test]
+    fn marks_inside_a_list_and_a_space_before_a_break_are_as_in_browsers() {
+        let picture = "<img width=50 height=60>";
+        let cell = |inside: &str| boxes(&format!("{OLD}<table cellspacing=0 cellpadding=0><tr><td class=x>{inside}</table>"), 700.0, Tag::Td).2[0].h;
+        assert_eq!(cell(&format!("<a>{picture}</a> <br><a>a</a>")), cell(&format!("<a>{picture}</a><br><a>a</a>")));
+        // Nine letters fill the width, and a mark inside takes room from them.
+        let item = |more: &str| boxes(&format!("{NEW}<ul class=a style='padding:0;margin:0;{more}'><li>empat enam</ul>"), 105.0, Tag::Li).2[0].h;
+        assert_eq!((item(""), item("list-style-position:inside")), (20.0, 40.0));
+    }
+
+    #[test]
     fn a_line_with_only_a_picture_is_as_high_as_the_picture_in_old_mails() {
         let picture = "<img width=50 height=60>";
         let height = |start: &str, inside: &str| boxes(&format!("{start}<table cellspacing=0 cellpadding=0><tr><td class=x>{inside}</table>"), 700.0, Tag::Td).2[0].h;

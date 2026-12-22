@@ -143,7 +143,7 @@ impl Window {
             tile.setBadgeLabel(None);
             tile.setBadgeLabel(label.as_deref());
         } else if !settings::with(|settings| settings.knows_silence) {
-            let text = "macOS holds back notifications from Email, and the unread number on its Dock icon. Choose Email in System Settings and turn on Allow Notifications.";
+            let text = "macOS holds back notifications from Pulse Mail, and the unread number on its Dock icon. Choose Pulse Mail in System Settings and turn on Allow Notifications.";
             self.alert("Notifications are off", text, Some(("Open Settings", notify::open_settings)));
         }
         if settings::with(|settings| settings.knows_silence) == yes {
@@ -207,7 +207,7 @@ impl Window {
             Some(Answer::New(mails)) => notify::came(mails),
             // Edison's words.
             Some(Answer::SignIn(address)) => self.alert(&format!("Cannot authenticate with {address}"), "", Some(("Reconnect", || with_window(Window::sign_in)))),
-            Some(Answer::Trouble(trouble)) => self.alert("Email needs your attention", &trouble, None),
+            Some(Answer::Trouble(trouble)) => self.alert("Pulse Mail needs your attention", &trouble, None),
             None => return false,
         }
         true
@@ -416,7 +416,7 @@ fn build(mtm: MainThreadMarker) -> Window {
         window
     };
     // Not in the window itself, but Mission Control and the Dock show it.
-    window.setTitle(&NSString::from_str("Email"));
+    window.setTitle(&NSString::from_str("Pulse Mail"));
     window.setTitlebarAppearsTransparent(true);
     window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
     window.setBackgroundColor(Some(&NSColor::whiteColor()));
@@ -463,13 +463,13 @@ fn build(mtm: MainThreadMarker) -> Window {
 
 fn menu(app: &NSApplication, mtm: MainThreadMarker) {
     let bar = NSMenu::new(mtm);
-    let app_menu: &[(&str, Sel, &str)] = &[("Add Account...", sel!(addAccount:), ""), ("Close Window", sel!(performClose:), "w"), ("Quit Email", sel!(terminate:), "q")];
+    let app_menu: &[(&str, Sel, &str)] = &[("Add Account...", sel!(addAccount:), ""), ("Close Window", sel!(performClose:), "w"), ("Quit Pulse Mail", sel!(terminate:), "q")];
     // Without these entries the usual keys do nothing in the search field.
     let edit: &[(&str, Sel, &str)] = &[
         ("Undo", sel!(undo:), "z"), ("Redo", sel!(redo:), "Z"), ("Cut", sel!(cut:), "x"), ("Copy", sel!(copy:), "c"), ("Paste", sel!(paste:), "v"),
         ("Select All", sel!(selectAll:), "a"),
     ];
-    for (name, entries) in [("Email", app_menu), ("Edit", edit)] {
+    for (name, entries) in [("Pulse Mail", app_menu), ("Edit", edit)] {
         let menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str(name));
         for (title, action, key) in entries {
             // SAFETY: every action exists on objects in the responder chain.

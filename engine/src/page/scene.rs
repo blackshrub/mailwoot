@@ -294,7 +294,7 @@ impl Walk<'_, '_> {
                     let up = (page.fonts.faces[face].up * own.size / page.fonts.faces[face].upem).round();
                     let part = (up * 2.0 / 3.0).floor();
                     let size = ((part + 1.0) / 2.0).floor();
-                    let area = Rect { x: (cx + frag.x + frag.w + own.size * 0.5 - part - 8.0).round(), y: base - up + (3.0 * (up - part) / 2.0).floor(), w: size, h: size };
+                    let area = Rect { x: if own.inside { left.round() - 1.0 } else { (cx + frag.x + frag.w + own.size * 0.5 - part - 8.0).round() }, y: base - up + (3.0 * (up - part) / 2.0).floor(), w: size, h: size };
                     let color = faint(own.color, opacity);
                     let what = if kind == 1 { What::Edge(1.0, color) } else { What::Fill(color) };
                     self.scene.items.push(Item { area, round: [if kind == 2 { 0.0 } else { size / 2.0 }; 4], what });

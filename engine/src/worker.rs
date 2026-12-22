@@ -361,7 +361,7 @@ impl Worker {
                     let back = self.back.clone();
                     (self.around.send)(request, Box::new(move |reply| drop(back.send(Event::Known(token, reply)))));
                 }
-                Reply::Answer(200, _) => self.trouble("Email needs all the permissions on Google's page. Please add the account again and leave them ticked.".into()),
+                Reply::Answer(200, _) => self.trouble("Pulse Mail needs all the permissions on Google's page. Please add the account again and leave them ticked.".into()),
                 _ => self.trouble("Google did not finish signing in. Please try again.".into()),
             },
             Event::Known(token, reply) => {
@@ -376,7 +376,7 @@ impl Worker {
                 }
                 self.keys.insert(address.clone(), token.refresh_token.clone());
                 if !(self.around.keep)(&self.keys) {
-                    self.trouble("macOS did not let Email save this account in the Keychain. It has to sign in again after the next start.".into());
+                    self.trouble("macOS did not let Pulse Mail save this account in the Keychain. It has to sign in again after the next start.".into());
                 }
                 let own = self.account(&address)?;
                 (own.key, own.token, own.ends, own.next) = (token.refresh_token, token.access_token, now + token.expires_in * 1000, 0);

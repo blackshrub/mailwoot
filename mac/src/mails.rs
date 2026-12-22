@@ -152,7 +152,7 @@ impl Mails {
     /// Lets the person sign in with Google in their browser. The account comes by itself after that.
     pub fn sign_in(&self) -> Result<(), String> {
         let google = Google::read(&self.dir.join("google.json"))
-            .ok_or_else(|| format!("Email needs the file from Google's console for this. Save it as {}", self.dir.join("google.json").display()))?;
+            .ok_or_else(|| format!("Pulse Mail needs the file from Google's console for this. Save it as {}", self.dir.join("google.json").display()))?;
         let mut random = [0; 48];
         // SAFETY: the system fills as many bytes as it is told.
         if unsafe { libc::getentropy(random.as_mut_ptr().cast(), random.len()) } != 0 {
@@ -351,7 +351,7 @@ fn work(dir: &Path, asked: &Receiver<Ask>, answer: &Sender<Answer>, gmail: Gmail
                     // What came just before may not have been saved.
                     index = store.load()?;
                     stale = true;
-                    answer.send(Answer::Trouble(format!("Mail cannot be saved on this Mac right now. Email tries again every ten seconds. ({trouble})")))?;
+                    answer.send(Answer::Trouble(format!("Mail cannot be saved on this Mac right now. Pulse Mail tries again every ten seconds. ({trouble})")))?;
                 }
             }
         }
@@ -431,7 +431,7 @@ fn ask_gmail(dir: &Path, words: Arc<Words>, gmail: &Gmail) {
     };
     if keys.is_none() {
         google = None;
-        tell(Tell::Trouble("Email may not read its accounts from the Keychain, so no new mail comes. Please open Email again and choose Always Allow.".into()));
+        tell(Tell::Trouble("Pulse Mail may not read its accounts from the Keychain, so no new mail comes. Please open Pulse Mail again and choose Always Allow.".into()));
     }
     let around = Around { send: Box::new(net::sender()), tell: Box::new(tell), keep: Box::new(move |keys| trial.is_some() || net::keep(keys)) };
     let store = Store::open(&dir.join("mail.db")).expect("it was open a moment ago");

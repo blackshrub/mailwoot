@@ -4,12 +4,12 @@
 main() {
   dir="$HOME/Library/Caches/local.email.trial/halaman"
   rm -rf "$dir" && mkdir -p "$dir/hasil" || return 1
-  ssh -T build-server "cat ${MAIL_FROM:-/scratch/work/mail_app-out/Email.tgz}" </dev/null | tar -xzf - -C "$dir" || { echo "Gagal mengambil app uji dari server."; return 1; }
+  ssh -T build-server "cat ${MAIL_FROM:-/scratch/work/mail_app-out/PulseMail.tgz}" </dev/null | tar -xzf - -C "$dir" || { echo "Gagal mengambil app uji dari server."; return 1; }
   ssh -T build-server "tar -C /scratch/work/adu-isi -czf - surat4" </dev/null | tar -xzf - -C "$dir" || { echo "Gagal mengambil templat."; return 1; }
-  plutil -replace CFBundleIdentifier -string local.email.trial "$dir/Email.app/Contents/Info.plist"
-  codesign --force -s - "$dir/Email.app" 2>"$dir/hasil/catatan.txt"
+  plutil -replace CFBundleIdentifier -string local.email.trial "$dir/Pulse Mail.app/Contents/Info.plist"
+  codesign --force -s - "$dir/Pulse Mail.app" 2>"$dir/hasil/catatan.txt"
   echo "Menggambar 71 templat, sekitar 20 detik. Tidak ada jendela yang terbuka."
-  "$dir/Email.app/Contents/MacOS/email" --halaman "$dir/surat4" --hasil "$dir/hasil" 2>>"$dir/hasil/catatan.txt" &
+  "$dir/Pulse Mail.app/Contents/MacOS/email" --halaman "$dir/surat4" --hasil "$dir/hasil" 2>>"$dir/hasil/catatan.txt" &
   app=$!; n=0
   while kill -0 $app 2>/dev/null && [ $n -lt 80 ]; do sleep 1; n=$((n + 1)); done
   kill $app 2>/dev/null
