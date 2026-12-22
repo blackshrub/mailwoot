@@ -154,6 +154,16 @@ mod tests {
         assert_eq!(page.copy((0, 0), (last, 1)), "blue red gold green pink\ngray white\na\tb");
         assert_eq!(page.addresses, ["http://a.example/?x=1&y=2"]);
         assert!(scene("<p>\u{5e9}\u{5dc}\u{5d5}\u{5dd}</p>", &[]).unsure);
+        assert!(scene("<p dir=rtl>a b</p>", &[]).unsure);
+    }
+
+    #[test]
+    fn columns_from_the_right() {
+        let two = &format!("{NEW}<div dir=rtl><div dir=ltr style='display:inline-block;width:30px'>a</div><div dir=ltr style='display:inline-block;width:20px'>b</div></div>");
+        assert_eq!(boxes(two, 100.0, Tag::Div).2[1..].iter().map(|r| r.x).collect::<Vec<_>>(), [70.0, 50.0]);
+        assert!(!scene(two, &[]).unsure);
+        let cells = "<table dir=rtl width=100 cellspacing=0 cellpadding=0><tr><td width=70><img width=9 height=9><td width=30></table>";
+        assert_eq!(boxes(cells, 116.0, Tag::Td).2.iter().map(|r| r.x).collect::<Vec<_>>(), [30.0, 0.0]);
     }
 
     #[test]

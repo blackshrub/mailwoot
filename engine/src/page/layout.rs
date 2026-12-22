@@ -185,8 +185,7 @@ impl<'a, 'f> Page<'a, 'f> {
             LineH::Num(x) => x * s.size,
             LineH::Px(p) => p,
         };
-        let half = (lh - u - d) / 2.0;
-        let up = (u + half).floor();
+        let up = u + (lh - u - d) / 2.0;
         (up, lh - up)
     }
 
@@ -746,7 +745,8 @@ impl<'a, 'f> Page<'a, 'f> {
             if end == usize::MAX {
                 continue;
             }
-            y += self.line(n, &s, &it[start..end], (l, room), x0, y0 + y, (su, sd), hard, end == it.len());
+            let all = it.len();
+            y += self.line(n, &s, &mut it[start..end], (l, room), x0, y0 + y, (su, sd), hard, end == all);
             i = end;
             for f in waiting.drain(..) {
                 let mut tmp = Floats(std::mem::take(&mut fl.0));
@@ -769,7 +769,7 @@ impl<'a, 'f> Page<'a, 'f> {
         self.head[n as usize].1 = id;
     }
     #[allow(clippy::too_many_arguments)]
-    fn line(&mut self, n: u32, s: &Style, it: &[Item], (l, room): (f32, f32), x0: f32, y: f32, (su, sd): (f32, f32), hard: bool, last: bool) -> f32 {
+    fn line(&mut self, n: u32, s: &Style, it: &mut [Item], (l, room): (f32, f32), x0: f32, y: f32, (su, sd): (f32, f32), hard: bool, last: bool) -> f32 {
         let end = it.iter().rposition(|t| !matches!(t.kind, Kind::Space | Kind::Break | Kind::Close) || matches!(t.kind, Kind::Close) && t.w > 0.0).map_or(0, |i| i + 1);
         let used: f32 = it[..end].iter().map(|t| t.w).sum();
         let seen = it.iter().any(|t| matches!(t.kind, Kind::Word(..) | Kind::Box) || matches!(t.kind, Kind::Open | Kind::Close) && t.w != 0.0);
@@ -862,6 +862,7 @@ impl<'a, 'f> Page<'a, 'f> {
             + match s.align {
                 Align::Center => free / 2.0,
                 Align::Right => free,
+                Align::Start if s.rtl => free,
                 _ => 0.0,
             };
         let mut extra = 0.0;
@@ -871,7 +872,12 @@ impl<'a, 'f> Page<'a, 'f> {
                 extra = free / k as f32;
             }
         }
-        let base = y + up;
+        // Letters stand on a whole pixel of the line, boxes where the sums put them. Browsers do the same.
+        let (base, line) = (y + up, y + up.floor());
+        if s.rtl && it[..end].iter().all(|t| matches!(t.kind, Kind::Box | Kind::Space)) {
+            it[..end].reverse();
+            ys[..end.min(128)].reverse();
+        }
         if self.base[n as usize].is_nan() || !matches!(self.st(n).display, Display::Cell) {
             self.base[n as usize] = base;
         }
@@ -889,12 +895,12 @@ impl<'a, 'f> Page<'a, 'f> {
         for (i, t) in it[..end].iter().enumerate() {
             let dy = ys[i.min(127)];
             match t.kind {
-                Kind::Word(a, b) => self.put(n, Frag { node: t.node, text: (a, b), x: x1, y: base + dy, w: t.w, h: 0.0, next: NONE }),
+                Kind::Word(a, b) => self.put(n, Frag { node: t.node, text: (a, b), x: x1, y: line + dy, w: t.w, h: 0.0, next: NONE }),
                 Kind::Space => {
                     if self.st(t.node).under || self.st(t.node).strike {
                         let at = self.buf.len() as u32;
                         self.buf.push(' ');
-                        self.put(n, Frag { node: t.node, text: (at, at + 1), x: x1, y: base + dy, w: t.w + extra, h: 0.0, next: NONE });
+                        self.put(n, Frag { node: t.node, text: (at, at + 1), x: x1, y: line + dy, w: t.w + extra, h: 0.0, next: NONE });
                     }
                     x1 += extra;
                 }
@@ -1317,9 +1323,10 @@ impl<'a, 'f> Page<'a, 'f> {
         }
         let mut ys = Vec::with_capacity(hs.len() + 1);
         let mut y = top + if s.collapse { s.b(0) } else { f[0] } + gy;
+        let across = (w - around + gx * (g.cols as f32 - 1.0)).max(0.0);
         for (r, h) in g.rows.iter().zip(&hs) {
             ys.push(y);
-            self.r[*r as usize] = Rect { x: left + gx, y, w: (w - around + gx * (g.cols as f32 - 1.0)).max(0.0), h: *h };
+            self.r[*r as usize] = Rect { x: left + gx, y, w: across, h: *h };
             y += h + gy;
         }
         ys.push(y);
@@ -1345,7 +1352,7 @@ impl<'a, 'f> Page<'a, 'f> {
                 _ => 0.0,
             };
             let q = &mut self.r[k.node as usize];
-            q.x = xs[k.x as usize];
+            q.x = if s.rtl { 2.0 * (left + gx) + across - xs[k.x as usize] - q.w } else { xs[k.x as usize] };
             q.y = ys[k.y as usize];
             q.h = full;
             self.tail[k.node as usize] = dy;

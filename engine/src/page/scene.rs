@@ -286,6 +286,7 @@ impl Walk<'_, '_> {
                 continue;
             }
             let (left, base) = (cx + frag.x, (cy + frag.y).round());
+            self.scene.unsure |= own.rtl;
             if frag.node == n && own.display == Display::ListItem {
                 let mark = page.buf[frag.text.0 as usize..].chars().next();
                 if let Some(kind) = mark.and_then(|mark| ['•', '◦', '▪'].iter().position(|one| *one == mark)) {

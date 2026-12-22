@@ -1112,10 +1112,7 @@ fn apply(s: &mut Style, up: &Style, d: &Decl, vw: f32, unsure: &mut bool, ground
             }
         }
         "direction" => {
-            if eq(v, "rtl") {
-                s.rtl = true;
-                *unsure = true;
-            }
+            s.rtl = eq(v, "rtl");
         }
         "transform" | "animation" | "animation-name" | "column-count" | "columns" | "clip-path" | "filter" => {
             if !eq(v, "none") {
@@ -1671,8 +1668,8 @@ fn usual(d: &Dom, n: u32, s: &mut Look, up: &Look, out: &[Look]) {
     {
         s.valign = valign(v);
     }
-    if a("dir").is_some_and(|v| eq(v, "rtl")) {
-        s.rtl = true;
+    if let Some(way) = a("dir") {
+        s.rtl = eq(way, "rtl");
     }
 }
 fn valign(v: &str) -> VAlign {
