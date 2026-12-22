@@ -29,6 +29,11 @@ function show(id) {
   if (made.get(id).ready) swap(id);
 }
 
+function hide() {
+  if (shown) shown.className = 'waiting';
+  shown = wanted = null;
+}
+
 function swap(id) {
   if (shown) shown.className = 'waiting';
   shown = made.get(id);

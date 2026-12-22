@@ -4,16 +4,17 @@ mod header;
 mod icons;
 mod list;
 mod measure;
+mod mails;
 mod page;
-mod places;
 mod reader;
-mod sample;
 mod sidebar;
 
-use std::cell::OnceCell;
+use std::cell::{Cell, OnceCell};
+use std::path::PathBuf;
+use std::time::Duration;
 
 use objc2::rc::Retained;
-use objc2::runtime::ProtocolObject;
+use objc2::runtime::{ProtocolObject, Sel};
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSAutoresizingMaskOptions as Fit, NSBackingStoreType, NSColor, NSMenu,
@@ -24,17 +25,74 @@ use objc2_foundation::{NSNotification, NSObject, NSObjectProtocol, NSPoint, NSSi
 use crate::draw::rect;
 use crate::header::Header;
 use crate::list::List;
+use crate::mails::{Answer, Mails, Place, START, title};
 use crate::reader::Reader;
-use crate::sidebar::{Shadow, Sidebar};
+use crate::sidebar::{Places, Shadow, Sidebar};
 
 pub struct Window {
     pub window: Retained<NSWindow>,
+    pub header: Retained<Header>,
+    pub places: Retained<Places>,
     pub list: Retained<List>,
     pub reader: Reader,
+    /// Where the person is, or was before they started to search.
+    place: Cell<Place>,
+}
+
+impl Window {
+    pub fn go(&self, place: Place) {
+        self.place.set(place);
+        self.header.write("");
+        self.header.name(title(place));
+        with_mails(|mails| mails.list(place, ""));
+    }
+
+    /// Shows what fits the text. Without a text the place from before comes back.
+    pub fn search(&self, text: &str) {
+        let place = self.place.get();
+        if text.trim().is_empty() {
+            self.header.name(title(place));
+        } else {
+            let named = text.split_once("in:").map(|(_, rest)| rest.trim_start().trim_start_matches('"'));
+            let named = named.map_or("", |rest| rest.split(['"', ' ', ')']).next().unwrap_or_default());
+            self.header.name(&format!("Searching {}", if named.is_empty() && place.account.is_none() { "All" } else { named }));
+        }
+        with_mails(|mails| mails.list(place, text.trim()));
+    }
+
+    /// The engine has something. Runs on the main thread soon after.
+    pub fn take_answers(&self) {
+        while self.take_answer(Duration::ZERO) {}
+    }
+
+    fn take_answer(&self, wait: Duration) -> bool {
+        let mut answer = None;
+        with_mails(|mails| answer = mails.answered(wait));
+        match answer {
+            Some(Answer::List(found)) => {
+                let took = found.took;
+                self.list.show(found);
+                self.reader.close(self.list.mail(0));
+                measure::listed(took);
+            }
+            Some(Answer::Counts { unread, open }) => self.places.count(unread, open),
+            None => return false,
+        }
+        true
+    }
 }
 
 thread_local! {
+    static MAILS: OnceCell<Mails> = const { OnceCell::new() };
     static WINDOW: OnceCell<Window> = const { OnceCell::new() };
+}
+
+pub fn with_mails(f: impl FnOnce(&Mails)) {
+    MAILS.with(|m| {
+        if let Some(m) = m.get() {
+            f(m);
+        }
+    });
 }
 
 pub fn with_window(f: impl FnOnce(&Window)) {
@@ -75,11 +133,15 @@ define_class!(
         fn launched(&self, _note: &NSNotification) {
             let mtm = self.mtm();
             let window = build(mtm);
-            window.list.lay_out();
+            window.header.name(title(START));
+            // The first picture has mail in it. Only a very slow disk makes the window come first.
+            window.take_answer(Duration::from_millis(1500));
             window.window.makeKeyAndOrderFront(None);
             window.window.makeFirstResponder(Some(&window.list));
             NSApplication::sharedApplication(mtm).activate();
             WINDOW.with(|w| w.set(window).ok());
+            // Answers that came before the window was there.
+            with_window(Window::take_answers);
             measure::start(mtm);
         }
 
@@ -126,8 +188,10 @@ fn build(mtm: MainThreadMarker) -> Window {
     let reader = Reader::new(mtm, rect(middle + 1.0, top, wide - middle - 1.0, high - top));
     add(&reader.bar, Fit::ViewWidthSizable);
     add(&reader.web, Fit::ViewWidthSizable | Fit::ViewHeightSizable);
-    add(&Header::new(mtm, rect(sidebar::WIDTH, 0.0, wide - sidebar::WIDTH, top)), Fit::ViewWidthSizable);
-    add(&Sidebar::new(mtm, rect(0.0, 0.0, sidebar::WIDTH, high)), Fit::ViewHeightSizable);
+    let header = Header::new(mtm, rect(sidebar::WIDTH, 0.0, wide - sidebar::WIDTH, top));
+    add(&header, Fit::ViewWidthSizable);
+    let (sidebar, places) = Sidebar::new(mtm, rect(0.0, 0.0, sidebar::WIDTH, high));
+    add(&sidebar, Fit::ViewHeightSizable);
     add(&Shadow::new(mtm, rect(sidebar::WIDTH, 0.0, 14.0, high)), Fit::ViewHeightSizable);
 
     let buttons = [NSWindowButton::CloseButton, NSWindowButton::MiniaturizeButton, NSWindowButton::ZoomButton];
@@ -136,26 +200,48 @@ fn build(mtm: MainThreadMarker) -> Window {
             button.setFrameOrigin(NSPoint::new(9.0 + 20.0 * n as f64, button.frame().origin.y));
         }
     }
-    Window { window, list, reader }
+    Window { window, header, places, list, reader, place: Cell::new(START) }
 }
 
 fn menu(app: &NSApplication, mtm: MainThreadMarker) {
     let bar = NSMenu::new(mtm);
-    let holder = NSMenuItem::new(mtm);
-    let menu = NSMenu::new(mtm);
-    for (title, action, key) in [("Close Window", sel!(performClose:), "w"), ("Quit Email", sel!(terminate:), "q")] {
-        // SAFETY: both actions exist on objects in the responder chain.
-        let item = unsafe {
-            NSMenuItem::initWithTitle_action_keyEquivalent(NSMenuItem::alloc(mtm), &NSString::from_str(title), Some(action), &NSString::from_str(key))
-        };
-        menu.addItem(&item);
+    let app_menu: &[(&str, Sel, &str)] = &[("Close Window", sel!(performClose:), "w"), ("Quit Email", sel!(terminate:), "q")];
+    // Without these entries the usual keys do nothing in the search field.
+    let edit: &[(&str, Sel, &str)] = &[
+        ("Undo", sel!(undo:), "z"), ("Redo", sel!(redo:), "Z"), ("Cut", sel!(cut:), "x"), ("Copy", sel!(copy:), "c"), ("Paste", sel!(paste:), "v"),
+        ("Select All", sel!(selectAll:), "a"),
+    ];
+    for (name, entries) in [("Email", app_menu), ("Edit", edit)] {
+        let menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str(name));
+        for (title, action, key) in entries {
+            // SAFETY: every action exists on objects in the responder chain.
+            let item = unsafe {
+                NSMenuItem::initWithTitle_action_keyEquivalent(NSMenuItem::alloc(mtm), &NSString::from_str(title), Some(*action), &NSString::from_str(key))
+            };
+            menu.addItem(&item);
+        }
+        let holder = NSMenuItem::new(mtm);
+        holder.setSubmenu(Some(&menu));
+        bar.addItem(&holder);
     }
-    holder.setSubmenu(Some(&menu));
-    bar.addItem(&holder);
     app.setMainMenu(Some(&bar));
 }
 
+/// What follows `name` on the command line.
+pub fn option(name: &str) -> Option<String> {
+    std::env::args().skip_while(|a| a != name).nth(1)
+}
+
 fn main() {
+    // Trial only: fills a folder with invented mail and stops.
+    if let Some(dir) = option("--contoh") {
+        let count = option("--jumlah").and_then(|n| n.parse().ok()).unwrap_or(230_000);
+        return sample::fill(dir.as_ref(), count, engine::when::now()).expect("the folder can be filled");
+    }
+    let dir = option("--data").map_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join("Library/Application Support/local.email.trial"), PathBuf::from);
+    let mails = Mails::open(dir, START).expect("the mail on this Mac can be opened");
+    MAILS.with(|m| m.set(mails).ok());
+
     let mtm = MainThreadMarker::new().expect("main runs on the main thread");
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Regular);

@@ -14,11 +14,15 @@ use objc2_quartz_core::CADisplayLink;
 use objc2_web_kit::WKWebView;
 use serde_json::{Value, json};
 
-use crate::sample::CONVERSATIONS;
+use engine::place::Folder;
+
+use crate::mails::{Place, START};
 
 /// Points per frame at 120 pictures a second: reading, a quick swipe, a hard fling, and dragging the scroller through the whole list.
-const SPEEDS: [(&str, f64); 4] = [("pelan", 10.0), ("cepat", 50.0), ("lempar", 400.0), ("tarik_penggulung", 70_000.0)];
+const SPEEDS: [(&str, f64); 4] = [("pelan", 10.0), ("cepat", 50.0), ("lempar", 400.0), ("tarik_penggulung", 50_000.0)];
 const CLICKS: usize = 60;
+/// Typed letter by letter, as a person would.
+const TYPED: [&str; 7] = ["invoice desember", "rapat kamis", "from:ratna botol", "is:unread", "n", "stok gudang has:attachment", "mudah angge"];
 const FRAMES: usize = 360;
 
 enum Step {
@@ -26,7 +30,10 @@ enum Step {
     Rest { until: Instant, next: Box<Step> },
     /// Opens mail `done` of a round, either the neighbour of the last one or one far away.
     Click { far: bool, done: usize },
-    Wait { far: bool, done: usize, since: Instant },
+    Wait { far: bool, done: usize, mail: u32, since: Instant },
+    /// Types or goes to a place, and waits until the list has been drawn.
+    Act(usize),
+    Listing { act: usize, since: Instant },
     Scroll { speed: usize, frame: usize },
     Idle { since: Instant, before: f64 },
     /// Pictures of the window: the first mail open, and the far end of the list.
@@ -36,8 +43,18 @@ enum Step {
     Done,
 }
 
+#[derive(Clone)]
+enum Act {
+    Type(String),
+    Go(Place),
+    Picture(u32),
+}
+
 struct Run {
     step: Step,
+    acts: Vec<Act>,
+    /// From the key or the click to the finished picture, and the part of it that the engine took.
+    lists: Vec<(Act, f64, f64)>,
     near: Vec<f64>,
     far: Vec<f64>,
     frames: Vec<Vec<f64>>,
@@ -84,8 +101,21 @@ define_class!(
 pub fn start(mtm: MainThreadMarker) {
     let mut args = std::env::args().skip_while(|a| a != "--uji").skip(1);
     let Some(out) = args.next() else { return };
+    let mut acts = vec![];
+    for (n, text) in TYPED.into_iter().enumerate() {
+        acts.extend((1..=text.len()).map(|end| Act::Type(text[..end].into())));
+        if n == 0 {
+            acts.push(Act::Picture(3));
+        }
+    }
+    acts.push(Act::Type(String::new()));
+    for account in (0..18).map(Some).chain([None]) {
+        acts.push(Act::Go(Place { account, ..START }));
+    }
+    acts.extend([Folder::Spam, Folder::Drafts, Folder::Unread].map(|folder| Act::Go(Place { account: Some(17), folder })));
+    acts.push(Act::Go(START));
     let run = Run {
-        step: Step::Start(0), near: vec![], far: vec![], frames: vec![vec![]; SPEEDS.len()], last: 0.0, period: 0.0, start: 0.0, memory: Value::Null, idle: 0.0,
+        acts, lists: vec![], step: Step::Start(0), near: vec![], far: vec![], frames: vec![vec![]; SPEEDS.len()], last: 0.0, period: 0.0, start: 0.0, memory: Value::Null, idle: 0.0,
     };
     let this = Ticker::alloc(mtm).set_ivars(Meter { out, run: RefCell::new(run), link: OnceCell::new() });
     // SAFETY: the usual way to make an object.
@@ -102,13 +132,13 @@ pub fn start(mtm: MainThreadMarker) {
     METER.with(|m| m.set(this).ok());
 }
 
-/// The web view reports that mail `n` is on the screen.
-pub fn painted(n: usize) {
+/// The web view reports that a mail is on the screen.
+pub fn painted(shown: u32) {
     METER.with(|m| {
         let Some(meter) = m.get() else { return };
         let mut run = meter.ivars().run.borrow_mut();
-        if let Step::Wait { far, done, since } = run.step
-            && target(far, done) == n
+        if let Step::Wait { far, done, mail, since } = run.step
+            && mail == shown
         {
             let took = since.elapsed().as_secs_f64() * 1000.0;
             if far { run.far.push(took) } else { run.near.push(took) }
@@ -117,7 +147,7 @@ pub fn painted(n: usize) {
             } else if done + 1 < CLICKS {
                 Step::Click { far, done: done + 1 }
             } else if far {
-                Step::Scroll { speed: 0, frame: 0 }
+                Step::Act(0)
             } else {
                 Step::Click { far: true, done: 0 }
             };
@@ -126,8 +156,22 @@ pub fn painted(n: usize) {
     });
 }
 
-fn target(far: bool, done: usize) -> usize {
-    if far { (done + 1) * 7919 * 13 % CONVERSATIONS } else { done }
+/// The window has another list, which took the engine so long.
+pub fn listed(engine: f64) {
+    METER.with(|m| {
+        let Some(meter) = m.get() else { return };
+        let Step::Listing { act, since } = meter.ivars().run.borrow().step else { return };
+        // Drawing now instead of at the end of this turn makes it part of the figure.
+        crate::with_window(|w| w.window.displayIfNeeded());
+        let mut run = meter.ivars().run.borrow_mut();
+        let done = run.acts[act].clone();
+        run.lists.push((done, since.elapsed().as_secs_f64() * 1000.0, engine));
+        run.step = rest(0.06, Step::Act(act + 1));
+    });
+}
+
+fn target(far: bool, done: usize, rows: usize) -> usize {
+    if far { (done + 1) * 7919 * 13 % rows } else { done }
 }
 
 fn rest(seconds: f64, next: Step) -> Step {
@@ -140,6 +184,13 @@ impl Ticker {
         let mut click = None;
         let mut scroll = None;
         let (mut picture, mut end) = (None, false);
+        let mut act = None;
+        let (mut rows, mut mails) = (0, None);
+        crate::with_window(|w| {
+            rows = w.list.len();
+            mails = Some(w.list.clone());
+        });
+        let Some(list) = mails else { return };
         {
             let mut run = self.ivars().run.borrow_mut();
             let run = &mut *run;
@@ -155,13 +206,25 @@ impl Ticker {
                 Step::Start(n) => Step::Start(n + 1),
                 Step::Rest { until, next } if Instant::now() >= until => *next,
                 Step::Click { far, done } => {
-                    click = Some((far, target(far, done)));
-                    Step::Wait { far, done, since: Instant::now() }
+                    let n = target(far, done, rows);
+                    click = Some((far, n));
+                    Step::Wait { far, done, mail: list.mail(n).unwrap_or_default(), since: Instant::now() }
                 }
                 // A mail that never shows must not stop the whole run.
-                Step::Wait { far, done, since } if since.elapsed().as_secs() >= 5 => {
+                Step::Act(n) => match run.acts.get(n) {
+                    None => rest(0.5, Step::Scroll { speed: 0, frame: 0 }),
+                    Some(Act::Picture(n_picture)) => {
+                        picture = Some(*n_picture);
+                        rest(0.1, Step::Act(n + 1))
+                    }
+                    Some(next) => {
+                        act = Some(next.clone());
+                        Step::Listing { act: n, since: Instant::now() }
+                    }
+                },
+                Step::Wait { far, done, since, .. } if since.elapsed().as_secs() >= 5 => {
                     if far { run.far.push(5000.0) } else { run.near.push(5000.0) }
-                    if done + 1 < CLICKS { Step::Click { far, done: done + 1 } } else { Step::Scroll { speed: 0, frame: 0 } }
+                    if done + 1 < CLICKS { Step::Click { far, done: done + 1 } } else { Step::Act(0) }
                 }
                 Step::Scroll { speed, frame } => {
                     if frame > 0 {
@@ -220,8 +283,12 @@ impl Ticker {
                 w.list.scroll_to(100_000.0 * speed as f64 + step * frame as f64);
             }
             if end {
-                w.list.show_from(CONVERSATIONS - 1);
-                w.list.choose(CONVERSATIONS - 3);
+                w.places.choose(Place { account: Some(17), ..START });
+            }
+            match act {
+                Some(Act::Type(text)) => w.header.search(&text),
+                Some(Act::Go(place)) => w.places.choose(place),
+                _ => {}
             }
             if let Some(n) = picture {
                 shoot(&w.window, &format!("{}.{n}.png", self.ivars().out));
@@ -235,7 +302,13 @@ impl Ticker {
             let missed: f64 = gaps.iter().map(|g| (g / (run.period * 1000.0)).round() - 1.0).sum();
             json!({ "jenis": name, "jeda_gambar_ms": spread(gaps), "gambar_terlewat": missed, "dari": gaps.len() })
         }).collect();
+        let lists = |typed: bool, part: fn(&(Act, f64, f64)) -> f64| {
+            spread(&run.lists.iter().filter(|(act, ..)| matches!(act, Act::Type(_)) == typed).map(part).collect::<Vec<_>>())
+        };
+        let slowest = run.lists.iter().filter_map(|(act, all, _)| if let Act::Type(text) = act { Some((text, all)) } else { None }).max_by(|a, b| a.1.total_cmp(b.1));
         let result = json!({
+            "cari_ms": lists(true, |l| l.1), "cari_bagian_mesin_ms": lists(true, |l| l.2), "cari_terlama": slowest.map(|s| s.0),
+            "pindah_tempat_ms": lists(false, |l| l.1),
             "mulai_ms": run.start.round(), "layar_hz": (1.0 / run.period).round(),
             "klik_pertama_ms": spread(&run.near[..1]), "klik_tetangga_ms": spread(&run.near[1..]), "klik_jauh_ms": spread(&run.far),
             "gulir": scrolling, "baris_hidup": rows(), "memori": run.memory, "cpu_diam_persen": run.idle,

@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 
 use crate::bits::Bits;
+use crate::hash::Quick;
 
 pub const UNREAD: u16 = 1;
 pub const FLAGGED: u16 = 2;
@@ -15,6 +16,7 @@ pub const DRAFT: u16 = 32;
 pub const TRASH: u16 = 64;
 pub const SPAM: u16 = 128;
 pub const PINNED: u16 = 256;
+pub const SNOOZED: u16 = 512;
 /// Deleted for good. Its number is never used again.
 pub const GONE: u16 = 1 << 15;
 
@@ -71,13 +73,13 @@ pub struct Index {
     older: Vec<u32>,
     /// The newest mail of each conversation.
     newest: Vec<u32>,
-    threads: HashMap<(u16, u64), u32>,
+    threads: HashMap<(u16, u64), u32, Quick>,
     /// All mails, oldest first.
     order: Vec<u32>,
     unsorted: bool,
     /// Each combination of labels is kept once. Mails have its number.
     sets: Vec<Vec<u32>>,
-    set_numbers: HashMap<Vec<u32>, u32>,
+    set_numbers: HashMap<Vec<u32>, u32, Quick>,
 }
 
 impl Index {
@@ -213,6 +215,26 @@ impl Index {
         self.rows(&found, &shown)
     }
 
+    /// How many conversations in the Inbox of each account have an unread mail.
+    pub fn unread(&self) -> Vec<u32> {
+        let mut counts = vec![0; self.account.iter().max().map_or(0, |last| usize::from(*last) + 1)];
+        for newest in &self.newest {
+            let (mut at, mut flags, mut account) = (*newest, 0, 0);
+            while at != NONE {
+                let of_mail = self.flags[at as usize];
+                if of_mail & Filter::default().none == 0 {
+                    flags |= of_mail;
+                }
+                account = usize::from(self.account[at as usize]);
+                at = self.older[at as usize];
+            }
+            if flags & (INBOX | UNREAD) == INBOX | UNREAD {
+                counts[account] += 1;
+            }
+        }
+        counts
+    }
+
     /// All mails of the conversation that `id` is part of, newest first, the ones in Trash and Spam too.
     pub fn conversation(&self, id: u32) -> Vec<u32> {
         let mut mails = vec![];
@@ -285,6 +307,8 @@ mod tests {
                 }
                 want.sort_by_key(|r| std::cmp::Reverse((real[r.mail as usize].as_ref().unwrap().date, r.mail)));
                 assert_eq!(index.place(&filter), want, "seed {seed} step {step} {filter:?}");
+                let unread: Vec<u32> = (0..3).map(|a| index.place(&Filter { account: Some(a), all: INBOX, ..Filter::default() }).iter().filter(|r| r.flags & UNREAD != 0).count() as u32).collect();
+                assert_eq!(index.unread(), unread[..index.unread().len()]);
                 if let Some(row) = want.first() {
                     let first = real[row.mail as usize].as_ref().unwrap();
                     let mut mails: Vec<&Mail> = real.iter().flatten().filter(|m| (m.account, m.thread) == (first.account, first.thread)).collect();

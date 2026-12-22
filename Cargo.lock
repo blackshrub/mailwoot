@@ -46,6 +46,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1e0e367e4e7da84520dedcac1901e4da967309406d1e51017ae1abfb97adbd38"
 dependencies = [
  "bitflags",
+ "block2",
+ "libc",
  "objc2",
 ]
 
@@ -54,6 +56,8 @@ name = "email-mac"
 version = "0.1.0"
 dependencies = [
  "block2",
+ "dispatch2",
+ "engine",
  "kurbo",
  "libc",
  "objc2",
@@ -64,6 +68,7 @@ dependencies = [
  "objc2-foundation",
  "objc2-quartz-core",
  "objc2-web-kit",
+ "sample",
  "serde_json",
 ]
 
@@ -72,6 +77,7 @@ name = "engine"
 version = "0.1.0"
 dependencies = [
  "flate2",
+ "libc",
  "memmap2",
  "rusqlite",
  "unicode-normalization",
@@ -343,6 +349,13 @@ dependencies = [
  "hashlink",
  "libsqlite3-sys",
  "smallvec",
+]
+
+[[package]]
+name = "sample"
+version = "0.1.0"
+dependencies = [
+ "engine",
 ]
 
 [[package]]

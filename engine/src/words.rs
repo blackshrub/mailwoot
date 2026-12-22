@@ -5,7 +5,6 @@
 //! as fast as SQLite's FTS5 (22 December 2026, see the plan), with the same results.
 use std::collections::HashMap;
 use std::fs::{self, File};
-use std::hash::{BuildHasherDefault, Hasher};
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
@@ -14,6 +13,7 @@ use memmap2::Mmap;
 use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
 use crate::bits::Bits;
+use crate::hash::Quick;
 
 /// The parts of a mail, one bit each.
 pub const FROM: u8 = 1;
@@ -56,27 +56,39 @@ pub fn split(text: &str, mut each: impl FnMut(&str)) {
     end(&mut word);
 }
 
-#[derive(Default)]
-struct Hash(u64);
-
-impl Hasher for Hash {
-    fn finish(&self) -> u64 {
-        self.0
-    }
-
-    fn write(&mut self, bytes: &[u8]) {
-        for part in bytes.chunks(8) {
-            let mut eight = [0; 8];
-            eight[..part.len()].copy_from_slice(part);
-            self.0 = (self.0.rotate_left(5) ^ u64::from_le_bytes(eight)).wrapping_mul(0x517c_c1b7_2722_0a95);
+/// Where words of `text` begin with one of `marks`: from and to, counted in the UTF-16 units that Apple's text drawing uses.
+pub fn marked(text: &str, marks: &[String]) -> Vec<(usize, usize)> {
+    let (mut found, mut at, mut start, mut open) = (vec![], 0, 0, true);
+    // For each mark, what is left to match in this word.
+    let mut left: Vec<Option<&str>> = vec![None; marks.len()];
+    let mut one = String::new();
+    for c in text.chars() {
+        one.clear();
+        split(c.encode_utf8(&mut [0; 4]), |word| one.push_str(word));
+        if one.is_empty() && !is_combining_mark(c) {
+            open = true;
+        } else if !one.is_empty() {
+            if open || !c.is_alphanumeric() {
+                (start, open) = (at, false);
+                left = marks.iter().map(|mark| Some(mark.as_str())).collect();
+            }
+            for rest in &mut left {
+                *rest = rest.and_then(|rest| rest.strip_prefix(one.as_str()));
+                if *rest == Some("") {
+                    found.push((start, at + c.len_utf16()));
+                    *rest = None;
+                }
+            }
         }
+        at += c.len_utf16();
     }
+    found
 }
 
 /// The newest mails. An entry is the number of a mail and four bits for its parts.
 #[derive(Default)]
 struct Fresh {
-    lists: HashMap<Box<str>, Vec<u32>, BuildHasherDefault<Hash>>,
+    lists: HashMap<Box<str>, Vec<u32>, Quick>,
     mails: Vec<u32>,
     size: usize,
 }
@@ -472,6 +484,15 @@ mod tests {
             assert!(words.state.read().unwrap().files.len() < 9);
         }
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn marks_the_beginnings_of_words() {
+        let find = |text: &str, marks: &[&str]| marked(text, &marks.iter().map(|m| m.to_string()).collect::<Vec<_>>());
+        assert_eq!(find("Botol kaca, BOTOL-botolan", &["botol"]), [(0, 5), (12, 17), (18, 23)]);
+        assert_eq!(find("😀 Café cafétéria", &["cafet", "ca"]), [(3, 5), (8, 10), (8, 13)]);
+        assert!(find("rambotol", &["botol"]).is_empty());
+        assert!(find("botol", &[]).is_empty());
     }
 
     #[test]

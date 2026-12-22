@@ -11,6 +11,8 @@ use objc2_core_text::{
     CTLine, CTLineTruncationType, CTTypesetter, kCTFontAttributeName, kCTForegroundColorFromContextAttributeName, kCTKernAttributeName,
 };
 
+use engine::words::marked;
+
 use crate::icons::{Icon, Icons};
 
 pub type Color = CFRetained<CGColor>;
@@ -37,6 +39,7 @@ pub struct Theme {
     pub light: Color,
     pub line: Color,
     pub selected: Color,
+    pub mark: Color,
     pub field: Color,
     pub place: Color,
     pub file: Color,
@@ -72,6 +75,7 @@ impl Theme {
             light: rgb(0xb6bdc2),
             line: rgb(0xe8ebed),
             selected: rgb(0xdfedf9),
+            mark: rgb(0xffd41a),
             field: rgb(0xf8f8fa),
             place: rgb(0x59656f),
             file: rgb(0x606060),
@@ -131,12 +135,12 @@ fn width(line: &CTLine) -> f64 {
     unsafe { line.typographic_bounds(std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()) }
 }
 
-/// Draws into the view that is being drawn now.
-pub struct Pen(Retained<CGContext>);
+/// Draws into the view that is being drawn now. Words that begin like one of the marks get a yellow ground.
+pub struct Pen(Retained<CGContext>, pub Vec<String>);
 
 impl Pen {
     pub fn current() -> Option<Self> {
-        let pen = Self(NSGraphicsContext::currentContext()?.CGContext());
+        let pen = Self(NSGraphicsContext::currentContext()?.CGContext(), vec![]);
         CGContext::set_text_matrix(Some(&pen.0), CGAffineTransform { a: 1.0, b: 0.0, c: 0.0, d: -1.0, tx: 0.0, ty: 0.0 });
         Some(pen)
     }
@@ -209,6 +213,22 @@ impl Pen {
         CGContext::restore_g_state(Some(&self.0));
     }
 
+    /// Paints the ground of what is marked in `line`, which shows a part of `text` or all of it.
+    fn mark(&self, line: &CTLine, text: &str, color: &CGColor, x: f64, y: f64, height: f64) {
+        if self.1.is_empty() {
+            return;
+        }
+        // SAFETY: the line is valid, and a null pointer means that the second offset is not wanted.
+        let (shown, at) = unsafe { (line.string_range(), |n: isize| x + line.offset_for_string_index(n, std::ptr::null_mut())) };
+        for (from, to) in marked(text, &self.1) {
+            let (from, to) = ((from as isize).max(shown.location), (to as isize).min(shown.location + shown.length));
+            if from < to {
+                themed(|t| self.round(rect(at(from), y, at(to) - at(from), height), 3.0, &t.mark));
+            }
+        }
+        self.color(color);
+    }
+
     fn put(&self, line: &CTLine, font: &Font, x: f64, y: f64, height: f64) {
         CGContext::set_text_position(Some(&self.0), x, y + (height - font.ascent - font.descent) / 2.0 + font.ascent);
         // SAFETY: the context is the one of the view being drawn.
@@ -216,16 +236,19 @@ impl Pen {
     }
 
     /// One line in a box `height` high from `y`, cut with "…" at `max`. Returns its width.
+    #[expect(clippy::too_many_arguments)]
     pub fn text(&self, font: &Font, color: &CGColor, s: &str, x: f64, y: f64, height: f64, max: f64) -> f64 {
         self.color(color);
         let line = font.shape(s);
         let wide = width(&line);
         if wide <= max {
+            self.mark(&line, s, color, x, y, height);
             self.put(&line, font, x, y, height);
             return wide;
         }
         // SAFETY: both lines are valid. None comes back when not even the mark fits.
         if let Some(cut) = unsafe { line.truncated_line(max, CTLineTruncationType::End, Some(&font.shape("\u{2026}"))) } {
+            self.mark(&cut, s, color, x, y, height);
             self.put(&cut, font, x, y, height);
         }
         max
@@ -256,11 +279,14 @@ impl Pen {
                 let top = y + step * n as f64;
                 let fits = setter.suggest_line_break(start, wide);
                 if n + 1 < count || start + fits >= end {
-                    self.put(&setter.line(CFRange { location: start, length: fits }), font, x, top, step);
+                    let line = setter.line(CFRange { location: start, length: fits });
+                    self.mark(&line, s, color, x, top, step);
+                    self.put(&line, font, x, top, step);
                     start += fits;
                 } else {
                     let rest = setter.line(CFRange { location: start, length: end - start });
                     if let Some(cut) = rest.truncated_line(wide, CTLineTruncationType::End, Some(&font.shape("\u{2026}"))) {
+                        self.mark(&cut, s, color, x, top, step);
                         self.put(&cut, font, x, top, step);
                     }
                 }

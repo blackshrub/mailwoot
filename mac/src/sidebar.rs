@@ -1,18 +1,21 @@
 //! The column on the left: new mail and refresh, which stay in place, and under them every account with its unread count.
+use std::cell::{Cell, RefCell};
+
+use engine::place::Folder;
+use engine::store::Account;
 use objc2::rc::Retained;
-use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send};
-use objc2_app_kit::{NSAutoresizingMaskOptions, NSScrollView, NSScrollerStyle, NSView};
-use objc2_foundation::{NSPoint, NSRect};
+use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
+use objc2_app_kit::{NSAutoresizingMaskOptions, NSEvent, NSScrollView, NSScrollerStyle, NSView};
+use objc2_foundation::{NSPoint, NSRect, NSSize};
 
 use crate::draw::{Pen, rect, rgb, rgba, themed};
-use crate::sample::{ACCOUNTS, OPEN_ACCOUNT};
+use crate::mails::{Place, START};
 
 pub const WIDTH: f64 = 250.0;
 /// Everything above "All Inboxes" stays when the accounts scroll.
 const TOP: f64 = 74.0;
 const ROW: f64 = 36.0;
 const ACCOUNTS_FROM: f64 = 135.0 - TOP;
-const FOLDERS: usize = 9;
 
 define_class!(
     // SAFETY: NSView may be subclassed, and only methods meant for it are overridden.
@@ -42,12 +45,10 @@ define_class!(
 );
 
 impl Sidebar {
-    pub fn new(mtm: MainThreadMarker, frame: NSRect) -> Retained<Self> {
+    pub fn new(mtm: MainThreadMarker, frame: NSRect) -> (Retained<Self>, Retained<Places>) {
         // SAFETY: the usual way to make a view.
         let this: Retained<Self> = unsafe { msg_send![Self::alloc(mtm), initWithFrame: rect(frame.origin.x, frame.origin.y, WIDTH, frame.size.height)] };
-        let high = ACCOUNTS_FROM + ROW * (ACCOUNTS.len() + FOLDERS) as f64 + 10.0;
-        // SAFETY: the usual way to make a view.
-        let places: Retained<Places> = unsafe { msg_send![Places::alloc(mtm), initWithFrame: rect(0.0, 0.0, WIDTH, high)] };
+        let places = Places::new(mtm);
         let scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), rect(0.0, TOP, WIDTH, frame.size.height - TOP));
         scroll.setAutomaticallyAdjustsContentInsets(false);
         scroll.setHasVerticalScroller(true);
@@ -56,15 +57,25 @@ impl Sidebar {
         scroll.setAutoresizingMask(NSAutoresizingMaskOptions::ViewHeightSizable);
         scroll.setDocumentView(Some(&places));
         this.addSubview(&scroll);
-        this
+        (this, places)
     }
+}
+
+#[derive(Default)]
+pub struct PlacesState {
+    /// The account that shows its folders.
+    open: Cell<Option<u16>>,
+    chosen: Cell<Option<Place>>,
+    unread: RefCell<Vec<u32>>,
+    folders: RefCell<Vec<u32>>,
 }
 
 define_class!(
     // SAFETY: NSView may be subclassed, and only methods meant for it are overridden.
     #[unsafe(super(NSView))]
     #[name = "EmailPlaces"]
-    struct Places;
+    #[ivars = PlacesState]
+    pub struct Places;
 
     impl Places {
         #[unsafe(method(isFlipped))]
@@ -74,49 +85,141 @@ define_class!(
 
         #[unsafe(method(drawRect:))]
         fn draw_rect(&self, _dirty: NSRect) {
-            let Some(pen) = Pen::current() else { return };
-            themed(|t| {
-                pen.fill(self.bounds(), &t.white);
-                let count = |n: u32, y: f64| {
-                    if n > 0 {
-                        pen.text_right(&t.count, &t.light, &n.to_string(), 234.0, y + 12.0, 14.0);
-                    }
-                };
-                let all = 78.0 - TOP;
-                pen.disc(rect(19.0, all + 10.0, 18.0, 18.0), &t.accent);
-                pen.icon(&t.icons.email, 22.0, all + 13.0, 12.0, &t.white);
-                pen.text(&t.side, &t.grey, "All Inboxes", 49.0, all + 9.0, 17.0, 160.0);
-                count(ACCOUNTS.iter().map(|a| a.unread).sum(), all);
-                pen.fill(rect(30.0, 124.0 - TOP, 220.0, 1.0), &t.line);
+            if let Some(pen) = Pen::current() {
+                crate::with_mails(|mails| self.draw(&pen, &mails.accounts));
+            }
+        }
 
-                let mut y = ACCOUNTS_FROM;
-                for (n, account) in ACCOUNTS.iter().enumerate() {
-                    pen.fill(rect(12.0, y + 8.0, 2.0, 22.0), &rgb(account.color));
-                    pen.disc(rect(19.0, y + 10.0, 18.0, 18.0), &rgb(0xa0c3ff));
-                    pen.disc(rect(24.5, y + 13.0, 7.0, 7.0), &rgb(0x4374e0));
-                    pen.round(rect(22.0, y + 21.0, 12.0, 6.0), 3.0, &rgb(0x4374e0));
-                    pen.text(&t.side, &t.grey, account.name, 49.0, y + 9.0, 17.0, 168.0);
-                    count(account.unread, y);
-                    y += ROW;
-                    if n != OPEN_ACCOUNT {
-                        continue;
-                    }
-                    let i = &t.icons;
-                    let folders: [(_, _, _); FOLDERS] = [
-                        (&i.inbox, "Inbox", 3), (&i.today, "Today", 1), (&i.unread, "Unread", 3), (&i.flag, "Flagged", 0), (&i.pin, "Pinned", 0),
-                        (&i.snoozed, "Snoozed", 0), (&i.drafts, "Drafts", 16), (&i.spam, "Spam", 61), (&i.trash, "Trash", 0),
-                    ];
-                    for (icon, name, number) in folders {
-                        pen.icon(icon, 31.0, y + 10.0, 18.0, &t.place);
-                        pen.text(&t.side, &t.grey, name, 61.0, y + 9.0, 17.0, 150.0);
-                        count(number, y);
-                        y += ROW;
-                    }
-                }
+        #[unsafe(method(mouseDown:))]
+        fn mouse_down(&self, event: &NSEvent) {
+            let at = self.convertPoint_fromView(event.locationInWindow(), None);
+            let place = self.rows().into_iter().find(|(_, y)| (*y..y + ROW).contains(&at.y)).map(|(item, _)| match item {
+                Item::All => START,
+                Item::Account(n) => Place { account: Some(n), folder: Folder::Inbox },
+                Item::Folder(account, folder) => Place { account: Some(account), folder },
             });
+            if let Some(place) = place {
+                self.choose(place);
+            }
         }
     }
 );
+
+enum Item {
+    All,
+    Account(u16),
+    Folder(u16, Folder),
+}
+
+impl Places {
+    fn new(mtm: MainThreadMarker) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(PlacesState { chosen: Cell::new(Some(START)), ..PlacesState::default() });
+        // SAFETY: the usual way to make a view.
+        let this: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: rect(0.0, 0.0, WIDTH, ROW)] };
+        this.fit();
+        this
+    }
+
+    /// Every line and where it starts.
+    fn rows(&self) -> Vec<(Item, f64)> {
+        let mut rows = vec![(Item::All, 78.0 - TOP)];
+        let mut y = ACCOUNTS_FROM;
+        let mut add = |item| {
+            rows.push((item, y));
+            y += ROW;
+        };
+        crate::with_mails(|mails| {
+            for account in &mails.accounts {
+                add(Item::Account(account.id));
+                if self.ivars().open.get() == Some(account.id) {
+                    Folder::LISTED.into_iter().for_each(|folder| add(Item::Folder(account.id, folder)));
+                }
+            }
+        });
+        rows
+    }
+
+    fn fit(&self) {
+        let end = self.rows().last().map_or(0.0, |(_, y)| y + ROW + 10.0);
+        self.setFrameSize(NSSize::new(WIDTH, end));
+        self.setNeedsDisplay(true);
+    }
+
+    /// Goes to a place. As in Edison, the first click on an account opens its Inbox and its folders, and another one closes them again.
+    pub fn choose(&self, place: Place) {
+        let state = self.ivars();
+        let again = state.chosen.replace(Some(place)) == Some(place);
+        if place.folder == Folder::Inbox && place.account.is_some() {
+            let open = if again && state.open.get() == place.account { None } else { place.account };
+            if state.open.replace(open) != open {
+                state.folders.borrow_mut().clear();
+                self.fit();
+                crate::with_mails(|mails| mails.counts(open));
+            }
+        }
+        // The place that is chosen already is also the way out of a search.
+        crate::with_window(|w| {
+            if !again || !w.header.typed().is_empty() {
+                w.go(place);
+            }
+        });
+    }
+
+    pub fn count(&self, unread: Vec<u32>, folders: Vec<u32>) {
+        *self.ivars().unread.borrow_mut() = unread;
+        *self.ivars().folders.borrow_mut() = folders;
+        self.setNeedsDisplay(true);
+    }
+
+    fn draw(&self, pen: &Pen, accounts: &[Account]) {
+        let (unread, folders) = (self.ivars().unread.borrow(), self.ivars().folders.borrow());
+        themed(|t| {
+            pen.fill(self.bounds(), &t.white);
+            pen.fill(rect(30.0, 124.0 - TOP, 220.0, 1.0), &t.line);
+            let count = |n: Option<&u32>, y: f64| {
+                if let Some(n) = n.filter(|n| **n > 0) {
+                    pen.text_right(&t.count, &t.light, &n.to_string(), 234.0, y + 12.0, 14.0);
+                }
+            };
+            for (item, y) in self.rows() {
+                match item {
+                    Item::All => {
+                        pen.disc(rect(19.0, y + 10.0, 18.0, 18.0), &t.accent);
+                        pen.icon(&t.icons.email, 22.0, y + 13.0, 12.0, &t.white);
+                        pen.text(&t.side, &t.grey, "All Inboxes", 49.0, y + 9.0, 17.0, 160.0);
+                        count(Some(&unread.iter().sum()), y);
+                    }
+                    Item::Account(id) => {
+                        let Some(account) = accounts.iter().find(|a| a.id == id) else { continue };
+                        pen.fill(rect(12.0, y + 8.0, 2.0, 22.0), &rgb(account.color));
+                        pen.disc(rect(19.0, y + 10.0, 18.0, 18.0), &rgb(0xa0c3ff));
+                        pen.disc(rect(24.5, y + 13.0, 7.0, 7.0), &rgb(0x4374e0));
+                        pen.round(rect(22.0, y + 21.0, 12.0, 6.0), 3.0, &rgb(0x4374e0));
+                        pen.text(&t.side, &t.grey, &account.name, 49.0, y + 9.0, 17.0, 168.0);
+                        count(unread.get(usize::from(id)), y);
+                    }
+                    Item::Folder(_, folder) => {
+                        let i = &t.icons;
+                        let icon = match folder {
+                            Folder::Inbox | Folder::Sent => &i.inbox,
+                            Folder::Today => &i.today,
+                            Folder::Unread => &i.unread,
+                            Folder::Flagged => &i.flag,
+                            Folder::Pinned => &i.pin,
+                            Folder::Snoozed => &i.snoozed,
+                            Folder::Drafts => &i.drafts,
+                            Folder::Spam => &i.spam,
+                            Folder::Trash => &i.trash,
+                        };
+                        pen.icon(icon, 31.0, y + 10.0, 18.0, &t.place);
+                        pen.text(&t.side, &t.grey, folder.name(), 61.0, y + 9.0, 17.0, 150.0);
+                        count(Folder::LISTED.iter().position(|f| *f == folder).and_then(|n| folders.get(n)), y);
+                    }
+                }
+            }
+        });
+    }
+}
 
 define_class!(
     // SAFETY: NSView may be subclassed, and only methods meant for it are overridden.

@@ -12,7 +12,6 @@ use objc2_web_kit::{
 
 use crate::draw::{Pen, rect, themed};
 use crate::page::prepare;
-use crate::sample::CONVERSATIONS;
 
 const BAR: f64 = 40.0;
 
@@ -32,7 +31,7 @@ define_class!(
         fn received(&self, _from: &WKUserContentController, message: &WKScriptMessage) {
             // SAFETY: WebKit hands over a valid message.
             if let Ok(id) = unsafe { message.body() }.downcast::<NSNumber>() {
-                crate::with_window(|w| match usize::try_from(id.as_isize()) {
+                crate::with_window(|w| match u32::try_from(id.as_isize()) {
                     Ok(n) => w.reader.painted(n),
                     Err(_) => w.reader.page_ready(),
                 });
@@ -72,7 +71,7 @@ define_class!(
 pub struct Reader {
     pub bar: Retained<Bar>,
     pub web: Retained<WKWebView>,
-    open: Cell<usize>,
+    open: Cell<Option<u32>>,
     ready: Cell<bool>,
 }
 
@@ -95,7 +94,7 @@ impl Reader {
             web.loadHTMLString_baseURL(&NSString::from_str(include_str!("reader.html")), None);
             web
         };
-        Self { bar, web, open: Cell::new(usize::MAX), ready: Cell::new(false) }
+        Self { bar, web, open: Cell::new(None), ready: Cell::new(false) }
     }
 
     fn run(&self, script: &str) {
@@ -103,31 +102,38 @@ impl Reader {
         unsafe { self.web.evaluateJavaScript_completionHandler(&NSString::from_str(script), None) };
     }
 
-    pub fn open(&self, n: usize) {
+    pub fn open(&self, mail: u32) {
         self.bar.setHidden(false);
-        self.open.set(n);
+        self.open.set(Some(mail));
         if self.ready.get() {
-            self.run(&format!("{}show({n})", prepare(n)));
+            self.run(&format!("{}show({mail})", prepare(mail)));
+        }
+    }
+
+    /// Another list is on the screen: no mail is open, and its first one is likely to be next.
+    pub fn close(&self, next: Option<u32>) {
+        self.open.set(None);
+        self.bar.setHidden(true);
+        if self.ready.get() {
+            self.run(&format!("hide();{}", next.map(prepare).unwrap_or_default()));
         }
     }
 
     /// Our page has loaded. A mail that was clicked before that is shown now.
     fn page_ready(&self) {
         self.ready.set(true);
-        if self.open.get() == usize::MAX {
+        match self.open.get() {
+            Some(mail) => self.open(mail),
             // The first mail takes far longer than the rest. Laying one out now makes the first click as fast as any other.
-            self.run(&prepare(0));
-        } else {
-            self.open(self.open.get());
+            None => crate::with_window(|w| self.close(w.list.mail(0))),
         }
     }
 
     /// The mail is on the screen. Now there is time to lay out the ones above and below it.
-    fn painted(&self, n: usize) {
-        crate::measure::painted(n);
-        if n == self.open.get() {
-            let next = (n + 1).min(CONVERSATIONS - 1);
-            self.run(&format!("{}{}", prepare(next), prepare(n.saturating_sub(1))));
+    fn painted(&self, mail: u32) {
+        crate::measure::painted(mail);
+        if self.open.get() == Some(mail) {
+            crate::with_window(|w| self.run(&w.list.neighbours().into_iter().map(prepare).collect::<String>()));
         }
     }
 }

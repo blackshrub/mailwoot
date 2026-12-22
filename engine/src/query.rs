@@ -20,6 +20,8 @@ pub struct Context<'a> {
     /// Seconds since 1970, and what to add to get the local time.
     pub now: u32,
     pub offset: i32,
+    /// Only the mails of this one.
+    pub account: Option<u16>,
     /// The place or label with this name.
     pub place: &'a dyn Fn(&str) -> Option<Filter>,
 }
@@ -237,6 +239,22 @@ fn find(query: &Query, index: &Index, words: &Words, context: &Context) -> Bits 
     }
 }
 
+/// The words to mark in subject and preview, each as the beginning of a word there.
+pub fn marks(text: &str, context: &Context) -> Vec<String> {
+    fn collect(query: &Query, marks: &mut Vec<String>) {
+        match query {
+            Query::All(parts) | Query::Any(parts) => parts.iter().for_each(|part| collect(part, marks)),
+            Query::Word { word, parts, .. } if parts & (words::SUBJECT | words::BODY) != 0 => marks.push(word.clone()),
+            _ => {}
+        }
+    }
+    let mut marks = vec![];
+    if let Some(query) = parse(text, context) {
+        collect(&query, &mut marks);
+    }
+    marks
+}
+
 fn names_a_place(query: &Query) -> bool {
     match query {
         Query::All(parts) | Query::Any(parts) => parts.iter().any(names_a_place),
@@ -248,7 +266,8 @@ fn names_a_place(query: &Query) -> bool {
 /// person names a place.
 pub fn search(text: &str, index: &mut Index, words: &Words, context: &Context) -> Option<Vec<Row>> {
     let query = parse(text, context)?;
-    let shown = index.select(&Filter { none: if names_a_place(&query) { GONE } else { Filter::default().none }, ..Filter::default() });
+    let none = if names_a_place(&query) { GONE } else { Filter::default().none };
+    let shown = index.select(&Filter { none, account: context.account, ..Filter::default() });
     let mut found = find(&query, index, words, context);
     found.and(&shown);
     Some(index.rows(&found, &shown))
@@ -260,7 +279,7 @@ mod tests {
 
     fn read(text: &str) -> String {
         // 22 December 2026, 07:00 in Jakarta
-        let context = Context { now: 1_797_897_600, offset: 7 * 3600, place: &|_| None };
+        let context = Context { now: 1_797_897_600, offset: 7 * 3600, account: None, place: &|_| None };
         fn show(q: &Query) -> String {
             let list = |parts: &[Query], with: &str| format!("({})", parts.iter().map(show).collect::<Vec<_>>().join(with));
             match q {
@@ -314,5 +333,37 @@ mod tests {
     #[test]
     fn days_agree_with_the_calendar() {
         assert_eq!([days(1970, 1, 1), days(2000, 3, 1), days(2026, 12, 22), days(2024, 2, 29), days(2100, 3, 1)], [0, 11_017, 20_809, 19_782, 47_541]);
+    }
+
+    #[test]
+    fn finds_what_the_query_says() {
+        use crate::index::{INBOX, Mail, TRASH};
+        let dir = std::env::temp_dir().join(format!("query-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let words = Words::open(&dir).unwrap();
+        let mut index = Index::default();
+        let mails = [("budi", "stok botol", INBOX | UNREAD), ("toko", "stok dus", INBOX | FILES), ("budi", "rapat", FLAGGED), ("toko", "botol lama", TRASH), ("budi", "botol hilang", GONE)];
+        for (n, (from, subject, flags)) in mails.into_iter().enumerate() {
+            index.put(&Mail { id: n as u32, account: 0, thread: n as u64, date: 100 + n as u32, flags, labels: vec![] });
+            words.add(n as u32, &[(words::FROM, from), (words::SUBJECT, subject)]);
+        }
+        let place = |name: &str| (name == "trash").then(|| Filter { all: TRASH, none: GONE, ..Filter::default() });
+        let context = Context { now: 86_400, offset: 0, account: None, place: &place };
+        let mut look = |text: &str| search(text, &mut index, &words, &context).map(|rows| rows.iter().map(|r| r.mail).collect::<Vec<_>>());
+        for (text, want) in [
+            ("botol", vec![0]), ("stok", vec![1, 0]), ("stok from:budi", vec![0]), ("rapat or dus", vec![2, 1]), ("budi (rapat OR botol)", vec![2, 0]),
+            ("is:unread", vec![0]), ("is:read stok", vec![1]), ("has:attachment", vec![1]), ("in:trash botol", vec![3]), ("in:trash", vec![3]),
+            ("in:nowhere", vec![]), ("subject:sto", vec![]), ("subject:stok", vec![1, 0]), ("since:1970", vec![2, 1, 0]), ("before:1970", vec![]),
+        ] {
+            assert_eq!(look(text), Some(want), "{text}");
+        }
+        assert_eq!(look("  "), None);
+        index.put(&Mail { id: 9, account: 1, thread: 0, date: 900, flags: INBOX, labels: vec![] });
+        words.add(9, &[(words::SUBJECT, "botol")]);
+        for (account, want) in [(None, vec![9, 0]), (Some(1), vec![9]), (Some(2), vec![])] {
+            let rows = search("botol", &mut index, &words, &Context { account, ..context }).unwrap();
+            assert_eq!(rows.iter().map(|r| r.mail).collect::<Vec<_>>(), want);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -7,6 +7,7 @@ description = "Mail store, lists and search. Runs on any system, so it is tested
 
 [dependencies]
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+libc = "0.2"
 memmap2 = "0.9"
 unicode-normalization = "0.1"
 

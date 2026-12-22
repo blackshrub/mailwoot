@@ -7,7 +7,8 @@ FRAMEWORKS = dict.fromkeys('CoreFoundation CoreGraphics QuartzCore CoreText IOSu
                            'JavaScriptCore WebKit UserNotifications UniformTypeIdentifiers Carbon Metal IOKit'.split(), 'A')
 FRAMEWORKS.update(AppKit='C', Foundation='C')
 libs = {'usr/lib/libSystem.tbd': '/usr/lib/libSystem.B.dylib', 'usr/lib/libobjc.tbd': '/usr/lib/libobjc.A.dylib',
-        'usr/lib/libiconv.tbd': '/usr/lib/libiconv.2.dylib', 'usr/lib/libc++.tbd': '/usr/lib/libc++.1.dylib'}
+        'usr/lib/libiconv.tbd': '/usr/lib/libiconv.2.dylib', 'usr/lib/libc++.tbd': '/usr/lib/libc++.1.dylib',
+        'usr/lib/libsqlite3.tbd': '/usr/lib/libsqlite3.dylib'}
 for f, v in FRAMEWORKS.items():
     libs[f'System/Library/Frameworks/{f}.framework/{f}.tbd'] = f'/System/Library/Frameworks/{f}.framework/Versions/{v}/{f}'
 for path, name in libs.items():

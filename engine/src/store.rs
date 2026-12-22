@@ -5,7 +5,9 @@ use std::path::Path;
 use flate2::{Compression, read::DeflateDecoder, write::DeflateEncoder};
 use rusqlite::{Connection, OptionalExtension, Result, params};
 
-use crate::index::{Index, Mail};
+use crate::index::{DRAFT, Index, Mail, SENT, SPAM, TRASH};
+use crate::people::{People, Person, addresses};
+use crate::text::from_html;
 use crate::words::{self, Words};
 
 /// What a list and the top of a mail show. It never changes.
@@ -20,17 +22,28 @@ pub struct Head {
     pub files: String,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct Account {
+    pub id: u16,
+    pub name: String,
+    pub address: String,
+    /// Red, green and blue of the bar beside its mails.
+    pub color: u32,
+}
+
 pub struct New {
     /// The number that Gmail gives a mail for good, within its account.
     pub gmail: u64,
     pub mail: Mail,
     pub head: Head,
+    /// Always HTML. A plain text is made into HTML when it comes in.
     pub body: Option<String>,
 }
 
 pub struct Store(Connection);
 
 const TABLES: &str = "
+    CREATE TABLE accounts (id INTEGER PRIMARY KEY, name TEXT NOT NULL, address TEXT NOT NULL UNIQUE, color INTEGER NOT NULL);
     CREATE TABLE mails (
         id INTEGER PRIMARY KEY,
         account INTEGER NOT NULL,
@@ -46,6 +59,8 @@ const TABLES: &str = "
         sender TEXT NOT NULL, recipients TEXT NOT NULL, subject TEXT NOT NULL, preview TEXT NOT NULL, files TEXT NOT NULL
     );
     CREATE TABLE bodies (mail INTEGER PRIMARY KEY REFERENCES mails (id) ON DELETE CASCADE, packed BLOB NOT NULL);
+    -- Whom the person deals with, counted when a mail comes in.
+    CREATE TABLE people (address TEXT PRIMARY KEY, name TEXT NOT NULL, sent INTEGER NOT NULL, received INTEGER NOT NULL, last INTEGER NOT NULL) WITHOUT ROWID;
     -- Mails whose words are not safely in the word index yet.
     CREATE TABLE unread_words (mail INTEGER PRIMARY KEY REFERENCES mails (id) ON DELETE CASCADE);
     PRAGMA user_version = 1;";
@@ -62,12 +77,22 @@ impl Store {
         Ok(Self(db))
     }
 
+    pub fn accounts(&self) -> Result<Vec<Account>> {
+        let mut all = self.0.prepare("SELECT id, name, address, color FROM accounts ORDER BY id")?;
+        let accounts = all.query_map([], |row| Ok(Account { id: row.get(0)?, name: row.get(1)?, address: row.get(2)?, color: row.get(3)? }))?;
+        accounts.collect()
+    }
+
+    pub fn add_account(&self, account: &Account) -> Result<()> {
+        self.0.execute("INSERT INTO accounts VALUES (?, ?, ?, ?)", params![account.id, account.name, account.address, account.color]).map(|_| ())
+    }
+
     pub fn load(&self) -> Result<Index> {
         let mut index = Index::default();
         let mut all = self.0.prepare("SELECT id, account, thread, date, flags, labels FROM mails")?;
         let mut rows = all.query([])?;
         while let Some(row) = rows.next()? {
-            let labels = row.get_ref(5)?.as_blob()?.chunks_exact(4).map(|n| u32::from_le_bytes(n.try_into().expect("four bytes"))).collect();
+            let labels = row.get_ref(5)?.as_blob()?.as_chunks().0.iter().map(|n| u32::from_le_bytes(*n)).collect();
             let thread = row.get::<_, i64>(2)?.cast_unsigned();
             index.put(&Mail { id: row.get(0)?, account: row.get(1)?, thread, date: row.get(3)?, flags: row.get(4)?, labels });
         }
@@ -83,6 +108,11 @@ impl Store {
             let mut head = step.prepare_cached("INSERT INTO heads VALUES (?, ?, ?, ?, ?, ?)")?;
             let mut body = step.prepare_cached("INSERT INTO bodies VALUES (?, ?)")?;
             let mut words = step.prepare_cached("INSERT INTO unread_words VALUES (?)")?;
+            let mut person = step.prepare_cached(
+                "INSERT INTO people VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT DO UPDATE SET
+                 name = CASE WHEN excluded.name != '' AND (excluded.last >= last OR name = '') THEN excluded.name ELSE name END,
+                 sent = sent + excluded.sent, received = received + excluded.received, last = max(last, excluded.last)",
+            )?;
             for new in mails {
                 let (m, h) = (&mut new.mail, &new.head);
                 let labels: Vec<u8> = m.labels.iter().flat_map(|n| n.to_le_bytes()).collect();
@@ -96,9 +126,28 @@ impl Store {
                     body.execute(params![m.id, pack(text)])?;
                 }
                 words.execute([m.id])?;
+                if m.flags & (DRAFT | SPAM | TRASH) == 0 {
+                    let sent = m.flags & SENT != 0;
+                    for (name, address) in addresses(if sent { &h.to } else { &h.from }) {
+                        person.execute(params![address, name, sent, !sent, m.date])?;
+                    }
+                }
             }
         }
         step.commit()
+    }
+
+    pub fn people(&self) -> Result<People> {
+        let mut all = self.0.prepare("SELECT address, name, sent, received, last FROM people")?;
+        let people = all.query_map([], |row| Ok(Person { address: row.get(0)?, name: row.get(1)?, sent: row.get(2)?, received: row.get(3)?, last: row.get(4)? }))?;
+        Ok(People::new(people.collect::<Result<_>>()?))
+    }
+
+    /// Account, conversation, date and flags of a mail, without its labels.
+    pub fn mail(&self, mail: u32) -> Result<Mail> {
+        self.0.prepare_cached("SELECT id, account, thread, date, flags FROM mails WHERE id = ?")?.query_row([mail], |row| {
+            Ok(Mail { id: row.get(0)?, account: row.get(1)?, thread: row.get::<_, i64>(2)?.cast_unsigned(), date: row.get(3)?, flags: row.get(4)?, labels: vec![] })
+        })
     }
 
     pub fn head(&self, mail: u32) -> Result<Head> {
@@ -121,7 +170,7 @@ impl Store {
         let mut done = 0;
         while let Some(row) = rows.next()? {
             let text = |n: usize| row.get_ref(n).and_then(|t| Ok(t.as_str()?));
-            let body = row.get_ref(5)?.as_blob_or_null()?.map(unpack).unwrap_or_default();
+            let body = row.get_ref(5)?.as_blob_or_null()?.map(|packed| from_html(&unpack(packed))).unwrap_or_default();
             *after = row.get(0)?;
             words.add(*after, &[(words::FROM, text(1)?), (words::TO, text(2)?), (words::SUBJECT, text(3)?), (words::BODY, text(4)?), (words::BODY, &body)]);
             done += 1;
@@ -159,7 +208,7 @@ mod tests {
 
     fn new(gmail: u64, subject: &str, body: &str) -> New {
         let mail = Mail { id: 0, account: 2, thread: u64::MAX - gmail / 2, date: 1000 + (gmail % 100) as u32, flags: INBOX | UNREAD, labels: vec![4, 9] };
-        New { gmail, mail, head: Head { subject: subject.into(), ..Head::default() }, body: Some(body.into()) }
+        New { gmail, mail, head: Head { subject: subject.into(), from: if gmail < 9 { "Toko <Toko@contoh.example>" } else { "" }.into(), ..Head::default() }, body: Some(body.into()) }
     }
 
     #[test]
@@ -183,6 +232,9 @@ mod tests {
         assert_eq!(store.head(mails[1].mail.id).unwrap().subject, "Stok");
         assert_eq!(store.body(mails[1].mail.id).unwrap().unwrap(), long);
         assert_eq!(store.body(99).unwrap(), None);
+        let people = store.people().unwrap();
+        let toko = people.suggest("toko", 0, &[], 9);
+        assert_eq!(toko, [&Person { address: "toko@contoh.example".into(), name: "Toko".into(), sent: 0, received: 2, last: 1007 }]);
 
         let words = Words::open(&dir.join("words")).unwrap();
         let hits = |words: &Words, word: &str| {
