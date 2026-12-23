@@ -1008,7 +1008,8 @@ pub fn menu() {
         ("Edit", vec![
             Do("Undo", sel!(undo:), "z", cmd), Do("Redo", sel!(redo:), "z", more(Held::Shift)), Line, Do("Cut", sel!(cut:), "x", cmd), Do("Copy", sel!(copy:), "c", cmd),
             Do("Paste", sel!(paste:), "v", cmd), Do("Paste without Style", sel!(pasteAsPlainText:), "v", more(Held::Option | Held::Shift)), Do("Select All", sel!(selectAll:), "a", cmd), Line,
-            Entry::Deed(Deed::Find), Key("Search All Emails", What::Search),
+            Entry::Deed(Deed::Find), Key("Search All Emails", What::Search), Line,
+            Do("Start Dictation\u{2026}", sel!(startDictation:), "", none), Do("Emoji & Symbols", sel!(orderFrontCharacterPalette:), " ", more(Held::Control)),
         ]),
         ("View", vec![
             Key("Previous Message", What::Step(-1)), Key("Next Message", What::Step(1)), Line, Key("Go to All Inboxes", What::Go(Folder::Inbox)), Key("Go to Unread", What::Go(Folder::Unread)),
@@ -1087,6 +1088,11 @@ pub fn menu() {
         holder.setSubmenu(Some(&menu));
         bar.addItem(&holder);
     }
+    // macOS would add dictation, emoji and the full screen by itself, and did so more than once. They are ours, so each is there once.
+    let own = NSUserDefaults::standardUserDefaults();
+    own.setBool_forKey(true, ns_string!("NSDisabledDictationMenuItem"));
+    own.setBool_forKey(true, ns_string!("NSDisabledCharacterPaletteMenuItem"));
+    own.setBool_forKey(false, ns_string!("NSFullScreenMenuItemEverywhere"));
     app.setMainMenu(Some(&bar));
 }
 
