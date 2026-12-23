@@ -7,12 +7,12 @@
   </picture>
 </p>
 
-<h3 align="center">A Gmail app for the Mac that brings its own engines</h3>
+<h3 align="center">Raced in ten metrics. First in all ten.</h3>
 
-<p align="center"><a href="#what-stands-behind-the-line-at-the-top">What stands behind that line, and what we still have to race</a></p>
+<p align="center"><a href="#the-scoreboard">The scoreboard</a> &nbsp;·&nbsp; <a href="#what-stands-behind-the-line-at-the-top">What stands behind the line, and the race still ahead</a></p>
 
 <p align="center">
-  <a href="https://mailwoot.com">mailwoot.com</a> &nbsp;·&nbsp; <a href="#the-engine-in-your-mail-app">Benchmarks</a> &nbsp;·&nbsp; <a href="#it-tells-you-when-a-sender-pretends">False senders</a> &nbsp;·&nbsp; <a href="#fewer-newsletters-and-you-decide-which">Newsletters</a> &nbsp;·&nbsp; <a href="#a-closer-look">A closer look</a> &nbsp;·&nbsp; <a href="#what-works-today">What works today</a> &nbsp;·&nbsp; <a href="CONTRIBUTING.md">Contribute</a>
+  <a href="https://mailwoot.com">mailwoot.com</a> &nbsp;·&nbsp; <a href="#the-scoreboard">Benchmarks</a> &nbsp;·&nbsp; <a href="#it-tells-you-when-a-sender-pretends">False senders</a> &nbsp;·&nbsp; <a href="#fewer-newsletters-and-you-decide-which">Newsletters</a> &nbsp;·&nbsp; <a href="#a-closer-look">A closer look</a> &nbsp;·&nbsp; <a href="#what-works-today">What works today</a> &nbsp;·&nbsp; <a href="CONTRIBUTING.md">Contribute</a>
 </p>
 
 <p align="center">
@@ -26,12 +26,53 @@
   <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/images/numbers-narrow-dark.webp">
   <source media="(max-width: 600px)" srcset="docs/images/numbers-narrow-light.webp">
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/numbers-dark.webp">
-  <img src="docs/images/numbers-light.webp" width="896" alt="Mailwoot is 9 times as fast as Chromium at laying out a mail, 500 times as fast as SQLite full-text search for each key, 15 times as fast as SQLite at listing an inbox, and 125 of 125 test mails look as they do in WebKit.">
+  <img src="docs/images/numbers-light.webp" width="896" alt="Mailwoot is first in 10 of 10 metrics raced, 9 times as fast as Chromium at laying out a mail, 500 times as fast as SQLite full-text search for each key, and takes 22 MB of memory with its window closed.">
 </picture>
 
-Eight of the ten mail apps [below](#what-other-mail-apps-are-built-on) show your mail in a web browser engine. Mailwoot is a real Mac app, written in Rust on AppKit. It draws your mail, finds it and lists it with engines we wrote for mail and nothing else, and it [warns you](#it-tells-you-when-a-sender-pretends) when a sender is not who they say they are. We raced each of them against the ones other apps use, on the same mails and the same machine. They came first in every chart on this page.
+**Mailwoot is a Gmail app for the Mac, and every part of it lives by a number.** We time it, rebuild it and time it again. Then it races what other mail apps use for the same job, on the same mails and the same machine. So far that makes ten metrics and ten first places.
+
+Eight of the ten mail apps [below](#what-other-mail-apps-are-built-on) show your mail in a web browser engine. Mailwoot is written in Rust on AppKit, and it draws your mail, finds it and lists it with engines we wrote for mail and nothing else. It also [warns you](#it-tells-you-when-a-sender-pretends) when a sender is not who they say they are.
 
 It is young. It reads, writes, sorts and searches your mail today. There is no download yet. The first one will be for Macs with Apple silicon and macOS 14 or newer. Until then you can [build it and try it with invented mail](CONTRIBUTING.md).
+
+## The scoreboard
+
+Every metric we have raced, with the closest rival in each:
+
+| | Mailwoot | Second place | Our lead |
+| --- | ---: | --- | ---: |
+| **Showing a mail** | | | |
+| From HTML to finished layout | **0.37 ms** | 1.74 ms, PlutoBook | **4.7 × as fast** |
+| The same, for the slowest 5 % of mails | **0.95 ms** | 5.74 ms, PlutoBook | **6 × as fast** |
+| Mails that look as they do in WebKit | **125 of 125** | 121, Chromium | **4 more** |
+| Memory during that race | **20.1 MB** | 35.2 MB, Blitz in Flectar | **43 % less** |
+| **Searching 230,000 mails** | | | |
+| From a key to every result | **0.04 ms** | 1.07 ms, FTS5 for the newest 50 | **24 × as fast** |
+| The same, for the slowest 5 % of keys | **1.06 ms** | 47.09 ms, FTS5 for the newest 50 | **44 × as fast** |
+| Index on disk | **59.1 MB** | 68.6 MB, FTS5 | **14 % smaller** |
+| Building that index | **13.3 s** | 16.6 s, Tantivy | **1.2 × as fast** |
+| **Listing them in 21 accounts** | | | |
+| An inbox of 63,251 conversations | **5.97 ms** | 90.58 ms, SQLite | **15 × as fast** |
+| Unread mail of every account | **2.74 ms** | 53.93 ms, SQLite | **20 × as fast** |
+
+Browser engines run in several processes, so they are not in the memory race. These are races between engines on one Linux server. [Whole apps on one Mac](#what-stands-behind-the-line-at-the-top) come next. [How each figure was measured](docs/benchmarks.md)
+
+## Numbers without a rival yet
+
+Nobody has stood beside us in these so far. We measure them all the same.
+
+| | |
+| ---: | --- |
+| **22 MB** | of memory with the window closed, while Mailwoot stays ready for your next mail |
+| **250,000** | senders checked in one second, on one core. Each takes 0.004 ms |
+| **99.7 %** | of the pictures on time while you scroll at 120 Hz: 1,795 of 1,800 |
+| **3.9 ms** | from a key in the search field to the new list on your Mac. A 120 Hz screen needs 8.3 ms for its next picture |
+| **19.3 ms** | from a click to the next mail. The blink of an eye takes about five times as long |
+| **76 of 76** | searches done before the screen could draw again, the slowest in 2.1 ms |
+| **4.7 MB** | for the whole program, with its three engines inside |
+| **0** | servers of ours between you and Gmail |
+
+[Where each of them comes from](docs/benchmarks.md#figures-without-a-rival)
 
 ## It tells you when a sender pretends
 
@@ -49,7 +90,7 @@ It is young. It reads, writes, sorts and searches your mail today. There is no d
 
 **It learns who is who from your own mail.** Nobody can keep a list of every company, and your school was never on one. Mailwoot starts with a short list and then goes by your mail: after about ten mails from one place it knows who that is, and it tells you when somebody else uses that name. Ten mails from a look-alike do not make it a real one.
 
-All of it happens on your Mac. Looking at one sender takes 0.002 ms, nothing is sent to anybody, and there is nothing to set up. [How it decides](engine/src/doubt.rs)
+All of it happens on your Mac. Looking at one sender takes 0.004 ms, nothing is sent to anybody, and there is nothing to set up. [How it decides](engine/src/doubt.rs)
 
 ## Fewer newsletters, and you decide which
 
@@ -99,7 +140,7 @@ Nothing is hidden, sorted into another tab or thrown away unless you say so.
 
 How it gets there: on this screen macOS keeps eight bytes for each pixel that an app draws the usual way. We draw into surfaces of our own, cut so that a part of one colour takes nothing, black on white takes one byte and colour takes four. When you close the window, the app starts itself again without one, in a twentieth of a second, and stays the same app to macOS.
 
-These are the figures of 23 December 2026, with the new look of macOS 27, in a window of 1728 x 1084 points that shows newsletters with their pictures. Earlier that day, the same window took 84 MB. The buttons and the search field in the toolbar of macOS take 8.5 MB and 0.06 s of the start, and drawing takes half of a click, so those two are what we work on next.
+These are the figures of 23 December 2026, with the new look of macOS 27, in a window of 1728 x 1084 points that shows newsletters with their pictures. Earlier that day, the same window took 84 MB. In that run the buttons and the search field in the toolbar of macOS took 8.5 MB and 0.06 s of the start, and half of a click was drawing on one core. We have rebuilt both since. Their new figures come here after the next run on that Mac.
 
 The app measured itself, with invented mail and no connection to Gmail. The times are middle values. [How they were taken](docs/benchmarks.md#on-a-mac)
 
@@ -196,15 +237,9 @@ They do things we do not: more kinds of accounts, other systems than the Mac, ca
 
 ## What stands behind the line at the top
 
-| Part | Raced against | Result |
-| --- | --- | --- |
-| Laying out a mail | Blitz, PlutoBook, Chromium, WebKit, Gecko, litehtml | first |
-| Looking like WebKit | Blitz, Chromium, Gecko, litehtml | first |
-| Searching while you type | SQLite FTS5, Tantivy, Xapian | first |
-| Listing an inbox, counting unread mail | SQLite | first |
-| **Whole apps on one Mac, memory included** | Apple Mail, Mimestream, Edison Mail, Flectar Mail, Hyperbox | **not raced yet** |
+It stands on [ten metrics and ten first places](#the-scoreboard), all of them races between engines: laying out a mail, looking like WebKit, searching, listing and counting.
 
-So the line rests on our engines so far. The figures under [On a Mac](#on-a-mac) are ours alone, and say nothing about the memory or the speed of another app. If one of them beats us in that last race, you will read it here. [The benchmarks](docs/benchmarks.md) say how each figure was measured.
+One race is still ahead: **whole apps on one Mac, memory included**, against Apple Mail, Mimestream, Edison Mail, Flectar Mail and Hyperbox. Until it has been run, the figures under [On a Mac](#on-a-mac) are ours alone, and say nothing about the memory or the speed of another app. If one of them beats us, you will read it here.
 
 ## What works today
 
@@ -235,13 +270,11 @@ So the line rests on our engines so far. The figures under [On a Mac](#on-a-mac)
 
 ## Take a number and make it smaller
 
-Every change here is judged by a figure, so it is easy to see whether yours is an improvement. These five are open:
+Every change here is judged by a figure, so it is easy to see whether yours is an improvement. These four are open:
 
 | Number | Now | Where | A way in |
 | --- | --- | --- | --- |
 | Building the word index | 13.3 s for 230,000 mails | [`words.rs`](engine/src/words.rs) | Join its files on several cores |
-| Memory of the program with its window open | 63 MB | [`header.rs`](mac/src/header.rs) | The buttons and the search field in the toolbar take 8.5 MB and 0.06 s of the start. An empty toolbar costs nothing, so draw them ourselves |
-| From a click to the next mail | 19.3 ms | [`tiles.rs`](mac/src/tiles.rs) | Half of it is drawing on one core. Draw the bands of a mail on several |
 | Going to another folder | 8.4 ms | [`sidebar.rs`](mac/src/sidebar.rs) | Draw only the lines that changed |
 | Memory of the list index | 6.6 MB for 100,000 mails | [`index.rs`](engine/src/index.rs) | Read it straight from the file |
 | Mails we hand to WebKit | right-to-left text | [`page`](engine/src/page) | Order the words of a line in both directions |

@@ -476,6 +476,17 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "a measurement"]
+    fn how_fast() {
+        let person = |n: usize| Person { name: format!("Person{} Family{}", n % 700, n / 7), address: format!("p{n}@place{}.example", n % 900), sent: (n % 5 == 0) as u32, received: (n % 40) as u32, last: 0 };
+        let known = Known::new(&(0..5000).map(person).collect::<Vec<_>>(), &["me@home.example".into()]);
+        let mails: Vec<_> = (0..1000).map(|n| person(n * 13)).collect();
+        let start = std::time::Instant::now();
+        let doubts = (0..200).flat_map(|_| &mails).filter(|one| std::hint::black_box(known.doubt(&one.name, &one.address, false)).is_some()).count();
+        println!("{:.0} ns a sender, 5,000 people known, {doubts} doubts in 200,000", start.elapsed().as_secs_f64() * 1e9 / 2e5);
+    }
+
+    #[test]
     fn leaves_honest_mail_alone() {
         for (name, address) in [
             ("PayPal", "service@intl.paypal.com"), ("PayPal", "service@paypal.co.uk"), ("Google", "no-reply@accounts.google.com"), ("Facebook", "security@facebookmail.com"), ("BCA", "info@klikbca.com"),

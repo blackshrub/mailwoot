@@ -2,6 +2,8 @@
 
 What each part of Mailwoot is built on, what other mail apps use for the same part, and how the two compare on the same mails.
 
+**Ten metrics have been raced so far, and Mailwoot is first in all ten.** Four of them are about [showing a mail](#showing-a-mail), four about [searching](#searching) and two about [listing](#listing).
+
 The races below are between parts, not finished apps. A race of whole apps on one Mac has not been run yet. The section [On a Mac](#on-a-mac) has figures of Mailwoot alone.
 
 All races ran on 22 December 2026 on one server (Xeon Gold 6138, 2.0 GHz, Linux), one engine after the other. The numbers are in [benchmarks.json](benchmarks.json), and `python3 race/charts.py` draws the charts from it.
@@ -112,6 +114,20 @@ The day before, a plain window of the same size took 59 MB after 60 mails, went 
 So the toolbar itself is free, and what we put in it is not. In the run before, leaving out the sidebar of macOS saved 9 ms and 3 MB, and leaving out the symbols saved 1 ms and 3 MB.
 
 To repeat it: [tools/mac/memory.sh](../tools/mac/memory.sh).
+
+## Figures without a rival
+
+Nobody else has been timed at these beside us yet. They come from our own runs.
+
+| Figure | Where it comes from |
+| --- | --- |
+| 22 MB with the window closed | `footprint` on the Mac above, 3 seconds after the app started itself again without a window. The invented accounts have no connection to Gmail, so what open connections add is not in it |
+| 250,000 senders in a second | 4.0 µs for each of 200,000 senders, with 5,000 people known, on one core of the server (three runs: 3.8, 4.1 and 4.2 µs). The test `how_fast` in [doubt.rs](../engine/src/doubt.rs) repeats it. This page said 0.002 ms before 23 December 2026, and that could not be repeated |
+| 99.7 % of the pictures on time | 1,795 of 1,800 at 120 Hz, in the run above |
+| 3.9 and 19.3 ms | The middle values of the run above. The next picture of a 120 Hz screen is due after 8.3 ms |
+| The blink of an eye | 0.1 to 0.4 s, from the [BioNumbers database](https://bionumbers.hms.harvard.edu/bionumber.aspx?id=100706) of Harvard. We compare with the shortest |
+| 76 of 76 searches before the next picture | Every input of the [search race](#searching). The slowest took 2.105 ms |
+| 4.7 MB for the program | 4,662,528 bytes, the file that `tools/mac/build.sh build` made on 23 December 2026. It uses SQLite, Core Text and WebKit from macOS |
 
 ## Where we use what the others use
 

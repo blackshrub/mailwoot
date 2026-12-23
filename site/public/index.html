@@ -4,12 +4,12 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Mailwoot, a Gmail app for the Mac</title>
-<meta name="description" content="Mailwoot puts all your Gmail accounts in one Mac window and warns you when a sender is not who they say they are. Open source, with its own engines to draw, search and list mail.">
+<meta name="description" content="A Gmail app for the Mac whose engines were raced in ten metrics and came first in all ten. All your accounts in one window, and a warning when a sender is not who they say they are.">
 <link rel="canonical" href="https://mailwoot.com/">
 <link rel="icon" href="/icon.png">
 <link rel="apple-touch-icon" href="/logo-512.png">
 <meta property="og:title" content="Mailwoot, a Gmail app for the Mac">
-<meta property="og:description" content="All your Gmail accounts in one fast Mac window, with a warning when a sender is not who they say they are.">
+<meta property="og:description" content="Its engines were raced in ten metrics and came first in all ten. All your Gmail accounts in one Mac window.">
 <meta property="og:url" content="https://mailwoot.com/">
 <meta property="og:type" content="website">
 <meta property="og:image" content="https://mailwoot.com/img/share.jpg">
@@ -24,13 +24,13 @@
 <header class="flap">
 <div class="in top">
 <a class="name" href="/"><img src="/icon.png" width="44" height="44" alt="">Mailwoot</a>
-<nav aria-label="Main"><a href="#safety">Safety</a><a href="#gmail">Your Gmail</a><a href="/privacy/">Privacy</a><a href="https://github.com/blackshrub/mailwoot">GitHub</a></nav>
+<nav aria-label="Main"><a href="#numbers">Benchmarks</a><a href="#safety">Safety</a><a href="#gmail">Your Gmail</a><a href="/privacy/">Privacy</a><a href="https://github.com/blackshrub/mailwoot">GitHub</a></nav>
 </div>
 <div class="in say">
 <h1>The Fastest &amp; Most <span>Resource-Efficient</span> macOS Mail Client Ever Made</h1>
-<p>Mailwoot is a Gmail app for the Mac. It puts all your accounts in one window, opens a mail as you click it, and warns you when a sender is not who they say they are.</p>
+<p>Mailwoot is a Gmail app for the Mac. Its engines were raced in ten metrics and came first in all ten. It puts all your accounts in one window, and warns you when a sender is not who they say they are.</p>
 <a class="go" href="https://github.com/blackshrub/mailwoot">See the code on GitHub</a>
-<p class="small">There is no download yet. The first one will be for Macs with Apple silicon and macOS 14 or newer. <a href="#numbers">What we raced, and what we still have to</a></p>
+<p class="small">There is no download yet. The first one will be for Macs with Apple silicon and macOS 14 or newer. <a href="#numbers">What we raced, and the race still ahead</a></p>
 </div>
 </header>
 <svg class="edge" viewBox="0 0 1440 250" preserveAspectRatio="none" aria-hidden="true"><path d="M0 0H1440C1330 6 1246 46 1176 76L812 226Q720 262 628 226L264 76C194 46 110 6 0 0Z"/></svg>
@@ -60,6 +60,49 @@
 <p>From the HTML of a mail to its finished layout. Each time is the median of 125 public newsletters and receipts, all on the same machine. In Mailwoot, all 125 look as they do in WebKit, the engine behind Apple Mail.</p>
 <button class="again" id="again" type="button">Run it again</button>
 </div>
+</div>
+</section>
+
+<section class="score in" id="numbers">
+<h2>Ten metrics raced. First in all ten.</h2>
+<p class="lead">We time every part of Mailwoot, rebuild it and time it again. Then it races what other mail apps use for the same job, on the same mails and the same machine. Here is each metric, with whoever came second.</p>
+<div class="heat"><h3>Showing a mail</h3><p>125 public newsletters and receipts, eight engines</p></div>
+<ol class="duels">
+<li><div><h4>HTML to finished layout</h4><p>The middle of 125 mails</p></div><dl><div class="ours" style="--w:21.3"><dt>Mailwoot</dt><dd><span>0.37 ms</span></dd></div><div style="--w:100"><dt>PlutoBook</dt><dd><span>1.74 ms</span></dd></div></dl><p class="lead-by"><b>4.7×</b> as fast</p></li>
+<li><div><h4>The slowest 5 % of mails</h4><p>They take at least this long</p></div><dl><div class="ours" style="--w:16.6"><dt>Mailwoot</dt><dd><span>0.95 ms</span></dd></div><div style="--w:100"><dt>PlutoBook</dt><dd><span>5.74 ms</span></dd></div></dl><p class="lead-by"><b>6×</b> as fast</p></li>
+<li><div><h4>Memory during the race</h4><p>Browser engines not counted, because they run in several processes</p></div><dl><div class="ours" style="--w:57.1"><dt>Mailwoot</dt><dd><span>20.1 MB</span></dd></div><div style="--w:100"><dt>Blitz in Flectar</dt><dd><span>35.2 MB</span></dd></div></dl><p class="lead-by"><b>43 %</b> less</p></li>
+<li><div><h4>Looks as it does in WebKit</h4><p>Here the longer bar wins</p></div><dl><div class="ours" style="--w:100"><dt>Mailwoot</dt><dd><span>125 of 125</span></dd></div><div style="--w:96.8"><dt>Chromium</dt><dd><span>121 of 125</span></dd></div></dl><p class="lead-by"><b>4</b> mails more</p></li>
+</ol>
+<div class="heat"><h3>Searching</h3><p>230,000 mails, six ways to index them</p></div>
+<ol class="duels">
+<li><div><h4>From a key to every result</h4><p>The middle of 76 inputs</p></div><dl><div class="ours" style="--w:3.7"><dt>Mailwoot</dt><dd><span>0.04 ms</span></dd></div><div style="--w:100"><dt>FTS5, newest 50</dt><dd><span>1.07 ms</span></dd></div></dl><p class="lead-by"><b>24×</b> as fast</p></li>
+<li><div><h4>The slowest 5 % of keys</h4><p>They take at least this long</p></div><dl><div class="ours" style="--w:2.3"><dt>Mailwoot</dt><dd><span>1.06 ms</span></dd></div><div style="--w:100"><dt>FTS5, newest 50</dt><dd><span>47.09 ms</span></dd></div></dl><p class="lead-by"><b>44×</b> as fast</p></li>
+<li><div><h4>Index on disk</h4><p>For 303 MB of text</p></div><dl><div class="ours" style="--w:86.2"><dt>Mailwoot</dt><dd><span>59.1 MB</span></dd></div><div style="--w:100"><dt>FTS5</dt><dd><span>68.6 MB</span></dd></div></dl><p class="lead-by"><b>14 %</b> smaller</p></li>
+<li><div><h4>Building that index</h4><p>From nothing</p></div><dl><div class="ours" style="--w:80.1"><dt>Mailwoot</dt><dd><span>13.3 s</span></dd></div><div style="--w:100"><dt>Tantivy</dt><dd><span>16.6 s</span></dd></div></dl><p class="lead-by"><b>1.2×</b> as fast</p></li>
+</ol>
+<div class="heat"><h3>Listing</h3><p>The same mails in 21 accounts, against SQLite</p></div>
+<ol class="duels">
+<li><div><h4>An inbox of 63,251 conversations</h4><p>Newest first</p></div><dl><div class="ours" style="--w:6.6"><dt>Mailwoot</dt><dd><span>5.97 ms</span></dd></div><div style="--w:100"><dt>SQLite</dt><dd><span>90.58 ms</span></dd></div></dl><p class="lead-by"><b>15×</b> as fast</p></li>
+<li><div><h4>Unread mail of every account</h4><p>Counted afresh</p></div><dl><div class="ours" style="--w:5.1"><dt>Mailwoot</dt><dd><span>2.74 ms</span></dd></div><div style="--w:100"><dt>SQLite</dt><dd><span>53.93 ms</span></dd></div></dl><p class="lead-by"><b>20×</b> as fast</p></li>
+</ol>
+<p class="ahead"><b>One race is still ahead: whole apps.</b> These ten are races between engines. Apple Mail, Mimestream, Edison Mail, Flectar and Hyperbox have not been raced as finished apps on one Mac yet. The result will be here, whoever wins. <a href="https://github.com/blackshrub/mailwoot/blob/main/docs/benchmarks.md">How each number was measured</a></p>
+</section>
+
+<section class="alone">
+<div class="in">
+<h2>Numbers without a rival yet</h2>
+<p class="lead">Nobody has stood beside us in these so far. We measure them all the same.</p>
+<dl class="figures">
+<div><dt>22<small>MB</small></dt><dd>of memory with the window closed, while Mailwoot stays ready for your next mail. With the window open and 60 mails read it is 63 MB.</dd></div>
+<div><dt>250,000</dt><dd>senders checked in one second, on one core. By the time you see a mail, Mailwoot has looked at who sent it.</dd></div>
+<div><dt>99.7<small>%</small></dt><dd>of the pictures on time while you scroll at 120&nbsp;Hz. That is 1,795 of 1,800.</dd></div>
+<div><dt>3.9<small>ms</small></dt><dd>from a key in the search field to the new list. A 120&nbsp;Hz screen needs 8.3 ms for its next picture.</dd></div>
+<div><dt>19.3<small>ms</small></dt><dd>from a click to the next mail. The blink of an eye takes about five times as long.</dd></div>
+<div><dt>4.7<small>MB</small></dt><dd>for the whole program, with its three engines inside.</dd></div>
+<div><dt>0.29<small>s</small></dt><dd>from the start to the first picture, with 60,000 mails in 21 accounts.</dd></div>
+<div><dt>0</dt><dd>servers of ours between you and Gmail.</dd></div>
+</dl>
+<p class="how">Timed by the app itself on a MacBook Pro with M4 Pro, with invented mail and no connection to Gmail. The senders were timed on our server. <a href="https://github.com/blackshrub/mailwoot/blob/main/docs/benchmarks.md#figures-without-a-rival">Where each figure comes from</a></p>
 </div>
 </section>
 
@@ -147,22 +190,6 @@
 </ul>
 </div>
 </div>
-</section>
-
-<section class="numbers in" id="numbers">
-<div><h2>The numbers so far</h2>
-<p>Our engines were raced against the ones in other mail apps, on the same mail and the same machine, and came first each time. Whole apps have not been raced yet, so the line at the top still has that test ahead of it. The result will be here, whoever wins.</p>
-<p><a href="https://github.com/blackshrub/mailwoot/blob/main/docs/benchmarks.md">How each number was measured</a></p></div>
-<table>
-<tbody>
-<tr><th scope="row">Memory with the window open, after 60 mails</th><td>63 MB</td></tr>
-<tr><th scope="row">Memory with the window closed</th><td>22 MB</td></tr>
-<tr><th scope="row">From a click to the next mail</th><td>19.3 ms</td></tr>
-<tr><th scope="row">From a key in the search field to the new list</th><td>3.9 ms</td></tr>
-<tr><th scope="row">From the start to the first picture</th><td>0.29 s</td></tr>
-<tr class="open"><th scope="row">Against Apple Mail, Mimestream, Edison Mail, Flectar and Hyperbox</th><td>not raced yet</td></tr>
-</tbody>
-</table>
 </section>
 
 <section class="gmail" id="gmail">
