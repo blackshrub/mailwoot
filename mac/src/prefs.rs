@@ -536,7 +536,7 @@ impl Prefs {
             "important" => "Notifications will be sent for emails that Gmail marks as important in this account.",
             _ => "Notifications will be sent for all emails for this account.",
         }, 380.0);
-        for (value, name) in [("none", "None/Mute"), ("", "All mail"), ("important", "Marked as Important")] {
+        for (value, name) in [("none", "None"), ("", "All mail"), ("important", "Important mail only")] {
             let address = own.address.clone();
             form.radio(name, mine.notify == value, move |_| {
                 set_own(&address, |own| own.notify = value.into());
@@ -1347,7 +1347,7 @@ fn general(form: &mut Form, now: &Settings) {
     form.check("Show important markers", now.show_important, |on| set(|settings| settings.show_important = on));
     form.check("Show labels", now.show_labels, |on| set(|settings| settings.show_labels = on));
     const AFTER: [&str; 3] = ["next", "previous", "return"];
-    form.choice("When mail is Archived or Deleted:", &names(&["Open next", "Open previous", "Return to email list"]), among(&AFTER, &&*now.action_after_remove), |n| set(|settings| settings.action_after_remove = AFTER[n].into()));
+    form.choice("After archiving or deleting:", &names(&["Open next", "Open previous", "Return to email list"]), among(&AFTER, &&*now.action_after_remove), |n| set(|settings| settings.action_after_remove = AFTER[n].into()));
     let mut from = vec![String::new()];
     from.extend(all().into_iter().map(|own| own.address));
     let shown: Vec<_> = from.iter().map(|address| if address.is_empty() { "Automatically select best account".into() } else { address.clone() }).collect();
@@ -1423,7 +1423,7 @@ fn cards(form: &mut Form, wide: f64, high: f64, all: &[(&'static str, &'static s
 
 fn appearance(form: &mut Form, now: &Settings) {
     form.head("General");
-    form.check("Show icons in the left-hand menu", now.sidebar_icons, |on| set(|settings| settings.sidebar_icons = on));
+    form.check("Show icons in the sidebar", now.sidebar_icons, |on| set(|settings| settings.sidebar_icons = on));
     form.check("Show attachment cards in the email list", now.attachment_cards, |on| set(|settings| settings.attachment_cards = on));
     form.choice("Preview lines:", &names(&["None", "1 line", "2 lines", "3 lines", "4 lines"]), usize::from(now.preview_lines.min(4)), |n| set(|settings| settings.preview_lines = n as u8));
     form.head("Date and Time");

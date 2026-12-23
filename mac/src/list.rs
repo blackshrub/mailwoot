@@ -66,6 +66,8 @@ const RING: usize = 8;
 const REST: usize = 9;
 /// From this number on they are the cards of its files.
 const FILE: usize = 10;
+/// The room for "+12" behind the cards.
+const MORE: f64 = 34.0;
 /// The middles of the four quick buttons, from the right edge.
 const QUICK: [f64; 4] = [144.0, 109.0, 74.0, 39.0];
 /// Between the edges of the list and the coloured ground of a chosen row, and where the words start.
@@ -260,17 +262,43 @@ impl Row {
 
 impl Look {
     /// Where the cards of its files stand. One always shows, and more of them as long as there is room.
-    fn files(&self, t: &Theme) -> Vec<NSRect> {
+    /// Each with the name as it fits. As many as there is room for, and then their names are as long as the rest of the room allows.
+    fn files(&self, t: &Theme) -> Vec<(NSRect, String)> {
+        if !self.cards || self.line.files.is_empty() {
+            return vec![];
+        }
         let mut x = if self.pictures { TEXT } else { 28.0 };
         let (top, right) = (65.0 + LINE * f64::from(self.lines), self.size.width - 2.0 * EDGE);
-        let mut all = vec![];
-        for card in self.line.files.iter().filter(|_| self.cards) {
-            let wide = t.preview.width(&card.short) + 42.0;
-            if !all.is_empty() && x + wide > right {
+        let mut room = right - x;
+        let mut all: Vec<(NSRect, String)> = vec![];
+        for (n, card) in self.line.files.iter().enumerate() {
+            let name = line::cut(&card.name, 13);
+            let wide = t.preview.width(&name) + 42.0;
+            // The number of the others needs its place too.
+            let rest = if self.line.filed > n + 1 { MORE } else { 0.0 };
+            if n > 0 && wide + rest > room {
                 break;
             }
-            all.push(rect(x, top, wide.min(right - x), 28.0));
-            x += wide + 8.0;
+            all.push((rect(0.0, top, wide.min(room), 28.0), name));
+            room -= wide + 8.0;
+        }
+        let mut spare = room + 8.0 - if self.line.filed > all.len() { MORE } else { 0.0 };
+        for ((area, name), card) in all.iter_mut().zip(&self.line.files) {
+            if *name != card.name && spare > 6.0 {
+                let most = area.size.width - 42.0 + spare;
+                // The longest name that fits, found by halves.
+                let (mut fits, mut over) = (13, card.name.chars().count() + 1);
+                while over - fits > 1 {
+                    let half = usize::midpoint(fits, over);
+                    if t.preview.width(&line::cut(&card.name, half)) <= most { fits = half } else { over = half }
+                }
+                *name = line::cut(&card.name, fits);
+                let wide = t.preview.width(name) + 42.0;
+                spare -= wide - area.size.width;
+                area.size.width = wide;
+            }
+            area.origin.x = x;
+            x += area.size.width + 8.0;
         }
         all
     }
@@ -369,7 +397,11 @@ impl Look {
             pen.paragraph(&t.preview, grey, &mail.preview, text, 57.5, LINE, right - text, self.lines.into());
         }
         pen.1.clear();
-        for (n, ((area, card), stage)) in self.files(t).into_iter().zip(&mail.files).zip(&self.stages).enumerate() {
+        let files = self.files(t);
+        if let Some((last, _)) = files.last().filter(|_| mail.filed > files.len()) {
+            pen.text(&t.preview, if bright { ink } else { &t.grey }, &format!("+{}", mail.filed - files.len()), last.origin.x + last.size.width + 8.0, last.origin.y + 5.0, 18.0, MORE);
+        }
+        for (n, (((area, name), card), stage)) in files.into_iter().zip(&mail.files).zip(&self.stages).enumerate() {
             let NSPoint { x, y } = area.origin;
             if over == Some(FILE + n) {
                 pen.round(area, 14.0, if self.down { &t.down } else { &t.over });
@@ -382,7 +414,7 @@ impl Look {
                 _ if bright => pen.icon(icon(&t.icons), x + 11.0, y + 6.0, 16.0, grey),
                 _ => pen.icon(icon(&t.icons), x + 11.0, y + 6.0, 16.0, &rgb(color)),
             }
-            pen.text(&t.preview, if bright { ink } else { &t.grey }, &card.short, x + 32.0, y + 5.0, 18.0, area.size.width - 42.0);
+            pen.text(&t.preview, if bright { ink } else { &t.grey }, &name, x + 32.0, y + 5.0, 18.0, area.size.width - 40.0);
         }
     }
 }
@@ -699,7 +731,7 @@ impl List {
         let ring = if settings::with(|settings| settings.profile_pictures) { (22.0..60.0).contains(&at.x) && (50.0..80.0).contains(&y) } else { (4.0..26.0).contains(&at.x) && (30.0..60.0).contains(&y) };
         let part = part.or(ring.then_some(RING)).or_else(|| {
             let look = self.row(n).filter(|_| y >= 57.0)?.look();
-            themed(|t| look.files(t)).iter().position(|area| (area.origin.x..area.origin.x + area.size.width).contains(&at.x) && (area.origin.y..area.origin.y + area.size.height).contains(&y)).map(|n| FILE + n)
+            themed(|t| look.files(t)).iter().position(|(area, _)| (area.origin.x..area.origin.x + area.size.width).contains(&at.x) && (area.origin.y..area.origin.y + area.size.height).contains(&y)).map(|n| FILE + n)
         });
         Some((n, part.unwrap_or(REST)))
     }
@@ -725,7 +757,7 @@ impl List {
 
     /// For trials: the middle of the first card of a row, in its window.
     pub fn first_card(&self, n: usize) -> Option<NSPoint> {
-        let area = themed(|t| self.row(n)?.look().files(t).first().copied())?;
+        let area = themed(|t| self.row(n)?.look().files(t).first().map(|(area, _)| *area))?;
         let top = self.ivars().found.borrow().heights.top(n);
         Some(self.convertPoint_toView(NSPoint::new(area.origin.x + 20.0, top + area.origin.y + 14.0), None))
     }

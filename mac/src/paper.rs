@@ -1438,9 +1438,9 @@ impl Paper {
                         }
                         Press::Unlabel(label) => {
                             let Some((pill, (_, name))) = state.pills.borrow().get(*label).copied().zip(tags.labels.get(*label)) else { continue };
-                            pen.round(pill, 4.0, &t.pill);
+                            pen.round(pill, pill.size.height / 2.0, &t.pill);
                             pen.text(&t.time, &t.grey, name, pill.origin.x + 8.0, pill.origin.y, 20.0, pill.size.width - 28.0);
-                            state.touch.draw(pen, t, n, *area, 4.0);
+                            state.touch.draw(pen, t, n, *area, 10.0);
                             pen.icon(&t.icons.close, x + 4.0, y + 4.0, 12.0, &t.grey);
                         }
                         _ => {}
@@ -1452,7 +1452,7 @@ impl Paper {
                 && let Some(at) = place(Press::All)
             {
                 let y = press[at].0.origin.y - 5.0;
-                pen.round(rect(SIDE, y, wide - 2.0 * SIDE, 35.0), 3.0, &t.band);
+                pen.round(rect(SIDE, y, wide - 2.0 * SIDE, 35.0), 10.0, &t.band);
                 let text = format!("{} messages in this thread are hidden because it was moved to trash or spam.", state.aside.get());
                 pen.text(&t.note, &t.grey, &text, SIDE + 12.0, y, 35.0, wide - 2.0 * SIDE - 170.0);
                 pen.text_right(&t.note, &t.accent, "Show all messages", wide - SIDE - 12.0, y, 35.0);

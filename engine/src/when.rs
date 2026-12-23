@@ -56,13 +56,19 @@ pub fn in_list(time: u32, now: u32) -> String {
         clock(t.tm_hour, t.tm_min, HOW.load(Relaxed))
     } else if t.tm_year == today.tm_year {
         let month = &MONTHS[t.tm_mon as usize][..3];
-        if HOW.load(Relaxed) & 3 == 0 { format!("{} {month}", t.tm_mday) } else { format!("{month} {}", t.tm_mday) }
+        if (midnight(now, 1)..midnight(now, 0)).contains(&time) {
+            "Yesterday".into()
+        } else if HOW.load(Relaxed) & 3 == 0 {
+            format!("{} {month}", t.tm_mday)
+        } else {
+            format!("{month} {}", t.tm_mday)
+        }
     } else {
         numbers(t.tm_mday, t.tm_mon + 1, t.tm_year % 100, HOW.load(Relaxed))
     }
 }
 
-/// "Today, 10:50", "Yesterday, 10:50", "Mar 3, 10:50" or "December 28, 2025, 10:50".
+/// "Today, 10:50", "Yesterday, 10:50", "3 Mar, 10:50" or "28 December 2025, 10:50", with the month first for whoever writes dates like that.
 pub fn in_mail(time: u32, now: u32) -> String {
     let (t, today) = (local(time), local(now));
     let month = MONTHS[t.tm_mon as usize];
@@ -73,9 +79,10 @@ pub fn in_mail(time: u32, now: u32) -> String {
     } else if (midnight(now, -1)..midnight(now, -2)).contains(&time) {
         "Tomorrow".into()
     } else if t.tm_year == today.tm_year {
-        format!("{} {}", &month[..3], t.tm_mday)
+        if HOW.load(Relaxed) & 3 == 0 { format!("{} {}", t.tm_mday, &month[..3]) } else { format!("{} {}", &month[..3], t.tm_mday) }
     } else {
-        format!("{month} {}, {}", t.tm_mday, t.tm_year + 1900)
+        let (day, year) = (t.tm_mday, t.tm_year + 1900);
+        match HOW.load(Relaxed) & 3 { 1 => format!("{month} {day}, {year}"), 2 => format!("{year} {month} {day}"), _ => format!("{day} {month} {year}") }
     };
     format!("{day}, {}", clock(t.tm_hour, t.tm_min, HOW.load(Relaxed)))
 }
@@ -129,9 +136,7 @@ fn on_day(now: u32, days: i32, minutes: u16) -> u32 {
 }
 
 fn short_clock(minutes: u16) -> String {
-    let how = HOW.load(Relaxed);
-    let time = clock(i32::from(minutes) / 60, i32::from(minutes) % 60, how);
-    if how & 4 == 0 { time.trim_start_matches('0').to_string() } else { time }
+    clock(i32::from(minutes) / 60, i32::from(minutes) % 60, HOW.load(Relaxed))
 }
 
 /// How long somebody may take to answer: until this minute of a later day.
@@ -167,7 +172,7 @@ mod tests {
         for day in 0..14 {
             let now = midnight(noon, -day) + 12 * 3600;
             let all = choices(now, [1080, 540, 545], 1);
-            assert_eq!(all.iter().map(|one| one.1.as_str()).collect::<Vec<_>>(), ["18:00", "9:00", "Monday at 9:05"]);
+            assert_eq!(all.iter().map(|one| one.1.as_str()).collect::<Vec<_>>(), ["18:00", "09:00", "Monday at 09:05"]);
             assert_eq!(all[0].2, midnight(now, 0) + 18 * 3600);
             assert!(in_mail(all[1].2, now) == "Tomorrow, 09:00", "{}", in_mail(all[1].2, now));
             assert_eq!(local(all[2].2).tm_wday, 1);
@@ -180,7 +185,7 @@ mod tests {
     fn gives_somebody_days_to_answer() {
         let now = midnight(1_797_897_600, 0) + 23 * 3600;
         let all = waits(now, 540);
-        assert_eq!(all.iter().map(|one| (one.0.as_str(), one.1.as_str())).collect::<Vec<_>>(), [("Tomorrow", "9:00"), ("In 3 days", "Friday at 9:00"), ("In a week", "Tuesday at 9:00")]);
+        assert_eq!(all.iter().map(|one| (one.0.as_str(), one.1.as_str())).collect::<Vec<_>>(), [("Tomorrow", "09:00"), ("In 3 days", "Friday at 09:00"), ("In a week", "Tuesday at 09:00")]);
         assert_eq!(in_mail(all[0].2, now), "Tomorrow, 09:00");
     }
 
@@ -198,9 +203,9 @@ mod tests {
         let both = |time| (in_list(time, now), in_mail(time, now));
         let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
         assert_eq!(both(at(0, 0)), pair("00:05", "Today, 00:05"));
-        assert_eq!(both(at(1, 23)), pair("21 Dec", "Yesterday, 23:05"));
-        assert_eq!(both(at(2, 9)), pair("20 Dec", "Dec 20, 09:05"));
-        assert_eq!(both(at(356, 9)), pair("31/12/25", "December 31, 2025, 09:05"));
+        assert_eq!(both(at(1, 23)), pair("Yesterday", "Yesterday, 23:05"));
+        assert_eq!(both(at(2, 9)), pair("20 Dec", "20 Dec, 09:05"));
+        assert_eq!(both(at(356, 9)), pair("31/12/25", "31 December 2025, 09:05"));
         assert_eq!(in_full(at(1, 23)), "21 December 2026 at 23:05");
         assert_eq!(midnight(now, 0) as i64 + i64::from(offset(now)), 1_797_897_600 / 86_400 * 86_400);
     }

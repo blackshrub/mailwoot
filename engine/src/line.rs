@@ -17,6 +17,8 @@ pub struct Line {
     pub letter: String,
     pub colors: (u32, u32),
     pub files: Vec<Card>,
+    /// How many files there are, also the ones without a card.
+    pub filed: usize,
     pub unread: bool,
     pub flagged: bool,
     pub pinned: bool,
@@ -28,10 +30,9 @@ pub struct Line {
     pub important: bool,
 }
 
-/// The card of a file: what it says, the whole name, and which file of which mail it is.
+/// The card of a file: its name, and which file of which mail it is.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Card {
-    pub short: String,
     pub name: String,
     pub mail: u32,
     pub n: usize,
@@ -62,7 +63,8 @@ pub fn line(row: Row, mails: &[(Mail, Head)], mine: &[Account]) -> Line {
         account: newest.account,
         letter,
         colors,
-        files: shown.iter().rev().flat_map(|(mail, head)| head.files.lines().enumerate().map(|(n, name)| card(mail.id, n, name))).take(10).collect(),
+        files: shown.iter().rev().flat_map(|(mail, head)| head.files.lines().enumerate().map(|(n, name)| Card { name: name.into(), mail: mail.id, n })).take(10).collect(),
+        filed: shown.iter().map(|(_, head)| head.files.lines().count()).sum(),
         unread: row.flags & UNREAD != 0,
         flagged: row.flags & FLAGGED != 0,
         pinned: row.flags & PINNED != 0,
@@ -119,16 +121,17 @@ fn avatar(mails: &[&(Mail, Head)], account: u16, mine: &[Account]) -> (String, (
     picture(&name, &address)
 }
 
-/// "Penawaran-0231.pdf" becomes "Penawar...pdf".
-fn card(mail: u32, n: usize, name: &str) -> Card {
-    let short = if name.chars().count() <= 13 {
-        name.into()
-    } else {
-        let kind = kind(name);
-        let start: String = name.chars().take(10_usize.saturating_sub(kind.chars().count())).collect();
-        format!("{start}...{kind}")
-    };
-    Card { short, name: name.into(), mail, n }
+/// The name of a file in at most so many letters. The end stays, because it tells the kind and often the number: "Quotation for the harbor 0231.pdf"
+/// becomes "Quota…231.pdf".
+pub fn cut(name: &str, letters: usize) -> String {
+    let all: Vec<char> = name.chars().collect();
+    if all.len() <= letters {
+        return name.into();
+    }
+    let end = (kind(name).chars().count() + 4).min(letters * 2 / 3);
+    let start: String = all[..letters.saturating_sub(end + 1)].iter().collect();
+    let end: String = all[all.len() - end..].iter().collect();
+    format!("{}…{}", start.trim_end(), end.trim_start())
 }
 
 #[cfg(test)]
@@ -161,8 +164,9 @@ mod tests {
         assert_eq!(names(&[(TRASH, budi, me, ""), (0, ratna, me, "")]), "Ratna Puspitasari");
 
         let answered = row(&[(FILES, ratna, me, "Penawaran-0231.PDF|a.doc"), (SENT, me, ratna, ""), (DRAFT, me, ratna, "")]);
-        let cards: Vec<_> = answered.files.iter().map(|card| (&*card.short, kind(&card.name), card.n)).collect();
-        assert_eq!(cards, [("Penawar...pdf", "pdf".into(), 0), ("a.doc", "doc".into(), 1)]);
+        let cards: Vec<_> = answered.files.iter().map(|card| (cut(&card.name, 13), kind(&card.name), card.n)).collect();
+        assert_eq!(cards, [("Penaw\u{2026}231.PDF".into(), "pdf".into(), 0), ("a.doc".into(), "doc".into(), 1)]);
+        assert_eq!((answered.filed, cut("no kind of file at all", 13), cut("a.averylongendofaname", 13)), (2, "no kind\u{2026}all".into(), "a.av\u{2026}dofaname".into()));
         assert!(answered.files.iter().all(|card| card.mail == answered.files[0].mail));
         assert_eq!((answered.letter.as_str(), answered.draft, answered.count.as_str(), answered.preview.as_str()), ("R", true, "(3)", "2"));
         assert_eq!(answered.subject, "(No Subject)");
