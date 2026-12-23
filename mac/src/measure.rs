@@ -62,6 +62,8 @@ struct Run {
     lists: Vec<(Act, f64, f64)>,
     near: Vec<f64>,
     far: Vec<f64>,
+    /// What each of those clicks was made of.
+    parts: [Vec<Vec<(&'static str, f64)>>; 2],
     frames: Vec<Vec<f64>>,
     last: f64,
     period: f64,
@@ -78,6 +80,8 @@ struct Meter {
 
 thread_local! {
     static STEPS: RefCell<Vec<(&'static str, f64)>> = const { RefCell::new(vec![]) };
+    /// The parts of the work since the last click.
+    static PARTS: RefCell<Vec<(&'static str, f64)>> = const { RefCell::new(vec![]) };
     static METER: OnceCell<Retained<Ticker>> = const { OnceCell::new() };
 }
 
@@ -118,6 +122,27 @@ pub fn mark(step: &'static str) {
 /// Trial only: `--without <part>` leaves a part of macOS out of the window, to see what it costs.
 pub fn without(part: &str) -> bool {
     std::env::args().skip_while(|a| a != "--without").nth(1).is_some_and(|left_out| left_out == part)
+}
+
+/// The same the other way round: `--with <part>` tries another way to do something.
+pub fn with(part: &str) -> bool {
+    crate::option("--with").is_some_and(|tried| tried == part)
+}
+
+/// How long a part of the work takes. While nothing is measured this only does the work.
+pub fn part<R>(name: &'static str, work: impl FnOnce() -> R) -> R {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !ON.get_or_init(|| crate::option("--measure").is_some()) {
+        return work();
+    }
+    let since = Instant::now();
+    let done = work();
+    let took = since.elapsed().as_secs_f64() * 1000.0;
+    PARTS.with_borrow_mut(|parts| match parts.iter_mut().find(|part| part.0 == name) {
+        Some(part) => part.1 += took,
+        None => parts.push((name, took)),
+    });
+    done
 }
 
 /// With `--log <file>` what happens to the window and to the program, each with its time.
@@ -249,7 +274,7 @@ pub fn start(mtm: MainThreadMarker) {
     acts.push(Act::Picture(4));
     acts.push(Act::Go(START));
     let run = Run {
-        acts, lists: vec![], step: Step::Start(0), near: vec![], far: vec![], frames: vec![vec![]; SPEEDS.len()], last: 0.0, period: 0.0, start: 0.0, memory: Value::Null, idle: vec![],
+        acts, lists: vec![], step: Step::Start(0), near: vec![], far: vec![], parts: [vec![], vec![]], frames: vec![vec![]; SPEEDS.len()], last: 0.0, period: 0.0, start: 0.0, memory: Value::Null, idle: vec![],
     };
     let this = Ticker::alloc(mtm).set_ivars(Meter { out, run: RefCell::new(run), link: OnceCell::new() });
     // SAFETY: the usual way to make an object.
@@ -276,6 +301,7 @@ pub fn painted(shown: u32) {
         {
             let took = since.elapsed().as_secs_f64() * 1000.0;
             if far { run.far.push(took) } else { run.near.push(took) }
+            run.parts[usize::from(far)].push(PARTS.take());
             let next = if !far && done == 0 {
                 Step::First
             } else if done + 1 < clicks() {
@@ -430,6 +456,7 @@ impl Ticker {
         }
         crate::with_window(|w| {
             if let Some((far, n)) = click {
+                PARTS.take();
                 if far {
                     w.list.show_from(n);
                     w.list.choose(n);
@@ -467,12 +494,17 @@ impl Ticker {
         let lists = |typed: bool, part: fn(&(Act, f64, f64)) -> f64| {
             spread(&run.lists.iter().filter(|(act, ..)| matches!(act, Act::Type(_)) == typed).map(part).collect::<Vec<_>>())
         };
+        let parts = |clicks: &[Vec<(&'static str, f64)>]| {
+            let names: std::collections::BTreeSet<_> = clicks.iter().flatten().map(|part| part.0).collect();
+            names.into_iter().map(|name| (name.to_string(), spread(&clicks.iter().map(|click| click.iter().find(|part| part.0 == name).map_or(0.0, |part| part.1)).collect::<Vec<_>>()))).collect::<serde_json::Map<_, _>>()
+        };
         let slowest = run.lists.iter().filter_map(|(act, all, _)| if let Act::Type(text) = act { Some((text, all)) } else { None }).max_by(|a, b| a.1.total_cmp(b.1));
         let result = json!({
             "search_ms": lists(true, |l| l.1), "search_engine_part_ms": lists(true, |l| l.2), "search_slowest": slowest.map(|s| s.0),
             "change_place_ms": lists(false, |l| l.1),
             "start_ms": run.start.round(), "start_steps": steps(), "screen_hz": (1.0 / run.period).round(), "window": size(),
             "click_first_ms": spread(run.near.get(..1).unwrap_or_default()), "click_next_ms": spread(run.near.get(1..).unwrap_or_default()), "click_far_ms": spread(&run.far),
+            "click_next_parts": parts(run.parts[0].get(1..).unwrap_or_default()), "click_far_parts": parts(&run.parts[1]),
             "scrolling": scrolling, "live_rows": rows(), "memory": run.memory, "cpu_idle_percent": spread(&run.idle.iter().map(|part| part.iter().map(|(_, used)| used).sum()).collect::<Vec<_>>()), "cpu_idle_per_process": run.idle,
         });
         write(&self.ivars().out, &result);

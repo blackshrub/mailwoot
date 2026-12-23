@@ -13,6 +13,7 @@ use objc2_core_foundation::CFRetained;
 use objc2_core_text::CTLine;
 
 use crate::letters::{self, Letters};
+use crate::pictures::key;
 
 /// A mail that is laid out, with its lines as Core Text draws them. A line is made when it is first seen.
 pub struct Page {
@@ -20,13 +21,19 @@ pub struct Page {
     lines: Vec<OnceCell<Option<CFRetained<CTLine>>>>,
     /// Only a dark window asks for it.
     grounds: OnceCell<Vec<Option<Color>>>,
+    pictures: OnceCell<Vec<String>>,
 }
 
 impl Page {
     pub fn new(scene: impl Into<Rc<Scene>>) -> Self {
         let scene = scene.into();
         let lines = scene.runs.iter().map(|_| OnceCell::new()).collect();
-        Self { scene, lines, grounds: OnceCell::new() }
+        Self { scene, lines, grounds: OnceCell::new(), pictures: OnceCell::new() }
+    }
+
+    /// The names of its pictures in the store. A page belongs to one mail.
+    pub fn pictures(&self, mail: u32) -> &[String] {
+        self.pictures.get_or_init(|| self.scene.pictures.iter().map(|address| key(mail, address)).collect())
     }
 
     /// What lies behind each run.

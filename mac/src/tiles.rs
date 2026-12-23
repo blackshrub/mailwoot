@@ -1,7 +1,9 @@
 //! The pictures of our views, made by ourselves. AppKit would keep eight bytes for each point of light, also for plain white.
 //! A view says `wantsUpdateLayer` and calls `show`, which draws it in bands and keeps of each band only what `engine::runs` finds in it.
 use std::ptr::{from_ref, null_mut};
+use std::sync::mpsc::channel;
 
+use dispatch2::{DispatchQoS, DispatchQueue, GlobalQueueIdentifier};
 use engine::runs::{Run, split};
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
@@ -15,10 +17,62 @@ use objc2_io_surface::{
 use objc2_quartz_core::{CALayer, CATransaction};
 
 use crate::draw::{Pen, rect, rgb};
+use crate::measure::part;
 
 /// The height of a band. A view that is hardly higher is one band, so that nothing in it is drawn twice.
 const BAND: f64 = 128.0;
 const NAME: &str = "band ";
+
+/// Memory to draw in. It comes from the system and goes back to it at once: `malloc` would keep blocks of this size for later.
+struct Canvas(*mut u32, usize);
+
+// SAFETY: nothing else knows the memory, so it may go from thread to thread.
+unsafe impl Send for Canvas {}
+
+impl Canvas {
+    /// All zero.
+    fn new(size: usize) -> Option<Self> {
+        // SAFETY: asks for memory of its own at any place.
+        let at = unsafe { libc::mmap(null_mut(), size * 4, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANON, -1, 0) };
+        (at != libc::MAP_FAILED).then_some(Self(at.cast(), size))
+    }
+
+    fn all(&mut self) -> &mut [u32] {
+        // SAFETY: the memory is this large and has only this owner.
+        unsafe { std::slice::from_raw_parts_mut(self.0, self.1) }
+    }
+}
+
+impl Drop for Canvas {
+    fn drop(&mut self) {
+        // SAFETY: it came from `mmap` with this size.
+        unsafe { libc::munmap(self.0.cast(), self.1 * 4) };
+    }
+}
+
+/// What is kept of a band. A part of one colour has no picture.
+struct Band {
+    n: usize,
+    rows: usize,
+    ground: u32,
+    parts: Vec<(Run, Option<CFRetained<IOSurfaceRef>>)>,
+    canvas: Canvas,
+}
+
+// SAFETY: a surface may be used on any thread, and a band is only ever in the hands of one.
+unsafe impl Send for Band {}
+
+impl Band {
+    fn new(n: usize, rows: usize, wide: usize, mut canvas: Canvas) -> Self {
+        let pixels = &canvas.all()[..wide * rows];
+        let (ground, runs) = split(pixels, wide);
+        let parts = runs.into_iter().filter_map(|run| {
+            let picture = if run.flat.is_none() { Some(keep(pixels, wide, &run)?) } else { None };
+            Some((run, picture))
+        }).collect();
+        Self { n, rows, ground, parts, canvas }
+    }
+}
 
 /// Has every band ready that `area` of a flipped view touches, and lets go of the others. With `again` the ones that are there are old.
 pub fn show(view: &NSView, area: CGRect, again: bool, paint: &dyn Fn(&mut Pen, CGRect)) {
@@ -28,52 +82,87 @@ pub fn show(view: &NSView, area: CGRect, again: bool, paint: &dyn Fn(&mut Pen, C
     let (wide, high) = ((size.width * scale).round() as usize, (band * scale) as usize);
     let end = (area.origin.y + area.size.height).min(size.height);
     let wanted = (area.origin.y.max(0.0) / band) as usize..if wide == 0 { 0 } else { (end.max(0.0) / band).ceil() as usize };
-    CATransaction::begin();
-    // Otherwise every new picture would fade in.
-    CATransaction::setDisableActions(true);
-    let mut there = vec![];
-    for (n, one) in bands(&layer) {
-        if again || !wanted.contains(&n) { one.removeFromSuperlayer() } else { there.push(n) }
-    }
-    let mut pixels = vec![];
-    for n in wanted.filter(|n| !there.contains(n)) {
-        pixels.clear();
-        pixels.resize(wide * high, 0_u32);
-        let top = n as f64 * band;
-        // SAFETY: the memory is as large as the numbers say and outlives the context.
+    let there = bands(&layer);
+    let missing: Vec<usize> = wanted.clone().filter(|n| again || !there.iter().any(|(one, _)| one == n)).collect();
+    // Only this thread may draw. While it draws the next band, others look for what to keep of the last one.
+    let (done, cut) = channel::<Band>();
+    let (mut new, mut free) = (vec![], vec![]);
+    for n in &missing {
+        for mut one in cut.try_iter() {
+            free.push(std::mem::replace(&mut one.canvas, Canvas(null_mut(), 0)));
+            new.push(one);
+        }
+        let canvas = free.pop().map(|mut old: Canvas| {
+            old.all().fill(0);
+            old
+        });
+        let Some(mut canvas) = canvas.or_else(|| Canvas::new(wide * high)) else { continue };
+        let top = *n as f64 * band;
+        // SAFETY: the memory is as large as the numbers say and outlives the context, which goes at the end of this turn.
         let Some(to) = (unsafe {
             let how = CGImageAlphaInfo::PremultipliedFirst.0 | 2 << 12;
-            CGBitmapContextCreate(pixels.as_mut_ptr().cast(), wide, high, 8, wide * 4, CGColorSpace::with_name(Some(kCGColorSpaceSRGB)).as_deref(), how)
+            CGBitmapContextCreate(canvas.all().as_mut_ptr().cast(), wide, high, 8, wide * 4, CGColorSpace::with_name(Some(kCGColorSpaceSRGB)).as_deref(), how)
         }) else { continue };
         CGContext::concat_ctm(Some(&to), CGAffineTransform { a: scale, b: 0.0, c: 0.0, d: -scale, tx: 0.0, ty: high as f64 + top * scale });
-        paint(&mut Pen::on(to), rect(0.0, top, size.width, band));
-        let rows = high.min(((size.height - top) * scale).ceil() as usize);
-        let (ground, runs) = split(&pixels[..wide * rows], wide);
-        let name = NSString::from_str(&format!("{NAME}{n}"));
-        let add = |one: &CALayer, area: CGRect, under: f64| {
-            one.setFrame(area);
-            one.setName(Some(&name));
-            // Also under the views inside this one.
-            one.setZPosition(under);
-            layer.addSublayer(one);
-        };
-        if ground != 0 {
-            let one = CALayer::new();
-            one.setBackgroundColor(Some(&rgb(ground & 0xff_ffff)));
-            one.setOpaque(true);
-            add(&one, rect(0.0, top, size.width, rows as f64 / scale), -2.0);
-        }
-        for run in runs {
-            let Some(picture) = keep(&pixels, wide, &run) else { continue };
-            let one = CALayer::new();
-            // SAFETY: a layer takes a surface as its picture.
-            unsafe { one.setContents(Some(&*from_ref(&*picture).cast::<AnyObject>())) };
-            one.setOpaque(run.solid);
-            let (x, y) = (run.from as f64 / scale, top + run.top as f64 / scale);
-            add(&one, rect(x, y, (run.till - run.from) as f64 / scale, (run.bottom - run.top) as f64 / scale), -1.0);
+        part("draw", || paint(&mut Pen::on(to), rect(0.0, top, size.width, band)));
+        let (n, rows) = (*n, high.min(((size.height - top) * scale).ceil() as usize));
+        if missing.len() == 1 {
+            new.push(part("cut", || Band::new(n, rows, wide, canvas)));
+        } else {
+            let done = done.clone();
+            // This thread waits for it at the end.
+            DispatchQueue::global_queue(GlobalQueueIdentifier::QualityOfService(DispatchQoS::UserInteractive)).exec_async(move || {
+                let _ = done.send(Band::new(n, rows, wide, canvas));
+            });
         }
     }
-    CATransaction::commit();
+    drop(done);
+    part("cut", || new.extend(cut));
+    part("layers", || {
+        CATransaction::begin();
+        // Otherwise every new picture would fade in.
+        CATransaction::setDisableActions(true);
+        there.iter().filter(|(n, _)| again || !wanted.contains(n)).for_each(|(_, one)| one.removeFromSuperlayer());
+        for one in new {
+            hang(&layer, &one, one.n as f64 * band, size.width, scale);
+        }
+        CATransaction::commit();
+    });
+}
+
+fn hang(layer: &CALayer, band: &Band, top: f64, wide: f64, scale: f64) {
+    let name = NSString::from_str(&format!("{NAME}{}", band.n));
+    let add = |one: &CALayer, area: CGRect, under: f64| {
+        one.setFrame(area);
+        one.setName(Some(&name));
+        // Also under the views inside this one.
+        one.setZPosition(under);
+        layer.addSublayer(one);
+    };
+    let colored = |color: u32| {
+        let one = CALayer::new();
+        one.setBackgroundColor(Some(&rgb(color & 0xff_ffff)));
+        one.setOpaque(true);
+        one
+    };
+    if band.ground != 0 {
+        add(&colored(band.ground), rect(0.0, top, wide, band.rows as f64 / scale), -2.0);
+    }
+    for (run, picture) in &band.parts {
+        let one = match (run.flat, picture) {
+            (Some(color), _) => colored(color),
+            (None, Some(picture)) => {
+                let one = CALayer::new();
+                // SAFETY: a layer takes a surface as its picture.
+                unsafe { one.setContents(Some(&*from_ref(&**picture).cast::<AnyObject>())) };
+                one.setOpaque(run.solid);
+                one
+            }
+            (None, None) => continue,
+        };
+        let (x, y) = (run.from as f64 / scale, top + run.top as f64 / scale);
+        add(&one, rect(x, y, (run.till - run.from) as f64 / scale, (run.bottom - run.top) as f64 / scale), -1.0);
+    }
 }
 
 /// Lets go of all of it. The view draws itself again when it is told to.

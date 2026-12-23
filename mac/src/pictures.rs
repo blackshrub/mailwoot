@@ -1,6 +1,7 @@
 //! The pictures of mails: from the internet, sent along with the mail, or written into its text.
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -44,15 +45,18 @@ pub struct Pictures {
     due: Cell<bool>,
 }
 
-/// So much of decoded pictures is kept, besides those of the open mail.
-const MOST: usize = 32 << 20;
 /// No pane shows more dots side by side than this, so a photo is made smaller while it is decoded.
 const WIDEST: usize = 2000;
 
-/// A name of its own for each picture. What comes with a mail is only known within it.
-fn key(mail: u32, address: &str) -> String {
+/// A name of its own for each picture. What comes with a mail is only known within it, and what is written into the text can be megabytes long.
+pub fn key(mail: u32, address: &str) -> String {
     match address.get(..4) {
         Some(kind) if kind.eq_ignore_ascii_case("cid:") => format!("cid:{mail}/{}", &address[4..]),
+        Some(kind) if kind.eq_ignore_ascii_case("data") => {
+            let mut sum = DefaultHasher::new();
+            address.hash(&mut sum);
+            format!("data:{mail}/{:x}/{}", sum.finish(), address.len())
+        }
         _ => address.into(),
     }
 }
@@ -96,8 +100,9 @@ impl Pictures {
         }).collect()
     }
 
-    pub fn with<R>(&self, mail: u32, address: &str, f: impl FnOnce(&Picture) -> R) -> Option<R> {
-        match self.all.borrow().get(&key(mail, address)) {
+    /// `name` is what `key` made of its address.
+    pub fn with<R>(&self, name: &str, f: impl FnOnce(&Picture) -> R) -> Option<R> {
+        match self.all.borrow().get(name) {
             Some((_, State::Here(picture))) => Some(f(picture)),
             _ => None,
         }
@@ -125,7 +130,6 @@ impl Pictures {
                 self.load(if small.starts_with("//") { format!("https:{address}") } else { address.clone() }, name);
             }
         }
-        self.tidy(now);
     }
 
     /// For measuring: those that are written into the text, at once.
@@ -141,14 +145,10 @@ impl Pictures {
         self.all.borrow_mut().insert(name.into(), (now, State::Coming));
     }
 
-    fn tidy(&self, now: u64) {
-        let mut all = self.all.borrow_mut();
-        let size = |state: &State| if let State::Here(picture) = state { CGImage::bytes_per_row(Some(&picture.image)) * CGImage::height(Some(&picture.image)) } else { 0 };
-        let mut total: usize = all.values().map(|(_, state)| size(state)).sum();
-        while total > MOST {
-            let Some(oldest) = all.iter().filter(|(_, (used, state))| *used < now && size(state) > 0).min_by_key(|(_, (used, _))| *used).map(|(name, _)| name.clone()) else { return };
-            total -= all.remove(&oldest).map_or(0, |(_, state)| size(&state));
-        }
+    /// Lets go of the decoded pictures of mails that are not open any more. They come back from the disk or from the mail within a frame or two.
+    pub fn tidy(&self, seen: &HashSet<String>) {
+        let now = self.clock.get();
+        self.all.borrow_mut().retain(|name, (used, state)| *used >= now || !matches!(state, State::Here(_)) || seen.contains(name));
     }
 
     fn load(&self, address: String, name: String) {

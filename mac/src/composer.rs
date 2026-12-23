@@ -1,6 +1,7 @@
 //! The window in which a mail is written. It keeps what was written as a draft at Gmail, and stays around, out of sight, until the mail has left,
 //! so that nothing is lost when it does not.
 use std::cell::{Cell, OnceCell, RefCell};
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 use std::time::Duration;
@@ -1453,6 +1454,11 @@ impl Sheet {
 }
 
 /// Pictures of a mail have come, which may stand in a quote.
+/// The names of the pictures in quoted mails.
+pub fn seen() -> HashSet<String> {
+    OPEN.with_borrow(|all| all.iter().flat_map(|sheet| sheet.page.borrow().iter().flat_map(|page| page.pictures(sheet.quoted.get()).to_vec()).collect::<Vec<_>>()).collect())
+}
+
 pub fn pictured() {
     OPEN.with_borrow(|all| all.iter().for_each(|sheet| sheet.desk.setNeedsDisplay(true)));
 }

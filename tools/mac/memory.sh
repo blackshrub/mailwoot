@@ -61,10 +61,11 @@ main() {
   pass memory "$dir/data" --unseen 3 --again "$dir/results/seen-again.png"
   wait
   again
-  # Nothing else runs while the speed is measured. What each part of macOS costs the start, in turns, so that all meet the same Mac.
+  # Nothing else runs while the speed is measured. What the toolbar costs the start and which part of it does, in turns, so that all meet the same Mac.
   for i in 1 2 3 4; do
-    for part in nothing toolbar search sidebar symbols; do
-      open -n "$dir/Pulse Mail.app" --args --data "$dir/data" --measure "$dir/results/parts-$part-$i.json" --start-only --without $part
+    for part in nothing toolbar empty plain simple early sized late; do
+      how=--with; [ $part != toolbar ] || how=--without
+      open -n "$dir/Pulse Mail.app" --args --data "$dir/data" --measure "$dir/results/parts-$part-$i.json" --start-only $how $part
       until_there "$dir/results/parts-$part-$i.json" 8; sleep 0.2
     done
   done

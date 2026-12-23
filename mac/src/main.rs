@@ -773,6 +773,7 @@ fn show(mtm: MainThreadMarker) {
         measure::mark("reader starts");
         with_window(|w| w.reader.close(w.list.mail(0)));
         measure::mark("reader made");
+        with_window(|w| w.header.late());
         UNTOLD.take().into_iter().for_each(|word| say(&word.title, &word.text, word.help));
     });
 }
@@ -908,17 +909,23 @@ fn build(mtm: MainThreadMarker) -> Window {
         panes.addSplitViewItem(item);
     }
     let split = panes.splitView();
+    if measure::with("sized") {
+        panes.setPreferredContentSize(area.size);
+    }
+    let early = measure::with("early").then(|| Header::new(&window, Some(split.clone())));
     window.setContentViewController(Some(&panes));
     measure::mark("panes");
-    let header = Header::new(&window, Some(split.clone()));
+    let header = early.unwrap_or_else(|| Header::new(&window, Some(split.clone())));
     measure::mark("toolbar");
     // The window takes the size of what it holds, and here it is the other way round.
     window.setFrame_display(area, false);
+    measure::mark("frame");
     // As wide as the person left them, and the first time as we think best. A trial starts the same each time, or its figures say nothing.
     let trial = measure::on() || option("--tour").is_some();
     let kept = "NSSplitView Subview Frames mail";
     if trial || NSUserDefaults::standardUserDefaults().objectForKey(&NSString::from_str(kept)).is_none() {
         window.layoutIfNeeded();
+        measure::mark("laid out");
         split.setPosition_ofDividerAtIndex(sidebar::WIDTH, 0);
         split.setPosition_ofDividerAtIndex(sidebar::WIDTH + list::WIDTH, 1);
     }

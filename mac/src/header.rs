@@ -45,6 +45,7 @@ enum Do {
 #[derive(Default)]
 pub struct HeaderState {
     window: OnceCell<Weak<NSWindow>>,
+    bar: OnceCell<Retained<NSToolbar>>,
     /// The panes of the window with the list. A conversation in a window of its own has none.
     split: Option<Retained<NSSplitView>>,
     /// What works on a conversation, and so only while there is one.
@@ -170,10 +171,18 @@ impl Header {
         bar.setDisplayMode(NSToolbarDisplayMode::IconOnly);
         bar.setAllowsUserCustomization(false);
         window.setToolbarStyle(NSWindowToolbarStyle::Unified);
-        if !crate::measure::without("toolbar") {
+        if !crate::measure::without("toolbar") && !crate::measure::with("late") {
             window.setToolbar(Some(&bar));
         }
+        this.ivars().bar.set(bar).ok();
         this
+    }
+
+    /// Trial only: the toolbar comes after the first picture.
+    pub fn late(&self) {
+        if crate::measure::with("late") && let Some(window) = self.window() {
+            window.setToolbar(self.ivars().bar.get().map(|bar| &**bar));
+        }
     }
 
     fn names(&self) -> Retained<NSArray<NSToolbarItemIdentifier>> {
@@ -186,6 +195,9 @@ impl Header {
         // Buttons side by side share one piece of glass, and a space parts them.
         let deeds = [&own[2], &own[3], &own[4], space, &own[5], &own[6], space, &own[7]];
         let mut names: Vec<&NSString> = vec![];
+        if crate::measure::with("empty") {
+            return NSArray::from_slice(&names);
+        }
         if self.ivars().split.is_some() {
             names.extend([toggle, side, stretch, &own[0], &own[1], &between]);
             names.extend(deeds);
@@ -196,6 +208,9 @@ impl Header {
         } else {
             names.push(stretch);
             names.extend(deeds);
+        }
+        if crate::measure::with("simple") {
+            names.retain(|name| ![toggle, side, &*between].contains(name));
         }
         NSArray::from_slice(&names)
     }
@@ -222,7 +237,7 @@ impl Header {
         }
         let n = BUTTONS.iter().position(|button| button.0 == called)?;
         let (_, does, icon) = BUTTONS[n];
-        let item = if called == MORE {
+        let item = if called == MORE && !crate::measure::with("simple") {
             let item = NSMenuToolbarItem::initWithItemIdentifier(NSMenuToolbarItem::alloc(mtm), name);
             let menu = NSMenu::new(mtm);
             menu.setDelegate(Some(ProtocolObject::from_ref(self)));
@@ -242,7 +257,7 @@ impl Header {
         item.setLabel(name);
         item.setToolTip(Some(name));
         item.setImage(symbol(icon, &called).filter(|_| !crate::measure::without("symbols")).as_deref());
-        item.setBordered(true);
+        item.setBordered(!crate::measure::with("plain"));
         item.setAutovalidates(false);
         if !matches!(does, Do::Compose | Do::Refresh) {
             item.setEnabled(state.open.get());

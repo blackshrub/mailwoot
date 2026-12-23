@@ -1,7 +1,7 @@
 //! The pane on the right: the conversation. Our own engine lays the mails out and the pane draws them, so no
 //! browser is needed, and the neighbours of the open mail are laid out before anybody asks for them.
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
@@ -17,6 +17,7 @@ use crate::composer::{self, Start};
 use crate::draw::rect;
 use crate::find::{self, Finder};
 use crate::header::Header;
+use crate::measure::part;
 use crate::pages::Pages;
 use crate::paper::{BASE, Paper};
 use crate::pictures::Pictures;
@@ -60,6 +61,17 @@ pub fn all() -> Vec<Rc<Reader>> {
     let mut all = POPPED.with_borrow(Vec::clone);
     crate::with_window(|w| all.insert(0, w.reader.clone()));
     all
+}
+
+/// The names of all pictures that some window shows.
+fn seen() -> HashSet<String> {
+    let mut seen = composer::seen();
+    for reader in all() {
+        for (mail, _) in reader.paper.opened() {
+            seen.extend(reader.paper.page(mail).iter().flat_map(|page| page.pictures(mail).iter().cloned()));
+        }
+    }
+    seen
 }
 
 /// The reader that a view belongs to.
@@ -190,7 +202,7 @@ impl Reader {
     }
 
     pub fn open(&self, mail: u32) {
-        self.has_mail(true);
+        part("toolbar", || self.has_mail(true));
         self.open.set(Some(mail));
         self.stop_seeking();
         self.pictures.retry();
@@ -200,7 +212,7 @@ impl Reader {
     /// Puts the conversation of a mail on the paper. `all` brings the mails in Trash and Spam with it.
     pub fn show(&self, mail: u32, all: bool) {
         self.all.set(all);
-        crate::with_mails(|mails| self.paper.show(Some(mails.talk(mail, all)), Some(mail)));
+        part("conversation", || crate::with_mails(|mails| self.paper.show(Some(mails.talk(mail, all)), Some(mail))));
         self.bring(true);
     }
 
@@ -211,6 +223,8 @@ impl Reader {
         self.has_mail(false);
         self.paper.show(None, None);
         self.paper.place(true);
+        self.pictures.retry();
+        self.settle();
         next.into_iter().for_each(|mail| self.prepare(mail));
     }
 
@@ -223,19 +237,21 @@ impl Reader {
         // The window may have got another width before anybody could tell this reader, as it does when it opens as the person left it.
         self.room.set(self.paper.room());
         let opened = self.paper.opened();
-        for (mail, _) in &opened {
-            match self.pages.get(*mail, self.room.get()) {
-                Some(page) => { self.paper.take(*mail, page); }
-                None => self.ask(*mail, Sizes::default()),
+        part("page", || {
+            for (mail, _) in &opened {
+                match self.pages.get(*mail, self.room.get()) {
+                    Some(page) => _ = self.paper.take(*mail, page),
+                    None => self.ask(*mail, Sizes::default()),
+                }
             }
-        }
-        if let Some((newest, _)) = opened.first()
-            && self.pages.get(*newest, self.room.get()).is_none()
-        {
-            self.collect(Some((*newest, PATIENCE)));
-        }
-        self.paper.place(start);
-        self.settle();
+            if let Some((newest, _)) = opened.first()
+                && self.pages.get(*newest, self.room.get()).is_none()
+            {
+                self.collect(Some((*newest, PATIENCE)));
+            }
+        });
+        part("place", || self.paper.place(start));
+        part("pictures", || self.settle());
     }
 
     fn ask(&self, mail: u32, sizes: Sizes) {
@@ -286,6 +302,7 @@ impl Reader {
                 again = Some(mail);
             }
         }
+        self.pictures.tidy(&seen());
         again
     }
 

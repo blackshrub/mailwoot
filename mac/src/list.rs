@@ -25,6 +25,7 @@ use objc2_foundation::{NSArray, NSNotification, NSNotificationCenter, NSObjectPr
 use crate::deed::{self, Deed};
 use crate::draw::{Pen, rect, rgb, rgba, themed};
 use crate::mails::Found;
+use crate::measure::part;
 use crate::settings;
 use crate::tiles;
 use crate::touch::{Touch, fade, glide};
@@ -1002,13 +1003,13 @@ impl List {
             }
         }
         self.join();
-        crate::with_window(|w| w.reader.open(mail));
+        crate::with_window(|w| part("reader", || w.reader.open(mail)));
     }
 
     pub fn step(&self, by: isize) {
         let Some(last) = self.len().checked_sub(1) else { return };
         let next = self.ivars().selected.get().map_or(0, |now| now.saturating_add_signed(by).min(last));
-        self.reveal(next);
+        part("list", || self.reveal(next));
         self.choose(next);
     }
 

@@ -126,7 +126,7 @@ pub fn draw(pen: &Pen, page: &Page, pictures: &Pictures, mail: u32, (x, y): (f64
                 }
             }
             What::Picture(at) => {
-                pictures.with(mail, &scene.pictures[*at as usize], |picture| {
+                pictures.with(&page.pictures(mail)[*at as usize], |picture| {
                     if square {
                         return image(to, picture, area);
                     }
@@ -138,7 +138,7 @@ pub fn draw(pen: &Pen, page: &Page, pictures: &Pictures, mail: u32, (x, y): (f64
                 });
             }
             What::Behind(at, first, repeat) => {
-                pictures.with(mail, &scene.pictures[*at as usize], |picture| {
+                pictures.with(&page.pictures(mail)[*at as usize], |picture| {
                     CGContext::save_g_state(Some(to));
                     corners(to, area, item.round, 0.0);
                     CGContext::clip(Some(to));
