@@ -251,7 +251,8 @@ pub fn run(what: What) {
     match what {
         What::New => composer::open(Start::New),
         What::Search => with_window(|w| w.header.focus()),
-        What::Undo => with_mails(|mails| mails.tell(Event::Undo)),
+        // First what the note under the list tells about, which can be a mail that is about to leave.
+        What::Undo => if !crate::toast::undo() { with_mails(|mails| mails.tell(Event::Undo)) },
         What::Refresh => with_mails(|mails| mails.tell(Event::Check)),
         What::Deed(deed) => deed::run(deed, &deed::chosen()),
         What::Important(on) => {

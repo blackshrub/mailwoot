@@ -9,10 +9,11 @@ use dispatch2::DispatchQueue;
 use engine::place::Folder;
 use objc2::rc::Retained;
 use objc2::{MainThreadMarker, msg_send, sel};
-use objc2_app_kit::{NSApplication, NSEvent, NSEventModifierFlags as Held, NSEventType, NSMenu, NSToolbarItem, NSWindow};
+use objc2_app_kit::{NSAccessibility, NSApplication, NSEvent, NSEventModifierFlags as Held, NSEventType, NSMenu, NSToolbarItem, NSView, NSWindow};
 use objc2_foundation::{NSPoint, NSObjectProtocol, NSSize, NSString};
 use serde_json::{Value, json};
 
+use crate::button::Button;
 use crate::composer::{self, Start};
 use crate::deed::Deed;
 use crate::keys::{self, What};
@@ -120,6 +121,19 @@ fn first_of(words: &'static str) {
         std::thread::sleep(Duration::from_millis(400));
         there(|| click(0, Held::empty()));
     });
+}
+
+/// The button that takes back what was just done, in the note under the list.
+fn undo() -> Option<Retained<Button>> {
+    fn of(view: &NSView) -> Option<Retained<Button>> {
+        view.subviews().to_vec().into_iter().find_map(|one| match one.downcast::<Button>() {
+            Ok(button) => Some(button).filter(|button| button.words() == "Undo"),
+            Err(one) => of(&one),
+        })
+    }
+    let mut found = None;
+    with_window(|w| found = w.window.contentView().and_then(|all| of(&all)));
+    found
 }
 
 /// Presses the main button of the sheet.
@@ -280,7 +294,7 @@ fn sent(all: &Value) -> u64 {
 
 type Step = (&'static str, fn(), Good, Of);
 
-const STEPS: [Step; 96] = [
+const STEPS: [Step; 100] = [
     ("start", || (), Here(|| { let mut any = false; with_window(|w| any = w.list.len() > 10); any }), Main),
     ("a click opens a mail", || click(1, Held::empty()), Here(|| { let mut open = false; with_window(|w| open = reader::open_in(&w.window).is_some()); open }), Main),
     ("a flag with its key", || command("s"), Gmail(|before, now| have(now, "STARRED") != have(before, "STARRED")), Nothing),
@@ -293,6 +307,10 @@ const STEPS: [Step; 96] = [
     ("unread in the toolbar", || press("Mark as Read or Unread"), Gmail(|before, now| have(now, "UNREAD") > have(before, "UNREAD") && there(unread) == Some(true)), Main),
     ("reply in the toolbar", || { click(4, Held::empty()); press("Reply"); }, Here(other), Nothing),
     ("words in the reply", || typed("Thank you, this is the tour."), Here(other), Front),
+    ("send and think again", || press("Send"), Here(|| !other() && undo().is_some()), Main),
+    ("the sending taken back", || _ = undo().inspect(|button| _ = button.accessibilityPerformPress()), Here(other), Front),
+    ("sent once more", || press("Send"), Here(|| !other() && undo().is_some()), Nothing),
+    ("taken back with its key", || command("z"), Here(other), Nothing),
     ("send in the toolbar", || press("Send"), Gmail(|before, now| sent(now) > sent(before)), Main),
     // Gmail's answer has to be here before the conversation ends with the person's own mail. It is the newest one then.
     ("the reply is here", || click(0, Held::empty()), Here(|| { let mut mine = false; crate::with_mails(|all| mine = mails().first().is_some_and(|mail| all.is_mine(*mail))); mine }), Nothing),
@@ -470,7 +488,7 @@ pub fn start(folder: String) {
             // What the store knew then says why Gmail did not get it.
             if !fine && matches!(good, Gmail(_)) && let Some(data) = crate::option("--data") {
                 for end in ["", "-wal"] {
-                    _ = std::fs::copy(format!("{data}/mail.db{end}"), format!("{folder}/{n:02}.db{end}"));
+                    _ = std::fs::read(format!("{data}/mail.db{end}")).and_then(|all| std::fs::write(format!("{folder}/{n:02}.db{end}"), all));
                 }
             }
             *out.last_mut().expect("just added") = json!({ "step": name, "good": fine, "ms": since.elapsed().as_millis() as u64 });

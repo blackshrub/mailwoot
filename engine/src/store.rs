@@ -5,7 +5,7 @@ use std::io::{Read, Write};
 use std::path::Path;
 
 use flate2::{Compression, read::DeflateDecoder, write::DeflateEncoder};
-use rusqlite::{Connection, OptionalExtension, Result, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Result, Transaction, TransactionBehavior, params};
 
 use crate::bring::TABLE;
 use crate::invite::{self, Said};
@@ -241,11 +241,16 @@ pub(crate) const WANTED: i64 = 1_000_000;
 impl Store {
     pub fn open(path: &Path) -> Result<Self> {
         let db = Connection::open(path)?;
-        // Room that is no longer needed goes back to the disk. This only counts for a store that is new, see `shrink`.
-        db.execute_batch("PRAGMA auto_vacuum = INCREMENTAL; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON; PRAGMA mmap_size = 268435456;")?;
+        let version = db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?;
+        if version == 0 {
+            // Room that is no longer needed goes back to the disk. On a store that is already here this line would write to it, each time that
+            // any part of the app opens it.
+            db.execute_batch("PRAGMA auto_vacuum = INCREMENTAL;")?;
+        }
+        db.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON; PRAGMA mmap_size = 268435456;")?;
         // The steps from each version to the next one.
         let steps = [TABLES, DRAFTS, LATER, UNPROVEN, LISTS, WAITING, EVENTS, TABLE, TALKS, HEADS];
-        match db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))? {
+        match version {
             // What the first one makes has all up to the seventh.
             0 => db.execute_batch(&format!("BEGIN; {TABLES} {TABLE} {TALKS} {HEADS} COMMIT;"))?,
             old @ 1..10 => db.execute_batch(&format!("BEGIN; {} COMMIT;", steps[old as usize..].concat()))?,
@@ -334,7 +339,8 @@ impl Store {
 
     /// Everything that `run` writes is kept together, or nothing of it.
     pub(crate) fn step<T>(&mut self, run: impl FnOnce(&Transaction) -> Result<T>) -> Result<T> {
-        let step = self.0.transaction()?;
+        // It takes its turn to write at the start. One that first reads and then wants to write fails at once when somebody else wrote in between.
+        let step = self.0.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let out = run(&step)?;
         step.commit()?;
         match STOP.get() {
@@ -845,6 +851,25 @@ mod tests {
         assert_eq!(size(&store), before);
         store.shrink(true).unwrap();
         assert!(size(&store) * 5 < before && store.body(id).unwrap().is_some());
+        clean();
+    }
+
+    /// Counting who writes through a list opens the store beside the engine. A click at that moment was lost.
+    #[test]
+    fn whoever_opens_the_store_disturbs_nobody_who_writes() {
+        let path = std::env::temp_dir().join(format!("email-beside-{}.db", std::process::id()));
+        let clean = || ["", "-wal", "-shm"].iter().for_each(|end| drop(std::fs::remove_file(format!("{}{end}", path.display()))));
+        clean();
+        let mut store = Store::open(&path).unwrap();
+        store.add_account(&Account { id: 1, name: "a".into(), address: "a@mail.example".into(), color: 0 }).unwrap();
+        store.step(|step| {
+            step.query_row("SELECT count(*) FROM accounts", [], |row| row.get::<_, i64>(0))?;
+            // Until now this wrote a line of its own, and then the write below was refused.
+            let beside = path.clone();
+            std::thread::spawn(move || Store::open(&beside).and_then(|store| store.accounts()).unwrap()).join().unwrap();
+            step.execute("UPDATE accounts SET name = 'b'", [])
+        }).unwrap();
+        assert_eq!(store.accounts().unwrap()[0].name, "b");
         clean();
     }
 

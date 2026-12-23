@@ -50,6 +50,8 @@ pub type Back = (&'static str, Box<dyn Fn()>);
 
 thread_local! {
     static NOW: RefCell<Option<Retained<NSView>>> = const { RefCell::new(None) };
+    /// What the button in it does.
+    static BACK: RefCell<Option<Back>> = const { RefCell::new(None) };
     static TURN: Cell<u32> = const { Cell::new(0) };
 }
 
@@ -72,11 +74,8 @@ pub fn show(text: &str, back: Option<Back>, seconds: f64) {
         toast.setWantsLayer(true);
         toast.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinYMargin);
         if let Some((name, act)) = back {
-            let act = move || {
-                hide();
-                act();
-            };
-            toast.addSubview(&Button::new(mtm, rect(wide - button - 10.0, (high - 28.0) / 2.0, button, 28.0), None, name, "", Style::Toast, false, act));
+            BACK.set(Some((name, act)));
+            toast.addSubview(&Button::new(mtm, rect(wide - button - 10.0, (high - 28.0) / 2.0, button, 28.0), None, name, "", Style::Toast, false, press));
         }
         // VoiceOver says it, because it is gone before anybody could look for it.
         speak(&root, text);
@@ -102,8 +101,25 @@ pub fn speak(from: &NSView, text: &str) {
     unsafe { NSAccessibilityPostNotificationWithUserInfo((from as *const NSView).cast(), Retained::as_ptr(&NSString::from_str("AXAnnouncementRequested")), about) };
 }
 
+fn press() {
+    if let Some((_, act)) = BACK.take() {
+        hide();
+        act();
+    }
+}
+
+/// Takes back what it tells about, as its button does. False when there is nothing to take back.
+pub fn undo() -> bool {
+    let can = BACK.with_borrow(|back| back.as_ref().is_some_and(|(name, _)| *name == "Undo"));
+    if can {
+        press();
+    }
+    can
+}
+
 pub fn hide() {
     TURN.set(TURN.get() + 1);
+    BACK.set(None);
     if let Some(toast) = NOW.take() {
         leave(toast);
     }
