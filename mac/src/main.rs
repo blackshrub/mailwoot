@@ -535,6 +535,8 @@ fn take_answer(wait: Duration) -> bool {
         Some(Answer::List(found)) => with_window(|w| w.listed(found)),
         Some(Answer::Counts(counts)) => {
             badge(counts.unread.iter().sum());
+            // New mail also says more about who is known.
+            with_mails(|mails| _ = mails.known());
             with_window(|w| {
                 w.places.count(counts);
                 w.settle();

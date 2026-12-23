@@ -114,6 +114,24 @@ fn code() -> Option<NSPoint> {
     at
 }
 
+/// Clicks on a row as soon as the list is as it has to be for that.
+fn once(ready: fn() -> bool, row: usize) {
+    std::thread::spawn(move || {
+        let since = Instant::now();
+        while !there(ready) && since.elapsed() < Duration::from_secs(12) {
+            std::thread::sleep(Duration::from_millis(60));
+        }
+        there(move || click(row, Held::empty()));
+    });
+}
+
+/// The first row ends with a mail of the person's own.
+fn mine() -> bool {
+    let mut mine = false;
+    with_window(|w| crate::with_mails(|all| mine = w.list.mail(0).is_some_and(|mail| all.is_mine(mail))));
+    mine
+}
+
 /// Looks for these words and opens the first mail that has them.
 fn first_of(words: &'static str) {
     with_window(|w| w.header.search(words));
@@ -314,7 +332,7 @@ const STEPS: [Step; 101] = [
     ("taken back with its key", || command("z"), Here(other), Nothing),
     ("send in the toolbar", || press("Send"), Gmail(|before, now| sent(now) > sent(before)), Main),
     // Gmail's answer has to be here before the conversation ends with the person's own mail. It is the newest one then.
-    ("the reply is here", || click(0, Held::empty()), Here(|| { let mut mine = false; crate::with_mails(|all| mine = mails().first().is_some_and(|mail| all.is_mine(*mail))); mine }), Nothing),
+    ("the reply is here", || once(mine, 0), Late(|| mine() && { let mut open = false; with_window(|w| open = w.list.mail(0).is_some_and(|mail| mails() == [mail])); open }), Nothing),
     ("when nobody answers", || crate::deed::run(Deed::Remind, &mails()), Here(|| sheet().is_some()), Front),
     ("not yet", shut, Here(|| sheet().is_none()), Nothing),
     ("a reminder", || crate::deed::act(&mails(), engine::changes::Action::Remind(crate::deed::answer_times()[1].2)), Here(|| reminder().is_some()), Main),

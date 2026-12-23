@@ -625,4 +625,62 @@ mod tests {
             assert_eq!(new.three_minutes.0, 334);
         }
     }
+
+    /// Gmail has a mail that it cannot give, whether it is asked for alone or with its conversation, and one that it cannot change.
+    #[test]
+    fn one_mail_that_fails_holds_up_nothing_else() {
+        let path = std::env::temp_dir().join(format!("one-fails-{}.db", std::process::id()));
+        let clean = || ["", "-wal", "-shm"].iter().for_each(|end| _ = std::fs::remove_file(format!("{}{end}", path.display())));
+        clean();
+        let start = 1_800_000_000_000;
+        let mut gmail = Gmail::honest(Random(7), start - 3_600_000, "a@mail.example");
+        let first = gmail.arrive(&["INBOX"], "", None);
+        let bad = gmail.arrive(&["INBOX"], "", Some(first));
+        let mut all: Vec<u64> = (0..2).map(|_| gmail.arrive(&["INBOX"], "", Some(first))).chain([first]).collect();
+        all.extend((0..20).map(|_| gmail.arrive(&["INBOX"], "", None)));
+        let mut store = Store::open(&path).unwrap();
+        store.add_account(&Account { id: 1, name: "a".into(), address: "a@mail.example".into(), color: 0 }).unwrap();
+        let (mut sync, mut now, mut answers) = (Sync::new(1), start, BTreeMap::new());
+        let (mut failed, mut fixed, mut clicks, mut waits) = (0, 0, vec![], vec![]);
+        let mut new: Option<(u64, i64)> = None;
+        while now < start + 600_000 {
+            while let Some(call) = sync.next(&mut store, now).unwrap() {
+                gmail.now = now;
+                let whole_bad = call.path.contains("format=full") && (call.path.starts_with(&format!("messages/{bad:x}?")) || call.path.starts_with(&format!("threads/{first:x}?")));
+                let change = call.path.contains("odify") && (call.path.contains(&format!("{:x}", all[5])) || call.body.as_ref().is_some_and(|body| body.contains(&format!("{:x}", all[5]))));
+                failed += u32::from(whole_bad);
+                fixed += u32::from(change);
+                let reply = if whole_bad || change { Reply::Answer(500, vec![]) } else { gmail.metered(&call) };
+                answers.insert((now + 150, call.number), reply);
+            }
+            now += 50;
+            while let Some(((at, number), reply)) = answers.pop_first() {
+                if at > now {
+                    answers.insert((at, number), reply);
+                    break;
+                }
+                sync.answer(&mut store, number, &reply, now).unwrap();
+            }
+            let known = store.gmails(1).unwrap();
+            // Every minute the person flags a mail, and one that Gmail never changes, and somebody writes.
+            if (now - start) % 60_000 == 30_000 {
+                let n = 6 + clicks.len();
+                let mails = [known[&all[n]], known[&all[5]]];
+                store.act(&mails[..], Action::Flag).unwrap();
+                clicks.push((all[n], now));
+                gmail.now = now;
+                new = Some((gmail.arrive(&["INBOX", "UNREAD"], "", None), now));
+            }
+            if let Some((id, at)) = new && known.contains_key(&id) {
+                waits.push(now - at);
+                new = None;
+            }
+            clicks.iter().filter(|(_, at)| now == at + 3_500).for_each(|(id, _)| assert!(gmail.labels(*id).is_some_and(|labels| labels.contains("STARRED")), "a click reaches Gmail soon, also beside one that fails"));
+        }
+        assert!(all.iter().all(|id| store.has_text(store.gmails(1).unwrap()[id])), "the others of the conversation are here");
+        println!("asked {failed} times for the bad mail, changed the other one {fixed} times, new mail after {waits:?} ms");
+        assert!((3..30).contains(&failed) && (3..60).contains(&fixed) && waits.len() == 10 && waits.iter().all(|wait| *wait <= 6_000));
+        drop(store);
+        clean();
+    }
 }

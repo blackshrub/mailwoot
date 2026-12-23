@@ -59,6 +59,27 @@ impl Reply {
     }
 }
 
+/// What a call is about, when it is one mail and not the whole account.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum About {
+    Fetch(u64),
+    Change(u32),
+    Post(i64),
+}
+
+impl Job {
+    fn about(&self) -> Vec<About> {
+        match self {
+            Self::Get(gmail, _) => vec![About::Fetch(*gmail)],
+            Self::Together(all, _) => all.iter().copied().map(About::Fetch).collect(),
+            Self::Look(mail) => vec![About::Change(*mail)],
+            Self::Change(send) => send.mails.iter().map(|(mail, _)| About::Change(*mail)).collect(),
+            Self::Post(out, _) => vec![About::Post(out.id)],
+            _ => vec![],
+        }
+    }
+}
+
 /// What the lists and the person have to know.
 #[derive(Debug, Default)]
 pub struct News {
@@ -145,6 +166,8 @@ pub struct Sync {
     bring_after: i64,
     bring_troubles: u32,
     fetching: HashSet<u64>,
+    /// What got no answer, how often in a row, and until when it rests. One mail that Gmail cannot give must not hold up all the others.
+    failed: HashMap<About, (u32, i64)>,
     /// The first listing names the newest mails first. From this rank on they are too old for their text to stay here.
     edge: Option<i64>,
     /// What is left of this minute's units, and when the ones of the last minute were spent.
@@ -279,7 +302,7 @@ fn gone(step: &Transaction, account: u16, gmail: u64, news: &mut News) -> Result
 impl Sync {
     pub fn new(account: u16) -> Self {
         Self {
-            account, every: 5_000, calls: 0, open: HashMap::new(), busy: HashSet::new(), posting: vec![], single: HashSet::new(), bringing: HashMap::new(), bring_after: 0, bring_troubles: 0, fetching: HashSet::new(), edge: None, units: UNITS,
+            account, every: 5_000, calls: 0, open: HashMap::new(), busy: HashSet::new(), posting: vec![], single: HashSet::new(), bringing: HashMap::new(), bring_after: 0, bring_troubles: 0, fetching: HashSet::new(), failed: HashMap::new(), edge: None, units: UNITS,
             spent: VecDeque::new(), now: 0, idle: (0, 0), quiet_until: 0, troubles: 0, troubled: 0, pass: Pass::default(), compare: None, labels_known: false, checked: 0, news: News::default(),
         }
     }
@@ -297,6 +320,7 @@ impl Sync {
 
     pub fn poke(&mut self) {
         (self.pass.due, self.quiet_until, self.troubles, self.idle) = (0, 0, 0, (0, 0));
+        self.failed.values_mut().filter(|(_, until)| *until > 0).for_each(|(_, until)| *until = 1);
     }
 
     /// Forgets the calls underway, for after a disk error. Their answers are ignored when they still come.
@@ -316,6 +340,7 @@ impl Sync {
         while let Some((_, units)) = self.spent.pop_front_if(|(at, _)| *at <= now - MINUTE || *at > now) {
             self.units += units;
         }
+        self.rested(now);
         if now < self.quiet_until || self.units < 100.0 || now < self.idle.0 && store.writes() == self.idle.1 {
             return Ok(None);
         }
@@ -345,7 +370,7 @@ impl Sync {
         }
         let due = self.due(now);
         let doubtful = store.step(|step| changes::doubtful(step, self.account, due))?;
-        if let Some((mail, gmail)) = doubtful.into_iter().find(|(mail, _)| !self.busy.contains(mail)) {
+        if let Some((mail, gmail)) = doubtful.into_iter().find(|(mail, _)| !self.busy.contains(mail) && self.failed.get(&About::Change(*mail)).is_none_or(|(_, until)| *until == 0)) {
             self.busy.insert(mail);
             return Ok(Some(self.call(Job::Look(mail), 20.0, Method::Get, format!("messages/{gmail:x}?format=minimal"), None)));
         }
@@ -412,6 +437,19 @@ impl Sync {
         Ok(Some(self.call(Job::Get(gmail, whole), price, Method::Get, format!("messages/{gmail:x}?{kind}"), None)))
     }
 
+    /// Lets go of what has rested long enough. How often it failed is kept until it works.
+    fn rested(&mut self, now: i64) {
+        let (fetching, posting) = (&mut self.fetching, &mut self.posting);
+        for (about, (_, until)) in self.failed.iter_mut().filter(|(_, (_, until))| (1..=now).contains(until)) {
+            *until = 0;
+            match about {
+                About::Fetch(gmail) => _ = fetching.remove(gmail),
+                About::Post(id) => posting.retain(|one| one != id),
+                About::Change(_) => {}
+            }
+        }
+    }
+
     /// What Gmail said yes to before this time must show by now: it had time to, and all changes were read since.
     fn due(&self, now: i64) -> i64 {
         self.pass.marks.back().map_or(0, |(began, _)| *began).min(now - SLOW)
@@ -444,8 +482,10 @@ impl Sync {
     }
 
     fn next_change(&mut self, store: &mut Store, now: i64) -> Result<Option<Call>> {
+        let resting = self.failed.iter().filter_map(|(about, (_, until))| if let About::Change(mail) = about && *until > 0 { Some(*mail) } else { None });
+        let busy = &self.busy.iter().copied().chain(resting).collect();
         let send = store.step(|step| {
-            let mut send = changes::next(step, self.account, &self.busy, &self.single)?;
+            let mut send = changes::next(step, self.account, busy, &self.single)?;
             if let Some(send) = &mut send {
                 send.begin(step, now)?;
             }
@@ -547,9 +587,12 @@ impl Sync {
         if matches!(job, Job::Known(_) | Job::Bring(_) | Job::Name) {
             return self.brought(store, &job, reply, now);
         }
+        // One that fails again says something about itself, and the first time about the account.
+        let (about, lost) = (job.about(), reply.is_lost());
+        let own = lost && about.iter().any(|one| self.failed.contains_key(one));
         // Calls that are on their way together fail together. That is one trouble, and what came through beside it does not end it.
-        if number > self.troubled {
-            if reply.is_lost() || reply.is_refused_for_now() {
+        if number > self.troubled && !own {
+            if lost || reply.is_refused_for_now() {
                 // Half a second, one, two, and so on up to a minute.
                 self.quiet_until = now + (500 << self.troubles.min(7)).min(60_000);
                 (self.troubles, self.troubled) = (self.troubles + 1, self.calls);
@@ -557,6 +600,27 @@ impl Sync {
                 self.troubles = 0;
             }
         }
+        self.done(store, job, reply, now)?;
+        for one in about {
+            if lost {
+                let times = self.failed.get(&one).map_or(0, |(times, _)| *times);
+                let most = if matches!(one, About::Fetch(_)) { 3_600_000 } else { 60_000 };
+                self.failed.insert(one, (times + 1, now + (500 << times.min(13)).min(most)));
+                match one {
+                    About::Fetch(gmail) => _ = self.fetching.insert(gmail),
+                    About::Post(id) => self.posting.push(id),
+                    // One of many can be the reason.
+                    About::Change(mail) if own => _ = self.single.insert(mail),
+                    About::Change(_) => {}
+                }
+            } else if !reply.is_refused_for_now() {
+                self.failed.remove(&one);
+            }
+        }
+        Ok(())
+    }
+
+    fn done(&mut self, store: &mut Store, job: Job, reply: &Reply, now: i64) -> Result<()> {
         match job {
             Job::Change(send) => {
                 self.busy.retain(|mail| !send.mails.iter().any(|(sent, _)| sent == mail));

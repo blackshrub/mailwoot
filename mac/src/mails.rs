@@ -585,16 +585,18 @@ impl Mails {
             }
             if let Ok(friends) = Store::open(&file).and_then(|store| store.friends()) {
                 let known = Arc::new(Known::new(&friends, &own));
-                KNOWN.write().unwrap_or_else(|broken| broken.into_inner()).replace((Instant::now(), known));
+                // The mail of a new account is still coming in, and until then almost everybody is a stranger.
+                let again = Instant::now() + Duration::from_secs(if friends.len() < 100 { 15 } else { 600 });
+                KNOWN.write().unwrap_or_else(|broken| broken.into_inner()).replace((again, known));
             }
             KNOWING.store(false, Ordering::Relaxed);
         });
     }
 
     /// What was read before, which is read again after a while.
-    fn known(&self) -> Arc<Known> {
+    pub fn known(&self) -> Arc<Known> {
         let now = KNOWN.read().unwrap_or_else(|broken| broken.into_inner()).clone();
-        if now.as_ref().is_none_or(|(since, _)| since.elapsed() > Duration::from_secs(600)) {
+        if now.as_ref().is_none_or(|(again, _)| *again < Instant::now()) {
             self.know();
         }
         now.map(|(_, known)| known).unwrap_or_default()

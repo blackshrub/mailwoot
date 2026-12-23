@@ -96,6 +96,12 @@ define_class!(
             true
         }
 
+        /// macOS asks the view under the pointer, which is the row and not the list. Without this the first click in a window behind is lost.
+        #[unsafe(method(acceptsFirstMouse:))]
+        fn first_mouse(&self, _event: Option<&NSEvent>) -> bool {
+            true
+        }
+
         #[unsafe(method(isOpaque))]
         fn is_opaque(&self) -> bool {
             true
