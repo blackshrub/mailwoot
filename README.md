@@ -107,7 +107,7 @@ Many apps empty your inbox by hiding mail from you. Mailwoot shows you who fills
 
 <img src="docs/images/subscriptions.webp" width="896" alt="The page Subscriptions: six senders, how much each of them wrote in 90 days, and beside each the buttons Auto-Read and Unsubscribe. Auto-Read is on for the first one.">
 
-- **Unsubscribe** tells the sender. If they still write after two weeks, the page says so, and you can block them.
+- **Unsubscribe** tells the sender, one of them or as many as you pick at once. The page says how each one went. If they still write after two weeks, the page says so, and you can block them.
 - **Auto-Read** is for a newsletter that you want to keep. It stays in your Inbox and comes in as read, and so do its old issues.
 - **Archive** clears away what a sender has left in your Inbox, with Undo beside it.
 
@@ -297,7 +297,7 @@ One race is still ahead: **whole apps on one Mac, memory included**, against App
 - Whole conversations, with the pictures of the mail
 - Writing, answering one person or everybody, and forwarding, with suggestions for recipients, files, pictures and templates
 - Signatures written as they will look, or as HTML with a preview beside it
-- Attachments that open with one click, and all of them saved with another
+- Attachments above the text, where you see them before you read. One click opens a file, and another saves them all
 - Drafts that are saved while you type, sending later, and a moment to take a sent mail back
 - Labels, pinning, and putting a mail off until later
 - A warning when a sender is not who they say they are, which learns from your own mail
