@@ -7,6 +7,7 @@ use std::path::Path;
 use flate2::{Compression, read::DeflateDecoder, write::DeflateEncoder};
 use rusqlite::{Connection, OptionalExtension, Result, Transaction, params};
 
+use crate::bring::TABLE;
 use crate::invite::{self, Said};
 use crate::index::{DRAFT, GONE, INBOX, Index, LIST, Mail, SENT, SPAM, TRASH, UNREAD};
 use crate::people::{People, Person, addresses};
@@ -217,14 +218,15 @@ impl Store {
         let db = Connection::open(path)?;
         db.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON; PRAGMA mmap_size = 268435456;")?;
         match db.pragma_query_value(None, "user_version", |row| row.get(0))? {
-            0 => db.execute_batch(&format!("BEGIN; {TABLES} COMMIT;"))?,
-            1 => db.execute_batch(&format!("BEGIN; {DRAFTS} {LATER} {UNPROVEN} {LISTS} {WAITING} {EVENTS} COMMIT;"))?,
-            2 => db.execute_batch(&format!("BEGIN; {LATER} {UNPROVEN} {LISTS} {WAITING} {EVENTS} COMMIT;"))?,
-            3 => db.execute_batch(&format!("BEGIN; {UNPROVEN} {LISTS} {WAITING} {EVENTS} COMMIT;"))?,
-            4 => db.execute_batch(&format!("BEGIN; {LISTS} {WAITING} {EVENTS} COMMIT;"))?,
-            5 => db.execute_batch(&format!("BEGIN; {WAITING} {EVENTS} COMMIT;"))?,
-            6 => db.execute_batch(&format!("BEGIN; {EVENTS} COMMIT;"))?,
-            7 => {}
+            0 => db.execute_batch(&format!("BEGIN; {TABLES} {TABLE} COMMIT;"))?,
+            1 => db.execute_batch(&format!("BEGIN; {DRAFTS} {LATER} {UNPROVEN} {LISTS} {WAITING} {EVENTS} {TABLE} COMMIT;"))?,
+            2 => db.execute_batch(&format!("BEGIN; {LATER} {UNPROVEN} {LISTS} {WAITING} {EVENTS} {TABLE} COMMIT;"))?,
+            3 => db.execute_batch(&format!("BEGIN; {UNPROVEN} {LISTS} {WAITING} {EVENTS} {TABLE} COMMIT;"))?,
+            4 => db.execute_batch(&format!("BEGIN; {LISTS} {WAITING} {EVENTS} {TABLE} COMMIT;"))?,
+            5 => db.execute_batch(&format!("BEGIN; {WAITING} {EVENTS} {TABLE} COMMIT;"))?,
+            6 => db.execute_batch(&format!("BEGIN; {EVENTS} {TABLE} COMMIT;"))?,
+            7 => db.execute_batch(&format!("BEGIN; {TABLE} COMMIT;"))?,
+            8 => {}
             newer => return Err(rusqlite::Error::IntegralValueOutOfRange(0, newer)),
         }
         Ok(Self(db))
@@ -699,7 +701,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("email-older-{}.db", std::process::id()));
         let store = Store::open(&path).unwrap();
         store.0.execute_batch("ALTER TABLE outbox DROP COLUMN wish; ALTER TABLE outbox DROP COLUMN version; ALTER TABLE outbox DROP COLUMN known; ALTER TABLE outbox DROP COLUMN remind; PRAGMA user_version = 1;
-            DROP TABLE later; DROP TABLE leave; DROP TABLE unproven; DROP TABLE wait; DROP TABLE events;
+            DROP TABLE later; DROP TABLE leave; DROP TABLE unproven; DROP TABLE wait; DROP TABLE events; DROP TABLE bring;
             INSERT INTO outbox (account, after, marker, raw, thread) VALUES (1, 0, 'old@mail.example', x'41', '');").unwrap();
         drop(store);
         let mut store = Store::open(&path).unwrap();

@@ -29,6 +29,7 @@ use engine::query::{self, Context, marks, search};
 use engine::store::{Account, Head, Store};
 use engine::{text, when};
 use engine::words::Words;
+use engine::bring::Brought;
 use engine::worker::{Around, Doing, Event, Tell, Worker};
 use objc2_app_kit::NSWorkspace;
 use objc2_foundation::{NSString, NSURL};
@@ -101,6 +102,8 @@ pub enum Answer {
     /// With the reason, which is empty when the person said no.
     NotSignedIn(String),
     Doing(Doing),
+    /// Mail of other programs is here.
+    Brought(Brought),
     Trouble(String),
 }
 
@@ -835,6 +838,7 @@ fn work(dir: &Path, asked: &Receiver<Ask>, answer: &Sender<Answer>, gmail: Gmail
                 Ask::Tell(Tell::SignedIn(address)) => answer.send(Answer::SignedIn(address))?,
                 Ask::Tell(Tell::NotSignedIn(why)) => answer.send(Answer::NotSignedIn(why))?,
                 Ask::Tell(Tell::Doing(doing)) => answer.send(Answer::Doing(doing))?,
+                Ask::Tell(Tell::Brought(brought)) => answer.send(Answer::Brought(brought))?,
                 Ask::Read(place) => {
                     let threads = index.place(&place.folder.filter(place.account, when::midnight(when::now(), 0)));
                     let mut unread = vec![];

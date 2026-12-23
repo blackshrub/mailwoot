@@ -11,6 +11,7 @@ use serde::Deserialize;
 use crate::changes::{self, End, SLOW, Send, Shown, Told, by_gmail, by_id};
 use crate::index::Mail;
 use crate::message::{Message, number};
+use crate::bring;
 use crate::outbox::{self, Ask, Out, Post};
 use crate::store::{self, Store};
 
@@ -82,6 +83,10 @@ enum Job {
     Look(u32),
     Change(Send),
     Post(Box<Out>, Ask),
+    /// Mail from other programs: whether it is there already, on its way, and a label for it.
+    Known(i64),
+    Bring(i64),
+    Name,
 }
 
 /// What Gmail allows in a minute for each account, in its own units.
@@ -90,6 +95,9 @@ const UNITS: f64 = 6000.0;
 const SPARE: f64 = 1500.0;
 /// Mails on their way at the same time.
 const FETCHES: usize = 8;
+/// The same for mails from other programs, and so many bytes of them. A larger one goes alone.
+const UPS: usize = 4;
+const LOAD: u64 = 8 << 20;
 /// Changes are read again from so long ago, in milliseconds, in case Gmail shows one late.
 const MARGIN: i64 = 120_000;
 /// So often all mails and labels are compared with Gmail, in case a change was never reported.
@@ -105,6 +113,11 @@ pub struct Sync {
     busy: HashSet<u32>,
     posting: Vec<i64>,
     single: HashSet<u32>,
+    /// Mails from other programs that go up now, with their sizes, and how long to leave Gmail alone with the next ones. Gmail takes only so
+    /// much in a day, and the rest of the mail does not have to wait for that.
+    bringing: HashMap<i64, u64>,
+    bring_after: i64,
+    bring_troubles: u32,
     fetching: HashSet<u64>,
     units: f64,
     units_at: i64,
@@ -228,7 +241,7 @@ fn gone(step: &Transaction, account: u16, gmail: u64, news: &mut News) -> Result
 impl Sync {
     pub fn new(account: u16) -> Self {
         Self {
-            account, every: 5_000, calls: 0, open: HashMap::new(), busy: HashSet::new(), posting: vec![], single: HashSet::new(), fetching: HashSet::new(), units: UNITS / 2.0,
+            account, every: 5_000, calls: 0, open: HashMap::new(), busy: HashSet::new(), posting: vec![], single: HashSet::new(), bringing: HashMap::new(), bring_after: 0, bring_troubles: 0, fetching: HashSet::new(), units: UNITS / 2.0,
             units_at: 0, idle: (0, 0), quiet_until: 0, troubles: 0, pass: Pass::default(), compare: None, labels_known: false, checked: 0, news: News::default(),
         }
     }
@@ -306,6 +319,9 @@ impl Sync {
         {
             return Ok(Some(call));
         }
+        if let Some(call) = self.next_bring(store, now)? {
+            return Ok(Some(call));
+        }
         if self.fetching.len() >= FETCHES {
             return Ok(None);
         }
@@ -313,7 +329,7 @@ impl Sync {
         let waiting = waiting.query_map([self.account], |row| Ok((row.get::<_, i64>(0)?.cast_unsigned(), row.get::<_, i64>(1)?)))?.collect::<Result<Vec<_>>>()?;
         if waiting.is_empty() && self.open.is_empty() {
             let until = self.pass.due.min(checked);
-            let busy = format!("SELECT EXISTS (SELECT 1 FROM changes) OR EXISTS (SELECT 1 FROM outbox WHERE {})", outbox::WAITING);
+            let busy = format!("SELECT EXISTS (SELECT 1 FROM changes) OR EXISTS (SELECT 1 FROM outbox WHERE {}) OR EXISTS (SELECT 1 FROM bring WHERE step <= {})", outbox::WAITING, bring::GOING);
             if !store.0.prepare_cached(&busy)?.query_row([until], |row| row.get::<_, bool>(0))? {
                 self.idle = (until, store.writes());
             }
@@ -370,6 +386,55 @@ impl Sync {
         }))
     }
 
+    /// A mail from another program is looked for at Gmail before it goes up, so that doing it again brings nothing twice.
+    fn next_bring(&mut self, store: &mut Store, now: i64) -> Result<Option<Call>> {
+        if now < self.bring_after || self.units < SPARE || self.bringing.len() >= UPS || self.open.values().any(|job| matches!(job, Job::Name)) {
+            return Ok(None);
+        }
+        let (account, busy, load) = (self.account, self.bringing.keys().copied().collect(), self.bringing.values().sum::<u64>());
+        enum Up {
+            Ask(i64, String),
+            Label(String),
+            Mail(i64, u64, String, Vec<u8>),
+        }
+        let up = store.step(|step| loop {
+            let Some((id, at, found, labels)) = bring::next(step, account, &busy)? else { return Ok(None) };
+            if at != bring::NEW {
+                return Ok(Some(Up::Ask(id, found.marker)));
+            }
+            if load > 0 && load + found.long > LOAD {
+                return Ok(None);
+            }
+            let mut ids = vec![];
+            for (name, own) in bring::names(&labels) {
+                match bring::label(step, account, &name)? {
+                    Some(id) => ids.extend(own.then_some(id)),
+                    None => return Ok(Some(Up::Label(name))),
+                }
+            }
+            ids.extend(found.flagged.then(|| "STARRED".into()));
+            match found.raw() {
+                Ok(raw) => {
+                    bring::set(step, id, bring::GOING)?;
+                    return Ok(Some(Up::Mail(id, found.long, serde_json::json!({ "labelIds": ids }).to_string(), raw)));
+                }
+                // The file is gone or is another one now.
+                Err(_) => bring::set(step, id, bring::FAILED)?,
+            }
+        })?;
+        Ok(up.map(|up| match up {
+            Up::Ask(id, marker) => {
+                self.bringing.insert(id, 0);
+                self.call(Job::Known(id), 5.0, Method::Get, format!("messages?maxResults=1&q=rfc822msgid:{}", outbox::in_address(&marker)), None)
+            }
+            Up::Label(name) => self.call(Job::Name, 5.0, Method::Post, "labels".into(), Some(serde_json::json!({ "name": name }).to_string())),
+            Up::Mail(id, long, body, raw) => {
+                self.bringing.insert(id, long);
+                Call { raw: Some(raw), ..self.call(Job::Bring(id), 25.0, Method::Post, "messages?internalDateSource=dateHeader".into(), Some(body)) }
+            }
+        }))
+    }
+
     /// The first time all mails are listed page by page, and what is on a page is fetched meanwhile. To compare, the mails of each label are
     /// listed too, which tells the labels of every mail without fetching it.
     fn next_listing(&mut self, store: &mut Store, listing: &str, history: u64, now: i64) -> Result<Option<Call>> {
@@ -393,6 +458,9 @@ impl Sync {
     /// Takes the answer to a call. Whoever made the call says `Lost` when none came for a minute.
     pub fn answer(&mut self, store: &mut Store, number: u64, reply: &Reply, now: i64) -> Result<()> {
         let Some(job) = self.open.remove(&number) else { return Ok(()) };
+        if matches!(job, Job::Known(_) | Job::Bring(_) | Job::Name) {
+            return self.brought(store, &job, reply, now);
+        }
         if reply.is_lost() || reply.is_refused_for_now() {
             // Half a second, one, two, and so on up to a minute.
             self.quiet_until = now + (500 << self.troubles.min(7)).min(60_000);
@@ -489,7 +557,56 @@ impl Sync {
                     }
                 })
             }
+            Job::Known(_) | Job::Bring(_) | Job::Name => unreachable!("answered above"),
         }
+    }
+
+    fn brought(&mut self, store: &mut Store, job: &Job, reply: &Reply, now: i64) -> Result<()> {
+        if reply.is_lost() || reply.is_refused_for_now() {
+            // Two seconds, four, and so on up to an hour, or up to a minute without a network.
+            self.bring_after = now + (2_000 << self.bring_troubles.min(11)).min(if matches!(reply, Reply::Unsent) { 60_000 } else { 3_600_000 });
+            self.bring_troubles += 1;
+        } else {
+            self.bring_troubles = 0;
+        }
+        let to = match (job, reply) {
+            (Job::Name, Reply::Answer(200, body)) => {
+                #[derive(Default, Deserialize)]
+                struct Made {
+                    #[serde(default)]
+                    id: String,
+                    #[serde(default)]
+                    name: String,
+                }
+                let made: Made = read(body).unwrap_or_default();
+                if !made.id.is_empty() {
+                    store.step(|step| {
+                        let number = changes::label_number(step, self.account, &made.id)?;
+                        step.prepare_cached("UPDATE labels SET name = ? WHERE id = ?")?.execute(params![made.name, number]).map(drop)
+                    })?;
+                    self.news.labels = true;
+                }
+                return Ok(());
+            }
+            // It is there under a name that differs, or Gmail does not take the name. The list tells, and until it came nothing goes up.
+            (Job::Name, _) => {
+                self.labels_known = false;
+                self.bring_after = self.bring_after.max(now + 5_000);
+                return Ok(());
+            }
+            (Job::Known(_), Reply::Answer(200, body)) => if read::<Page>(body).is_some_and(|page| page.messages.is_empty()) { bring::NEW } else { bring::THERE },
+            (Job::Bring(_), Reply::Answer(200..300, _)) => bring::CAME,
+            (_, reply) if reply.is_refused_for_now() => if matches!(job, Job::Bring(_)) { bring::NEW } else { bring::ASK },
+            // It may have come. Gmail's search needs a moment until it knows.
+            (_, reply) if reply.is_lost() => {
+                self.bring_after = self.bring_after.max(now + 60_000);
+                bring::ASK
+            }
+            _ => bring::FAILED,
+        };
+        let (Job::Known(id) | Job::Bring(id)) = job else { return Ok(()) };
+        self.bringing.remove(id);
+        store.step(|step| bring::set(step, *id, to))
     }
 
     /// One page of changes, in the order in which they happened.

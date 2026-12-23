@@ -13,6 +13,7 @@ mod forms;
 mod glass;
 mod header;
 mod icons;
+mod import;
 mod keys;
 mod list;
 mod measure;
@@ -125,6 +126,8 @@ impl Window {
         let unread = self.places.unread(self.place()).filter(|n| *n > 0).map(|n| format!("{} unread", grouped(n.into())));
         let state = if doing.offline {
             Some("Offline".to_string())
+        } else if doing.bringing > 0 {
+            Some(format!("Importing mail, {} of {}", grouped(doing.brought), grouped(doing.bringing)))
         } else if is_coming(doing) {
             Some(match doing.listing {
                 true => format!("Getting your mail, {} so far", grouped(doing.here)),
@@ -314,7 +317,7 @@ impl Window {
 
 thread_local! {
     /// What the engine said last about its work.
-    static DOING: Cell<Doing> = const { Cell::new(Doing { offline: false, checking: false, searching: false, left: 0, here: 0, listing: false }) };
+    static DOING: Cell<Doing> = const { Cell::new(Doing { offline: false, checking: false, searching: false, left: 0, here: 0, listing: false, brought: 0, bringing: 0 }) };
     /// The person asked for new mail, and it was all here a moment ago.
     static CHECKED: Cell<bool> = const { Cell::new(false) };
     /// Accounts that get no mail until the person signs in again.
@@ -523,6 +526,7 @@ fn take_answer(wait: Duration) -> bool {
         }
         Some(Answer::Senders(senders)) => subs::told(senders),
         Some(Answer::Doing(doing)) => is_doing(doing),
+        Some(Answer::Brought(brought)) => import::ended(&brought),
         Some(Answer::Accounts(mut accounts)) => {
             prefs::left(&accounts);
             settings::with(|settings| settings.dress(&mut accounts));
@@ -886,6 +890,17 @@ define_class!(
             update::check();
         }
 
+        #[unsafe(method(importMail:))]
+        fn import_mail(&self, _sender: Option<&NSObject>) {
+            bring();
+            import::open();
+        }
+
+        #[unsafe(method(stopImport:))]
+        fn stop_import(&self, _sender: Option<&NSObject>) {
+            with_mails(|mails| mails.tell(Event::StopBringing));
+        }
+
         #[unsafe(method(showKeys:))]
         fn show_keys(&self, _sender: Option<&NSObject>) {
             prefs::open(prefs::Tab::Shortcuts, None);
@@ -911,7 +926,11 @@ define_class!(
         /// The words of an entry follow the conversations that it would work on.
         #[unsafe(method(validateMenuItem:))]
         fn validate(&self, item: &NSMenuItem) -> bool {
-            item.action() != Some(sel!(deed:)) || deed::validate(item)
+            match item.action() {
+                Some(action) if action == sel!(deed:) => deed::validate(item),
+                Some(action) if action == sel!(stopImport:) => DOING.get().bringing > 0,
+                _ => true,
+            }
         }
 
         #[unsafe(method(userNotificationCenter:willPresentNotification:withCompletionHandler:))]
@@ -1404,7 +1423,7 @@ pub fn menu() {
             Do("Hide Mailwoot", sel!(hide:), "h", cmd), Do("Hide Others", sel!(hideOtherApplications:), "h", more(Held::Option)), Do("Show All", sel!(unhideAllApplications:), "", none), Line,
             Do("Quit Mailwoot", sel!(terminate:), "q", cmd),
         ]),
-        ("File", vec![Key("New Email", What::New), Key("Check for Mail", What::Refresh), Line, Do("Close Window", sel!(performClose:), "w", cmd), Entry::Deed(Deed::Print)]),
+        ("File", vec![Key("New Email", What::New), Key("Check for Mail", What::Refresh), Line, Do("Import Mail\u{2026}", sel!(importMail:), "", none), Do("Stop Importing", sel!(stopImport:), "", none), Line, Do("Close Window", sel!(performClose:), "w", cmd), Entry::Deed(Deed::Print)]),
         ("Edit", vec![
             Do("Undo", sel!(undo:), "z", cmd), Do("Redo", sel!(redo:), "z", more(Held::Shift)), Line, Do("Cut", sel!(cut:), "x", cmd), Do("Copy", sel!(copy:), "c", cmd),
             Do("Paste", sel!(paste:), "v", cmd), Do("Paste without Style", sel!(pasteAsPlainText:), "v", more(Held::Option | Held::Shift)), Do("Select All", sel!(selectAll:), "a", cmd), Line,

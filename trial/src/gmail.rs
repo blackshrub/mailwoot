@@ -259,7 +259,7 @@ impl Gmail {
                     return Reply::Answer(409, br#"{"error":{"message":"Label name exists or conflicts"}}"#.to_vec());
                 }
                 self.own.insert(id.clone(), name);
-                ok(json!({ "id": id }))
+                ok(json!({ "id": id, "name": body["name"] }))
             }
             (Method::Patch, ["labels", id]) => {
                 self.own.insert((*id).into(), body["name"].as_str().unwrap().into());
@@ -278,11 +278,19 @@ impl Gmail {
                 let below = ask("pageToken").map_or(u64::MAX, hex);
                 let label = ask("labelIds");
                 let text = ask("q");
-                let fits = |id: &u64| text.is_none_or(|text| self.mails[id].marker == text) && self.view(*id).is_some_and(|(_, state)| label.is_none_or(|label| state.labels.as_ref().unwrap().contains(label)));
+                let fits = |id: &u64| text.is_none_or(|text| self.mails[id].marker == text.trim_start_matches("rfc822msgid:")) && self.view(*id).is_some_and(|(_, state)| label.is_none_or(|label| state.labels.as_ref().unwrap().contains(label)));
                 let found: Vec<u64> = self.mails.keys().rev().copied().filter(|id| *id < below && fits(id)).take(self.habits.page + 1).collect();
                 let page = &found[..found.len().min(self.habits.page)];
                 let more = (found.len() > page.len()).then(|| format!("{:x}", page[page.len() - 1]));
                 ok(json!({ "messages": page.iter().map(|id| json!({ "id": format!("{id:x}") })).collect::<Vec<_>>(), "nextPageToken": more }))
+            }
+            // A mail of another program, which nobody sends.
+            (Method::Post, ["messages"]) => {
+                assert_eq!(ask("internalDateSource"), Some("dateHeader"));
+                let labels = names("labelIds");
+                assert!(labels.iter().all(|label| label == "STARRED" || self.own.contains_key(label)), "{labels:?}");
+                let id = self.arrive(&labels.iter().map(String::as_str).collect::<Vec<_>>(), raw.expect("the mail itself"), None);
+                ok(json!({ "id": format!("{id:x}") }))
             }
             (Method::Get, ["messages", id]) if ask("format") == Some("raw") => match self.view(hex(id)) {
                 Some((mail, _)) => ok(json!({ "raw": base64::engine::general_purpose::URL_SAFE.encode(&mail.text) })),

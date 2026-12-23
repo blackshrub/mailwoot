@@ -351,6 +351,6 @@ impl Out {
 }
 
 /// Text as a part of an address.
-fn in_address(text: &str) -> String {
+pub(crate) fn in_address(text: &str) -> String {
     text.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~@".contains(&b) { char::from(b).to_string() } else { format!("%{b:02X}") }).collect()
 }

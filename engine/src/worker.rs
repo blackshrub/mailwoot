@@ -17,6 +17,7 @@ use crate::message::{Message, attached, number};
 use crate::outbox::{Post, Written};
 use crate::people::addresses;
 use crate::rule::Rule;
+use crate::bring::{Brought, Found};
 use crate::store::{Account, Store};
 use crate::sync::{Call, Method, News, Reply, Sync};
 use crate::when;
@@ -86,6 +87,9 @@ pub enum Event {
     Rules(Vec<Rule>),
     /// The same with mails that are here already.
     Rule(Vec<u32>, Rule),
+    /// Mails of other programs shall come into this account, or no more of them.
+    Bring(u16, Vec<Found>),
+    StopBringing,
     /// The person no longer wants this account here. At Gmail everything stays as it is.
     Forget(u16),
     /// Leaves a list with one call. Says whether the sender took it.
@@ -122,6 +126,8 @@ pub enum Tell {
     Labels,
     /// Mails that were put off are back.
     Back(Vec<Mail>),
+    /// All mails of other programs are done.
+    Brought(Brought),
     /// The mail with this marker went out.
     Sent(String),
     /// It did not, or nobody knows. With what Gmail says about it, which may be nothing.
@@ -155,6 +161,9 @@ pub struct Doing {
     pub here: u64,
     /// Gmail has not named all of them yet, so there will be more.
     pub listing: bool,
+    /// So many mails of other programs are done, and so many there are.
+    pub brought: u64,
+    pub bringing: u64,
 }
 
 /// What the system around the engine does for it.
@@ -370,6 +379,13 @@ impl Worker {
         if self.store.writes() != self.counted.1 && now - self.counted.0 >= PAUSE {
             self.counted = (now, self.store.writes());
             (doing.left, doing.here, doing.listing) = self.store.progress()?;
+            let brought = self.store.brought()?;
+            (doing.brought, doing.bringing) = (brought.came + brought.there + brought.failed, brought.all);
+            if brought.all > 0 && brought.is_over() {
+                self.store.end_bringing()?;
+                (doing.brought, doing.bringing) = (0, 0);
+                (self.around.tell)(Tell::Brought(brought));
+            }
         }
         let with_key = || self.each.iter().filter(|own| !own.key.is_empty());
         doing.offline = !self.online || with_key().next().is_some() && with_key().all(|own| own.troubles.max(own.sync.troubles()) > 2);
@@ -423,7 +439,7 @@ impl Worker {
                         None => Request { method, url: format!("{api}/gmail/v1/users/me/{path}"), token, kind: "application/json", body },
                         // Mails go up as they are, which allows large ones and saves a quarter of the bytes.
                         Some(raw) => Request {
-                            method, url: format!("{api}/upload/gmail/v1/users/me/{path}?uploadType=multipart"), token, kind: "multipart/related; boundary=part-of-mail",
+                            method, url: format!("{api}/upload/gmail/v1/users/me/{path}{}uploadType=multipart", if path.contains('?') { '&' } else { '?' }), token, kind: "multipart/related; boundary=part-of-mail",
                             body: Some([
                                 format!("--{MARK}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n").as_bytes(), &body.unwrap_or_default(),
                                 format!("\r\n--{MARK}\r\nContent-Type: message/rfc822\r\n\r\n").as_bytes(), &raw, format!("\r\n--{MARK}--\r\n").as_bytes(),
@@ -658,6 +674,11 @@ impl Worker {
             }
             Event::Blocked(all) => self.blocked = all,
             Event::Quiet(all) => self.quiet = all.into_iter().map(|who| (who, 0)).collect(),
+            Event::Bring(account, mails) => {
+                self.store.bring(account, &mails)?;
+                self.hurry(None);
+            }
+            Event::StopBringing => self.store.stop_bringing()?,
             Event::Rules(all) => self.rules = all,
             Event::Rule(mails, rule) => {
                 let (changed, undo) = self.carry_out(&mails, &rule)?;

@@ -188,6 +188,10 @@ fn have(all: &Value, label: &str) -> usize {
     accounts.flat_map(|one| one["mails"].as_array().into_iter().flatten()).filter(|mail| mail["labels"].as_array().is_some_and(|labels| labels.iter().any(|one| one == label))).count()
 }
 
+fn all(gmail: &Value) -> usize {
+    gmail.as_array().into_iter().flatten().filter_map(|one| Some(one["mails"].as_array()?.len())).sum()
+}
+
 /// Whether nobody has read the open conversation, as the list shows it.
 fn unread() -> Option<bool> {
     let mut is = None;
@@ -203,7 +207,7 @@ fn sent(all: &Value) -> u64 {
 
 type Step = (&'static str, fn(), Good, Of);
 
-const STEPS: [Step; 65] = [
+const STEPS: [Step; 67] = [
     ("start", || (), Here(|| { let mut any = false; with_window(|w| any = w.list.len() > 10); any }), Main),
     ("a click opens a mail", || click(1, Held::empty()), Here(|| { let mut open = false; with_window(|w| open = reader::open_in(&w.window).is_some()); open }), Main),
     ("a flag with its key", || command("s"), Gmail(|before, now| have(now, "STARRED") != have(before, "STARRED")), Nothing),
@@ -266,6 +270,15 @@ const STEPS: [Step; 65] = [
     // SAFETY: a click by hand comes with nobody too.
     ("the rule did it", || _ = front().and_then(|sheet| sheet.defaultButtonCell()).inspect(|button| unsafe { button.performClick(None) }), Gmail(|before, now| have(now, "STARRED") > have(before, "STARRED")), Main),
     ("the rule taken back", || { shut(); keys::run(What::Undo); settings::change(|settings| settings.rules.clear()); crate::deed::tell_own_rules(); }, Gmail(|before, now| have(now, "STARRED") < have(before, "STARRED")), Nothing),
+    ("mail of another app", || {
+        let file = std::env::temp_dir().join("Old letters.mbox");
+        let letter = |n: u32| format!("From x\nMessage-ID: <letter{n}@else.example>\nFrom: Marta Lind <marta@else.example>\nDate: Tue, {n} May 2018 09:30:00 +0200\nSubject: Letter {n} from Lisbon\nContent-Type: text/plain\n\nThe light here is wonderful.\n\n");
+        if std::fs::write(&file, (1..=3).map(letter).collect::<String>()).is_ok() {
+            crate::import::look(vec![file]);
+        }
+    }, Here(|| front().is_some_and(|window| window.sheetParent().is_some())), Front),
+    // SAFETY: as above.
+    ("it is imported", || _ = front().and_then(|sheet| sheet.defaultButtonCell()).inspect(|button| unsafe { button.performClick(None) }), Gmail(|before, now| all(now) >= all(before) + 3), Main),
     ("mark all as read", || with_window(|w| crate::read_all(w.place())), Here(|| sheet().is_some()), Front),
     ("not all as read", shut, Here(|| sheet().is_none()), Nothing),
     ("the first window", crate::welcome::open, Here(crate::welcome::is_open), Front),

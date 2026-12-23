@@ -147,7 +147,7 @@ impl Server {
             return (200, answer.to_string().into_bytes());
         }
         let mark = kind.split_once("boundary=").map(|(_, mark)| format!("--{mark}")).unwrap_or_default();
-        if let Some(path) = path.strip_prefix("/upload").and_then(|path| path.strip_suffix("?uploadType=multipart")) {
+        if let Some(path) = path.strip_prefix("/upload").and_then(|path| path.strip_suffix("uploadType=multipart")).map(|path| path.trim_end_matches(|c| c == '?' || c == '&')) {
             let parts: Vec<&str> = text.split(&format!("{mark}\r\n")).skip(1).map(|part| part.split_once("\r\n\r\n").expect("a complete part").1).collect();
             let raw = parts[1].strip_suffix(&format!("\r\n{mark}--\r\n")).expect("the last mark");
             return self.one(method, path, token, Some(parts[0].trim_end().into()), Some(raw.into()));
@@ -277,6 +277,8 @@ mod tests {
         now: i64,
         /// Mails that the person hears about.
         new: Cell<usize>,
+        /// After so many mails of other programs the answer to one is lost.
+        lose: u32,
     }
 
     impl World {
@@ -300,7 +302,9 @@ mod tests {
                     self.server.accounts.iter_mut().for_each(|account| account.gmail.now = self.now);
                     let path = request.url.strip_prefix("http://google").unwrap();
                     let (code, body) = self.server.answer(request.method, path, request.kind, &request.token, &request.body.unwrap_or_default());
-                    done(Reply::Answer(code, body));
+                    let ups = path.contains("internalDateSource") && self.lose > 0;
+                    self.lose -= u32::from(ups);
+                    done(if ups && self.lose == 0 { Reply::Lost } else { Reply::Answer(code, body) });
                 }
             }
         }
@@ -318,6 +322,7 @@ mod tests {
                     Tell::Labels => {}
                     Tell::Sent(marker) => rest.push(format!("sent {marker}")),
                     Tell::Unsent(marker, why) => rest.push(format!("unsent {marker}: {why}")),
+                    Tell::Brought(brought) => rest.push(format!("brought {}", brought.all)),
                     Tell::Late(marker) => rest.push(format!("late {marker}")),
                     Tell::Accounts(accounts) => rest.push(format!("{} accounts", accounts.len())),
                     Tell::SignIn(address) => rest.push(format!("sign in {address}")),
@@ -348,7 +353,7 @@ mod tests {
         let keys: Keys = (0..count).map(|n| (format!("user{n}@mail.example"), format!("key-{n}"))).collect();
         let worker = Worker::new(Store::open(&dir.join("mail.db")).unwrap(), words, google, keys, around, back.clone()).unwrap();
         let store = Store::open(&dir.join("mail.db")).unwrap();
-        (World { worker, server, sent, told, events, now: START, new: Cell::new(0) }, store, back, dir)
+        (World { worker, server, sent, told, events, now: START, new: Cell::new(0), lose: 0 }, store, back, dir)
     }
 
     /// Files, originals and drafts make the whole way: written by the engine, kept by Gmail, and read by the engine again.
@@ -470,7 +475,7 @@ mod tests {
         // Twenty accounts are known from before, one signs in now.
         let keys: Keys = (0..20).map(|n| (format!("user{n}@mail.example"), format!("key-{n}"))).collect();
         let worker = Worker::new(Store::open(&dir.join("mail.db")).unwrap(), words.clone(), google, keys, around, back.clone()).unwrap();
-        let mut world = World { worker, server: Server::new(22, 30, START), sent, told, events, now: START, new: Cell::new(0) };
+        let mut world = World { worker, server: Server::new(22, 30, START), sent, told, events, now: START, new: Cell::new(0), lose: 0 };
         assert_eq!(world.told().1.last().unwrap(), "20 accounts");
         let token = format!(r#"{{"access_token":"access-20-1","expires_in":3599,"refresh_token":"key-20","scope":"https://mail.google.com/"}}"#);
         world.server.accounts[20].token = 1;
@@ -611,6 +616,29 @@ mod tests {
         world.pass(20_000);
         assert_eq!(labels(&world, single), ["INBOX", "UNREAD"]);
         back.send(Event::Rules(vec![])).unwrap();
+        world.told();
+
+        // Mail of another program comes in with its labels, as read and outside the Inbox. What Gmail has already does not come again, and
+        // neither does a mail whose answer was lost, or anything when the person does it all once more.
+        let folder = dir.join("Old Mail");
+        std::fs::create_dir_all(&folder).unwrap();
+        let old = |n: u32, more: &str| format!("From x\nMessage-ID: <old{n}@else.example>\n{more}From: Else <else@else.example>\nSubject: Old {n}\nContent-Type: text/plain\n\nold {n}\n\n");
+        std::fs::write(folder.join("Trips"), (0..30).map(|n| old(n, if n == 3 { "X-Status: F\n" } else { "" })).collect::<String>() + &old(99, "").replace("old99@else", "1@shop")).unwrap();
+        let bring = || engine::bring::look(std::slice::from_ref(&folder), &mut |_| true).mails;
+        let (before, ended) = (world.server.accounts[7].gmail.all().len(), |world: &World| world.told.take().into_iter().find_map(|tell| if let Tell::Brought(brought) = tell { Some(brought) } else { None }));
+        assert_eq!(bring().len(), 31);
+        back.send(Event::Bring(seven, bring())).unwrap();
+        world.lose = 5;
+        world.pass(600_000);
+        assert_eq!(ended(&world), Some(engine::bring::Brought { came: 29, there: 2, failed: 0, all: 31 }));
+        assert_eq!(world.server.accounts[7].gmail.all().len(), before + 30);
+        let trips = store.labels(seven).unwrap().into_iter().find(|label| label.2 == "Imported/Old Mail/Trips").unwrap();
+        let came: Vec<u32> = (1..5000).filter(|id| store.labels_of(*id).is_ok_and(|labels| labels.contains(&trips.0))).collect();
+        assert_eq!((came.len(), came.iter().filter(|id| store.mail(**id).unwrap().flags & FLAGGED != 0).count()), (30, 1));
+        assert!(came.iter().all(|id| store.mail(*id).unwrap().flags & (INBOX | UNREAD) == 0));
+        back.send(Event::Bring(seven, bring())).unwrap();
+        world.pass(60_000);
+        assert_eq!((ended(&world), world.server.accounts[7].gmail.all().len()), (Some(engine::bring::Brought { came: 0, there: 31, failed: 0, all: 31 }), before + 30));
         world.told();
 
         // A mail that is written: a draft that follows every change, a send that is taken back in time, and one that is not.

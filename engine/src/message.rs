@@ -111,7 +111,7 @@ fn decode(bytes: &[u8], named: &str) -> String {
 }
 
 /// `=?UTF-8?B?...?=` in a header. Text without such words stays as it is.
-fn words(value: &str) -> String {
+pub(crate) fn words(value: &str) -> String {
     let mut out = String::new();
     let mut rest = value;
     let mut after_word = false;

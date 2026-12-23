@@ -2,6 +2,7 @@
 //! and `people` suggests whom to write to. `sync` keeps all of it the same as Gmail, with `changes` for what the person did and `outbox`
 //! for what they sent. `worker` runs that for all accounts at once, and `google` signs in.
 pub mod bits;
+pub mod bring;
 pub mod changes;
 pub mod code;
 pub mod compose;
