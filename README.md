@@ -76,6 +76,10 @@ If you could press that fast, a blink would be long enough for six mails, 18 fol
 - **0.24 s** from the start to the first picture, with 60,000 mails in 21 accounts
 - **4.7 MB** for the whole program, with its three engines inside
 - **0 servers** of ours between you and Gmail
+- **0 of 65,826 mails** lost or sent twice, and **0 of 355,753 clicks** undone, while the connection swallowed 241,579 answers and the program was killed 26,247 times
+- **3,079,643 broken mails** read without a single crash. The slowest took 38 ms
+- **0 addresses** contacted by the [HTTPLeaks](https://github.com/cure53/HTTPLeaks) page once pictures are off. WebKit by itself went to 93
+- **0 known holes** in the 129 libraries that Mailwoot is made of
 
 [Where each of them comes from](docs/benchmarks.md#figures-without-a-rival)
 

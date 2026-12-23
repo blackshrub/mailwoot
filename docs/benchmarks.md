@@ -234,6 +234,20 @@ Nobody else has been timed at these beside us yet. They come from our own runs.
 | 76 of 76 searches before the next picture | Every input of the [search race](#searching). The slowest took 2.105 ms |
 | 4.7 MB for the program | 4,666,736 bytes, the file that `tools/mac/build.sh build` made on 23 December 2026. It uses SQLite, Core Text and WebKit from macOS |
 
+## Reliability and safety
+
+Run on our server on 23 December 2026, with the engine that the app uses. No other mail app has been through the first three tests yet.
+
+| Test | Result | How it works |
+| --- | --- | --- |
+| 40,000 invented accounts | No mail lost, none sent twice, no click undone | [trial](../trial/src/main.rs) plays a person who clicks, writes and sends against an invented Gmail. That Gmail loses answers, shows old states, and sometimes says yes without doing it. The program is killed at any moment. 355,753 clicks, 65,826 mails sent, 241,579 answers lost, 26,247 kills. At the end every mail, label and draft has to be as the person wanted it, here and at Gmail |
+| 3,079,643 broken mails | No crash, the slowest took 38 ms | `trial fuzz` takes a mail apart at random and gives it to every reader: the mail itself, its page at two widths, addresses, invitations and the search. Built with checks for overflowing numbers |
+| [HTTPLeaks](https://github.com/cure53/HTTPLeaks) of Cure53, version 21b147c | Pictures off: 0 addresses. Pictures on: 53, all of them pictures | One page with 285 ways to make a mail program call a server. The same WebKit (Playwright 2405) without our rules goes to 93 addresses, with scripts, fonts and style sheets among them. Measured on Linux, and not yet on a Mac |
+| Known holes in libraries | 0 in 129 libraries | [Trivy](https://github.com/aquasecurity/trivy) 0.77.0 on `Cargo.lock`, with its list of 23 December 2026. The same scan of `app/package-lock.json` in Mailspring 2.0.2 (28de43e) finds 73 in 528 libraries, 4 of them critical. A hole in a library does not have to be one in the app |
+
+These tests found faults of ours before they came out like this. In 20,000 accounts one label came back after it had been taken off. A mail could make its page endlessly high, and an invitation could
+overflow a number. All three were corrected on the same day, and the figures are from after that.
+
 ## Where we use what the others use
 
 - **Mail store.** SQLite holds accounts, drafts, labels and the outbox, as in most of the apps above. Its transactions keep this data whole when the app or the Mac stops half way.
@@ -242,4 +256,11 @@ Nobody else has been timed at these beside us yet. They come from our own runs.
 
 ## Run it yourself
 
-[race/README.md](../race/README.md) has the steps for both races.
+[race/README.md](../race/README.md) has the steps for both races. The tests of reliability run like this: a thousand accounts, a minute of broken mails, and the addresses that a page would fetch.
+
+```sh
+cargo build --release -p trial
+target/release/trial 1000
+target/release/trial fuzz 60 1
+target/release/trial leaks leak.html
+```
