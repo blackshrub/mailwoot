@@ -1,12 +1,134 @@
-:root { color-scheme: light dark; --ink: #14202f; --soft: #536273; --ground: #fff; --line: #dce3ea; --link: #0a5fc9 }
-@media (prefers-color-scheme: dark) { :root { --ink: #ecf2f8; --soft: #9dacbc; --ground: #10161e; --line: #26313d; --link: #6db8ff } }
+@font-face { font-family: Funnel; src: url(/funnel.woff2) format("woff2"); font-weight: 300 800; font-display: swap }
+:root {
+  color-scheme: light dark;
+  --ground: #fff; --ink: #0b1b33; --soft: #4c5f79; --line: #dbe5f1; --link: #0a55d6; --panel: #eef5fd;
+  --paper-top: #59c3ff; --paper-low: #0a5cf0; --fold: #0b4fd0; --fold-ink: #fff; --fold-soft: #d6e6ff; --bar: #ffffff70; --shade: #04318a59;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --ground: #0d1420; --ink: #edf3fb; --soft: #a3b5cc; --line: #243349; --link: #7dbbff; --panel: #141e2e;
+    --paper-top: #2f86d8; --paper-low: #0b3fae; --fold: #0b2f7a; --fold-soft: #b9d1f7; --bar: #ffffff5c; --shade: #0009;
+  }
+}
 * { box-sizing: border-box }
-body { margin: 0; padding: clamp(32px, 8vw, 88px) 24px; background: var(--ground); color: var(--ink); font: 17px/1.6 -apple-system, "Segoe UI", system-ui, sans-serif }
-main { max-width: 38rem; margin: 0 auto }
-img { display: block; width: 88px; height: auto; margin-bottom: 20px }
-h1 { margin: 0 0 12px; font-size: 34px; line-height: 1.2; letter-spacing: -.02em }
-h2 { margin: 36px 0 6px; font-size: 19px; line-height: 1.35 }
-p { margin: 0 0 14px }
-.lead { font-size: 20px; line-height: 1.5 }
-footer { margin-top: 44px; padding-top: 18px; border-top: 1px solid var(--line); color: var(--soft); font-size: 15px }
-a { color: var(--link); text-underline-offset: 3px }
+html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; scroll-behavior: smooth }
+body { margin: 0; background: var(--ground); color: var(--ink); font: 17px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; overflow-x: clip }
+h1, h2, h3, .name { font-family: Funnel, -apple-system, "Segoe UI", system-ui, sans-serif; text-wrap: balance }
+h2 { margin: 0; font-size: clamp(30px, 4vw, 44px); line-height: 1.1; letter-spacing: -.025em; font-weight: 580 }
+h3 { margin: 0; font-size: 26px; line-height: 1.2; letter-spacing: -.015em; font-weight: 580 }
+p { margin: 0; text-wrap: pretty }
+a { color: var(--link); text-underline-offset: 3px; text-decoration-thickness: 1px }
+a:hover { text-decoration-thickness: 2px }
+:focus-visible { outline: 3px solid var(--link); outline-offset: 3px; border-radius: 6px }
+img { display: block; max-width: 100%; height: auto }
+.in { width: min(1120px, 100% - 48px); margin-inline: auto }
+
+/* The page is the envelope of the icon: a flap from the top edge, the paper behind it, and a fold in front of the letter. */
+.envelope { position: relative; overflow: clip; background: linear-gradient(var(--paper-top), var(--paper-low) 88%) }
+.flap { position: relative; z-index: 1; background: var(--ground); padding-bottom: 8px }
+.top { display: flex; align-items: center; justify-content: space-between; gap: 24px; padding: 22px 0 }
+.name { display: flex; align-items: center; gap: 12px; font-size: 25px; font-weight: 580; letter-spacing: -.02em; color: inherit; text-decoration: none }
+.name img { width: 44px; height: 44px }
+.top nav { display: flex; gap: 28px }
+.top nav a { color: var(--soft); text-decoration: none; padding: 8px 0 }
+.top nav a:hover { color: var(--ink); text-decoration: underline }
+.say { text-align: center; padding: clamp(28px, 5vw, 60px) 0 0 }
+h1 { margin: 0 auto; max-width: 24ch; font-size: clamp(38px, 6vw, 76px); line-height: 1.03; letter-spacing: -.036em; font-weight: 600 }
+h1 span { white-space: nowrap }
+.say p { margin: 22px auto 0; max-width: 37rem; font-size: 20px; line-height: 1.45; color: var(--soft) }
+.go { display: inline-flex; align-items: center; min-height: 50px; margin-top: 28px; padding: 0 26px; border-radius: 25px; background: #0a5cf0; color: #fff; font-size: 17px; font-weight: 600; text-decoration: none; transition: background .15s, transform .15s }
+.go:hover { background: #084bc6 }
+.go:active { transform: scale(.97) }
+.say .small { margin-top: 14px; font-size: 16px }
+.edge { display: block; position: relative; width: 100%; height: clamp(90px, 17vw, 250px); margin-top: -1px; fill: var(--ground); filter: drop-shadow(0 12px 14px var(--shade)) }
+.letter { position: relative; width: min(1120px, 100% - 48px); margin: calc(-1 * clamp(56px, 13.6vw, 206px)) auto 0; animation: rise .9s cubic-bezier(.16, 1, .3, 1) both }
+.letter img { width: 100%; filter: drop-shadow(0 2px 3px #04318a4d) drop-shadow(0 30px 46px #04206273) }
+@keyframes rise { from { transform: translateY(110px) } }
+.fold { display: block; position: relative; width: 100%; height: clamp(80px, 17vw, 250px); margin-top: calc(-1 * clamp(64px, 14vw, 206px)); margin-bottom: -1px; fill: var(--fold); filter: drop-shadow(0 -10px 16px #04206259) }
+
+.race { background: var(--fold); color: var(--fold-ink); padding: 24px 0 96px }
+.race .head { display: grid; grid-template-columns: 1fr auto; gap: 24px 48px; align-items: end }
+.race p { color: var(--fold-soft); max-width: 41rem }
+.race .head p { margin-top: 16px; font-size: 19px }
+.clock { font: 580 clamp(34px, 5vw, 56px)/1 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; font-variant-numeric: tabular-nums; letter-spacing: -.02em; white-space: nowrap; min-width: 5.2em; text-align: right }
+.clock small { font-size: .5em; font-weight: 500; letter-spacing: 0; color: var(--fold-soft) }
+.lanes { list-style: none; margin: 40px 0 0; padding: 0 }
+.lanes li { display: grid; grid-template-columns: 9.2rem 1fr; align-items: center; gap: 20px; height: 42px; border-top: 1px solid #ffffff2b }
+.lanes li:last-child { border-bottom: 1px solid #ffffff2b }
+.track { position: relative; margin-right: 5rem; height: 16px }
+.bar { display: block; height: 100%; width: calc(var(--ms) / 9.65 * 100%); min-width: 4px; border-radius: 3px; background: var(--bar); transform-origin: left }
+.time { position: absolute; top: 50%; left: calc(var(--ms) / 9.65 * 100% + 10px); translate: 0 -50%; font-variant-numeric: tabular-nums; white-space: nowrap }
+.ours { font-weight: 650 }
+.ours .bar { background: #fff }
+.run .bar { animation: run calc(var(--ms) * 1s) linear both }
+.run .time { animation: show .2s calc(var(--ms) * 1s) both }
+@keyframes run { from { transform: scaleX(0) } }
+@keyframes show { from { opacity: 0 } }
+.again { min-height: 44px; padding: 0 20px; border: 1.5px solid #ffffff80; border-radius: 22px; background: none; color: inherit; font: inherit; font-size: 16px; font-weight: 600; cursor: pointer; transition: background .15s, transform .15s }
+.again:hover { background: #ffffff24 }
+.again:active { transform: scale(.97) }
+.race :focus-visible { outline-color: #fff }
+.under { display: flex; flex-wrap: wrap; gap: 24px 48px; align-items: center; justify-content: space-between; margin-top: 28px }
+.under p { font-size: 16px }
+
+.does { padding: 104px 0 0 }
+.row { display: grid; grid-template-columns: 5fr 7fr; gap: 24px 72px; align-items: center; margin-top: 64px }
+.row p { margin-top: 12px; color: var(--soft); font-size: 18px }
+.row figure { margin: 0; border-radius: 18px; background: var(--panel); padding: 32px 32px 0; overflow: hidden; height: 400px }
+.row img { width: 100%; border-radius: 12px 12px 0 0; box-shadow: 0 1px 2px #0b2f6b33, 0 14px 34px #0b2f6b24 }
+.row .slim img { max-width: 430px; margin-inline: auto }
+.also { margin-top: 88px; display: grid; grid-template-columns: 5fr 7fr; gap: 24px 72px }
+.also ul { margin: 0; padding: 0; list-style: none; columns: 2; column-gap: 40px }
+.also li { padding: 9px 0; break-inside: avoid }
+
+.numbers { margin-top: 104px; display: grid; grid-template-columns: 5fr 7fr; gap: 32px 72px }
+.numbers p { margin-top: 16px; color: var(--soft) }
+table { width: 100%; border-collapse: collapse }
+th, td { padding: 13px 0; border-top: 1px solid var(--line); text-align: left; font-weight: 400; vertical-align: baseline }
+tr:last-child > * { border-bottom: 1px solid var(--line) }
+td { text-align: right; font-weight: 650; font-variant-numeric: tabular-nums; white-space: nowrap; padding-left: 20px }
+.open td { font-weight: 400; color: var(--soft) }
+
+.gmail { margin-top: 104px; background: var(--panel); padding: 80px 0 }
+.gmail dl { margin: 40px 0 0; display: grid; grid-template-columns: 5fr 7fr; gap: 0 72px }
+.gmail dt { font-weight: 650; padding: 18px 0; border-top: 1px solid var(--line) }
+.gmail dd { margin: 0; padding: 18px 0; border-top: 1px solid var(--line); color: var(--soft) }
+.gmail p { margin-top: 28px }
+
+footer { padding: 40px 0 56px; color: var(--soft); font-size: 15px }
+footer .in { display: flex; flex-wrap: wrap; gap: 14px 40px; justify-content: space-between }
+footer nav { display: flex; flex-wrap: wrap; gap: 6px 26px }
+footer p { max-width: 38rem }
+
+.words { width: min(40rem, 100% - 48px); margin: 24px auto 0; padding-bottom: 48px }
+.words h1 { max-width: none; margin: 0; font-size: clamp(36px, 6vw, 52px); letter-spacing: -.03em }
+.words h2 { margin: 40px 0 8px; font-size: 22px; line-height: 1.3; letter-spacing: -.01em }
+.words p { margin-top: 12px }
+.words .lead { margin-top: 18px; font-size: 20px; line-height: 1.45; color: var(--soft) }
+.bare { border-top: 1px solid var(--line) }
+
+@media (max-width: 860px) {
+  .top nav a:first-child { display: none }
+  .race { padding: 16px 0 72px }
+  .race .head { grid-template-columns: 1fr }
+  .clock { text-align: left }
+  .lanes li { grid-template-columns: 1fr; gap: 0; height: auto; padding: 9px 0 13px }
+  .row, .also, .numbers, .gmail dl { grid-template-columns: 1fr }
+  .row { margin-top: 56px }
+  .row figure { height: auto; padding: 20px 20px 0; max-height: 360px }
+  .does, .numbers, .gmail { margin-top: 72px }
+  .does { padding: 0 }
+  .gmail { padding: 56px 0 }
+  .gmail dd { border-top: 0; padding-top: 0 }
+  .gmail dt { padding-bottom: 6px }
+}
+@media (max-width: 600px) {
+  .in, .words { width: calc(100% - 40px) }
+  .letter { width: 150%; margin-left: 20px }
+  .also ul { columns: 1 }
+  .fold { margin-top: -84px }
+}
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto }
+  *, ::before, ::after { animation: none !important; transition: none !important }
+}

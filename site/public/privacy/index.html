@@ -3,30 +3,42 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="robots" content="noindex">
 <title>Privacy policy for Mailwoot</title>
+<meta name="description" content="What Mailwoot reads from your Gmail account, where it is kept, and how to remove it.">
+<link rel="canonical" href="https://mailwoot.com/privacy/">
 <link rel="icon" href="/icon.png">
+<link rel="apple-touch-icon" href="/logo-512.png">
+<link rel="preload" href="/funnel.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
-<main>
+<header class="in top">
+<a class="name" href="/"><img src="/icon.png" width="44" height="44" alt="">Mailwoot</a>
+<nav aria-label="Main"><a href="/#gmail">Your Gmail</a><a href="/privacy/" aria-current="page">Privacy</a><a href="https://github.com/blackshrub/mailwoot">GitHub</a></nav>
+</header>
+<main class="words">
 <h1>Privacy policy</h1>
-<p>This is the policy for Mailwoot, a mail app for the Mac. It was last changed on 23 December 2026.</p>
+<p class="lead">This is the policy for Mailwoot, a mail app for the Mac, and for the website mailwoot.com. It was last changed on 23 December 2026.</p>
 <h2>What Mailwoot reads</h2>
 <p>For each Google account you add: its address, and its mail with attachments and labels. Mailwoot uses this to show, search, sort and send your mail. It has no other use for it.</p>
+<h2>What it changes</h2>
+<p>Mailwoot writes to your Gmail account when you act in the app: when you send, answer or save a draft, and when you archive, label, flag, trash or open a mail. It has no permission to delete mail for good.</p>
 <h2>Where it goes</h2>
-<p>Your mail is copied to your Mac and stays there. The key that Google gives Mailwoot for your account is kept in the macOS Keychain. Mailwoot talks to Google directly and has no server of its own, so the people who make it cannot see your mail. Nothing is sold, used for ads or used to train AI.</p>
-<p>When you open a mail, Mailwoot fetches the pictures in it from the internet. The server of the sender can then see that the mail was opened, when, and from which network address. Mails that you do not open fetch nothing.</p>
+<p>Your mail is copied to your Mac and stays there. The key that Google gives Mailwoot for your account is kept in the macOS Keychain. Mailwoot talks to Google directly and has no server of its own, so the people who make it cannot see your mail. Nothing is sold, shared, used for ads or used to train AI.</p>
+<p>When you open a mail, Mailwoot fetches the pictures in it from the internet. The server of the sender can then see that the mail was opened, when, and from which network address. Mails that you do not open fetch nothing. You can turn this off in Settings.</p>
 <p>When you press Unsubscribe, Mailwoot tells the address that the sender put in the mail for this, or writes a mail to it from your account. It does so only when you press it.</p>
 <h2>Google's rules</h2>
 <p>Mailwoot's use and transfer of information received from Google APIs adheres to the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including the Limited Use requirements.</p>
-<h2>How to stop</h2>
-<p>Remove Mailwoot under <a href="https://myaccount.google.com/connections">your Google account's connections</a>. It can then no longer reach your mail. To erase the copy on your Mac, delete the folder <em>Library/Application Support/local.email</em> in your home folder.</p>
+<h2>How long it is kept, and how to remove it</h2>
+<p>The copy on your Mac stays until you remove it. Remove Mailwoot under <a href="https://myaccount.google.com/connections">your Google account's connections</a>, and it can no longer reach your mail. To erase the copy on your Mac, delete the folder <em>Library/Application Support/local.email</em> in your home folder.</p>
 <h2>This website</h2>
-<p>It sets no cookies. The web server keeps a normal log of visits with the time, the page and the network address.</p>
+<p>It sets no cookies and has no trackers. The web server keeps a normal log of visits with the time, the page and the network address.</p>
 <h2>Questions</h2>
-<p>Write to the support address that Google shows when you sign in to Mailwoot.</p>
-<footer><a href="/">Mailwoot</a></footer>
+<p>Write to the support address that Google shows when you sign in to Mailwoot, or <a href="https://github.com/blackshrub/mailwoot/issues">open an issue on GitHub</a>. Everybody can read what is written on GitHub, so leave your mail out of it.</p>
 </main>
+<footer class="bare"><div class="in">
+<p>Gmail is a trademark of Google LLC. Mailwoot is not made or endorsed by Google.</p>
+<nav aria-label="More"><a href="/">Mailwoot</a><a href="https://github.com/blackshrub/mailwoot">Source code</a></nav>
+</div></footer>
 </body>
 </html>

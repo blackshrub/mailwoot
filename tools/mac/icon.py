@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Draws the icon of the app: the whole icon is an envelope, its folds are sheets that lie over each other. usage: icon.py <Mailwoot.icns> <icon.png> [preview.png]"""
+"""Draws the icon of the app: the whole icon is an envelope, its folds are sheets that lie over each other. usage: icon.py <Mailwoot.icns> <icon.png> [preview.png], or for the square
+logos of the website: icon.py logo site/public"""
+import re
 import subprocess
 import sys
 import tempfile
@@ -47,6 +49,21 @@ def draw(svg):
                         '--window-size=1024,1024', f'--screenshot={shot}', f'file://{page}'], check=True, capture_output=True, timeout=30)
         return Image.open(shot).convert('RGBA')
 
+
+def logo():
+    """The same envelope from edge to edge of a square, for places that cut it themselves, such as Google's sign-in page. The flap is tinted, so that
+    it does not vanish on a white page."""
+    flat = icon().replace(f'<path d="{shape()}"/></clipPath>', '<rect x="100" y="100" width="824" height="824"/></clipPath>')
+    flat = re.sub(r'<path d="[^"]*" fill="none" stroke="url\(#rim\)" stroke-width="6"/>', '', flat).replace('<g filter="url(#ground)">', '<g>')
+    flat = flat.replace('<stop stop-color="#fff"/><stop offset="1" stop-color="#dcebff"/>', '<stop offset=".1" stop-color="#a9ccff"/><stop offset="1" stop-color="#f1f7ff"/>')
+    return flat.replace('viewBox="0 0 1024 1024"', 'viewBox="100 100 824 824"')
+
+
+if sys.argv[1] == 'logo':
+    square = draw(logo()).convert('RGB')
+    for n in (120, 512):
+        square.resize((n, n), Image.LANCZOS).save(f'{sys.argv[2]}/logo-{n}.png', optimize=True)
+    sys.exit()
 
 full = draw(icon())
 sizes = {n: full.resize((n, n), Image.LANCZOS) for n in (16, 32, 64, 128, 256, 512)}

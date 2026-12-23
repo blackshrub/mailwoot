@@ -79,32 +79,35 @@ MacBook Pro with M4 Pro, macOS 27.2, 120 Hz, a window of 1728 x 1084 points, 60,
 
 | | Middle | Slowest 5 % | Worst |
 | --- | --- | --- | --- |
-| Click to the next mail, 29 times | 18.3 ms | 31.8 ms | 32.8 ms |
-| Click to a mail far away, 30 times | 24.7 ms | 34.5 ms | 39.2 ms |
-| A key in the search field to the new list | 4.9 ms | 5.7 ms | 18.0 ms |
-| Another folder or account | 8.0 ms | 15.7 ms | 15.8 ms |
-| Start to the first picture, 5 times | 294 ms | | 297 ms |
+| Click to the next mail, 29 times | 20.5 ms | 26.9 ms | 27.0 ms |
+| Click to a mail far away, 30 times | 26.8 ms | 30.6 ms | 39.2 ms |
+| A key in the search field to the new list | 3.9 ms | 5.2 ms | 20.4 ms |
+| Another folder or account | 5.9 ms | 12.5 ms | 15.1 ms |
+| Start to the first picture, 5 times | 296 ms | | 299 ms |
 
 | Memory | |
 | --- | --- |
-| After 60 mails were read | 84 MB |
-| The window covered or hidden | 85 MB |
+| After 60 mails were read | 63 MB |
+| The most it took at any moment | 80 MB |
+| The window covered or hidden | 63 MB |
 | Started again without a window, 3 seconds later | 22 MB |
-| The window made again after that | 51 MB |
+| The window made again after that | 47 MB |
 
-Scrolling through the list at four speeds and through a mail takes 1,800 pictures. This run missed 3. In the trial the app starts itself again 2 seconds after the window was closed instead of 120.
+Scrolling through the list at four speeds and through a mail takes 1,800 pictures. This run missed 5. In the trial the app starts itself again 2 seconds after the window was closed instead of 120.
 
-**These figures are higher than the ones before.** The day before, a plain window of the same size took 59 MB after 60 mails, went to the next mail in 14.6 ms and started in 230 ms. Two things changed. The invented newsletters now have pictures that show. They were SVG before, which macOS does not read here, so they stayed empty and cost nothing. And the window has the toolbar, sidebar and glass of macOS 27.
+**What changed since the run an hour before.** Memory after 60 mails went from 84 to 63 MB, and the most at any moment from 143 to 80 MB. A newsletter on a coloured ground used to take four bytes for each point of that ground. Now each band of the window is cut into parts, and a part of one colour takes nothing. The pictures of a mail also go when the mail does. The click did not get faster: it was 18.3 ms then and is 20.5 ms now. Of those, 10.4 ms are drawing on one core.
 
-**What each part of the new look costs.** The app was started four times without each part, in turns. These are the middle values.
+The day before, a plain window of the same size took 59 MB after 60 mails, went to the next mail in 14.6 ms and started in 230 ms. The pictures in the invented newsletters stayed empty in that run, and the window did not yet have the toolbar, sidebar and glass of macOS 27.
 
-| Left out | First picture | Memory after the start |
+**What the toolbar of macOS costs.** The app was started four times each way, in turns. These are the middle values.
+
+| | First picture | Memory after the start |
 | --- | --- | --- |
-| Nothing | 295 ms | 51 MB |
-| The toolbar | 217 ms | 40 MB |
-| The search field | 280 ms | 48 MB |
-| The sidebar of macOS | 286 ms | 48 MB |
-| The symbols | 294 ms | 48 MB |
+| The whole window | 295 ms | 45.5 MB |
+| With the toolbar, without its buttons and search field | 238 ms | 37 MB |
+| Without a toolbar | 239 ms | 36 MB |
+
+So the toolbar itself is free, and what we put in it is not. In the run before, leaving out the sidebar of macOS saved 9 ms and 3 MB, and leaving out the symbols saved 1 ms and 3 MB.
 
 To repeat it: [tools/mac/memory.sh](../tools/mac/memory.sh).
 

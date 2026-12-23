@@ -3,23 +3,153 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="robots" content="noindex">
-<title>Mailwoot for Mac</title>
+<title>Mailwoot, a Gmail app for the Mac</title>
+<meta name="description" content="Mailwoot puts all your Gmail accounts in one Mac window. It is written in Rust, with its own engines to draw, search and list mail, and it is open source.">
+<link rel="canonical" href="https://mailwoot.com/">
 <link rel="icon" href="/icon.png">
+<link rel="apple-touch-icon" href="/logo-512.png">
+<meta property="og:title" content="Mailwoot, a Gmail app for the Mac">
+<meta property="og:description" content="All your Gmail accounts in one Mac window, with its own engines to draw, search and list mail.">
+<meta property="og:url" content="https://mailwoot.com/">
+<meta property="og:type" content="website">
+<meta property="og:image" content="https://mailwoot.com/img/share.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0d1420" media="(prefers-color-scheme: dark)">
+<link rel="preload" href="/funnel.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
+<div class="envelope">
+<header class="flap">
+<div class="in top">
+<a class="name" href="/"><img src="/icon.png" width="44" height="44" alt="">Mailwoot</a>
+<nav aria-label="Main"><a href="#gmail">Your Gmail</a><a href="/privacy/">Privacy</a><a href="https://github.com/blackshrub/mailwoot">GitHub</a></nav>
+</div>
+<div class="in say">
+<h1>The Fastest &amp; Most <span>Resource-Efficient</span> macOS Mail Client Ever Made</h1>
+<p>Mailwoot is a Gmail app for the Mac. It puts all your accounts in one window, and the next mail is laid out before you click it.</p>
+<a class="go" href="https://github.com/blackshrub/mailwoot">See the code on GitHub</a>
+<p class="small">There is no download yet. <a href="#numbers">What we raced, and what we still have to</a></p>
+</div>
+</header>
+<svg class="edge" viewBox="0 0 1440 250" preserveAspectRatio="none" aria-hidden="true"><path d="M0 0H1440C1330 6 1246 46 1176 76L812 226Q720 262 628 226L264 76C194 46 110 6 0 0Z"/></svg>
+<div class="letter"><picture><source media="(max-width: 600px)" srcset="/img/window-phone.webp" width="1500" height="1414"><img src="/img/window.webp" width="2200" height="1380" fetchpriority="high" alt="The window of Mailwoot: the accounts at the left, the list of mails beside them, and an open invoice with pictures."></picture></div>
+<svg class="fold" viewBox="0 0 1440 250" preserveAspectRatio="none" aria-hidden="true"><path d="M0 250V214L628 24Q720 -12 812 24L1440 214V250Z"/></svg>
+</div>
+
 <main>
-<img src="/icon.png" width="88" height="88" alt="">
-<h1>Mailwoot</h1>
-<p class="lead">Mailwoot is a mail app for the Mac. It puts all your Gmail accounts in one window.</p>
-<h2>Signing in</h2>
-<p>You add an account on Google's own page in your browser. Mailwoot never sees your password.</p>
-<h2>What it may do with your mail</h2>
-<p>Google asks you to let Mailwoot read, write, sort and send mail. It can put mail in the Trash, but it has no permission to empty it. It reads your mail so that you can see it and search it on your Mac. It changes or sends something only when you tell it to.</p>
-<h2>Where your mail is kept</h2>
-<p>On your Mac, and at Gmail as before. Mailwoot has no server of its own.</p>
-<footer><a href="/privacy/">Privacy policy</a></footer>
+<section class="race">
+<div class="in">
+<div class="head">
+<div><h2>One mail, eight engines, slowed down 1,000 times</h2>
+<p>Most mail apps show your mail with the engine of a web browser. We wrote one for mail and nothing else.</p></div>
+<div class="clock" aria-hidden="true"><span id="clock">9.65</span> <small>ms</small></div>
+</div>
+<ol class="lanes" id="lanes">
+<li class="ours" style="--ms:.37"><span>Mailwoot</span><span class="track"><span class="bar"></span><span class="time">0.37 ms</span></span></li>
+<li style="--ms:1.74"><span>PlutoBook</span><span class="track"><span class="bar"></span><span class="time">1.74 ms</span></span></li>
+<li style="--ms:2.4"><span>Blitz</span><span class="track"><span class="bar"></span><span class="time">2.40 ms</span></span></li>
+<li style="--ms:2.94"><span>Blitz in Flectar</span><span class="track"><span class="bar"></span><span class="time">2.94 ms</span></span></li>
+<li style="--ms:3.42"><span>Chromium</span><span class="track"><span class="bar"></span><span class="time">3.42 ms</span></span></li>
+<li style="--ms:3.67"><span>WebKit</span><span class="track"><span class="bar"></span><span class="time">3.67 ms</span></span></li>
+<li style="--ms:4.33"><span>Gecko</span><span class="track"><span class="bar"></span><span class="time">4.33 ms</span></span></li>
+<li style="--ms:9.65"><span>litehtml</span><span class="track"><span class="bar"></span><span class="time">9.65 ms</span></span></li>
+</ol>
+<div class="under">
+<p>From the HTML of a mail to its finished layout. Each time is the median of 125 public newsletters and receipts, all on the same machine. In Mailwoot, all 125 look as they do in WebKit, the engine behind Apple Mail.</p>
+<button class="again" id="again" type="button">Run it again</button>
+</div>
+</div>
+</section>
+
+<section class="does in">
+<h2>What it does today</h2>
+<div class="row">
+<div><h3>All your accounts in one list</h3><p>Unread, Spam, Trash and Sent work across every Gmail account you add. The colored edge of a mail shows which account it came to.</p></div>
+<figure><img src="/img/accounts.webp" width="1310" height="1180" loading="lazy" alt="The sidebar with 21 accounts, and the list with mail from all of them."></figure>
+</div>
+<div class="row">
+<div><h3>Results while you type</h3><p>Our index answers a key in 0.04 ms, in 230,000 mails. Mail that is too old to be on your Mac is looked up at Gmail in the same list.</p></div>
+<figure class="slim"><img src="/img/search.webp" width="850" height="992" loading="lazy" alt="Results of a search, with the words that were found marked in yellow."></figure>
+</div>
+<div class="row">
+<div><h3>Off a mailing list in one click</h3><p>Unsubscribe tells the sender, so the mail stops in your other apps too. Block keeps out one address or its whole domain.</p></div>
+<figure><img src="/img/leave.webp" width="1310" height="922" loading="lazy" alt="A mail in a window of its own, with the buttons Unsubscribe and Block beside the sender."></figure>
+</div>
+<div class="also">
+<h3>Also in there</h3>
+<ul>
+<li>Whole conversations, pictures included</li>
+<li>Send later, or take a sent mail back</li>
+<li>Drafts that are saved while you type</li>
+<li>Labels, pins and snooze</li>
+<li>Signatures and templates</li>
+<li>Swipe actions, and undo</li>
+<li>Shortcuts you can change</li>
+<li>Notifications with the window closed</li>
+<li>Light and dark, in your accent color</li>
+</ul>
+</div>
+</section>
+
+<section class="numbers in" id="numbers">
+<div><h2>The numbers so far</h2>
+<p>Our engines were raced against the ones in other mail apps, on the same mail and the same machine, and came first each time. Whole apps have not been raced yet, so the line at the top still has that test ahead of it. The result will be here, whoever wins.</p>
+<p><a href="https://github.com/blackshrub/mailwoot/blob/main/docs/benchmarks.md">How each number was measured</a></p></div>
+<table>
+<tbody>
+<tr><th scope="row">Memory with the window open, after 60 mails</th><td>63 MB</td></tr>
+<tr><th scope="row">Memory with the window closed</th><td>22 MB</td></tr>
+<tr><th scope="row">From a click to the next mail</th><td>20.5 ms</td></tr>
+<tr><th scope="row">From a key in the search field to the new list</th><td>3.9 ms</td></tr>
+<tr><th scope="row">From the start to the first picture</th><td>0.30 s</td></tr>
+<tr class="open"><th scope="row">Against Apple Mail, Mimestream, Edison Mail, Flectar and Hyperbox</th><td>not raced yet</td></tr>
+</tbody>
+</table>
+</section>
+
+<section class="gmail" id="gmail">
+<div class="in">
+<h2>What Mailwoot does with your Gmail</h2>
+<dl>
+<dt>Signing in</dt><dd>You add an account on Google's own page in your browser. Mailwoot never sees your password.</dd>
+<dt>What it asks for</dt><dd>Permission to read, write, sort and send mail. It needs that to show and search your mail, and to answer, label or trash it when you say so. It can put mail in the Trash, but it has no permission to delete it for good.</dd>
+<dt>Where your mail is</dt><dd>On your Mac, and at Gmail as before. Mailwoot has no server of its own, so we cannot see your mail.</dd>
+<dt>Taking it back</dt><dd>Remove Mailwoot under the connections of your Google account, and it can no longer reach your mail.</dd>
+</dl>
+<p><a href="/privacy/">Read the privacy policy</a></p>
+</div>
+</section>
 </main>
+
+<footer><div class="in">
+<p>Mailwoot is open source under GPL-3.0. Gmail is a trademark of Google LLC. Mailwoot is not made or endorsed by Google.</p>
+<nav aria-label="More"><a href="https://github.com/blackshrub/mailwoot">Source code</a><a href="https://github.com/blackshrub/mailwoot/issues">Report a bug</a><a href="/privacy/">Privacy policy</a></nav>
+</div></footer>
+<script>
+// The bars take as many seconds as each engine took milliseconds.
+const lanes = document.getElementById("lanes"), clock = document.getElementById("clock"), last = 9.65;
+const still = matchMedia("(prefers-reduced-motion: reduce)");
+let turn = 0;
+function run() {
+  if (still.matches) return;
+  const mine = ++turn, start = performance.now();
+  lanes.classList.remove("run");
+  void lanes.offsetWidth;
+  lanes.classList.add("run");
+  const tick = now => {
+    if (mine !== turn) return;
+    const at = Math.min(last, Math.max(0, now - start) / 1000);
+    clock.textContent = at.toFixed(2);
+    if (at < last) requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+}
+document.getElementById("again").addEventListener("click", run);
+new IntersectionObserver((seen, watch) => {
+  if (seen.some(one => one.isIntersecting)) { watch.disconnect(); run(); }
+}, { threshold: .5 }).observe(lanes);
+</script>
 </body>
 </html>
