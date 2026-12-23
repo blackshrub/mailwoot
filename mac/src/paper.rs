@@ -10,13 +10,14 @@ use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{NSAutoresizingMaskOptions, NSCursor, NSEvent, NSMenu, NSMenuItem, NSPasteboard, NSPasteboardTypeString, NSScrollElasticity, NSScrollView, NSScrollerStyle, NSView, NSWorkspace, NSViewBoundsDidChangeNotification};
-use objc2_core_foundation::CGRect;
+use objc2_core_foundation::{CGPoint, CGRect};
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString, NSURL, NSNotification, NSNotificationCenter};
 
 use crate::composer::{self, Start};
 use crate::deed::{self, Deed};
-use crate::draw::{Color, Font, Pen, Theme, rect, themed};
-use crate::files::{self, Want};
+use crate::draw::{Color, Font, Pen, Theme, rect, rgb, themed};
+use crate::files::{self, Stage, Want};
+use crate::icons::of_file;
 use crate::mails::{INBOX_TAG, Leaving, Letter, Meeting, Missing, Tags, Talk, Warning};
 use crate::pages::Page;
 use crate::reader;
@@ -56,9 +57,8 @@ pub enum Press {
     /// Shows the older mails that stand behind a number.
     More,
     All,
-    Reply(u32),
     /// To the sender alone, and to everybody.
-    ReplyOne(u32),
+    Reply(u32),
     ReplyAll(u32),
     Forward(u32),
     Menu(u32),
@@ -143,6 +143,27 @@ fn first_words(t: &Theme, words: &str, missing: Missing, wide: f64, top: f64) ->
     (high + again.map_or(0.0, |area| 12.0 + area.size.height) + 20.0, again)
 }
 
+/// What a control without a word on it does.
+fn hint(press: Press) -> Option<String> {
+    let said = match press {
+        Press::Reply(_) => "Reply to the sender only",
+        Press::ReplyAll(_) => "Reply to everybody in this mail",
+        Press::Menu(_) => "More",
+        Press::File(mail, n) => match files::stage(mail, n).0 {
+            Stage::Coming(_) => "Downloading",
+            Stage::Failed => "Try again",
+            _ => "Click to look at it",
+        },
+        Press::Save(mail, n) => match files::stage(mail, n).0 {
+            Stage::Coming(_) => "Downloading",
+            Stage::Saved => "Show in Finder",
+            _ => "Save to Downloads",
+        },
+        _ => return None,
+    };
+    Some(said.into())
+}
+
 /// The right end of the head of an open mail.
 struct Corner {
     more: CGRect,
@@ -152,6 +173,8 @@ struct Corner {
     block: Option<CGRect>,
     leave: Option<CGRect>,
     reply: CGRect,
+    /// Only where it would go to more people.
+    reply_all: Option<CGRect>,
 }
 
 fn copy(code: &str) -> String {
@@ -193,7 +216,9 @@ fn corner(t: &Theme, part: &Part, wide: f64, y: f64) -> Corner {
         Some(how) if wide > ROOMY => ((!part.letter.is_doubted()).then(|| pill(BLOCK)), Some(pill(leaving(how)))),
         _ => (None, None),
     };
-    Corner { more, code, waits, images, block, leave, reply: rect(x - 44.0, y + 1.0, 28.0, 28.0) }
+    let last = rect(x - 44.0, y + 1.0, 28.0, 28.0);
+    let (reply, reply_all) = if part.letter.several { (rect(x - 80.0, y + 1.0, 28.0, 28.0), Some(last)) } else { (last, None) };
+    Corner { more, code, waits, images, block, leave, reply, reply_all }
 }
 
 /// The warning about a sender: its ground, its buttons, and the room for the text.
@@ -248,12 +273,15 @@ fn booked(t: &Theme, meeting: &Meeting, wide: f64, y: f64) -> (CGRect, usize, Ve
     (rect(SIDE, y, across, high), title, buttons)
 }
 
+/// The clip beside the time of a mail with files.
+const CLIP: f64 = 22.0;
 /// The mark before the answer that was given.
 const CHECK: f64 = 18.0;
 
 /// How much room the names of a mail have beside its time.
 fn room_for_names(t: &Theme, part: &Part, wide: f64) -> f64 {
-    (corner(t, part, wide, 0.0).reply.origin.x - 16.0 - t.note.width(&part.letter.time) - 16.0 - SIDE - 56.0).max(40.0)
+    let clip = if part.letter.files.is_empty() { 0.0 } else { CLIP };
+    (corner(t, part, wide, 0.0).reply.origin.x - clip - 16.0 - t.note.width(&part.letter.time) - 16.0 - SIDE - 56.0).max(40.0)
 }
 
 /// The files of a mail, which stand over its text: the words and buttons above several of them, and the cards that are shown.
@@ -265,8 +293,10 @@ struct Filed {
     high: f64,
 }
 
-fn count_of(files: usize) -> String {
-    format!("{files} attachments")
+fn count_of(letter: &Letter) -> String {
+    let count = letter.files.len();
+    let size = files::together(letter.id, count).map(|size| format!(" \u{b7} {}", engine::compose::size(size)));
+    format!("{count} attachments{}", size.unwrap_or_default())
 }
 
 fn every(all: bool) -> &'static str {
@@ -279,7 +309,7 @@ fn filed(t: &Theme, part: &Part, wide: f64, y: f64) -> Filed {
     let across = (((room + GAP) / (CARD_WIDE + GAP)) as usize).max(1);
     let one = ((room + GAP) / across as f64 - GAP).min(320.0);
     let shown = if part.every { count } else { count.min(across * ROWS) };
-    let mut x = SIDE + t.label.width(&count_of(count)) + 8.0;
+    let mut x = SIDE + t.label.width(&count_of(&part.letter)) + 8.0;
     let mut button = |words: &str| {
         let w = t.label.width(words) + 16.0;
         x += w + 4.0;
@@ -416,7 +446,7 @@ define_class!(
         fn first_mouse(&self, event: Option<&NSEvent>) -> bool {
             use Press::*;
             let press = event.and_then(|event| self.pressed(self.at(event)));
-            press.is_some_and(|press| matches!(self.ivars().press.borrow()[press].1, Toggle(_) | More | All | Reply(_) | ReplyOne(_) | ReplyAll(_) | Forward(_) | Menu(_) | Edit(_) | Again(_) | To(_) | Code(_) | File(..) | Files(_)))
+            press.is_some_and(|press| matches!(self.ivars().press.borrow()[press].1, Toggle(_) | More | All | Reply(_) | ReplyAll(_) | Forward(_) | Menu(_) | Edit(_) | Again(_) | To(_) | Code(_) | File(..) | Files(_)))
         }
 
         #[unsafe(method(mouseDown:))]
@@ -945,6 +975,7 @@ impl Paper {
                 themed(|t| {
                     let corner = corner(t, part, wide, y);
                     press.push((corner.reply, Press::Reply(id)));
+                    press.extend(corner.reply_all.map(|area| (area, Press::ReplyAll(id))));
                     press.push((corner.more, Press::Menu(id)));
                     press.extend(corner.code.map(|area| (area, Press::Code(id))));
                     press.extend(corner.waits.map(|area| (area, Press::Unremind(id))));
@@ -977,6 +1008,7 @@ impl Paper {
                     }
                     part.files = 0.0;
                     if !part.letter.files.is_empty() {
+                        files::learn(id);
                         let files = filed(t, part, wide, y + part.head);
                         press.extend(files.save.map(|area| (area, Press::SaveAll(id))));
                         press.extend(files.every.map(|area| (area, Press::Files(at))));
@@ -1008,7 +1040,7 @@ impl Paper {
                     press.push((area, Press::Edit(id)));
                 } else {
                     // With several people both answers have their own button, and what each does is plain.
-                    let deeds = if last.letter.several { vec![Press::ReplyOne(id), Press::ReplyAll(id), Press::Forward(id)] } else { vec![Press::Reply(id), Press::Forward(id)] };
+                    let deeds = if last.letter.several { vec![Press::Reply(id), Press::ReplyAll(id), Press::Forward(id)] } else { vec![Press::Reply(id), Press::Forward(id)] };
                     press.extend(deeds.into_iter().enumerate().map(|(n, deed)| (rect(SIDE + n as f64 * (BUTTON.0 + 10.0), y, BUTTON.0, BUTTON.1), deed)));
                 }
                 y += BUTTON.1 + 30.0;
@@ -1125,6 +1157,19 @@ impl Paper {
         scenes::said(&page, x, y)
     }
 
+    /// The sizes of the files of this mail are known now, and the words over their cards may take more room.
+    pub fn sized(&self, mail: u32) {
+        if self.ivars().parts.borrow().iter().any(|part| part.open && part.letter.id == mail) {
+            self.place(false);
+        }
+    }
+
+    /// The card of this file says something else now.
+    pub fn file_changed(&self, mail: u32, n: usize) {
+        let areas: Vec<_> = self.ivars().press.borrow().iter().filter(|(_, press)| *press == Press::File(mail, n)).map(|(area, _)| *area).collect();
+        areas.into_iter().for_each(|area| self.setNeedsDisplayInRect(area));
+    }
+
     /// The pointer is here now: controls light up, links get a hand and text gets its beam.
     fn point(&self, at: NSPoint) {
         let press = self.pressed(at);
@@ -1135,7 +1180,8 @@ impl Paper {
         }
         let link = if press.is_none() { self.link(at) } else { None };
         // Where a link leads can be read before it is pressed.
-        self.setToolTip(link.as_deref().map(NSString::from_str).as_deref());
+        let hint = link.clone().or_else(|| press.and_then(|n| self.ivars().press.borrow().get(n).copied()).and_then(|(_, press)| hint(press)));
+        self.setToolTip(hint.as_deref().map(NSString::from_str).as_deref());
         let cursor = if press.is_some() || link.is_some() {
             NSCursor::pointingHandCursor()
         } else if self.text(at).is_some_and(|(_, _, on)| on) {
@@ -1159,6 +1205,9 @@ impl Paper {
         let mut out = String::new();
         for part in parts.iter().filter(|part| part.high > 0.0) {
             out += &format!("{}, {}\n", part.letter.from, part.letter.time);
+            if !part.letter.files.is_empty() {
+                out += &format!("Attachments: {}\n", part.letter.files.join(", "));
+            }
             if let Some(warning) = part.letter.warning.as_ref().filter(|_| part.open) {
                 out += &format!("Warning: {}. {}\n", warning.title, warning.text);
             }
@@ -1202,10 +1251,9 @@ impl Paper {
                     reader::of(self, |reader| reader.show(mail, true));
                 }
             }
-            Press::Reply(mail) => reader::of(self, |reader| reader.answer(mail, false)),
-            Press::ReplyOne(mail) => composer::open(Start::Answer(mail, false)),
+            Press::Reply(mail) => composer::open(Start::Answer(mail, false)),
             Press::ReplyAll(mail) => composer::open(Start::Answer(mail, true)),
-            Press::Forward(mail) => reader::of(self, |reader| reader.answer(mail, true)),
+            Press::Forward(mail) => composer::open(Start::Forward(mail)),
             Press::Menu(mail) => NSMenu::popUpContextMenu_withEvent_forView(&deed::menu(self.mtm(), &[mail], true), event, self),
             Press::Edit(mail) => composer::open(Start::Draft(mail)),
             Press::Again(_) => {
@@ -1255,7 +1303,7 @@ impl Paper {
                 self.place(false);
             }
             Press::File(mail, n) => files::get(mail, n, Want::Look),
-            Press::Save(mail, n) => files::get(mail, n, Want::Save),
+            Press::Save(mail, n) => files::keep(mail, n),
             Press::SaveAll(mail) => files::get(mail, 0, Want::SaveAll),
             Press::Unlabel(n) => {
                 let label = state.tags.borrow().labels.get(n).map(|label| label.0);
@@ -1437,13 +1485,18 @@ impl Paper {
                 let (left, right) = (SIDE + 56.0, wide - SIDE);
                 if !part.open {
                     let date = pen.text_right(&t.note, &t.faint, &letter.short, right, y + 2.0, 18.0);
-                    pen.text(&t.strong, &t.grey, &letter.from, left, y + 1.0, 20.0, right - left - date - 16.0);
+                    let mut room = right - left - date - 16.0;
+                    if !letter.files.is_empty() {
+                        pen.icon(&t.icons.clip, right - date - CLIP, y + 3.0, 16.0, &t.grey);
+                        room -= CLIP;
+                    }
+                    pen.text(&t.strong, &t.grey, &letter.from, left, y + 1.0, 20.0, room);
                     pen.text(&t.note, &t.faint, &letter.preview.replace('\n', " "), left, y + 21.0, 20.0, right - left);
                     continue;
                 }
-                for (icon, wanted) in [(&t.icons.reply, Press::Reply(letter.id)), (&t.icons.more, Press::Menu(letter.id))] {
+                for (icon, wanted) in [(&t.icons.reply, Press::Reply(letter.id)), (&t.icons.reply_all, Press::ReplyAll(letter.id)), (&t.icons.more, Press::Menu(letter.id))] {
                     // The first one with this meaning belongs to the head, the last mail has it again under its text.
-                    if let Some(n) = place(wanted) {
+                    if let Some(n) = place(wanted).filter(|n| *n < state.foot.get()) {
                         let area = press[n].0;
                         state.touch.draw(pen, t, n, area, 8.0);
                         pen.icon(icon, area.origin.x + 2.0, area.origin.y + 2.0, 24.0, &t.grey);
@@ -1510,7 +1563,10 @@ impl Paper {
                         }
                     }
                 }
-                pen.text_right(&t.note, &t.grey, &letter.time, corner.reply.origin.x - 16.0, y + 5.0, 20.0);
+                let time = pen.text_right(&t.note, &t.grey, &letter.time, corner.reply.origin.x - 16.0, y + 5.0, 20.0);
+                if !letter.files.is_empty() {
+                    pen.icon(&t.icons.clip, corner.reply.origin.x - 16.0 - time - CLIP, y + 7.0, 16.0, &t.grey);
+                }
                 let room = room_for_names(t, part, wide);
                 let name = pen.text(&t.strong, &t.text, &letter.from, left, y + 1.0, 20.0, room);
                 // A name says what its writer wants. Only the address tells where a mail comes from, and its end most of all, so the middle is cut.
@@ -1533,7 +1589,7 @@ impl Paper {
                     let Some(n) = place(wanted) else { continue };
                     let area = press[n].0;
                     if wanted == Press::SaveAll(letter.id) {
-                        pen.text(&t.label, &t.grey, &count_of(letter.files.len()), SIDE, area.origin.y, area.size.height, 200.0);
+                        pen.text(&t.label, &t.grey, &count_of(letter), SIDE, area.origin.y, area.size.height, 260.0);
                     }
                     state.touch.draw(pen, t, n, area, 13.0);
                     pen.text(&t.label, &t.accent, words, area.origin.x + 8.0, area.origin.y, area.size.height, area.size.width);
@@ -1543,11 +1599,32 @@ impl Paper {
                     let (area, button) = (press[card].0, press[save].0);
                     state.touch.draw(pen, t, card, area, 8.0);
                     pen.border(area, 8.0, &t.line);
-                    let kind = name.rsplit_once('.').map(|(_, kind)| kind.to_lowercase()).unwrap_or_default();
-                    pen.icon(t.icons.of_file(&kind), area.origin.x + 12.0, area.origin.y + 12.0, 24.0, &t.grey);
-                    pen.middle(&t.preview, &t.grey, name, area.origin.x + 46.0, area.origin.y, CARD, area.size.width - 46.0 - 48.0);
+                    let (icon, color, kind) = of_file(&engine::line::kind(name));
+                    let (stage, size) = files::stage(letter.id, file);
+                    let CGPoint { x, y } = area.origin;
+                    pen.round(rect(x + 9.0, y + 8.0, 32.0, 32.0), 7.0, &rgb(color));
+                    pen.icon(icon(&t.icons), x + 15.0, y + 14.0, 20.0, &t.on_accent);
+                    let room = area.size.width - 50.0 - 48.0;
+                    pen.middle(&t.preview, &t.text, name, x + 50.0, y + 6.0, 18.0, room);
+                    let words = files::words(stage, size, &kind);
+                    pen.text(&t.time, if stage == Stage::Failed { &t.draft } else { &t.grey }, &words, x + 50.0, y + 25.0, 16.0, room);
+                    if matches!(stage, Stage::Here | Stage::Saved) {
+                        // Like the mark on a file that iCloud has brought, at the corner of its picture.
+                        pen.disc(rect(x + 31.0, y + 30.0, 15.0, 15.0), &t.white);
+                        pen.disc(rect(x + 32.0, y + 31.0, 13.0, 13.0), &t.accent);
+                        pen.icon(&t.icons.check, x + 34.0, y + 33.0, 9.0, &t.on_accent);
+                    }
+                    if let Stage::Coming(percent) = stage {
+                        pen.going(t, rect(button.origin.x + 7.0, button.origin.y + 7.0, 18.0, 18.0), percent, &t.accent);
+                        continue;
+                    }
                     state.touch.draw(pen, t, save, button, 8.0);
-                    pen.icon(&t.icons.download, button.origin.x + 6.0, button.origin.y + 6.0, 20.0, &t.grey);
+                    let icon = match stage {
+                        Stage::Saved => &t.icons.folder,
+                        Stage::Failed => &t.icons.refresh,
+                        _ => &t.icons.download,
+                    };
+                    pen.icon(icon, button.origin.x + 6.0, button.origin.y + 6.0, 20.0, &t.grey);
                 }
                 if let Some(missing) = letter.missing.filter(|_| part.page.is_none()) {
                     // Most come at once, and then nobody has to read that they are coming.
@@ -1582,7 +1659,7 @@ impl Paper {
                 let area = *area;
                 let (name, icon) = match one {
                     Press::Edit(_) => ("Edit Draft", &t.icons.pencil),
-                    Press::Reply(_) | Press::ReplyOne(_) => ("Reply", &t.icons.reply),
+                    Press::Reply(_) => ("Reply", &t.icons.reply),
                     Press::ReplyAll(_) => ("Reply All", &t.icons.reply_all),
                     _ => ("Forward", &t.icons.forward),
                 };

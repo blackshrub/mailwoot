@@ -18,11 +18,12 @@ use crate::reader;
 use crate::strip::Strip;
 
 /// A button of a conversation in a window of its own: its name, what it does, and its symbol.
-const BUTTONS: [(&str, Do, &str); 6] = [
+const BUTTONS: [(&str, Do, &str); 7] = [
     ("Mark as Spam", Do::Deed(Deed::Spam), "exclamationmark.octagon"),
     ("Mark as Read or Unread", Do::Deed(Deed::Read), "envelope.badge"),
     ("Trash", Do::Deed(Deed::Trash), "trash"),
     ("Reply", Do::Deed(Deed::Reply), "arrowshape.turn.up.left"),
+    ("Reply All", Do::Deed(Deed::ReplyAll), "arrowshape.turn.up.left.2"),
     ("Forward", Do::Deed(Deed::Forward), "arrowshape.turn.up.right"),
     (MORE, Do::More, "ellipsis"),
 ];
@@ -179,7 +180,7 @@ impl Header {
         let (space, stretch) = unsafe { (NSToolbarSpaceItemIdentifier, NSToolbarFlexibleSpaceItemIdentifier) };
         let own: Vec<_> = BUTTONS.iter().map(|button| NSString::from_str(button.0)).collect();
         // Buttons side by side share one piece of glass, and a space parts them.
-        NSArray::from_slice(&[stretch, &own[0], &own[1], &own[2], space, &own[3], &own[4], space, &own[5]])
+        NSArray::from_slice(&[stretch, &own[0], &own[1], &own[2], space, &own[3], &own[4], &own[5], space, &own[6]])
     }
 
     fn make(&self, name: &NSToolbarItemIdentifier) -> Option<Retained<NSToolbarItem>> {

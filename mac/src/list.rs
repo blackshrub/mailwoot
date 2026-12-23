@@ -11,7 +11,7 @@ use dispatch2::{DispatchQueue, DispatchTime};
 use engine::changes::Action;
 use engine::heights::{Heights, LINE};
 use engine::index::{FLAGGED, INBOX, Row as RowOf, TRASH, UNREAD, place_of};
-use engine::line::Line;
+use engine::line::{self, Card, Line};
 use engine::when;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
@@ -24,7 +24,9 @@ use objc2_app_kit::{
 use objc2_foundation::{NSArray, NSNotification, NSNotificationCenter, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString};
 
 use crate::deed::{self, Deed};
-use crate::draw::{Pen, Worn, rect, rgb, rgba, themed};
+use crate::draw::{Pen, Theme, Worn, rect, rgb, rgba, themed};
+use crate::files::{self, Stage, Want};
+use crate::icons::of_file;
 use crate::mails::Found;
 use crate::measure::part;
 use crate::settings;
@@ -62,6 +64,8 @@ pub struct RowState {
 /// The parts of a row: its quick buttons from the left, the ring that picks it, and all the rest.
 const RING: usize = 8;
 const REST: usize = 9;
+/// From this number on they are the cards of its files.
+const FILE: usize = 10;
 /// The middles of the four quick buttons, from the right edge.
 const QUICK: [f64; 4] = [144.0, 109.0, 74.0, 39.0];
 /// Between the edges of the list and the coloured ground of a chosen row, and where the words start.
@@ -193,6 +197,8 @@ struct Look {
     /// The colour of its account, and the quick buttons with their middles.
     bar: Option<u32>,
     quick: Vec<(Deed, f64)>,
+    /// How far the files on its cards are.
+    stages: Vec<Stage>,
     selected: bool,
     picked: bool,
     over: Option<usize>,
@@ -213,8 +219,10 @@ impl Row {
         let line = state.line.borrow().clone();
         let quick = if state.over.get().is_some() { quick(line.flags, size.width) } else { vec![] };
         let (lines, bars, cards, pictures) = settings::with(|settings| (settings.preview_lines, settings.account_colors, settings.attachment_cards, settings.profile_pictures));
+        let stages = if cards { line.files.iter().map(|card| files::stage(card.mail, card.n).0).collect() } else { vec![] };
         Look {
             line,
+            stages,
             theme: Worn::now(),
             marks: state.marks.borrow().clone(),
             bar: state.bar.get().filter(|color| bars && *color != settings::NO_COLOR),
@@ -251,6 +259,22 @@ impl Row {
 }
 
 impl Look {
+    /// Where the cards of its files stand. One always shows, and more of them as long as there is room.
+    fn files(&self, t: &Theme) -> Vec<NSRect> {
+        let mut x = if self.pictures { TEXT } else { 28.0 };
+        let (top, right) = (65.0 + LINE * f64::from(self.lines), self.size.width - 2.0 * EDGE);
+        let mut all = vec![];
+        for card in self.line.files.iter().filter(|_| self.cards) {
+            let wide = t.preview.width(&card.short) + 42.0;
+            if !all.is_empty() && x + wide > right {
+                break;
+            }
+            all.push(rect(x, top, wide.min(right - x), 28.0));
+            x += wide + 8.0;
+        }
+        all
+    }
+
     fn draw(&self, pen: &mut Pen) {
         let (mail, selected, over, t) = (&*self.line, self.selected || self.picked, self.over, self.theme.wear());
         let (wide, height) = (self.size.width, self.size.height);
@@ -345,20 +369,20 @@ impl Look {
             pen.paragraph(&t.preview, grey, &mail.preview, text, 57.5, LINE, right - text, self.lines.into());
         }
         pen.1.clear();
-        if !self.cards {
-            return;
-        }
-        let (top, mut x) = (65.0 + LINE * f64::from(self.lines), text);
-        for (n, (name, kind)) in mail.files.iter().enumerate() {
-            let card = t.preview.width(name) + 42.0;
-            // One card always shows, and more of them as long as there is room.
-            if n > 0 && x + card > right {
-                break;
+        for (n, ((area, card), stage)) in self.files(t).into_iter().zip(&mail.files).zip(&self.stages).enumerate() {
+            let NSPoint { x, y } = area.origin;
+            if over == Some(FILE + n) {
+                pen.round(area, 14.0, if self.down { &t.down } else { &t.over });
             }
-            pen.border(rect(x, top, card.min(right - x), 28.0), 14.0, if bright { grey } else { &t.line });
-            pen.icon(t.icons.of_file(kind), x + 11.0, top + 6.0, 16.0, grey);
-            pen.text(&t.preview, if bright { ink } else { &t.grey }, name, x + 32.0, top + 5.0, 18.0, right - x - 44.0);
-            x += card + 8.0;
+            pen.border(area, 14.0, if bright { grey } else { &t.line });
+            let (icon, color, _) = of_file(&line::kind(&card.name));
+            match stage {
+                Stage::Coming(percent) => pen.going(t, rect(x + 12.0, y + 7.0, 14.0, 14.0), *percent, accent),
+                Stage::Failed => pen.icon(&t.icons.warning, x + 11.0, y + 6.0, 16.0, if bright { grey } else { &t.draft }),
+                _ if bright => pen.icon(icon(&t.icons), x + 11.0, y + 6.0, 16.0, grey),
+                _ => pen.icon(icon(&t.icons), x + 11.0, y + 6.0, 16.0, &rgb(color)),
+            }
+            pen.text(&t.preview, if bright { ink } else { &t.grey }, &card.short, x + 32.0, y + 5.0, 18.0, area.size.width - 42.0);
         }
     }
 }
@@ -537,7 +561,7 @@ define_class!(
         /// A click that brings the window to the front opens the mail under it as well. What changes a mail takes a click of its own.
         #[unsafe(method(acceptsFirstMouse:))]
         fn first_mouse(&self, event: Option<&NSEvent>) -> bool {
-            event.and_then(|event| self.under(event)).is_some_and(|(_, part)| part == REST)
+            event.and_then(|event| self.under(event)).is_some_and(|(_, part)| part >= REST)
         }
 
         #[unsafe(method(mouseDown:))]
@@ -592,6 +616,11 @@ define_class!(
                     self.choose(n);
                 }
                 REST => {}
+                card @ FILE.. => {
+                    if let Some(card) = self.card(n, card) {
+                        files::get(card.mail, card.n, Want::Look);
+                    }
+                }
                 button => {
                     let row = state.found.borrow().rows.get(n).copied();
                     if let Some(row) = row && let Some((deed, _)) = quick(row.flags, 0.0).get(button) {
@@ -668,7 +697,37 @@ impl List {
         }
         let part = if (4.0..36.0).contains(&y) { quick(row.flags, self.wide()).iter().position(|(_, x)| (at.x - x).abs() <= 17.0) } else { None };
         let ring = if settings::with(|settings| settings.profile_pictures) { (22.0..60.0).contains(&at.x) && (50.0..80.0).contains(&y) } else { (4.0..26.0).contains(&at.x) && (30.0..60.0).contains(&y) };
-        Some((n, part.unwrap_or(if ring { RING } else { REST })))
+        let part = part.or(ring.then_some(RING)).or_else(|| {
+            let look = self.row(n).filter(|_| y >= 57.0)?.look();
+            themed(|t| look.files(t)).iter().position(|area| (area.origin.x..area.origin.x + area.size.width).contains(&at.x) && (area.origin.y..area.origin.y + area.size.height).contains(&y)).map(|n| FILE + n)
+        });
+        Some((n, part.unwrap_or(REST)))
+    }
+
+    /// The file that a part of a row stands for.
+    fn card(&self, n: usize, part: usize) -> Option<Card> {
+        let row = self.row(n)?;
+        let line = row.ivars().line.borrow();
+        line.files.get(part.checked_sub(FILE)?).cloned()
+    }
+
+    /// The file under the pointer.
+    fn pointed(&self) -> Option<Card> {
+        let n = self.ivars().over.get()?;
+        self.card(n, self.row(n)?.ivars().over.get()?)
+    }
+
+    /// The card of a file of this mail says something else now.
+    pub fn file_changed(&self, mail: u32) {
+        let rows = self.ivars().rows.borrow();
+        rows.iter().filter(|row| row.ivars().line.borrow().files.iter().any(|card| card.mail == mail)).for_each(|row| row.setNeedsDisplay(true));
+    }
+
+    /// For trials: the middle of the first card of a row, in its window.
+    pub fn first_card(&self, n: usize) -> Option<NSPoint> {
+        let area = themed(|t| self.row(n)?.look().files(t).first().copied())?;
+        let top = self.ivars().found.borrow().heights.top(n);
+        Some(self.convertPoint_toView(NSPoint::new(area.origin.x + 20.0, top + area.origin.y + 14.0), None))
     }
 
     /// Lights up what is under the pointer now, after the rows have moved.
@@ -693,10 +752,16 @@ impl List {
             return;
         };
         if let Some(row) = self.row(n) {
+            let same = row.ivars().over.get() == Some(part);
             row.point(Some(part), down);
             self.join();
             let flags = row.ivars().line.borrow().flags;
-            let hint = quick(flags, 0.0).get(part).map(|(deed, _)| NSString::from_str(deed.name(flags, flags)));
+            let card = self.card(n, part);
+            // Whoever rests on a file will likely want to see it. On its way down the list the pointer only passes over them.
+            if let Some((mail, file)) = card.as_ref().filter(|_| !same).map(|card| (card.mail, card.n)) {
+                crate::later(150, move || crate::with_window(|w| if w.list.pointed().is_some_and(|card| (card.mail, card.n) == (mail, file)) { files::ahead(mail, file) }));
+            }
+            let hint = card.map(|card| files::stage(card.mail, card.n).1.map_or(card.name.clone(), |size| format!("{}, {}", card.name, engine::compose::size(size as usize)))).or_else(|| quick(flags, 0.0).get(part).map(|(deed, _)| deed.name(flags, flags).to_string())).map(|hint| NSString::from_str(&hint));
             self.setToolTip(hint.as_deref());
         }
     }

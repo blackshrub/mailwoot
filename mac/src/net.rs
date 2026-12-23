@@ -2,6 +2,7 @@
 //! connection, a word when the network comes and goes, and the Keychain.
 use std::ffi::c_int;
 use std::ptr::null_mut;
+use std::sync::{Mutex, PoisonError};
 
 use block2::{Block, RcBlock};
 use dispatch2::DispatchQueue;
@@ -10,7 +11,7 @@ use engine::worker::{Done, Keys, Request};
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2_foundation::{
-    NSData, NSDictionary, NSError, NSHTTPURLResponse, NSMutableURLRequest, NSNumber, NSString, NSURL, NSURLResponse, NSURLSession, NSURLSessionConfiguration,
+    NSData, NSDictionary, NSError, NSHTTPURLResponse, NSMutableURLRequest, NSNumber, NSString, NSURL, NSURLResponse, NSURLSession, NSURLSessionConfiguration, NSURLSessionTask,
 };
 
 #[link(name = "Network", kind = "framework")]
@@ -45,6 +46,16 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
     digest
 }
 
+/// The files on their way, each by the address it is asked from.
+static FILES: Mutex<Vec<(String, Retained<NSURLSessionTask>)>> = Mutex::new(vec![]);
+
+/// How many bytes of the answer are here, and how many it has if the server told. `at` is the name that Gmail has for the file.
+pub fn received(at: &str) -> Option<(i64, Option<i64>)> {
+    let files = FILES.lock().unwrap_or_else(PoisonError::into_inner);
+    let (_, task) = files.iter().find(|(url, _)| url.ends_with(at))?;
+    Some((task.countOfBytesReceived(), Some(task.countOfBytesExpectedToReceive()).filter(|all| *all > 0)))
+}
+
 /// Carries the requests of all accounts. Nothing is kept on disk: no cookies, no cache.
 pub fn sender() -> impl Fn(Request, Done) {
     let how = NSURLSessionConfiguration::ephemeralSessionConfiguration();
@@ -75,7 +86,12 @@ pub fn sender() -> impl Fn(Request, Done) {
             asked.setHTTPBody(Some(&NSData::with_bytes(&body)));
         }
         let done = std::cell::Cell::new(Some(done));
+        let file = harmless.then(|| request.url.clone()).filter(|url| url.contains("/attachments/"));
+        let over = file.clone();
         let block = RcBlock::new(move |data: *mut NSData, response: *mut NSURLResponse, error: *mut NSError| {
+            if let Some(url) = &over {
+                FILES.lock().unwrap_or_else(PoisonError::into_inner).retain(|(one, _)| one != url);
+            }
             // SAFETY: the system hands over valid objects or nothing.
             let (data, response, error) = unsafe { (data.as_ref(), response.as_ref(), error.as_ref()) };
             let reply = match (response.and_then(|response| response.downcast_ref::<NSHTTPURLResponse>()), error) {
@@ -89,7 +105,11 @@ pub fn sender() -> impl Fn(Request, Done) {
             }
         });
         // SAFETY: the block takes what the system hands over, and `Done` may run on any thread.
-        unsafe { session.dataTaskWithRequest_completionHandler(&asked, &block) }.resume();
+        let task = unsafe { session.dataTaskWithRequest_completionHandler(&asked, &block) };
+        if let Some(url) = file {
+            FILES.lock().unwrap_or_else(PoisonError::into_inner).push((url, task.clone().into_super()));
+        }
+        task.resume();
     }
 }
 

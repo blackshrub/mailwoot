@@ -53,6 +53,8 @@ pub struct New {
     pub event: (String, String),
     /// The mail service found that it does not come from the place that its sender names.
     pub unproven: bool,
+    /// The bytes of each file that its head names, in the same order.
+    pub sizes: Vec<u32>,
 }
 
 pub struct Store(pub(crate) Connection);
@@ -203,6 +205,10 @@ const BLANK: &str = "INSERT OR IGNORE INTO unfetched (account, gmail, rank, thre
         WHERE preview = '' AND NOT EXISTS (SELECT 1 FROM bodies WHERE bodies.mail = id);
     PRAGMA user_version = 11;";
 
+/// To the twelfth: how large the files of a mail are. Of mail that is here already Gmail tells it when the person opens it.
+const SIZES: &str = "CREATE TABLE IF NOT EXISTS sizes (mail INTEGER PRIMARY KEY REFERENCES mails (id) ON DELETE CASCADE, sizes BLOB NOT NULL);
+    PRAGMA user_version = 12;";
+
 /// The text of a mail stays on this Mac for so long, in seconds. Older mail is listed and can be searched like any other, and its text is fetched
 /// when somebody opens it, because nobody wants their disk full of mail that they no longer read.
 pub const RECENT: u32 = 90 * 86_400;
@@ -256,17 +262,17 @@ impl Store {
         }
         db.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON; PRAGMA mmap_size = 268435456;")?;
         // The steps from each version to the next one.
-        let steps = [TABLES, DRAFTS, LATER, UNPROVEN, LISTS, WAITING, EVENTS, TABLE, TALKS, HEADS, BLANK];
+        let steps = [TABLES, DRAFTS, LATER, UNPROVEN, LISTS, WAITING, EVENTS, TABLE, TALKS, HEADS, BLANK, SIZES];
         match version {
             // What the first one makes has all up to the seventh.
-            0 => db.execute_batch(&format!("BEGIN; {TABLES} {TABLE} {TALKS} {HEADS} {BLANK} COMMIT;"))?,
-            old @ 1..11 => {
+            0 => db.execute_batch(&format!("BEGIN; {TABLES} {TABLE} {TALKS} {HEADS} {BLANK} {SIZES} COMMIT;"))?,
+            old @ 1..12 => {
                 let mut store = Self(db);
                 store.begin_rows()?;
                 store.0.execute_batch(&format!("BEGIN; {} COMMIT;", steps[old as usize..].concat()))?;
                 return Ok(store);
             }
-            11 => {}
+            12 => {}
             newer => return Err(rusqlite::Error::IntegralValueOutOfRange(0, newer)),
         }
         Ok(Self(db))
@@ -528,6 +534,12 @@ impl Store {
         mails.collect()
     }
 
+    /// How large each file of a mail is, in the order of their names. Empty when Gmail has not told it yet.
+    pub fn sizes(&self, mail: u32) -> Result<Vec<u32>> {
+        let sizes = self.0.prepare_cached("SELECT sizes FROM sizes WHERE mail = ?")?.query_row([mail], |row| Ok(numbers(row.get_ref(0)?.as_blob()?))).optional()?;
+        Ok(sizes.unwrap_or_default())
+    }
+
     pub fn head(&self, mail: u32) -> Result<Head> {
         self.0.prepare_cached("SELECT sender, recipients, subject, preview, files FROM heads WHERE mail = ?")?.query_row([mail], |row| {
             Ok(Head { from: row.get(0)?, to: row.get(1)?, subject: row.get(2)?, preview: row.get(3)?, files: row.get(4)? })
@@ -653,6 +665,7 @@ pub(crate) fn add(step: &Transaction, new: &mut New) -> Result<bool> {
     if new.unproven {
         step.prepare_cached("INSERT INTO unproven VALUES (?)")?.execute([m.id])?;
     }
+    keep_sizes(step, m.id, &new.sizes)?;
     step.prepare_cached("INSERT INTO unread_words VALUES (?)")?.execute([m.id])?;
     if m.flags & (DRAFT | SPAM | TRASH) == 0 {
         let sent = m.flags & SENT != 0;
@@ -672,6 +685,7 @@ pub(crate) fn add(step: &Transaction, new: &mut New) -> Result<bool> {
 /// The text and the files of a mail that only had its head here, and its first words when Gmail did not send them with the head. Says no when all
 /// of it was here.
 pub(crate) fn fill(step: &Transaction, id: u32, new: &New) -> Result<bool> {
+    keep_sizes(step, id, &new.sizes)?;
     let begins = !new.head.preview.is_empty() && step.prepare_cached("UPDATE heads SET preview = ? WHERE mail = ? AND preview = ''")?.execute(params![new.head.preview, id])? > 0;
     if begins {
         step.prepare_cached("INSERT OR IGNORE INTO unread_words VALUES (?)")?.execute([id])?;
@@ -694,6 +708,13 @@ pub(crate) fn fill(step: &Transaction, id: u32, new: &New) -> Result<bool> {
     }
     step.prepare_cached("INSERT OR IGNORE INTO unread_words VALUES (?)")?.execute([id])?;
     Ok(true)
+}
+
+fn keep_sizes(step: &Transaction, id: u32, sizes: &[u32]) -> Result<()> {
+    if !sizes.is_empty() {
+        step.prepare_cached("INSERT OR REPLACE INTO sizes VALUES (?, ?)")?.execute(params![id, bytes(sizes)])?;
+    }
+    Ok(())
 }
 
 /// Label numbers as they are kept on disk, and back.
@@ -725,7 +746,7 @@ mod tests {
 
     fn new(gmail: u64, subject: &str, body: &str) -> New {
         let mail = Mail { id: 0, account: 2, thread: u64::MAX - gmail / 2, date: 1000 + (gmail % 100) as u32, flags: INBOX | UNREAD, labels: vec![4, 9] };
-        New { gmail, mail, history: 0, head: Head { subject: subject.into(), from: if gmail < 9 { "Shop <Shop@mail.example>" } else { "" }.into(), ..Head::default() }, body: Some(body.into()), leave: String::new(), event: Default::default(), unproven: false }
+        New { gmail, mail, history: 0, head: Head { subject: subject.into(), from: if gmail < 9 { "Shop <Shop@mail.example>" } else { "" }.into(), ..Head::default() }, body: Some(body.into()), leave: String::new(), event: Default::default(), unproven: false, sizes: vec![] }
     }
 
     #[test]
@@ -871,7 +892,9 @@ mod tests {
         // Somebody opens one, and it is whole again.
         let (id, mut whole) = (mails[9].mail.id, made(10, 91, INBOX | FILES));
         whole.head.files = "offer.pdf".into();
+        whole.sizes = vec![48_211];
         assert!(store.step(|step| fill(step, id, &whole)).unwrap() && !store.step(|step| fill(step, id, &whole)).unwrap());
+        assert_eq!(store.sizes(id).unwrap(), [48_211]);
         assert_eq!((store.body(id).unwrap(), store.head(id).unwrap().files, store.mail(id).unwrap().flags), (whole.body, "offer.pdf".into(), INBOX | FILES));
         // An older store cannot give room back until it was written anew.
         store.0.execute_batch("PRAGMA auto_vacuum = NONE; VACUUM;").unwrap();

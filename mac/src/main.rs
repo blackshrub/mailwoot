@@ -127,7 +127,7 @@ impl Window {
                 }
             });
         }
-        let unread = self.places.unread(self.place()).filter(|n| *n > 0).map(|n| format!("{} unread", grouped(n.into())));
+        let unread = self.places.number(self.place()).filter(|n| *n > 0).map(|n| format!("{} unread", grouped(n.into())));
         let state = if doing.offline {
             Some("Offline".to_string())
         } else if doing.bringing > 0 {
@@ -534,7 +534,7 @@ fn take_answer(wait: Duration) -> bool {
     match answer {
         Some(Answer::List(found)) => with_window(|w| w.listed(found)),
         Some(Answer::Counts(counts)) => {
-            badge(counts.unread.iter().sum());
+            badge(counts.iter().sum());
             // New mail also says more about who is known.
             with_mails(|mails| _ = mails.known());
             with_window(|w| {
@@ -1173,7 +1173,7 @@ fn show(mtm: MainThreadMarker) {
             // The first list counts also when it is empty, or whoever has an empty Inbox would wait for nothing.
             with_window(|w| empty = !w.known.get());
         }
-        with_mails(|mails| mails.counts(None));
+        with_mails(Mails::counts);
     }
     with_window(|w| {
         w.window.makeKeyAndOrderFront(None);

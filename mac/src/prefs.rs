@@ -1346,7 +1346,6 @@ fn general(form: &mut Form, now: &Settings) {
     form.head("Email");
     form.check("Show important markers", now.show_important, |on| set(|settings| settings.show_important = on));
     form.check("Show labels", now.show_labels, |on| set(|settings| settings.show_labels = on));
-    form.check("Show unread count for all folders", now.show_unread_for_all, |on| set(|settings| settings.show_unread_for_all = on));
     const AFTER: [&str; 3] = ["next", "previous", "return"];
     form.choice("When mail is Archived or Deleted:", &names(&["Open next", "Open previous", "Return to email list"]), among(&AFTER, &&*now.action_after_remove), |n| set(|settings| settings.action_after_remove = AFTER[n].into()));
     let mut from = vec![String::new()];
@@ -1354,7 +1353,6 @@ fn general(form: &mut Form, now: &Settings) {
     let shown: Vec<_> = from.iter().map(|address| if address.is_empty() { "Automatically select best account".into() } else { address.clone() }).collect();
     form.choice("Send new mail from:", &shown, among(&from, &now.default_account), move |n| set(|settings| settings.default_account.clone_from(&from[n])));
     form.check("Send mail sound", now.send_sound, |on| set(|settings| settings.send_sound = on));
-    form.choice("Default reply behavior:", &names(&["Reply", "Reply All"]), now.reply_all.into(), |n| set(|settings| settings.reply_all = n == 1));
     const UNDO: [i64; 5] = [5, 15, 30, 60, 0];
     form.choice("Undo time window:", &names(&["5 seconds", "15 seconds", "30 seconds", "60 seconds", "Disable"]), among(&UNDO, &now.undo_send_delay), |n| set(|settings| settings.undo_send_delay = UNDO[n]));
     form.head("Reading and Responding");

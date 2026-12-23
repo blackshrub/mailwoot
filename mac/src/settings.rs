@@ -116,7 +116,6 @@ pub struct Settings {
     /// Where a new mail leaves from when the list shows all accounts. Empty for the first one.
     pub default_account: String,
     /// The usual answer goes to everybody.
-    pub reply_all: bool,
     /// The older mail stands under an answer.
     pub include_original: bool,
     /// Seconds in which a sent mail can be taken back.
@@ -147,7 +146,6 @@ pub struct Settings {
     pub show_labels: bool,
     /// The labels that the sidebar leaves out: address, and Gmail's name for the label.
     pub hidden_labels: Vec<(String, String)>,
-    pub show_unread_for_all: bool,
 
     pub open_folder_after_download: bool,
     /// Empty for the folder of macOS for downloads.
@@ -198,7 +196,6 @@ impl Default for Settings {
             trusted: vec![],
             keys: BTreeMap::new(),
             default_account: String::new(),
-            reply_all: true,
             include_original: true,
             undo_send_delay: 5,
             show_cc_and_bcc: "cc".into(),
@@ -217,7 +214,6 @@ impl Default for Settings {
             show_important: true,
             show_labels: true,
             hidden_labels: vec![],
-            show_unread_for_all: true,
             open_folder_after_download: false,
             download_folder: String::new(),
             notification_sound: true,

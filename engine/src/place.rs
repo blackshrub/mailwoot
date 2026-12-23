@@ -60,7 +60,7 @@ impl Folder {
         match self {
             Self::Inbox => Filter { all: INBOX, ..usual },
             Self::Today => Filter { all: INBOX, since: today, ..usual },
-            Self::Unread => Filter { all: INBOX | UNREAD, ..usual },
+            Self::Unread => Filter { all: INBOX, near: UNREAD, ..usual },
             Self::Flagged => Filter { all: FLAGGED, ..usual },
             Self::Pinned => Filter { all: PINNED, ..usual },
             Self::Snoozed => Filter { all: SNOOZED, ..usual },
@@ -71,11 +71,6 @@ impl Folder {
             Self::Trash => Filter { all: TRASH, none: GONE, ..usual },
             Self::Label(label) => Filter { label: Some(label), ..usual },
         }
-    }
-
-    /// The number beside it: what is unread, and every draft.
-    pub fn count(self, rows: &[Row]) -> u32 {
-        rows.iter().filter(|row| self == Self::Drafts || row.flags & UNREAD != 0).count() as u32
     }
 }
 
@@ -102,11 +97,9 @@ mod tests {
     }
 
     #[test]
-    fn names_and_counts() {
+    fn knows_its_names() {
         for (name, want) in [("inbox", Some(Folder::Inbox)), (" Trash ", Some(Folder::Trash)), ("draft", Some(Folder::Drafts)), ("junk", Some(Folder::Spam)), ("subscriptions", Some(Folder::Subscriptions)), ("sen", None), ("", None)] {
             assert_eq!(Folder::named(name), want, "{name}");
         }
-        let rows = [UNREAD, 0, UNREAD | INBOX].map(|flags| Row { mail: 0, count: 1, flags, thread: 0 });
-        assert_eq!((Folder::Inbox.count(&rows), Folder::Drafts.count(&rows)), (2, 3));
     }
 }

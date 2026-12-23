@@ -268,12 +268,12 @@ impl Message<'_> {
         self.payload.all(&mut parts);
         let body = self.html();
         // Pictures inside the text are not files to a person, and an invitation shows as one of its own.
-        let files: Vec<String> = parts.iter()
+        let (files, sizes): (Vec<String>, Vec<u32>) = parts.iter()
             .filter(|part| part.is_file() && !part.mime_type.eq_ignore_ascii_case("text/calendar"))
             .filter(|part| part.header("Content-ID").is_empty() || part.header("Content-Disposition").trim_start().to_ascii_lowercase().starts_with("attachment"))
-            .map(|part| words(&part.filename).replace('\n', " "))
-            .filter(|name| !name.is_empty())
-            .collect();
+            .map(|part| (words(&part.filename).replace('\n', " "), part.body.size))
+            .filter(|(name, _)| !name.is_empty())
+            .unzip();
         let line = |name: &str| words(self.payload.header(name));
         let to: Vec<String> = ["To", "Cc", "Bcc"].map(line).into_iter().filter(|line| !line.is_empty()).collect();
         Some(New {
@@ -289,6 +289,7 @@ impl Message<'_> {
             leave: crate::leave::kept(self.payload.header("List-Unsubscribe"), self.payload.header("List-Unsubscribe-Post")),
             event: self.event(),
             // The first of these headers is from the mail service itself. Whatever stands below it may have come with the mail.
+            sizes,
             unproven: crate::doubt::failed(self.payload.header("Authentication-Results"), self.payload.header("List-Id")),
         })
     }

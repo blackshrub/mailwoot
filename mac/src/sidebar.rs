@@ -1,4 +1,4 @@
-//! The column on the left: the places of all accounts together, and under them every account, each with its unread count.
+//! The column on the left: the places of all accounts together, and under them every account. Only Unread has a number beside it.
 use std::cell::{Cell, RefCell};
 
 use engine::changes::Action;
@@ -13,7 +13,7 @@ use objc2_foundation::{NSArray, NSRect, NSSize, NSString};
 
 use crate::deed::{self, Deed};
 use crate::draw::{Pen, rect, themed};
-use crate::mails::{Counts, Place, START};
+use crate::mails::{Place, START, Unread};
 use crate::{settings, tiles};
 use crate::touch::{Touch, fade};
 
@@ -29,7 +29,7 @@ pub struct PlacesState {
     /// The account that shows its folders.
     open: Cell<Option<u16>>,
     chosen: Cell<Option<Place>>,
-    counts: RefCell<Counts>,
+    counts: RefCell<Unread>,
 }
 
 define_class!(
@@ -319,8 +319,8 @@ impl Mark {
             Item::Account(account) => mails.accounts.borrow().iter().find(|own| own.id == account).map(|own| own.name.clone()).unwrap_or_default(),
             _ => mails.title(item.place()),
         });
-        Some(match state.places.unread(item.place()) {
-            Some(unread) if unread > 0 => format!("{name}, {unread} unread"),
+        Some(match state.places.number(item.place()) {
+            Some(n) if n > 0 => format!("{name}, {n}"),
             _ => name,
         })
     }
@@ -492,42 +492,39 @@ impl Places {
         if place.folder == Folder::Inbox && place.account.is_some() {
             let open = if again && state.open.get() == place.account { None } else { place.account };
             if state.open.replace(open) != open {
-                state.counts.borrow_mut().open.clear();
                 self.fit();
-                // Asked after the list, which must not wait for this.
-                crate::with_mails(|mails| mails.counts(open));
             }
         }
     }
 
-    /// How much is unread in an Inbox, or in all of them.
-    pub fn unread(&self, place: Place) -> Option<u32> {
+    /// The number beside a place. An Inbox has none (23 December 2026): what nobody has read stands at Unread, and the number there is how many
+    /// lines that list has.
+    pub fn number(&self, place: Place) -> Option<u32> {
         let counts = self.ivars().counts.borrow();
         match (place.folder, place.account) {
-            (Folder::Inbox | Folder::Unread, None) => Some(counts.unread.iter().sum()),
-            (Folder::Inbox, Some(account)) => counts.unread.get(usize::from(account)).copied(),
+            (Folder::Unread, None) => Some(counts.iter().sum()),
+            (Folder::Unread, Some(account)) => counts.get(usize::from(account)).copied(),
             _ => None,
         }
     }
 
-    pub fn count(&self, counts: Counts) {
+    pub fn count(&self, counts: Unread) {
         *self.ivars().counts.borrow_mut() = counts;
         self.setNeedsDisplay(true);
     }
 
     /// Nothing is drawn behind the rows, so that the material of the sidebar shows.
     fn draw(&self, pen: &Pen, dirty: NSRect, accounts: &[Account]) {
-        let counts = self.ivars().counts.borrow();
-        let (icons, all_counts) = settings::with(|settings| (settings.sidebar_icons, settings.show_unread_for_all));
+        let icons = settings::with(|settings| settings.sidebar_icons);
         let wide = self.bounds().size.width;
         themed(|t| {
             if !accounts.is_empty() {
                 pen.text(&t.tag, &t.grey, "Accounts", 20.0, HEADING, 14.0, wide - 40.0);
             }
             // The name takes all the room that its count leaves.
-            let named = |font, name: &str, left: f64, n: Option<&u32>, y: f64| {
+            let named = |font, name: &str, left: f64, n: Option<u32>, y: f64| {
                 let mut end = wide - 20.0;
-                if let Some(n) = n.filter(|n| **n > 0) {
+                if let Some(n) = n.filter(|n| *n > 0) {
                     let n = n.to_string();
                     pen.text_right(&t.count, &t.grey, &n, end, y + 9.0, 14.0);
                     end -= t.count.width(&n) + 8.0;
@@ -552,13 +549,13 @@ impl Places {
                 match item {
                     Item::All => {
                         pen.icon(&t.icons.inboxes, 20.0, y + 7.0, 18.0, &t.accent);
-                        named(font, "All Inboxes", 46.0, Some(&counts.unread.iter().sum()), y);
+                        named(font, "All Inboxes", 46.0, None, y);
                     }
                     Item::Account(id) => {
                         let Some(account) = accounts.iter().find(|a| a.id == id) else { continue };
                         let own = if account.color == settings::NO_COLOR { t.accent.clone() } else { crate::draw::account(account.color, t.dark) };
                         pen.icon(&t.icons.person, 20.0, y + 7.0, 18.0, &own);
-                        named(font, &account.name, 46.0, counts.unread.get(usize::from(id)), y);
+                        named(font, &account.name, 46.0, None, y);
                     }
                     Item::Folder(account, folder) => {
                         let i = &t.icons;
@@ -577,16 +574,14 @@ impl Places {
                             Folder::Label(_) => &i.label,
                         };
                         // The folders of an account are set in under its name.
-                        let (x, listed, numbers): (_, &[Folder], _) =
-                            if account.is_some() { (38.0, &Folder::LISTED, &counts.open) } else { (20.0, &Folder::GATHERED, &counts.gathered) };
+                        let x = if account.is_some() { 38.0 } else { 20.0 };
                         let mut left = x;
                         if icons {
                             pen.icon(icon, x, y + 7.0, 18.0, &t.accent);
                             left += 26.0;
                         }
                         let name = if let (Folder::Label(number), Some(account)) = (folder, account) { label(account, number).map(|label| label.1).unwrap_or_default() } else { folder.name().into() };
-                        let n = listed.iter().position(|f| *f == folder).and_then(|n| numbers.get(n)).filter(|_| all_counts || folder == Folder::Inbox);
-                        named(font, &name, left, n, y);
+                        named(font, &name, left, self.number(item.place()), y);
                     }
                 }
             }

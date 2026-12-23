@@ -1,6 +1,6 @@
 //! The files that hang on a mail: looking at them, opening them and keeping them. They are fetched from Gmail when somebody wants them.
-use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::CString;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -29,22 +29,160 @@ pub enum Want {
     SaveAll,
 }
 
+/// How far a file is. Its cards show it, in the mail and in the list.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub enum Stage {
+    /// Only Gmail has it.
+    #[default]
+    Away,
+    /// Somebody wants it, and so many parts of a hundred are here.
+    Coming(u8),
+    /// It is here to look at.
+    Here,
+    /// The person keeps it in a folder.
+    Saved,
+    Failed,
+}
+
+#[derive(Clone, Default)]
+struct Told {
+    stage: Stage,
+    /// Known once the mail was asked for. Until then only the names are here.
+    size: u32,
+    at: String,
+    saved: PathBuf,
+}
+
+/// What the card of a file says: how far it is, and its size if that is known.
+pub fn stage(mail: u32, n: usize) -> (Stage, Option<u32>) {
+    TOLD.with_borrow(|told| told.get(&(mail, n)).map(|told| (told.stage, Some(told.size).filter(|size| *size > 0)))).unwrap_or_default()
+}
+
+/// The second line of a card.
+pub fn words(stage: Stage, size: Option<u32>, kind: &str) -> String {
+    let with = |first: &str| size.map_or(first.into(), |size| format!("{first} \u{b7} {}", engine::compose::size(size as usize)));
+    match stage {
+        Stage::Away | Stage::Here => with(kind),
+        Stage::Coming(0) => "Downloading\u{2026}".into(),
+        Stage::Coming(percent) => format!("Downloading, {percent}%"),
+        Stage::Saved => with("Saved"),
+        Stage::Failed => "Not downloaded. Try again".into(),
+    }
+}
+
+/// The files of a mail are about to be shown, and their cards say how large they are. The store knows that of what came with its text. For anything
+/// older Gmail is asked once, and the paper makes room when it answers.
+pub fn learn(mail: u32) {
+    if !LEARNED.with_borrow_mut(|learned| learned.insert(mail)) {
+        return;
+    }
+    let mut sizes = vec![];
+    with_mails(|mails| sizes = mails.sizes(mail));
+    if !sizes.is_empty() {
+        return TOLD.with_borrow_mut(|told| sizes.into_iter().enumerate().for_each(|(n, size)| told.entry((mail, n)).or_default().size = size));
+    }
+    if crate::is_offline() {
+        LEARNED.with_borrow_mut(|learned| learned.remove(&mail));
+        return;
+    }
+    with_mails(|mails| mails.tell(Event::Whole(mail, Box::new(move |whole| {
+        let files = whole.map(shown);
+        DispatchQueue::main().exec_async(move || match files {
+            Some(files) => {
+                note(mail, &files);
+                crate::reader::all().iter().for_each(|reader| reader.paper.sized(mail));
+            }
+            // The next look at this mail asks again.
+            None => _ = LEARNED.with_borrow_mut(|learned| learned.remove(&mail)),
+        });
+    }))));
+}
+
+/// The files that have a card, in the order of their cards.
+fn shown(whole: &engine::message::Message) -> Vec<Attached> {
+    whole.files().into_iter().filter(|file| file.id.is_empty() && !file.name.is_empty() && !file.kind.eq_ignore_ascii_case("text/calendar")).collect()
+}
+
+fn note(mail: u32, files: &[Attached]) {
+    files.iter().enumerate().for_each(|(n, file)| tell(mail, n, |told| (told.size, told.at) = (file.size, file.at.clone())));
+}
+
+/// How large the first `count` files of a mail are together. `None` as long as one is not known.
+pub fn together(mail: u32, count: usize) -> Option<usize> {
+    TOLD.with_borrow(|told| (0..count).map(|n| told.get(&(mail, n)).map(|told| told.size as usize).filter(|size| *size > 0)).sum())
+}
+
+/// The cards of this file are drawn again only when they say something else.
+fn tell(mail: u32, n: usize, change: impl FnOnce(&mut Told)) {
+    let other = TOLD.with_borrow_mut(|told| {
+        let told = told.entry((mail, n)).or_default();
+        let was = (told.stage, told.size);
+        change(told);
+        was != (told.stage, told.size)
+    });
+    if other {
+        crate::reader::all().iter().for_each(|reader| reader.paper.file_changed(mail, n));
+        crate::with_window(|w| w.list.file_changed(mail));
+    }
+}
+
+/// The card shows in the next frame that its file comes, and from then on how much of it is here.
+fn coming(mail: u32, n: usize) {
+    tell(mail, n, |told| told.stage = Stage::Coming(0));
+    if !FOLLOWS.replace(true) {
+        crate::later(80, follow);
+    }
+}
+
+fn follow() {
+    let going: Vec<_> = TOLD.with_borrow(|told| told.iter().filter(|(_, told)| matches!(told.stage, Stage::Coming(_))).map(|(which, told)| (*which, told.at.clone(), told.size)).collect());
+    FOLLOWS.set(!going.is_empty());
+    if going.is_empty() {
+        return;
+    }
+    for ((mail, n), at, size) in going.into_iter().filter(|(_, at, _)| !at.is_empty()) {
+        let Some((here, all)) = crate::net::received(&at) else { continue };
+        // Gmail sends a file as text, which is a third longer.
+        let all = all.unwrap_or(i64::from(size) * 4 / 3).max(1);
+        let percent = (here * 100 / all).clamp(0, 99) as u8;
+        tell(mail, n, |told| if matches!(told.stage, Stage::Coming(was) if was < percent) { told.stage = Stage::Coming(percent) });
+    }
+    crate::later(80, follow);
+}
+
+/// Keeps a file in the folder for downloads, or shows it there if it was kept already.
+pub fn keep(mail: u32, n: usize) {
+    let saved = TOLD.with_borrow(|told| told.get(&(mail, n)).filter(|told| told.stage == Stage::Saved).map(|told| told.saved.clone())).filter(|path| path.exists());
+    match saved {
+        Some(path) => reveal(&[path]),
+        None => get(mail, n, Want::Save),
+    }
+}
+
 /// Larger ones are only fetched when somebody asks for them.
 const EARLY: u32 = 20 << 20;
 
 /// Fetches file `n` of a mail and does with it what the person wants. The files count as the cards do.
 pub fn get(mail: u32, n: usize, want: Want) {
-    if matches!(want, Want::Look | Want::Open) {
-        // It was looked at before, or fetched when the pointer came near.
-        if let Some(path) = HERE.with_borrow(|here| here.get(&(mail, n)).cloned()).filter(|path| path.exists()) {
+    if want == Want::SaveAll {
+        // It goes when all of them are there, however long that takes.
+        toast::show("Fetching\u{2026}", None, 900.0);
+        return fetch(mail, n, want);
+    }
+    // It was looked at before, or fetched when the pointer came near.
+    if let Some(path) = HERE.with_borrow(|here| here.get(&(mail, n)).cloned()).filter(|path| path.exists()) {
+        if matches!(want, Want::Look | Want::Open) {
             return opened(mail, n, path, want);
         }
-        // It is on its way already.
-        if COMING.with_borrow_mut(|coming| coming.get_mut(&(mail, n)).map(|now| *now = want)).is_some() {
-            return wait();
+        if let Ok(bytes) = std::fs::read(&path) {
+            return here(mail, n, &path.file_name().unwrap_or_default().to_string_lossy(), &bytes, want);
         }
     }
-    wait();
+    coming(mail, n);
+    // It is on its way already.
+    if matches!(want, Want::Look | Want::Open) && COMING.with_borrow_mut(|coming| coming.get_mut(&(mail, n)).map(|now| *now = want)).is_some() {
+        return;
+    }
     fetch(mail, n, want);
 }
 
@@ -55,21 +193,18 @@ pub fn ahead(mail: u32, n: usize) {
     }
 }
 
-/// It goes when the file is there, however long that takes.
-fn wait() {
-    toast::show("Fetching\u{2026}", None, 900.0);
-}
-
 fn fetch(mail: u32, n: usize, want: Want) {
     if matches!(want, Want::Ready | Want::Look | Want::Open) {
         COMING.with_borrow_mut(|coming| coming.insert((mail, n), want));
     }
     with_mails(|mails| mails.tell(Event::Whole(mail, Box::new(move |whole| {
-        let files = whole.map(|whole| whole.files().into_iter().filter(|file| file.id.is_empty() && !file.name.is_empty() && !file.kind.eq_ignore_ascii_case("text/calendar")).collect::<Vec<_>>());
+        let files = whole.map(shown);
         DispatchQueue::main().exec_async(move || {
             let Some(files) = files else { return failed(mail, n, want) };
+            note(mail, &files);
             if want == Want::SaveAll && !files.is_empty() {
                 COUNT.set((files.len(), vec![], None));
+                (0..files.len()).for_each(|n| coming(mail, n));
                 files.into_iter().enumerate().for_each(|(n, file)| bytes(mail, n, file, want));
             } else if let Some(file) = files.into_iter().nth(n) {
                 if now(mail, n, want) == Want::Ready && file.size > EARLY {
@@ -85,6 +220,12 @@ fn fetch(mail: u32, n: usize, want: Want) {
 }
 
 thread_local! {
+    /// What is known about files that somebody pointed at or asked for, until the program ends.
+    static TOLD: RefCell<HashMap<(u32, usize), Told>> = RefCell::default();
+    /// The mails whose files were asked for their size.
+    static LEARNED: RefCell<HashSet<u32>> = RefCell::default();
+    /// Something looks how far they are, as long as one is on its way.
+    static FOLLOWS: Cell<bool> = const { Cell::new(false) };
     /// How many files are still to come, the ones that were saved, and why one was not.
     static COUNT: RefCell<(usize, Vec<PathBuf>, Option<(&'static str, String)>)> = const { RefCell::new((0, vec![], None)) };
     /// Files that were fetched to look at them, until the program ends.
@@ -106,6 +247,9 @@ fn failed(mail: u32, n: usize, want: Want) {
     if want == Want::Ready {
         return;
     }
+    if want != Want::SaveAll || COUNT.with_borrow(|(left, ..)| *left > 0) {
+        tell(mail, n, |told| told.stage = Stage::Failed);
+    }
     let why = if crate::is_offline() { "This Mac is offline. Try again when it is online." } else { "Gmail did not answer. Please try again in a moment." };
     gone_wrong("The file could not be fetched", why.into(), want);
 }
@@ -115,7 +259,9 @@ fn gone_wrong(what: &'static str, why: String, want: Want) {
     if want == Want::SaveAll && COUNT.with_borrow(|(left, ..)| *left > 0) {
         return one_more(Err((what, why)));
     }
-    toast::hide();
+    if want == Want::SaveAll {
+        toast::hide();
+    }
     crate::say(what, &why, None);
 }
 
@@ -181,7 +327,11 @@ fn free(folder: &Path, name: &str) -> PathBuf {
 
 fn here(mail: u32, n: usize, name: &str, bytes: &[u8], want: Want) {
     let (name, want) = (plain(name), now(mail, n, want));
-    let not_saved = |trouble: std::io::Error| gone_wrong("The file could not be saved", trouble.to_string(), want);
+    let not_saved = |trouble: std::io::Error| {
+        tell(mail, n, |told| told.stage = Stage::Failed);
+        gone_wrong("The file could not be saved", trouble.to_string(), want);
+    };
+    let kept = move |path: &Path| tell(mail, n, |told| (told.stage, told.saved) = (Stage::Saved, path.into()));
     match want {
         Want::Ready | Want::Look | Want::Open => {
             COMING.with_borrow_mut(|coming| coming.remove(&(mail, n)));
@@ -194,8 +344,14 @@ fn here(mail: u32, n: usize, name: &str, bytes: &[u8], want: Want) {
                 return;
             }
             HERE.with_borrow_mut(|here| here.insert((mail, n), path.clone()));
+            tell(mail, n, |told| {
+                told.size = bytes.len() as u32;
+                // Fetched ahead, while the person has asked to keep it: that one is still on its way.
+                if want != Want::Ready || !matches!(told.stage, Stage::Coming(_)) {
+                    told.stage = if told.saved.exists() { Stage::Saved } else { Stage::Here };
+                }
+            });
             if want != Want::Ready {
-                toast::hide();
                 opened(mail, n, path, want);
             }
         }
@@ -205,13 +361,15 @@ fn here(mail: u32, n: usize, name: &str, bytes: &[u8], want: Want) {
             if let Err(trouble) = std::fs::create_dir_all(&folder).and_then(|()| write(&path, bytes)) {
                 return not_saved(trouble);
             }
+            kept(&path);
             if want == Want::Save {
                 return saved(vec![path]);
             }
             one_more(Ok(path));
         }
         Want::SaveAs => {
-            toast::hide();
+            // Nothing is on its way any more, whatever the person answers.
+            tell(mail, n, |told| told.stage = if told.saved.exists() { Stage::Saved } else if HERE.with_borrow(|here| here.contains_key(&(mail, n))) { Stage::Here } else { Stage::Away });
             let Some(mtm) = MainThreadMarker::new() else { return };
             let panel = NSSavePanel::savePanel(mtm);
             panel.setNameFieldStringValue(&NSString::from_str(&name));
@@ -219,8 +377,10 @@ fn here(mail: u32, n: usize, name: &str, bytes: &[u8], want: Want) {
             let (bytes, chosen) = (bytes.to_vec(), panel.clone());
             let done = RcBlock::new(move |button: NSModalResponse| {
                 let path = chosen.URL().and_then(|url| url.path()).filter(|_| button == NSModalResponseOK);
-                if let Some(Err(trouble)) = path.map(|path| write(Path::new(&path.to_string()), &bytes)) {
-                    crate::say("The file could not be saved", &trouble.to_string(), None);
+                let Some(path) = path.map(|path| PathBuf::from(path.to_string())) else { return };
+                match write(&path, &bytes) {
+                    Ok(()) => kept(&path),
+                    Err(trouble) => crate::say("The file could not be saved", &trouble.to_string(), None),
                 }
             });
             crate::with_window(|w| panel.beginSheetModalForWindow_completionHandler(&w.window, &done));
@@ -237,12 +397,14 @@ fn beside(mail: u32) -> Vec<(usize, PathBuf)> {
     HERE.with_borrow(|here| here.range((mail, 0)..=(mail, usize::MAX)).map(|((_, n), path)| (*n, path.clone())).collect())
 }
 
+fn reveal(paths: &[PathBuf]) {
+    let all: Vec<_> = paths.iter().map(|path| url(path)).collect();
+    NSWorkspace::sharedWorkspace().activateFileViewerSelectingURLs(&NSArray::from_retained_slice(&all));
+}
+
 fn saved(paths: Vec<PathBuf>) {
     let words = if let [path] = &paths[..] { format!("Saved {}", path.file_name().unwrap_or_default().to_string_lossy()) } else { format!("Saved {} files", paths.len()) };
-    let show = move || {
-        let all: Vec<_> = paths.iter().map(|path| url(path)).collect();
-        NSWorkspace::sharedWorkspace().activateFileViewerSelectingURLs(&NSArray::from_retained_slice(&all));
-    };
+    let show = move || reveal(&paths);
     if settings::with(|settings| settings.open_folder_after_download) {
         show();
     }
@@ -299,6 +461,26 @@ fn look(mail: u32, n: usize) {
             let () = msg_send![&panel, makeKeyAndOrderFront: None::<&AnyObject>];
             let () = msg_send![&panel, reloadData];
             let () = msg_send![&panel, setCurrentPreviewItemIndex: at];
+        }
+    }
+}
+
+/// For trials: whether the panel of Quick Look is open.
+pub fn looks() -> bool {
+    // SAFETY: the types are the ones in Apple's documentation, and the class is only asked once somebody loaded it.
+    objc2::runtime::AnyClass::get(c"QLPreviewPanel").is_some_and(|panel| unsafe { msg_send![panel, sharedPreviewPanelExists] })
+        && unsafe {
+            let panel: Option<Retained<AnyObject>> = msg_send![class!(QLPreviewPanel), sharedPreviewPanel];
+            panel.is_some_and(|panel| msg_send![&panel, isVisible])
+        }
+}
+
+pub fn stop_looking() {
+    if looks() {
+        // SAFETY: as above.
+        unsafe {
+            let panel: Option<Retained<AnyObject>> = msg_send![class!(QLPreviewPanel), sharedPreviewPanel];
+            panel.inspect(|panel| { let () = msg_send![panel, orderOut: None::<&AnyObject>]; });
         }
     }
 }

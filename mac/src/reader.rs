@@ -505,11 +505,6 @@ impl Reader {
         }
     }
 
-    /// Starts an answer to a mail, or hands it on.
-    pub fn answer(&self, mail: u32, forward: bool) {
-        composer::open(if forward { Start::Forward(mail) } else { Start::Answer(mail, settings::with(|settings| settings.reply_all)) });
-    }
-
     /// Closes the window, if it has one of its own.
     pub fn close_window(&self) -> bool {
         self.window.iter().for_each(|window| window.performClose(None));

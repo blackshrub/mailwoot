@@ -358,6 +358,25 @@ impl Pen {
         CGContext::fill_rect(Some(&self.0), area);
     }
 
+    /// A part of a circle, from its top and with the clock.
+    pub fn ring(&self, area: CGRect, line: f64, share: f64, color: &CGColor) {
+        use std::f64::consts::{FRAC_PI_2, TAU};
+        let to = Some(&*self.0);
+        CGContext::set_stroke_color_with_color(to, Some(color));
+        CGContext::set_line_width(to, line);
+        CGContext::begin_path(to);
+        let (half, x, y) = (area.size.width / 2.0, area.origin.x, area.origin.y);
+        CGContext::add_arc(to, x + half, y + half, half - line / 2.0, -FRAC_PI_2, TAU * share.clamp(0.0, 1.0) - FRAC_PI_2, 0);
+        CGContext::stroke_path(to);
+    }
+
+    /// How far a file is on its way.
+    pub fn going(&self, t: &Theme, area: CGRect, percent: u8, color: &CGColor) {
+        self.ring(area, 2.5, 1.0, &t.down);
+        // A little of it shows from the start, so that it is seen as something that fills.
+        self.ring(area, 2.5, f64::from(percent.max(4)) / 100.0, color);
+    }
+
     pub fn disc(&self, area: CGRect, color: &CGColor) {
         self.color(color);
         CGContext::fill_ellipse_in_rect(Some(&self.0), area);

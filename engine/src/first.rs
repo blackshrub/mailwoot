@@ -7,7 +7,7 @@ use crate::index::{NONE, Row};
 
 /// Enough rows for the highest window.
 const ROWS: usize = 40;
-const KIND: u32 = 1;
+const KIND: u32 = 2;
 
 /// Conversation numbers are left out, because they can differ after a restart. `counts` are the numbers in the sidebar.
 pub fn save(path: &Path, rows: &[Row], counts: &[u32]) -> io::Result<()> {
@@ -65,7 +65,7 @@ mod tests {
         assert_eq!(read(&path), Some((rows[..ROWS].to_vec(), vec![0, 4, 26])));
         save(&path, &[], &[]).unwrap();
         assert_eq!(read(&path), Some((vec![], vec![])));
-        std::fs::write(&path, [1, 0, 0, 0, 3, 0, 0, 0, 5]).unwrap();
+        std::fs::write(&path, [2, 0, 0, 0, 3, 0, 0, 0, 5]).unwrap();
         assert_eq!(read(&path), None);
         std::fs::remove_file(&path).unwrap();
     }

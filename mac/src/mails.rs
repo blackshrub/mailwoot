@@ -55,8 +55,8 @@ impl Default for Place {
 pub enum Ask {
     /// The conversations of a place, or those that fit the text.
     List { number: u64, place: Place, text: String },
-    /// The numbers in the sidebar, with those of the folders of the open account.
-    Counts { open: Option<u16> },
+    /// The numbers in the sidebar.
+    Counts,
     /// From now on it matters who writes through a list, until nothing comes with this. It names who was asked to stop, by which account and when,
     /// and whom the person trusts.
     Senders(Option<(Vec<(String, u16, u32)>, Vec<String>)>),
@@ -83,7 +83,7 @@ pub struct Found {
 
 pub enum Answer {
     List(Found),
-    Counts(Counts),
+    Counts(Unread),
     /// Everybody who writes through a list.
     Senders(Vec<engine::store::Sender>),
     Accounts(Vec<Account>),
@@ -108,15 +108,8 @@ pub enum Answer {
     Trouble(String),
 }
 
-/// The numbers in the sidebar.
-#[derive(Clone, Default, PartialEq)]
-pub struct Counts {
-    /// Unread conversations in the Inbox of each account.
-    pub unread: Vec<u32>,
-    /// For the folders that gather all accounts, and for the folders of the open account.
-    pub gathered: Vec<u32>,
-    pub open: Vec<u32>,
-}
+/// How many conversations in the Inbox of each account have an unread mail, by the number of the account.
+pub type Unread = Vec<u32>;
 
 pub struct Mails {
     pub accounts: RefCell<Vec<Account>>,
@@ -129,7 +122,7 @@ pub struct Mails {
     /// The latest question about a list. Answers to older ones are dropped.
     number: Cell<u64>,
     /// What the first list looked like when the program last ran.
-    first: Cell<Option<(Found, Counts)>>,
+    first: Cell<Option<(Found, Unread)>>,
     /// When a page of Google was opened in the browser. Only this program can take its answer.
     pub signing_in: Cell<Option<Instant>>,
     /// Whose logo is whose. Read when the first one is looked at.
@@ -313,14 +306,11 @@ impl Mails {
         let store = Store::open(&dir.join("mail.db"))?;
         let mut accounts = store.accounts()?;
         settings::with(|settings| settings.dress(&mut accounts));
-        let kept = first::read(&dir.join(FIRST)).map(|(rows, mut counts)| {
-            let unread = counts.split_off(counts.len().min(Folder::GATHERED.len()));
-            (Found { heights: heights(&rows), rows: rows.into(), ..Found::default() }, Counts { unread, gathered: counts, open: vec![] })
-        });
+        let kept = first::read(&dir.join(FIRST)).map(|(rows, unread)| (Found { heights: heights(&rows), rows: rows.into(), ..Found::default() }, unread));
         let (ask, asked) = channel();
         let (answer, answers) = channel();
         ask.send(Ask::List { number: 0, place: first, text: String::new() })?;
-        ask.send(Ask::Counts { open: None })?;
+        ask.send(Ask::Counts)?;
         let (events, come) = channel();
         let gmail = Gmail { ask: ask.clone(), events: events.clone(), come };
         let folder = dir.clone();
@@ -471,7 +461,7 @@ impl Mails {
         let _ = self.events.send(event);
     }
 
-    pub fn first(&self) -> Option<(Found, Counts)> {
+    pub fn first(&self) -> Option<(Found, Unread)> {
         self.first.take()
     }
 
@@ -479,6 +469,11 @@ impl Mails {
     pub fn list(&self, place: Place, text: &str) {
         self.number.set(self.number.get() + 1);
         self.send(Ask::List { number: self.number.get(), place, text: text.into() });
+    }
+
+    /// How large the files of a mail are, if that is known here.
+    pub fn sizes(&self, mail: u32) -> Vec<u32> {
+        self.store.sizes(mail).unwrap_or_default()
     }
 
     /// Whether the window shows who writes through a list. Then the answer comes now, and again after every change.
@@ -497,8 +492,8 @@ impl Mails {
         self.send(Ask::Fits(rule.text(), account, Box::new(give)));
     }
 
-    pub fn counts(&self, open: Option<u16>) {
-        self.send(Ask::Counts { open });
+    pub fn counts(&self) {
+        self.send(Ask::Counts);
     }
 
     fn send(&self, ask: Ask) {
@@ -843,7 +838,7 @@ fn work(dir: &Path, asked: &Receiver<Ask>, answer: &Sender<Answer>, gmail: Gmail
     let mut words = None;
     let mut gmail = Some(gmail);
     let (mut number, mut place, mut text) = (0, START, String::new());
-    let (mut shown, mut counted, mut open) = (Arc::<Vec<Row>>::default(), Counts::default(), None);
+    let (mut shown, mut counted) = (Arc::<Vec<Row>>::default(), Unread::default());
     let mut top = vec![];
     let mut watched = None;
     // Conversations that were read while the list was open.
@@ -869,7 +864,7 @@ fn work(dir: &Path, asked: &Receiver<Ask>, answer: &Sender<Answer>, gmail: Gmail
                     }
                     (list, number, place, text) = (true, n, p, t);
                 }
-                Ask::Counts { open: account } => (counts, open) = (true, account),
+                Ask::Counts => counts = true,
                 Ask::Senders(left) => (senders, watched) = (true, left.map(|(left, trusted)| count_senders(dir, left, trusted, answer.clone()))),
                 Ask::Fits(text, account, give) => {
                     let now = when::now();
@@ -973,11 +968,8 @@ fn work(dir: &Path, asked: &Receiver<Ask>, answer: &Sender<Answer>, gmail: Gmail
         // The list is in the window while the numbers are worked out.
         tell_window();
         if counts || refresh {
-            let mut number = |account, folder: Folder| folder.count(&index.place(&folder.filter(account, today)));
-            let listed = if open.is_some() { Folder::LISTED.map(|folder| number(open, folder)).to_vec() } else { vec![] };
-            let gathered = Folder::GATHERED.map(|folder| number(None, folder)).to_vec();
-            let now = Counts { unread: index.unread(), gathered, open: listed };
-            first::save(&dir.join(FIRST), &top, &[&now.gathered[..], &now.unread].concat())?;
+            let now = index.unread();
+            first::save(&dir.join(FIRST), &top, &now)?;
             if counts || now != counted {
                 counted = now.clone();
                 answer.send(Answer::Counts(now))?;

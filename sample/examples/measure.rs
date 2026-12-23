@@ -82,8 +82,8 @@ fn main() {
     index.place(&inbox);
     spread("All Inboxes", five(|| index.place(&inbox)));
     spread("Inbox of one account", five(|| index.place(&Filter { account: Some(3), ..inbox })));
-    spread("Unread of all accounts", five(|| index.place(&Filter { all: UNREAD, ..Filter::default() })));
-    spread("numbers in the sidebar", five(|| Folder::GATHERED.map(|f| f.count(&index.place(&f.filter(None, now))))));
+    spread("Unread of all accounts", five(|| index.place(&Folder::Unread.filter(None, now))));
+    spread("numbers in the sidebar", five(|| index.unread()));
     spread("one label", five(|| index.place(&Filter { label: Some(7), ..Filter::default() })));
     let rows = index.place(&inbox);
     let accounts = store.accounts().unwrap();

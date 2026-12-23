@@ -345,7 +345,7 @@ impl Strip {
         let list = pill(&[("Refresh", Do::Refresh, |i| &i.refresh), ("Compose", Do::Compose, |i| &i.compose)]);
         let mail = vec![
             pill(&[("Mark as Spam", Do::Deed(Deed::Spam), |i| &i.spam), ("Mark as Read or Unread", Do::Deed(Deed::Read), |i| &i.unread), ("Trash", Do::Deed(Deed::Trash), |i| &i.trash)]),
-            pill(&[("Reply", Do::Deed(Deed::Reply), |i| &i.reply), ("Forward", Do::Deed(Deed::Forward), |i| &i.forward)]),
+            pill(&[("Reply", Do::Deed(Deed::Reply), |i| &i.reply), ("Reply All", Do::Deed(Deed::ReplyAll), |i| &i.reply_all), ("Forward", Do::Deed(Deed::Forward), |i| &i.forward)]),
             pill(&[("More", Do::More, |i| &i.more), ("Open in New Window", Do::Deed(Deed::Popout), |i| &i.popout)]),
         ];
         // SAFETY: the usual way to make a view, three times.

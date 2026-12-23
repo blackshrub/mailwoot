@@ -45,17 +45,35 @@ fn add(path: &CGMutablePath, outline: &BezPath) {
     }
 }
 
-impl Icons {
-    /// For a file, by the end of its name.
-    pub fn of_file(&self, kind: &str) -> &Icon {
-        match kind {
-            "pdf" => &self.pdf,
-            "doc" | "docx" => &self.doc,
-            "xls" | "xlsx" => &self.sheet,
-            "jpg" | "jpeg" | "png" | "gif" | "heic" | "webp" => &self.picture,
-            _ => &self.other,
-        }
-    }
+/// What a file is, by the end of its name: its symbol, its colour as in Edison, and the word that a person has for it.
+pub fn of_file(kind: &str) -> (fn(&Icons) -> &Icon, u32, String) {
+    let (icon, color, word): (fn(&Icons) -> &Icon, _, _) = match kind {
+        "pdf" => (|i| &i.pdf, 0xfc3259, "PDF"),
+        "doc" | "docx" | "docm" | "dotx" => (|i| &i.doc, 0x1393fc, "Word"),
+        "pages" | "odt" | "rtf" => (|i| &i.doc, 0x1393fc, "Document"),
+        "xls" | "xlsx" | "xlsm" | "xlsb" => (|i| &i.sheet, 0x21a637, "Excel"),
+        "csv" | "tsv" | "ods" | "numbers" => (|i| &i.sheet, 0x21a637, "Spreadsheet"),
+        "ppt" | "pptx" | "pptm" | "ppsx" => (|i| &i.slides, 0xf08c00, "PowerPoint"),
+        "key" | "odp" => (|i| &i.slides, 0xf08c00, "Presentation"),
+        "jpg" | "jpeg" | "png" | "gif" | "heic" | "heif" | "webp" | "avif" | "tif" | "tiff" | "bmp" | "svg" | "psd" | "ai" | "eps" => (|i| &i.picture, 0x7a5af0, "Picture"),
+        "mp4" | "mov" | "avi" | "mkv" | "webm" | "mpeg" | "mpg" | "mpeg4" | "m4v" | "3gp" => (|i| &i.film, 0xff475f, "Video"),
+        "mp3" | "m4a" | "wav" | "aac" | "ogg" | "opus" | "flac" | "amr" | "aiff" => (|i| &i.sound, 0x648096, "Sound"),
+        "zip" | "rar" | "gz" | "tar" | "tgz" | "7z" | "bz2" | "xz" => (|i| &i.zip, 0x8e7a5a, "Archive"),
+        "ics" | "ifb" | "vcs" => (|i| &i.today, 0xfc3259, "Calendar"),
+        "vcf" => (|i| &i.card, 0x8e8e93, "Contact"),
+        "pkpass" => (|i| &i.pass, 0x2a9d8f, "Wallet pass"),
+        "eml" | "msg" => (|i| &i.email, 0x1393fc, "Mail"),
+        "txt" | "md" | "log" => (|i| &i.plain, 0x8e8e93, "Text"),
+        "html" | "htm" | "xml" | "json" | "css" | "js" | "ts" | "c" | "cpp" | "h" | "php" | "rb" | "java" | "py" | "go" | "rs" | "swift" | "sql" | "sh" => (|i| &i.source, 0x1fa3b5, "Code"),
+        "epub" | "mobi" | "azw3" => (|i| &i.book, 0xf08c00, "Book"),
+        "ttf" | "otf" | "woff" | "woff2" => (|i| &i.font, 0x648096, "Font"),
+        // Whoever gets a program by mail has to see that it is one.
+        "dmg" | "pkg" | "app" | "exe" | "msi" | "apk" | "bat" | "iso" => (|i| &i.setup, 0x648096, "Program"),
+        "" => (|i| &i.other, 0x8e8e93, "File"),
+        _ if kind.len() <= 5 && kind.bytes().all(|c| c.is_ascii_alphanumeric()) => return (|i| &i.other, 0x8e8e93, format!("{} file", kind.to_uppercase())),
+        _ => (|i| &i.other, 0x8e8e93, "File"),
+    };
+    (icon, color, word.into())
 }
 
 macro_rules! icons {
@@ -94,6 +112,10 @@ icons! {
     actions "preference-customizeactions" "slider.horizontal.3"  shortcuts "preference-shortcuts" "keyboard"  signatures "preference-signatures" "signature"
     templates "preference-templates" "doc.on.doc"  snooze "preference-snoozeoptions" "moon.zzz"  schedule "send-later" "calendar.badge.clock"
     refresh "refresh" "arrow.clockwise"  compose "pencil" "square.and.pencil"  sidebar "square" "sidebar.left"
+    slides "attachment-other" "rectangle.on.rectangle"  film "attachment-other" "film"  sound "attachment-other" "waveform"
+    zip "attachment-other" "doc.zipper"  card "preference-accounts" "person.crop.rectangle"  pass "attachment-other" "wallet.pass"
+    plain "attachment-other" "doc.plaintext"  source "code-block" "chevron.left.forwardslash.chevron.right"  book "attachment-other" "book.closed"
+    font "attachment-other" "textformat"  setup "attachment-other" "shippingbox"
     blocked "preference-blockedsenders" "hand.raised"  rules "preference-customizeactions" "line.3.horizontal.decrease.circle"  inboxes "inbox" "tray.2"  lists "email" "newspaper"  person "preference-accounts" "person.crop.circle"
     ring "ring" "circle"  ring_full "ring-full" "checkmark.circle.fill"  ring_some "ring-some" "minus.circle.fill"
 }

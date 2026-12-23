@@ -16,8 +16,7 @@ pub struct Line {
     pub account: u16,
     pub letter: String,
     pub colors: (u32, u32),
-    /// What the cards say, and the kind of each file.
-    pub files: Vec<(String, String)>,
+    pub files: Vec<Card>,
     pub unread: bool,
     pub flagged: bool,
     pub pinned: bool,
@@ -27,6 +26,20 @@ pub struct Line {
     pub flags: u16,
     /// Gmail thinks that it matters to the person. Told by whoever knows the labels.
     pub important: bool,
+}
+
+/// The card of a file: what it says, the whole name, and which file of which mail it is.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Card {
+    pub short: String,
+    pub name: String,
+    pub mail: u32,
+    pub n: usize,
+}
+
+/// The end of the name of a file, which says what it is.
+pub fn kind(name: &str) -> String {
+    name.rsplit_once('.').map_or(String::new(), |(_, kind)| kind.to_lowercase())
 }
 
 type Contact = (String, String);
@@ -49,7 +62,7 @@ pub fn line(row: Row, mails: &[(Mail, Head)], mine: &[Account]) -> Line {
         account: newest.account,
         letter,
         colors,
-        files: shown.iter().rev().flat_map(|(_, head)| head.files.lines()).take(10).map(card).collect(),
+        files: shown.iter().rev().flat_map(|(mail, head)| head.files.lines().enumerate().map(|(n, name)| card(mail.id, n, name))).take(10).collect(),
         unread: row.flags & UNREAD != 0,
         flagged: row.flags & FLAGGED != 0,
         pinned: row.flags & PINNED != 0,
@@ -107,13 +120,15 @@ fn avatar(mails: &[&(Mail, Head)], account: u16, mine: &[Account]) -> (String, (
 }
 
 /// "Penawaran-0231.pdf" becomes "Penawar...pdf".
-fn card(name: &str) -> (String, String) {
-    let kind = name.rsplit_once('.').map_or(String::new(), |(_, kind)| kind.to_lowercase());
-    if name.chars().count() <= 13 {
-        return (name.into(), kind);
-    }
-    let start: String = name.chars().take(10_usize.saturating_sub(kind.chars().count())).collect();
-    (format!("{start}...{kind}"), kind)
+fn card(mail: u32, n: usize, name: &str) -> Card {
+    let short = if name.chars().count() <= 13 {
+        name.into()
+    } else {
+        let kind = kind(name);
+        let start: String = name.chars().take(10_usize.saturating_sub(kind.chars().count())).collect();
+        format!("{start}...{kind}")
+    };
+    Card { short, name: name.into(), mail, n }
 }
 
 #[cfg(test)]
@@ -146,7 +161,9 @@ mod tests {
         assert_eq!(names(&[(TRASH, budi, me, ""), (0, ratna, me, "")]), "Ratna Puspitasari");
 
         let answered = row(&[(FILES, ratna, me, "Penawaran-0231.PDF|a.doc"), (SENT, me, ratna, ""), (DRAFT, me, ratna, "")]);
-        assert_eq!(answered.files, [("Penawar...pdf".into(), "pdf".into()), ("a.doc".into(), "doc".into())]);
+        let cards: Vec<_> = answered.files.iter().map(|card| (&*card.short, kind(&card.name), card.n)).collect();
+        assert_eq!(cards, [("Penawar...pdf", "pdf".into(), 0), ("a.doc", "doc".into(), 1)]);
+        assert!(answered.files.iter().all(|card| card.mail == answered.files[0].mail));
         assert_eq!((answered.letter.as_str(), answered.draft, answered.count.as_str(), answered.preview.as_str()), ("R", true, "(3)", "2"));
         assert_eq!(answered.subject, "(No Subject)");
         assert_eq!(line(Row { mail: 7, count: 1, flags: 0, thread: 0 }, &[], &mine), Line::default());

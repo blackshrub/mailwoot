@@ -46,6 +46,9 @@ pub struct Filter {
     pub label: Option<u32>,
     pub all: u16,
     pub none: u16,
+    /// What some mail of the conversation has, outside Trash and Spam. A line of a list is bold for an unread mail anywhere in its conversation, so
+    /// whatever lists or counts the bold ones has to ask in the same way.
+    pub near: u16,
     /// From this second on, and up to but not including the other.
     pub since: u32,
     pub before: u32,
@@ -53,7 +56,7 @@ pub struct Filter {
 
 impl Default for Filter {
     fn default() -> Self {
-        Self { account: None, label: None, all: 0, none: GONE | TRASH | SPAM, since: 0, before: u32::MAX }
+        Self { account: None, label: None, all: 0, none: GONE | TRASH | SPAM, near: 0, since: 0, before: u32::MAX }
     }
 }
 
@@ -177,6 +180,7 @@ impl Index {
 
     pub fn select(&self, filter: &Filter) -> Bits {
         let holds: Vec<bool> = self.sets.iter().map(|set| filter.label.is_none_or(|label| set.contains(&label))).collect();
+        let near = if filter.near == 0 { vec![] } else { self.together() };
         let mut found = Bits::new(self.len());
         for (n, flags) in self.flags.iter().enumerate() {
             if flags & filter.none == 0
@@ -184,6 +188,7 @@ impl Index {
                 && filter.account.is_none_or(|account| account == self.account[n])
                 && (filter.since..filter.before).contains(&self.date[n])
                 && (filter.label.is_none() || holds[self.set[n] as usize])
+                && (filter.near == 0 || near[self.thread[n] as usize] & filter.near == filter.near)
             {
                 found.set(n as u32);
             }
@@ -233,21 +238,23 @@ impl Index {
         self.rows(&found, &shown)
     }
 
-    /// How many conversations in the Inbox of each account have an unread mail.
+    /// What the mails of each conversation have between them, without the ones in Trash and Spam.
+    fn together(&self) -> Vec<u16> {
+        let mut flags = vec![0; self.newest.len()];
+        for (thread, of_mail) in self.thread.iter().zip(&self.flags) {
+            if *thread != NONE && of_mail & Filter::default().none == 0 {
+                flags[*thread as usize] |= of_mail;
+            }
+        }
+        flags
+    }
+
+    /// How many conversations in the Inbox of each account have an unread mail. The place for unread mail lists exactly these.
     pub fn unread(&self) -> Vec<u32> {
         let mut counts = vec![0; self.account.iter().max().map_or(0, |last| usize::from(*last) + 1)];
-        for newest in &self.newest {
-            let (mut at, mut flags, mut account) = (*newest, 0, 0);
-            while at != NONE {
-                let of_mail = self.flags[at as usize];
-                if of_mail & Filter::default().none == 0 {
-                    flags |= of_mail;
-                }
-                account = usize::from(self.account[at as usize]);
-                at = self.older[at as usize];
-            }
+        for (newest, flags) in self.newest.iter().zip(self.together()) {
             if flags & (INBOX | UNREAD) == INBOX | UNREAD {
-                counts[account] += 1;
+                counts[usize::from(self.account[*newest as usize])] += 1;
             }
         }
         counts
@@ -305,13 +312,15 @@ mod tests {
                     account: [None, Some(1)][random(2) as usize],
                     label: [None, None, Some(8)][random(3) as usize],
                     all: [0, INBOX, UNREAD | INBOX, TRASH][random(4) as usize],
+                    near: [0, 0, UNREAD][random(3) as usize],
                     since: [0, 1020][random(2) as usize],
                     ..Filter::default()
                 };
                 let filter = if filter.all == TRASH { Filter { none: GONE | SPAM, ..filter } } else { filter };
+                let near = |m: &Mail| real.iter().flatten().filter(|o| (o.account, o.thread) == (m.account, m.thread) && o.flags & (TRASH | SPAM) == 0).fold(0, |f, o| f | o.flags);
                 let fits = |m: &&Mail, f: &Filter| {
                     m.flags & f.none == 0 && m.flags & f.all == f.all && f.account.is_none_or(|a| a == m.account)
-                        && f.label.is_none_or(|l| m.labels.contains(&l)) && m.date >= f.since
+                        && f.label.is_none_or(|l| m.labels.contains(&l)) && m.date >= f.since && near(m) & f.near == f.near
                 };
                 let shown = if filter.all == TRASH { filter } else { Filter::default() };
                 let mut want: Vec<Row> = vec![];
@@ -327,6 +336,8 @@ mod tests {
                 assert_eq!(index.place(&filter), want, "seed {seed} step {step} {filter:?}");
                 let unread: Vec<u32> = (0..3).map(|a| index.place(&Filter { account: Some(a), all: INBOX, ..Filter::default() }).iter().filter(|r| r.flags & UNREAD != 0).count() as u32).collect();
                 assert_eq!(index.unread(), unread[..index.unread().len()]);
+                let listed: Vec<u32> = (0..3).map(|a| index.place(&crate::place::Folder::Unread.filter(Some(a), 0)).len() as u32).collect();
+                assert_eq!(listed, unread, "the number at an Inbox and the list of its unread mail");
                 if let Some(row) = want.first() {
                     let first = real[row.mail as usize].as_ref().unwrap();
                     let mut mails: Vec<&Mail> = real.iter().flatten().filter(|m| (m.account, m.thread) == (first.account, first.thread)).collect();

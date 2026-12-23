@@ -221,6 +221,20 @@ fn rule(is: fn(&settings::Rule) -> bool) -> bool {
     settings::with(|settings| matches!(&settings.rules[..], [one] if is(one)))
 }
 
+const UNREAD: crate::mails::Place = crate::mails::Place { account: None, folder: engine::place::Folder::Unread };
+
+/// Whether Unread lists as many lines as its number says, and an Inbox has no number.
+fn numbers() -> bool {
+    let mut fits = false;
+    with_window(|w| fits = w.place() == UNREAD && w.list.len() > 0 && w.places.number(UNREAD) == Some(w.list.len() as u32) && w.places.number(START).is_none());
+    fits
+}
+
+/// Whether the first file of the open mail is on this Mac, and its card says so.
+fn is_here() -> bool {
+    mails().first().is_some_and(|mail| crate::files::stage(*mail, 0).0 == crate::files::Stage::Here)
+}
+
 /// The button that ends the wait for an answer to the open mail.
 fn reminder() -> Option<NSPoint> {
     let mut at = None;
@@ -312,7 +326,7 @@ fn sent(all: &Value) -> u64 {
 
 type Step = (&'static str, fn(), Good, Of);
 
-const STEPS: [Step; 105] = [
+const STEPS: [Step; 111] = [
     ("start", || (), Here(|| { let mut any = false; with_window(|w| any = w.list.len() > 10); any }), Main),
     ("each row says how its mail begins", || (), Here(|| { let mut all = false; with_window(|w| { let rows = w.list.beginnings(); all = rows.len() > 3 && rows.iter().all(|row| !row.is_empty()); }); all }), Main),
     ("a click opens a mail in a window behind", || { _ = std::process::Command::new("open").args(["-a", "Finder"]).status(); once(|| !app().isActive(), 1); }, Late(|| !app().isActive() && { let mut open = false; with_window(|w| open = reader::open_in(&w.window).is_some() && w.list.mail(1).is_some_and(|mail| mails() == [mail])); open }), Main),
@@ -365,6 +379,12 @@ const STEPS: [Step; 105] = [
     ("copy the code", || tap_all(code()), Here(|| copied() == "482913"), Main),
     ("files over the text", || first_of("winter menu"), Here(|| (1..14).contains(&files()) && more_files().is_some()), Main),
     ("all of the files", || tap_all(more_files()), Here(|| files() == 14), Main),
+    ("a card in the list", || with_window(|w| tap_all(w.list.first_card(0))), Here(|| crate::files::looks() && is_here()), Main),
+    ("the preview closed", crate::files::stop_looking, Here(|| !crate::files::looks()), Nothing),
+    ("an answer to everybody", || press("Reply All"), Here(other), Front),
+    ("the answer closed", shut, Here(|| !other()), Nothing),
+    ("only unread has a number", || with_window(|w| { w.header.search(""); w.places.choose(UNREAD); }), Late(numbers), Main),
+    ("all inboxes again", || with_window(|w| w.places.choose(START)), Here(|| { let mut back = false; with_window(|w| back = w.place() == START); back }), Nothing),
     ("an invitation", || first_of("spring catalog"), Here(|| coming().is_some()), Main),
     ("the person comes", || tap_all(coming()), Gmail(|before, now| sent(now) > sent(before)), Main),
     ("a canceled meeting", || first_of("walk-through"), Here(|| { let mut open = false; reader::with_front(|reader| open = reader.paper.title().starts_with("Canceled")); open && coming().is_none() }), Main),
