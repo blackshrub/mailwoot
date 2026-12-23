@@ -487,6 +487,20 @@ mod tests {
         back.send(Event::Blocked(vec![])).unwrap();
         world.told();
 
+        // Mail of a list whose sender is on Auto-Read lies in the Inbox as read, here and at Gmail, and nobody is told. Other mail from the
+        // same address stays unread.
+        back.send(Event::Quiet(vec!["news@shop.example".into()])).unwrap();
+        world.pass(1_000);
+        let from = |id: u8| format!("Message-ID: <{id}@shop.example>\r\nFrom: Shop <News@shop.example>\r\nSubject: Offer\r\n");
+        let listed = world.server.accounts[7].gmail.arrive(&["INBOX", "UNREAD"], &format!("{}List-Unsubscribe: <mailto:leave@shop.example>\r\n\r\nx", from(1)), None);
+        let single = world.server.accounts[7].gmail.arrive(&["INBOX", "UNREAD"], &format!("{}\r\nYour code is 1234", from(2)), None);
+        world.pass(20_000);
+        let labels = |world: &World, mail| { let mut all: Vec<String> = world.server.accounts[7].gmail.labels(mail).unwrap().iter().map(|label| label.to_string()).collect(); all.sort(); all };
+        assert_eq!((labels(&world, listed), labels(&world, single)), (vec!["INBOX".to_string()], vec!["INBOX".to_string(), "UNREAD".into()]));
+        assert_eq!((world.told().1, world.new.get()), (vec![], 1));
+        back.send(Event::Quiet(vec![])).unwrap();
+        world.told();
+
         // A mail that is written: a draft that follows every change, a send that is taken back in time, and one that is not.
         let nine = store.accounts().unwrap().iter().find(|account| account.address == "user9@mail.example").unwrap().id;
         let paper = |marker: &str, text: &str| Paper { account: nine, marker: marker.into(), raw: format!("{marker}#{text}").into(), thread: None, old: false };

@@ -1,5 +1,5 @@
 //! The places in the sidebar and what belongs to each.
-use crate::index::{BACK, DRAFT, FLAGGED, Filter, GONE, INBOX, PINNED, Row, SENT, SNOOZED, SPAM, TRASH, UNREAD};
+use crate::index::{BACK, DRAFT, FLAGGED, Filter, GONE, INBOX, LIST, PINNED, Row, SENT, SNOOZED, SPAM, TRASH, UNREAD};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Folder {
@@ -13,6 +13,8 @@ pub enum Folder {
     Spam,
     Trash,
     Sent,
+    /// Everything that the person can unsubscribe from. It stays in the Inbox as well: this shows it once more, and moves nothing.
+    Subscriptions,
     /// One of the person's own labels, by its number.
     Label(u32),
 }
@@ -34,18 +36,19 @@ impl Folder {
             Self::Spam => "Spam",
             Self::Trash => "Trash",
             Self::Sent => "Sent",
+            Self::Subscriptions => "Subscriptions",
             // Its name is in the store.
             Self::Label(_) => "Label",
         }
     }
 
     /// The ones that gather the mail of all accounts, under "All Inboxes". Edison has them under the last account.
-    pub const GATHERED: [Self; 4] = [Self::Unread, Self::Spam, Self::Trash, Self::Sent];
+    pub const GATHERED: [Self; 5] = [Self::Unread, Self::Spam, Self::Trash, Self::Sent, Self::Subscriptions];
 
     /// What a person may write after `in:`.
     pub fn named(name: &str) -> Option<Self> {
         let name = name.trim().to_lowercase();
-        Self::LISTED.into_iter().find(|folder| {
+        Self::LISTED.into_iter().chain([Self::Subscriptions]).find(|folder| {
             let own = folder.name().to_lowercase();
             own == name || own.strip_suffix('s') == Some(&name) || matches!((folder, name.as_str()), (Self::Spam, "junk") | (Self::Trash, "bin" | "deleted") | (Self::Flagged, "starred"))
         })
@@ -63,6 +66,7 @@ impl Folder {
             Self::Snoozed => Filter { all: SNOOZED, ..usual },
             Self::Drafts => Filter { all: DRAFT, ..usual },
             Self::Sent => Filter { all: SENT, ..usual },
+            Self::Subscriptions => Filter { all: LIST, ..usual },
             Self::Spam => Filter { all: SPAM, none: GONE | TRASH, ..usual },
             Self::Trash => Filter { all: TRASH, none: GONE, ..usual },
             Self::Label(label) => Filter { label: Some(label), ..usual },
@@ -99,7 +103,7 @@ mod tests {
 
     #[test]
     fn names_and_counts() {
-        for (name, want) in [("inbox", Some(Folder::Inbox)), (" Trash ", Some(Folder::Trash)), ("draft", Some(Folder::Drafts)), ("junk", Some(Folder::Spam)), ("sen", None), ("", None)] {
+        for (name, want) in [("inbox", Some(Folder::Inbox)), (" Trash ", Some(Folder::Trash)), ("draft", Some(Folder::Drafts)), ("junk", Some(Folder::Spam)), ("subscriptions", Some(Folder::Subscriptions)), ("sen", None), ("", None)] {
             assert_eq!(Folder::named(name), want, "{name}");
         }
         let rows = [UNREAD, 0, UNREAD | INBOX].map(|flags| Row { mail: 0, count: 1, flags, thread: 0 });

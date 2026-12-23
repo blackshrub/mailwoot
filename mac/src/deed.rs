@@ -299,7 +299,7 @@ const SHARED: [&str; 14] = [
     "gmail.com", "googlemail.com", "yahoo.com", "yahoo.co.id", "ymail.com", "hotmail.com", "outlook.com", "live.com", "msn.com", "icloud.com", "me.com", "aol.com", "proton.me", "gmx.com",
 ];
 
-fn block(mail: u32) {
+pub fn block(mail: u32) {
     let mut from = None;
     with_mails(|mails| from = mails.sender(mail));
     let Some((_, address)) = from.filter(|(_, address)| is_address(address)) else { return };
@@ -327,8 +327,73 @@ pub fn unblock(who: &[String]) {
     tell_blocked();
 }
 
-pub fn tell_blocked() {
+/// The rules for mail that comes in, after the start.
+pub fn tell_rules() {
+    tell_blocked();
+    with_mails(|mails| mails.tell(Event::Quiet(settings::with(|settings| settings.quiet.clone()))));
+}
+
+fn tell_blocked() {
     with_mails(|mails| mails.tell(Event::Blocked(settings::with(|settings| settings.blocked.clone()))));
+    crate::subs::renew();
+}
+
+fn tell_quiet() {
+    with_mails(|mails| mails.tell(Event::Quiet(settings::with(|settings| settings.quiet.clone()))));
+    crate::subs::renew();
+}
+
+/// What this sender sends to a list counts as read from now on, and so do these mails, which are all that nobody read. Every mail stays where
+/// it is.
+pub fn auto_read(address: &str, name: &str, unread: Vec<u32>) {
+    settings::change(|settings| settings.quiet.push(address.into()));
+    tell_quiet();
+    let said = match unread.len() {
+        0 => format!("New mail from {name} comes in as read"),
+        n => format!("Marked {} from {name} as read. New mail comes in as read.", many(n)),
+    };
+    if !unread.is_empty() {
+        let all = unread.clone();
+        with_mails(|mails| mails.tell(Event::Act(all, Action::Read)));
+    }
+    let who = address.to_string();
+    let back = move || {
+        settings::change(|settings| settings.quiet.retain(|one| *one != who));
+        tell_quiet();
+        if !unread.is_empty() {
+            with_mails(|mails| mails.tell(Event::Act(unread.clone(), Action::Unread)));
+        }
+    };
+    toast::show(&said, Some(("Undo", Box::new(back))), 8.0);
+}
+
+/// Their mail counts as unread again when it comes in.
+pub fn count_again(address: &str, name: &str) {
+    settings::change(|settings| settings.quiet.retain(|one| one != address));
+    tell_quiet();
+    toast::show(&format!("New mail from {name} comes in as unread again"), None, 5.0);
+}
+
+/// Keeps that this sender was asked to stop, so that the person can see whether they did, and offers to clear away what they sent.
+fn has_left(mail: u32, said: &str, name: &str) {
+    let mut both = None;
+    with_mails(|mails| {
+        let own = mails.about(mail).and_then(|(account, ..)| mails.accounts.borrow().iter().find(|own| own.id == account).map(|own| own.address.clone()));
+        both = mails.sender(mail).map(|(_, address)| address.to_lowercase()).zip(own);
+    });
+    let Some((who, own)) = both else { return toast::show(said, None, 5.0) };
+    // The page knows what lies in the Inbox until it is told that the sender was left.
+    let inbox = crate::subs::inbox(&who);
+    settings::change(|settings| {
+        settings.left.retain(|(one, account, _)| (one, account) != (&who, &own));
+        settings.left.push((who, own, when::now()));
+    });
+    crate::subs::renew();
+    if inbox.is_empty() {
+        return toast::show(said, None, 5.0);
+    }
+    let name = name.to_string();
+    toast::show(&format!("{said}. Archive the {} in your Inbox?", many(inbox.len())), Some(("Archive", Box::new(move || crate::subs::clean(&name, &inbox)))), 10.0);
 }
 
 /// Tells the sender in the way that their mail asks for, so the mail stops for every program and not only for this one.
@@ -345,7 +410,7 @@ pub fn leave(mail: u32) {
             let done = move |took: bool| {
                 dispatch2::DispatchQueue::main().exec_async(move || {
                     if took {
-                        toast::show(&format!("Unsubscribed from {name}"), None, 5.0);
+                        has_left(mail, &format!("Unsubscribed from {name}"), &name);
                     } else {
                         toast::hide();
                         crate::say("The sender did not take it", &format!("{name} did not accept the wish to unsubscribe. Try again later, or block the sender."), None);
@@ -354,15 +419,21 @@ pub fn leave(mail: u32) {
             };
             with_mails(|mails| mails.tell(Event::Leave(url, Box::new(done))));
         }
-        Some(Leave::Mail { to, subject, text }) => with_mails(|mails| {
-            let Some((account, ..)) = mails.about(mail) else { return };
-            let own = mails.accounts.borrow().iter().find(|own| own.id == account).map(|own| own.address.clone()).unwrap_or_default();
-            let marker = composer::marker(&own);
-            let letter = leave::letter(own, to, subject, &text);
-            let raw = letter.raw(&marker, when::now());
-            mails.tell(Event::Write(Paper { account, marker, raw, thread: None, old: false }, Some(i64::from(when::now()) * 1000)));
-            toast::show(&format!("Asked {name} by mail to take you off the list"), None, 5.0);
-        }),
+        Some(Leave::Mail { to, subject, text }) => {
+            let mut asked = false;
+            with_mails(|mails| {
+                let Some((account, ..)) = mails.about(mail) else { return };
+                let own = mails.accounts.borrow().iter().find(|own| own.id == account).map(|own| own.address.clone()).unwrap_or_default();
+                let marker = composer::marker(&own);
+                let letter = leave::letter(own, to, subject, &text);
+                let raw = letter.raw(&marker, when::now());
+                mails.tell(Event::Write(Paper { account, marker, raw, thread: None, old: false }, Some(i64::from(when::now()) * 1000)));
+                asked = true;
+            });
+            if asked {
+                has_left(mail, &format!("Asked {name} by mail to take you off the list"), &name);
+            }
+        }
         Some(Leave::Page(url)) => {
             if let Some(url) = NSURL::URLWithString(&NSString::from_str(&url)) {
                 objc2_app_kit::NSWorkspace::sharedWorkspace().openURL(&url);

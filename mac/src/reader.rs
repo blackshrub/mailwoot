@@ -209,6 +209,8 @@ impl Reader {
         self.stop_seeking();
         self.pictures.retry();
         self.show(mail, false);
+        // After the mail is there, so that nothing empty shows in between.
+        crate::subs::settle();
     }
 
     /// Puts the conversation of a mail on the paper. `all` brings the mails in Trash and Spam with it.
@@ -381,8 +383,18 @@ impl Reader {
         }
     }
 
+    /// Neither a mail nor something about picked ones stands in the pane.
+    pub fn is_free(&self) -> bool {
+        self.open.get().is_none() && self.stack.borrow().is_none()
+    }
+
     /// So many conversations are picked in the list.
     pub fn picked(&self, count: usize) {
+        self.count(count);
+        crate::subs::settle();
+    }
+
+    fn count(&self, count: usize) {
         if count == 0 {
             if let Some(stack) = self.stack.take() {
                 stack.removeFromSuperview();

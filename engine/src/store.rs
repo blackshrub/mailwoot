@@ -1,12 +1,13 @@
 //! Every mail on disk, in one SQLite file. What changes often is a narrow table of its own, so it loads and saves quickly.
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::Path;
 
 use flate2::{Compression, read::DeflateDecoder, write::DeflateEncoder};
 use rusqlite::{Connection, OptionalExtension, Result, Transaction, params};
 
-use crate::index::{DRAFT, Index, Mail, SENT, SPAM, TRASH};
+use crate::index::{DRAFT, GONE, INBOX, Index, LIST, Mail, SENT, SPAM, TRASH, UNREAD};
 use crate::people::{People, Person, addresses};
 use crate::text::from_html;
 use crate::words::{self, Words};
@@ -139,7 +140,7 @@ const TABLES: &str = "
     CREATE TABLE unproven (mail INTEGER PRIMARY KEY REFERENCES mails (id) ON DELETE CASCADE);
     -- Mails whose words are not safely in the word index yet.
     CREATE TABLE unread_words (mail INTEGER PRIMARY KEY REFERENCES mails (id) ON DELETE CASCADE);
-    PRAGMA user_version = 4;";
+    PRAGMA user_version = 5;";
 
 /// From the first version to the second: mails that are still being written.
 const DRAFTS: &str = "ALTER TABLE outbox ADD COLUMN wish INTEGER NOT NULL DEFAULT 0;
@@ -156,6 +157,35 @@ const LATER: &str = "CREATE TABLE later (mail INTEGER PRIMARY KEY REFERENCES mai
 const UNPROVEN: &str = "CREATE TABLE unproven (mail INTEGER PRIMARY KEY REFERENCES mails (id) ON DELETE CASCADE);
     PRAGMA user_version = 4;";
 
+/// To the fifth: a flag on what came through a list. 2048 is `LIST`, and 16 is `SENT`.
+const LISTS: &str = "UPDATE mails SET flags = flags | 2048 WHERE flags & 16 = 0 AND id IN (SELECT mail FROM leave);
+    PRAGMA user_version = 5;";
+
+/// The law of the United States gives a sender ten working days to take somebody off a list. Who writes after that did not do it.
+pub const PATIENCE: u32 = 14 * 86_400;
+
+/// Somebody whose mail the person can unsubscribe from.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Sender {
+    pub name: String,
+    pub address: String,
+    /// The newest mail, and when it came.
+    pub mail: u32,
+    pub last: u32,
+    /// The accounts that get its mail, and of each one that has not left yet the newest mail.
+    pub accounts: Vec<u16>,
+    pub newest: Vec<u32>,
+    /// What lies in the Inbox, and what is unread there and elsewhere.
+    pub inbox: Vec<u32>,
+    pub unread: Vec<u32>,
+    /// So many came lately, and so many of these were read.
+    pub lately: u32,
+    pub read: u32,
+    /// When the person asked it to stop, or 0, and what came although it had time enough to do so.
+    pub left: u32,
+    pub still: u32,
+}
+
 /// Mails that a search found are fetched after new mail, which has far lower ranks, and before all others.
 const WANTED: i64 = 1_000_000;
 
@@ -165,10 +195,11 @@ impl Store {
         db.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON; PRAGMA mmap_size = 268435456;")?;
         match db.pragma_query_value(None, "user_version", |row| row.get(0))? {
             0 => db.execute_batch(&format!("BEGIN; {TABLES} COMMIT;"))?,
-            1 => db.execute_batch(&format!("BEGIN; {DRAFTS} {LATER} {UNPROVEN} COMMIT;"))?,
-            2 => db.execute_batch(&format!("BEGIN; {LATER} {UNPROVEN} COMMIT;"))?,
-            3 => db.execute_batch(&format!("BEGIN; {UNPROVEN} COMMIT;"))?,
-            4 => {}
+            1 => db.execute_batch(&format!("BEGIN; {DRAFTS} {LATER} {UNPROVEN} {LISTS} COMMIT;"))?,
+            2 => db.execute_batch(&format!("BEGIN; {LATER} {UNPROVEN} {LISTS} COMMIT;"))?,
+            3 => db.execute_batch(&format!("BEGIN; {UNPROVEN} {LISTS} COMMIT;"))?,
+            4 => db.execute_batch(&format!("BEGIN; {LISTS} COMMIT;"))?,
+            5 => {}
             newer => return Err(rusqlite::Error::IntegralValueOutOfRange(0, newer)),
         }
         Ok(Self(db))
@@ -277,6 +308,45 @@ impl Store {
         all.query_map([], |row| Ok(Person { address: row.get(0)?, name: row.get(1)?, sent: row.get(2)?, received: row.get(3)?, last: row.get(4)? }))?.collect()
     }
 
+    /// Everybody whose mail the person can unsubscribe from, with whoever writes most since `since` at the front. `left` names who was asked to
+    /// stop: their address, the account, and when that was.
+    pub fn senders(&self, since: u32, left: &[(String, u16, u32)]) -> Result<Vec<Sender>> {
+        let mut all = self.0.prepare("SELECT id, account, date, flags, sender FROM mails JOIN heads ON heads.mail = id WHERE flags & ? = ? ORDER BY date DESC")?;
+        let mut rows = all.query([LIST | SPAM | GONE | SENT, LIST])?;
+        let (mut known, mut senders) = (HashMap::<String, usize>::new(), Vec::<Sender>::new());
+        while let Some(row) = rows.next()? {
+            let (mail, account, date, flags): (u32, u16, u32, u16) = (row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?);
+            let Some((name, address)) = addresses(row.get_ref(4)?.as_str()?).into_iter().next() else { continue };
+            let address = address.to_lowercase();
+            let n = *known.entry(address.clone()).or_insert_with(|| {
+                senders.push(Sender { name, address, mail, last: date, ..Sender::default() });
+                senders.len() - 1
+            });
+            let one = &mut senders[n];
+            let asked = left.iter().find(|(who, own, _)| *own == account && *who == one.address).map(|(.., when)| *when);
+            if !one.accounts.contains(&account) {
+                one.accounts.push(account);
+                match asked {
+                    Some(when) => one.left = one.left.max(when),
+                    None => one.newest.push(mail),
+                }
+            }
+            if flags & (INBOX | TRASH) == INBOX {
+                one.inbox.push(mail);
+            }
+            if flags & (UNREAD | TRASH) == UNREAD {
+                one.unread.push(mail);
+            }
+            if date >= since {
+                one.lately += 1;
+                one.read += u32::from(flags & UNREAD == 0);
+            }
+            one.still += u32::from(asked.is_some_and(|when| date > when.saturating_add(PATIENCE)));
+        }
+        senders.sort_by_key(|one| (std::cmp::Reverse(one.lately), std::cmp::Reverse(one.last)));
+        Ok(senders)
+    }
+
     pub fn is_unproven(&self, mail: u32) -> bool {
         self.0.prepare_cached("SELECT 1 FROM unproven WHERE mail = ?").and_then(|mut find| find.exists([mail])).unwrap_or(false)
     }
@@ -374,6 +444,9 @@ impl Store {
 /// Adds a mail and sets its `id`. Says no when it is there already, and then changes nothing.
 pub(crate) fn add(step: &Transaction, new: &mut New) -> Result<bool> {
     let (m, h) = (&mut new.mail, &new.head);
+    if !new.leave.is_empty() && m.flags & SENT == 0 {
+        m.flags |= LIST;
+    }
     let gmail = new.gmail.cast_signed();
     let mut mail = step.prepare_cached("INSERT INTO mails (account, gmail, thread, date, flags, labels, history) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING")?;
     if mail.execute(params![m.account, gmail, m.thread.cast_signed(), m.date, m.flags, bytes(&m.labels), new.history.cast_signed()])? == 0 {
@@ -432,7 +505,7 @@ fn unpack(packed: &[u8]) -> String {
 mod tests {
     use super::*;
     use crate::bits::Bits;
-    use crate::index::{Filter, INBOX, UNREAD};
+    use crate::index::Filter;
 
     fn new(gmail: u64, subject: &str, body: &str) -> New {
         let mail = Mail { id: 0, account: 2, thread: u64::MAX - gmail / 2, date: 1000 + (gmail % 100) as u32, flags: INBOX | UNREAD, labels: vec![4, 9] };
@@ -503,6 +576,50 @@ mod tests {
         assert!(store.is_unproven(borrowed[0].mail.id) && !store.is_unproven(other[0].mail.id));
         assert!(!store.friends().unwrap().iter().any(|one| one.address == "x@borrowed.example"));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn tells_who_writes_through_a_list() {
+        let mut store = Store::open(Path::new(":memory:")).unwrap();
+        for (id, address) in [(1, "me@mail.example"), (2, "us@mail.example")] {
+            store.add_account(&Account { id, name: String::new(), address: address.into(), color: 0 }).unwrap();
+        }
+        const DAY: u32 = 86_400;
+        let mail = |gmail: u64, account, day: u32, flags, from: &str| {
+            let mut new = new(gmail, "Offer", "x");
+            (new.mail.account, new.mail.date, new.mail.flags, new.mail.thread, new.head.from) = (account, day * DAY, flags, gmail, from.into());
+            new.mail.labels.clear();
+            new
+        };
+        let mut mails = [
+            mail(20, 1, 100, LIST | INBOX | UNREAD, "Shop <News@shop.example>"),
+            mail(21, 2, 90, LIST | INBOX, "The Shop <news@shop.example>"),
+            mail(22, 1, 80, LIST | TRASH | UNREAD, "Shop <news@shop.example>"),
+            mail(23, 1, 10, LIST, "Shop <news@shop.example>"),
+            mail(24, 1, 99, LIST | INBOX, "Paper <daily@paper.example>"),
+            mail(25, 1, 99, INBOX, "Ana <ana@mail.example>"),
+            mail(26, 1, 99, LIST | SPAM, "Prize <win@prize.example>"),
+        ];
+        store.add(&mut mails).unwrap();
+        let id = |n: usize| mails[n].mail.id;
+        let all = store.senders(50 * DAY, &[]).unwrap();
+        assert_eq!(all.iter().map(|one| &*one.address).collect::<Vec<_>>(), ["news@shop.example", "daily@paper.example"]);
+        let shop = &all[0];
+        assert_eq!((&*shop.name, shop.mail, shop.lately, shop.read, shop.left, shop.still), ("Shop", id(0), 3, 1, 0, 0));
+        assert_eq!((&shop.accounts, &shop.newest, &shop.inbox), (&vec![1, 2], &vec![id(0), id(1)], &vec![id(0), id(1)]));
+        assert_eq!(shop.unread, [id(0)]);
+        // One account has left. The other one still can, and what came in the first two weeks says nothing.
+        let shop = |when: u32| store.senders(0, &[("news@shop.example".into(), 1, when * DAY)]).unwrap().remove(0);
+        assert_eq!((shop(90).newest, shop(90).left, shop(90).still), (vec![id(1)], 90 * DAY, 0));
+        assert_eq!(shop(60).still, 2);
+        // Reading a mail leaves it where it is, and it stays one of a list.
+        store.act(&[id(0)], crate::changes::Action::Read).unwrap();
+        let shop = store.senders(0, &[]).unwrap().remove(0);
+        assert_eq!((shop.unread, shop.inbox), (vec![], vec![id(0), id(1)]));
+        // An older store gets the flag from what it kept about the lists, and mail that the person sent has none.
+        store.0.execute_batch("UPDATE mails SET flags = flags & ~2048; INSERT INTO leave SELECT id, '0<mailto:a@b.example>' FROM mails WHERE gmail = 24;").unwrap();
+        store.0.execute_batch(LISTS).unwrap();
+        assert_eq!(store.senders(0, &[]).unwrap().iter().map(|one| &*one.address).collect::<Vec<_>>(), ["daily@paper.example"]);
     }
 
     #[test]

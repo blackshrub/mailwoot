@@ -38,6 +38,7 @@ mod settings;
 mod sidebar;
 mod source;
 mod stack;
+mod subs;
 mod tiles;
 mod toast;
 mod touch;
@@ -175,6 +176,7 @@ impl Window {
             Folder::Spam => nothing(|i| &i.spam, "No Spam", "Gmail deletes mail in Spam after 30 days."),
             Folder::Trash => nothing(|i| &i.trash, "Trash Is Empty", "Gmail deletes mail in Trash after 30 days."),
             Folder::Sent => nothing(|i| &i.sent, "No Sent Mail", "Mail that you send is listed here."),
+            Folder::Subscriptions => nothing(|i| &i.lists, "No Subscriptions", "Mail that you can unsubscribe from is listed here. It stays in your Inbox as well."),
             Folder::Label(_) => nothing(|i| &i.email, "No Mail with This Label", "Drag a mail onto the label, or choose Labels in its menu."),
         }
     }
@@ -183,6 +185,7 @@ impl Window {
     fn settle(&self) {
         self.tell();
         blank::show(&self.list, self.empty());
+        subs::settle();
     }
 
     pub fn go(&self, place: Place) {
@@ -517,6 +520,7 @@ fn take_answer(wait: Duration) -> bool {
                 w.settle();
             });
         }
+        Some(Answer::Senders(senders)) => subs::told(senders),
         Some(Answer::Doing(doing)) => is_doing(doing),
         Some(Answer::Accounts(mut accounts)) => {
             prefs::left(&accounts);
@@ -719,7 +723,7 @@ define_class!(
             net::watch(|online| with_mails(|mails| mails.tell(Event::Online(online))));
             notify::listen(self);
             notify::stay_awake();
-            deed::tell_blocked();
+            deed::tell_rules();
             with_mails(Mails::go_online);
             // An account may be known from before although its mail is gone, and that takes a moment to find out.
             if !has_accounts() && !quiet::on() {

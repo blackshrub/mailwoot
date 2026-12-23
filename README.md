@@ -218,6 +218,8 @@ So the line rests on our engines so far. The figures under [On a Mac](#on-a-mac)
 - Mailwoot will notice the language by itself. If Apple's model does not know it, you can download Qwen once, an open model of 1.2 or 2.6 GB.
 - It writes drafts and never sends one by itself. Until you use it, it downloads nothing and takes no memory.
 
+**Your subscriptions in one place.** Everybody who writes to you through a mailing list, with how much they send and how much of it you read. Unsubscribe with one click, and see later whether they really stopped. For a newsletter that you want to keep, turn on Auto-Read: it stays in your Inbox and no longer adds to your unread mail, old issues included. Nothing is hidden or moved unless you say so. This is written and waits for its test on a Mac.
+
 **Also on the way:** Outlook, iCloud, Yahoo and other mail over IMAP, copying a verification code from the notification, a reminder when nobody answers, calendar invitations, rules, and bringing in mail from other apps. So are the race against whole apps, a smaller start, and the first download.
 
 ## Take a number and make it smaller

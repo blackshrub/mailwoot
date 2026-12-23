@@ -11,7 +11,7 @@ use serde::Deserialize;
 
 use crate::changes::{Action, Undo};
 use crate::google::{Code, Google, Token, form};
-use crate::index::{INBOX, Mail, SENT, UNREAD};
+use crate::index::{INBOX, LIST, Mail, SENT, UNREAD};
 use crate::message::{Message, attached, number};
 use crate::outbox::{Post, Written};
 use crate::people::addresses;
@@ -71,6 +71,9 @@ pub enum Event {
     Labelled(u16, Reply),
     /// Mail from these, an address or `@` and a domain, goes to Trash if it is newer than the time beside it.
     Blocked(Vec<(String, u32)>),
+    /// Whose mail comes in as read, as far as it came through a list. It lies in the Inbox like any other and adds nothing to what is unread.
+    /// Older mail that is still on its way to this Mac is treated the same.
+    Quiet(Vec<String>),
     /// The person no longer wants this account here. At Gmail everything stays as it is.
     Forget(u16),
     /// Leaves a list with one call. Says whether the sender took it.
@@ -195,6 +198,7 @@ pub struct Worker {
     untold: bool,
     counted: (i64, u64),
     blocked: Vec<(String, u32)>,
+    quiet: Vec<(String, u32)>,
 }
 
 /// So often Gmail is asked for changes while the person looks at the window, and while they do not, in milliseconds.
@@ -255,7 +259,7 @@ fn now() -> i64 {
 impl Worker {
     /// `back` leads to the receiver that `run` gets. Without `google` nothing goes out.
     pub fn new(store: Store, words: Arc<Words>, google: Option<Google>, keys: Keys, around: Around, back: Sender<Event>) -> Result<Self> {
-        let mut this = Self { store, words, fed: 0, google, keys, each: vec![], around, back, online: true, every: FRONT, told: String::new(), undo: None, waiting: BTreeMap::new(), gone: HashSet::new(), search: 0, looking: 0, wondered: 0, doing: Doing::default(), untold: true, counted: (0, u64::MAX), blocked: vec![], last: 0 };
+        let mut this = Self { store, words, fed: 0, google, keys, each: vec![], around, back, online: true, every: FRONT, told: String::new(), undo: None, waiting: BTreeMap::new(), gone: HashSet::new(), search: 0, looking: 0, wondered: 0, doing: Doing::default(), untold: true, counted: (0, u64::MAX), blocked: vec![], quiet: vec![], last: 0 };
         if this.words.is_new() {
             this.store.feed_all()?;
         }
@@ -609,6 +613,7 @@ impl Worker {
                 self.hurry(Some(account));
             }
             Event::Blocked(all) => self.blocked = all,
+            Event::Quiet(all) => self.quiet = all.into_iter().map(|who| (who, 0)).collect(),
             Event::Forget(id) => {
                 let Some(n) = self.each.iter().position(|own| own.account.id == id) else { return Ok(()) };
                 let address = self.each[n].account.address.clone();
@@ -718,11 +723,13 @@ impl Worker {
         let mut news = std::mem::take(&mut own.sync.news);
         let since = own.since;
         let is_news = |mail: &Mail| mail.flags & (INBOX | UNREAD | SENT) == INBOX | UNREAD && i64::from(mail.date) * 1000 >= since;
-        let blocked: Vec<u32> = news.changed.iter().filter(|mail| news.new.contains(&mail.id) && self.is_blocked(mail)).map(|mail| mail.id).collect();
-        if !blocked.is_empty() {
-            for mail in self.store.act(&blocked, Action::Trash)?.0 {
-                news.changed.retain(|one| one.id != mail.id);
-                news.changed.push(mail);
+        for (whose, action, need) in [(&self.blocked, Action::Trash, INBOX), (&self.quiet, Action::Read, LIST | UNREAD)] {
+            let theirs: Vec<u32> = news.changed.iter().filter(|mail| mail.flags & need == need && news.new.contains(&mail.id) && self.is_from(whose, mail)).map(|mail| mail.id).collect();
+            if !theirs.is_empty() {
+                for mail in self.store.act(&theirs, action)?.0 {
+                    news.changed.retain(|one| one.id != mail.id);
+                    news.changed.push(mail);
+                }
             }
         }
         news.new.retain(|id| news.changed.iter().any(|mail| mail.id == *id && is_news(mail)));
@@ -748,13 +755,14 @@ impl Worker {
         Ok(())
     }
 
-    fn is_blocked(&self, mail: &Mail) -> bool {
-        if self.blocked.is_empty() || mail.flags & INBOX == 0 || mail.flags & SENT != 0 {
+    /// Whether a mail is from one of these.
+    fn is_from(&self, whose: &[(String, u32)], mail: &Mail) -> bool {
+        if whose.is_empty() || mail.flags & SENT != 0 {
             return false;
         }
         let from = self.store.head(mail.id).map(|head| head.from).unwrap_or_default();
         let Some((_, address)) = addresses(&from).into_iter().next() else { return false };
-        self.blocked.iter().any(|(who, since)| mail.date >= *since && fits(who, &address))
+        whose.iter().any(|(who, since)| mail.date >= *since && fits(who, &address))
     }
 
     /// Hands the words of new mails to the search.

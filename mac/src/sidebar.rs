@@ -412,7 +412,7 @@ impl Places {
             Folder::Trash => Drop::Do(Action::Trash),
             Folder::Snoozed => Drop::Snooze,
             Folder::Label(label) => Drop::Do(Action::Move(label, from)),
-            Folder::Today | Folder::Drafts | Folder::Sent => return None,
+            Folder::Today | Folder::Drafts | Folder::Sent | Folder::Subscriptions => return None,
         };
         Some((mails, n, drop))
     }
@@ -551,6 +551,7 @@ impl Places {
                         let icon = match folder {
                             Folder::Inbox => &i.inbox,
                             Folder::Sent => &i.sent,
+                            Folder::Subscriptions => &i.lists,
                             Folder::Today => &i.today,
                             Folder::Unread => &i.unread,
                             Folder::Flagged => &i.flag,

@@ -6,7 +6,7 @@ use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
 use dispatch2::DispatchQueue;
@@ -53,6 +53,8 @@ pub enum Ask {
     List { number: u64, place: Place, text: String },
     /// The numbers in the sidebar, with those of the folders of the open account.
     Counts { open: Option<u16> },
+    /// From now on it matters who writes through a list, until nothing comes with this. It names who was asked to stop, by which account and when.
+    Senders(Option<Vec<(String, u16, u32)>>),
     /// Everything unread in a place was read.
     Read(Place),
     /// The program is up. Before that nothing may take time from it.
@@ -75,6 +77,8 @@ pub struct Found {
 pub enum Answer {
     List(Found),
     Counts(Counts),
+    /// Everybody who writes through a list.
+    Senders(Vec<engine::store::Sender>),
     Accounts(Vec<Account>),
     /// The person's own labels are others now.
     Labels,
@@ -360,6 +364,13 @@ impl Mails {
         self.send(Ask::List { number: self.number.get(), place, text: text.into() });
     }
 
+    /// Whether the window shows who writes through a list. Then the answer comes now, and again after every change.
+    pub fn watch_senders(&self, on: bool) {
+        let accounts = self.accounts.borrow();
+        let left = |(who, own, when): &(String, String, u32)| Some((who.clone(), accounts.iter().find(|one| one.address.eq_ignore_ascii_case(own))?.id, *when));
+        self.send(Ask::Senders(on.then(|| settings::with(|settings| settings.left.iter().filter_map(left).collect()))));
+    }
+
     pub fn counts(&self, open: Option<u16>) {
         self.send(Ask::Counts { open });
     }
@@ -596,6 +607,7 @@ fn work(dir: &Path, asked: &Receiver<Ask>, answer: &Sender<Answer>, gmail: Gmail
     let (mut number, mut place, mut text) = (0, START, String::new());
     let (mut shown, mut counted, mut open) = (Arc::<Vec<Row>>::default(), Counts::default(), None);
     let mut top = vec![];
+    let mut watched = None;
     // Conversations that were read while the list was open.
     let mut read = HashSet::new();
     // And the ones among them that stood at the top, because they had been put off.
@@ -607,7 +619,7 @@ fn work(dir: &Path, asked: &Receiver<Ask>, answer: &Sender<Answer>, gmail: Gmail
         if matches!(next, Err(RecvTimeoutError::Disconnected)) {
             return Ok(());
         }
-        let (mut list, mut counts) = (false, false);
+        let (mut list, mut counts, mut senders) = (false, false, false);
         for ask in next.into_iter().chain(asked.try_iter()) {
             match ask {
                 Ask::List { number: n, place: p, text: t } => {
@@ -618,6 +630,7 @@ fn work(dir: &Path, asked: &Receiver<Ask>, answer: &Sender<Answer>, gmail: Gmail
                     (list, number, place, text) = (true, n, p, t);
                 }
                 Ask::Counts { open: account } => (counts, open) = (true, account),
+                Ask::Senders(left) => (senders, watched) = (true, left.map(|left| count_senders(dir, left, answer.clone()))),
                 Ask::Gmail => up = true,
                 Ask::Tell(Tell::News(news)) => {
                     news.changed.iter().for_each(|mail| index.put(mail));
@@ -635,7 +648,7 @@ fn work(dir: &Path, asked: &Receiver<Ask>, answer: &Sender<Answer>, gmail: Gmail
                         index.put(mail);
                         if only_read { read.insert(index.thread(mail.id)) } else { read.remove(&index.thread(mail.id)) };
                     }
-                    (list, counts) = (true, true);
+                    (list, counts, senders) = (true, true, true);
                 }
                 Ask::Tell(Tell::Accounts(accounts)) => {
                     answer.send(Answer::Accounts(accounts))?;
@@ -723,6 +736,9 @@ fn work(dir: &Path, asked: &Receiver<Ask>, answer: &Sender<Answer>, gmail: Gmail
                 tell_window();
             }
         }
+        if let Some(watched) = watched.as_ref().filter(|_| senders || refresh) {
+            let _ = watched.send(());
+        }
         if refresh {
             (stale, refreshed) = (false, Instant::now());
         }
@@ -733,6 +749,33 @@ fn work(dir: &Path, asked: &Receiver<Ask>, answer: &Sender<Answer>, gmail: Gmail
             std::thread::Builder::new().name("gmail".into()).spawn(move || ask_gmail(&dir, words, &gmail))?;
         }
     }
+}
+
+/// Counts who writes through a list, once for every word that comes, until its other end is gone. In a large store that takes a tenth of a
+/// second, the next click must not wait for it, and while mail pours in it takes no more than a third of one processor.
+fn count_senders(dir: &Path, left: Vec<(String, u16, u32)>, answer: Sender<Answer>) -> Sender<()> {
+    let ((tell, told), file) = (channel(), dir.join("mail.db"));
+    std::thread::spawn(move || {
+        let Ok(store) = Store::open(&file) else { return };
+        let mut more = told.recv().is_ok();
+        while more {
+            _ = told.try_iter().count();
+            let since = Instant::now();
+            let senders = store.senders(when::now().saturating_sub(90 * 86_400), &left);
+            let next = told.try_recv();
+            // Another one with a newer list of who was left may be at work already.
+            if matches!(next, Err(TryRecvError::Disconnected)) {
+                return;
+            }
+            if let Ok(senders) = senders {
+                _ = answer.send(Answer::Senders(senders));
+                tell_window();
+            }
+            std::thread::sleep(since.elapsed() * 2);
+            more = next.is_ok() || told.recv().is_ok();
+        }
+    });
+    tell
 }
 
 fn heights(rows: &[Row]) -> Heights {
