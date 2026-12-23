@@ -315,7 +315,7 @@ type Step = (&'static str, fn(), Good, Of);
 const STEPS: [Step; 102] = [
     ("start", || (), Here(|| { let mut any = false; with_window(|w| any = w.list.len() > 10); any }), Main),
     ("each row says how its mail begins", || (), Here(|| { let mut all = false; with_window(|w| { let rows = w.list.beginnings(); all = rows.len() > 3 && rows.iter().all(|row| !row.is_empty()); }); all }), Main),
-    ("a click opens a mail in a window behind", || { app().deactivate(); once(|| front().is_none(), 1); }, Late(|| front().is_none() && { let mut open = false; with_window(|w| open = reader::open_in(&w.window).is_some() && w.list.mail(1).is_some_and(|mail| mails() == [mail])); open }), Main),
+    ("a click opens a mail in a window behind", || { _ = std::process::Command::new("open").args(["-a", "Finder"]).status(); once(|| !app().isActive(), 1); }, Late(|| !app().isActive() && { let mut open = false; with_window(|w| open = reader::open_in(&w.window).is_some() && w.list.mail(1).is_some_and(|mail| mails() == [mail])); open }), Main),
     ("a click opens a mail", || click(1, Held::empty()), Here(|| { let mut open = false; with_window(|w| open = reader::open_in(&w.window).is_some()); open }), Main),
     ("a flag with its key", || command("s"), Gmail(|before, now| have(now, "STARRED") != have(before, "STARRED")), Nothing),
     ("three picked", || { click(2, Held::Command); click(3, Held::Command); }, Here(|| chosen() == 3), Main),
@@ -492,7 +492,7 @@ pub fn start(folder: String) {
         });
         for (n, (name, act, good, of)) in STEPS.into_iter().enumerate() {
             // Another app can come to the front in the middle of a tour. Then keys and new windows do not come here, and the notes say so.
-            let behind = there(|| front().is_none());
+            let behind = there(|| !app().isActive());
             if behind {
                 there(|| {
                     // SAFETY: the method takes a flag.
