@@ -181,19 +181,38 @@ fn corner(t: &Theme, part: &Part, wide: f64, y: f64) -> Corner {
     let waits = part.letter.waits.as_ref().map(|when| pill(&reminder(when)));
     let images = part.hides().then(|| pill("Load Images"));
     let (block, leave) = match part.letter.list {
-        Some(how) if wide > ROOMY => (Some(pill("Block")), Some(pill(leaving(how)))),
+        // A warning brings its own.
+        Some(how) if wide > ROOMY => ((!part.letter.is_doubted()).then(|| pill(BLOCK)), Some(pill(leaving(how)))),
         _ => (None, None),
     };
     Corner { more, code, waits, images, block, leave, reply: rect(x - 44.0, y + 1.0, 28.0, 28.0) }
 }
 
-/// The warning about a sender: its ground, its button, and the room for the text.
-fn warned(t: &Theme, warning: &Warning, wide: f64, y: f64) -> (CGRect, Option<CGRect>, f64) {
-    let (across, w) = (wide - 2.0 * SIDE, t.label.width(TRUST) + 26.0);
-    let room = (across - 48.0 - if warning.excused { w + 28.0 } else { 16.0 }).max(100.0);
-    let high = 46.0 + 20.0 * Pen::lines(&t.note, &warning.text, room) as f64;
-    let trust = warning.excused.then(|| rect(SIDE + across - w - 14.0, y + (high - 28.0) / 2.0, w, 28.0));
-    (rect(SIDE, y, across, high), trust, room)
+/// The warning about a sender: its ground, its buttons, and the room for the text.
+struct Warned {
+    area: CGRect,
+    block: Option<CGRect>,
+    trust: Option<CGRect>,
+    room: f64,
+}
+
+fn warned(t: &Theme, warning: &Warning, wide: f64, y: f64) -> Warned {
+    let across = wide - 2.0 * SIDE;
+    let (block, trust) = (t.label.width(BLOCK) + 26.0, t.label.width(TRUST) + 26.0);
+    let (block, trust) = (if warning.strong { block + 8.0 } else { 0.0 }, if warning.excused { trust + 8.0 } else { 0.0 });
+    let buttons = block + trust;
+    // In a narrow window the buttons stand below the text.
+    let below = wide <= ROOMY && buttons > 0.0;
+    let room = (across - 48.0 - if below || buttons == 0.0 { 16.0 } else { buttons + 20.0 }).max(100.0);
+    let text = 46.0 + 20.0 * Pen::lines(&t.note, &warning.text, room) as f64;
+    let high = text + if below { 38.0 } else { 0.0 };
+    let (x, top) = if below { (SIDE + 48.0, y + text - 4.0) } else { (SIDE + across - buttons - 6.0, y + (high - 28.0) / 2.0) };
+    Warned {
+        area: rect(SIDE, y, across, high),
+        block: warning.strong.then(|| rect(x, top, block - 8.0, 28.0)),
+        trust: warning.excused.then(|| rect(x + block, top, trust - 8.0, 28.0)),
+        room,
+    }
 }
 
 /// The leaf of the calendar on the card of a meeting.
@@ -280,6 +299,7 @@ pub struct State {
 
 /// The words of the button for a sender who only looks like a false one.
 const TRUST: &str = "Trust Sender";
+const BLOCK: &str = "Block\u{2026}";
 
 /// So much of a window is kept ready above and below it.
 const AHEAD: f64 = 0.5;
@@ -892,9 +912,10 @@ impl Paper {
                     }
                     part.warn = 0.0;
                     if let Some(warning) = &part.letter.warning {
-                        let (area, trust, _) = warned(t, warning, wide, y + part.head);
-                        press.extend(trust.map(|area| (area, Press::Trust(id))));
-                        part.warn = area.size.height + 16.0;
+                        let card = warned(t, warning, wide, y + part.head);
+                        press.extend(card.block.map(|area| (area, Press::Block(id))));
+                        press.extend(card.trust.map(|area| (area, Press::Trust(id))));
+                        part.warn = card.area.size.height + 16.0;
                         part.head += part.warn;
                     }
                     part.card = 0.0;
@@ -1369,7 +1390,7 @@ impl Paper {
                 let corner = corner(t, part, wide, y);
                 let code = letter.code.as_deref().map(copy).unwrap_or_default();
                 let waits = letter.waits.as_deref().map(reminder).unwrap_or_default();
-                for (area, words, wanted) in [(corner.code, &*code, Press::Code(letter.id)), (corner.waits, &waits, Press::Unremind(letter.id)), (corner.images, "Load Images", Press::Images(letter.id)), (corner.block, "Block", Press::Block(letter.id)), (corner.leave, leaving(letter.list.unwrap_or(Leaving::No)), Press::Leave(letter.id))] {
+                for (area, words, wanted) in [(corner.code, &*code, Press::Code(letter.id)), (corner.waits, &waits, Press::Unremind(letter.id)), (corner.images, "Load Images", Press::Images(letter.id)), (corner.block, BLOCK, Press::Block(letter.id)), (corner.leave, leaving(letter.list.unwrap_or(Leaving::No)), Press::Leave(letter.id))] {
                     if let (Some(area), Some(n)) = (area, place(wanted)) {
                         pen.round(area, 14.0, &t.field);
                         state.touch.draw(pen, t, n, area, 14.0);
@@ -1381,15 +1402,16 @@ impl Paper {
                 }
                 if let Some(warning) = &letter.warning {
                     let top = y + part.head - part.card - part.warn;
-                    let (area, trust, room) = warned(t, warning, wide, top);
+                    let Warned { area, block, trust, room } = warned(t, warning, wide, top);
                     pen.round(area, 12.0, &t.warn);
                     pen.icon(&t.icons.warning, SIDE + 14.0, top + 12.0, 22.0, if warning.strong { &t.draft } else { &t.flagged });
                     pen.text(&t.strong, &t.text, &warning.title, SIDE + 48.0, top + 12.0, 20.0, room);
                     pen.paragraph(&t.note, &t.text, &warning.text, SIDE + 48.0, top + 33.0, 20.0, room, 100);
-                    if let Some((area, n)) = trust.zip(place(Press::Trust(letter.id))) {
+                    for (area, words, ink, wanted) in [(block, BLOCK, &t.accent, Press::Block(letter.id)), (trust, TRUST, &t.grey, Press::Trust(letter.id))] {
+                        let Some((area, n)) = area.zip(place(wanted)) else { continue };
                         pen.round(area, 14.0, &t.field);
                         state.touch.draw(pen, t, n, area, 14.0);
-                        pen.text(&t.label, &t.grey, TRUST, area.origin.x + 13.0, area.origin.y, area.size.height, area.size.width);
+                        pen.text(&t.label, ink, words, area.origin.x + 13.0, area.origin.y, area.size.height, area.size.width);
                     }
                 }
                 if let Some(meeting) = &letter.meeting {

@@ -135,6 +135,13 @@ fn leaves() -> Option<NSPoint> {
     at
 }
 
+/// The button of the open mail that blocks its sender.
+fn blocks() -> Option<NSPoint> {
+    let mut at = None;
+    reader::with_front(|reader| at = reader.paper.spot(|press| matches!(press, crate::paper::Press::Block(_))));
+    at
+}
+
 /// The button that asks for the text of the open mail once more.
 fn again() -> Option<NSPoint> {
     let mut at = None;
@@ -256,7 +263,7 @@ fn sent(all: &Value) -> u64 {
 
 type Step = (&'static str, fn(), Good, Of);
 
-const STEPS: [Step; 90] = [
+const STEPS: [Step; 92] = [
     ("start", || (), Here(|| { let mut any = false; with_window(|w| any = w.list.len() > 10); any }), Main),
     ("a click opens a mail", || click(1, Held::empty()), Here(|| { let mut open = false; with_window(|w| open = reader::open_in(&w.window).is_some()); open }), Main),
     ("a flag with its key", || command("s"), Gmail(|before, now| have(now, "STARRED") != have(before, "STARRED")), Nothing),
@@ -293,6 +300,8 @@ const STEPS: [Step; 90] = [
     ("search ends again", || with_window(|w| w.header.search("")), Here(|| !crate::blank::is_shown()), Nothing),
     ("false senders found", || with_window(|w| w.header.search("limited")), Here(|| { let mut few = false; with_window(|w| few = (1..5).contains(&w.list.len())); few }), Nothing),
     ("a false sender", || click(0, Held::empty()), Here(|| { let mut warns = false; reader::with_front(|reader| warns = reader.paper.warns()); warns }), Main),
+    ("block a false sender", || tap_all(blocks()), Here(|| sheet().is_some()), Front),
+    ("not blocked", shut, Here(|| sheet().is_none()), Nothing),
     ("a borrowed address", || { with_window(|w| w.header.search("new bank details")); std::thread::spawn(|| { std::thread::sleep(Duration::from_millis(400)); there(|| click(0, Held::empty())); }); }, Here(|| { let mut warns = false; reader::with_front(|reader| warns = reader.paper.warns()); warns }), Main),
     ("two mails with a logo", || { with_window(|w| w.header.search("delivery note")); std::thread::spawn(|| [2, 1].into_iter().for_each(|row| { std::thread::sleep(Duration::from_millis(500)); there(move || click(row, Held::empty())); })); }, Here(|| { let mut open = false; reader::with_front(|reader| open = reader.paper.title().starts_with("Delivery note 2")); open }), Nothing),
     ("the logo of somebody else", || click(0, Held::empty()), Here(|| { let mut warns = false; reader::with_front(|reader| warns = reader.paper.warns()); warns }), Main),

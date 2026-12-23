@@ -273,6 +273,13 @@ impl Warning {
     }
 }
 
+impl Letter {
+    /// Whether the sender is very likely a false one, so that blocking is what helps.
+    pub fn is_doubted(&self) -> bool {
+        self.warning.as_ref().is_some_and(|warning| warning.strong)
+    }
+}
+
 /// Who is who in this person's mail, and when that was read.
 static KNOWN: RwLock<Option<(Instant, Arc<Known>)>> = RwLock::new(None);
 static KNOWING: AtomicBool = AtomicBool::new(false);
