@@ -14,9 +14,6 @@ use objc2_foundation::{NSArray, NSError, NSObject, NSString, NSURL};
 
 use crate::settings;
 
-#[link(name = "UserNotifications", kind = "framework")]
-unsafe extern "C" {}
-
 thread_local! {
     static WAITING: RefCell<Vec<u32>> = const { RefCell::new(vec![]) };
     static PAUSED: Cell<bool> = const { Cell::new(false) };
@@ -25,6 +22,7 @@ thread_local! {
 }
 
 fn center() -> Retained<NSObject> {
+    crate::library("UserNotifications");
     // SAFETY: the class and the method exist since macOS 10.14, and the program runs from its app folder.
     unsafe { msg_send![class!(UNUserNotificationCenter), currentNotificationCenter] }
 }

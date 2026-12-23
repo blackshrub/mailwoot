@@ -145,6 +145,7 @@ fn first_calls() -> Vec<String> {
 }
 
 pub fn run(mtm: MainThreadMarker, from: PathBuf, out: PathBuf) -> ! {
+    crate::library("WebKit");
     for name in ["g-ours", "g-web"] {
         std::fs::create_dir_all(out.join(name)).expect("the folder for the results can be made");
     }

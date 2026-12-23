@@ -22,6 +22,7 @@ use crate::store::{Account, Store};
 use crate::sync::{Call, Method, News, Reply, Sync};
 use crate::when;
 use crate::words::Words;
+use crate::{Haste, haste};
 
 pub struct Request {
     pub method: Method,
@@ -348,19 +349,24 @@ impl Worker {
     fn work(&mut self, events: &Receiver<Event>) -> Result<()> {
         let mut wake = self.round(now())?;
         self.feed()?;
-        let mut tidied = (Instant::now(), 0);
+        let (mut tidied, mut speed) = ((Instant::now(), 0), Haste::Soon);
+        haste(speed);
         // The words from last time are in now, which can change what a search finds.
         (self.around.tell)(Tell::News(News::default()));
         loop {
-            match events.recv_timeout(Duration::from_millis((wake - now()).max(0).cast_unsigned())) {
-                Ok(event) => {
-                    self.take(event, now())?;
-                    for event in events.try_iter() {
-                        self.take(event, now())?;
-                    }
-                }
-                Err(RecvTimeoutError::Timeout) => {}
+            let first = match events.recv_timeout(Duration::from_millis((wake - now()).max(0).cast_unsigned())) {
+                Ok(event) => Some(event),
+                Err(RecvTimeoutError::Timeout) => None,
                 Err(RecvTimeoutError::Disconnected) => return Ok(()),
+            };
+            for event in first.into_iter().chain(events.try_iter()) {
+                // Mail that pours in can wait for a moment. The person cannot.
+                let wanted = if matches!(event, Event::Answer(..) | Event::Answers(..)) { Haste::Later } else { Haste::Soon };
+                if wanted != speed {
+                    speed = wanted;
+                    haste(speed);
+                }
+                self.take(event, now())?;
             }
             wake = self.round(now())?;
             // Fetching takes far more room than what is kept of it.

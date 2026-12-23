@@ -84,6 +84,7 @@ impl Pages {
         let (answer, done) = channel();
         std::thread::Builder::new().name("pages".into()).stack_size(8 << 20)
             .spawn(move || {
+                engine::haste(engine::Haste::Now);
                 let mut fonts = Fonts::new(Box::new(Letters::default()));
                 for job in asked {
                     let scene = Scene::new(&job.html, job.width, &mut fonts, &job.sizes);

@@ -1285,6 +1285,7 @@ fn build(mtm: MainThreadMarker) -> Window {
         window.setReleasedWhenClosed(false);
         window
     };
+    measure::mark("empty window");
     window.setBackgroundColor(Some(&draw::themed(|t| t.ground())));
     window.setMinSize(NSSize::new(900.0, 500.0));
 
@@ -1297,8 +1298,10 @@ fn build(mtm: MainThreadMarker) -> Window {
     };
     let (scroll, places) = Places::new(mtm, rect(0.0, 0.0, sidebar::WIDTH, high));
     add(&at_side, &scroll);
+    measure::mark("sidebar");
     let (scroll, list) = List::new(mtm, rect(0.0, 0.0, list::WIDTH, high));
     add(&at_list, &scroll);
+    measure::mark("list");
     let mut data = PathBuf::new();
     with_mails(|mails| data = mails.dir().into());
     let reader = Rc::new(Reader::new(mtm, rect(0.0, 0.0, rest, high), data));
@@ -1371,6 +1374,11 @@ fn renew_menu(bar: &NSMenu, accounts: impl Fn() -> Vec<Retained<NSMenuItem>>) {
     }
 }
 
+thread_local! {
+    /// Whether the menu bar was made by us.
+    static MENU: Cell<bool> = const { Cell::new(false) };
+}
+
 /// Makes the menu bar, or brings it up to date.
 pub fn menu() {
     use deed::Deed;
@@ -1407,7 +1415,9 @@ pub fn menu() {
             item
         }).collect::<Vec<_>>()
     };
-    if let Some(bar) = app.mainMenu() {
+    // macOS may have put a menu of its own there while ours waited for the window.
+    let made = MENU.replace(true);
+    if let Some(bar) = app.mainMenu().filter(|_| made) {
         return renew_menu(&bar, accounts);
     }
     let bar = NSMenu::new(mtm);
@@ -1541,6 +1551,13 @@ fn home() -> PathBuf {
     if std::fs::rename(&old, &own).is_ok() { own } else { old }
 }
 
+/// Has a framework of macOS that only some people need, and says whether it is there. Those that everybody needs come with the program.
+pub fn library(name: &str) -> bool {
+    let path = std::ffi::CString::new(format!("/System/Library/Frameworks/{name}.framework/{name}")).expect("a name has no zero in it");
+    // SAFETY: the frameworks of macOS may be loaded at any time, and they stay.
+    unsafe { !libc::dlopen(path.as_ptr(), libc::RTLD_LAZY).is_null() }
+}
+
 /// What follows `name` on the command line.
 pub fn option(name: &str) -> Option<String> {
     std::env::args().skip_while(|a| a != name).nth(1)
@@ -1568,6 +1585,11 @@ fn main() {
     place::hold(&dir);
     settings::open(&dir);
     measure::mark("program");
+    // Trial only: the way it was before, to see what the rest gains.
+    let cold = measure::with("cold");
+    if !cold && !quiet::on() {
+        std::thread::spawn(tiles::warm);
+    }
     let mut opened = Mails::open(dir.clone(), START);
     if let Err(trouble) = &opened {
         eprintln!("The mail cannot be opened: {trouble}");
@@ -1583,13 +1605,16 @@ fn main() {
     // SAFETY: the usual way to make an object.
     let delegate: Retained<Delegate> = unsafe { msg_send![Delegate::alloc(mtm), init] };
     app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
-    menu();
+    measure::mark("known to macOS");
     dress();
+    measure::mark("colours");
     if quiet::on() {
         measure::log("runs without a window");
     } else if has_accounts() {
         show(mtm);
     }
+    // Nobody opens a menu before there is a window, so the window comes first.
+    if WINDOW.with(|w| w.get().is_some()) && !cold { later(20, menu) } else { menu() }
     // SAFETY: `covered:`, `keyed:` and `recoloured:` exist above and take a notification. The delegate lives as long as the program.
     unsafe {
         for change in [

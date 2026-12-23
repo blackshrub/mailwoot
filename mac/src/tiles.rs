@@ -19,7 +19,7 @@ use objc2_io_surface::{
 };
 use objc2_quartz_core::{CALayer, CATransaction};
 
-use crate::draw::{Pen, rect, rgb};
+use crate::draw::{Pen, letters, rect, rgb};
 use crate::measure::part;
 
 /// The height of a band. A view that is hardly higher is one band, so that nothing in it is drawn twice.
@@ -124,6 +124,17 @@ impl Work {
         while let Some((n, paint)) = self.shared.get(self.next.fetch_add(1, Ordering::Relaxed)) {
             let _ = self.done.send(self.draw(*n, &**paint).map(|canvas| self.cut(*n, canvas)));
         }
+    }
+}
+
+/// Gets ready what the first picture asks macOS for the first time: the system font, its letters and a surface. On a thread of its own this
+/// takes nothing from the start.
+pub fn warm() {
+    engine::haste(engine::Haste::Now);
+    let size = CGSize::new(512.0, BAND);
+    let work = Work { wide: 1024, high: 256, size, band: BAND, scale: 2.0, shared: vec![], next: AtomicUsize::new(0), free: Mutex::default(), done: channel().0 };
+    if let Some(canvas) = work.draw(0, &|pen, _| letters(pen)) {
+        work.cut(0, canvas);
     }
 }
 

@@ -253,9 +253,6 @@ pub fn url(path: &Path) -> Retained<NSURL> {
     NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()))
 }
 
-#[link(name = "Quartz", kind = "framework")]
-unsafe extern "C" {}
-
 define_class!(
     // SAFETY: NSObject has no conditions for subclasses.
     #[unsafe(super(NSObject))]
@@ -291,6 +288,10 @@ fn look(mail: u32, n: usize) {
             window.makeFirstResponder(Some(&reader.paper));
         }
     });
+    // Quick Look stands alone since macOS 12 or so. Before that it was a part of Quartz.
+    if !crate::library("QuickLookUI") && !crate::library("Quartz") {
+        return;
+    }
     // SAFETY: the types are the ones in Apple's documentation.
     unsafe {
         let panel: Option<Retained<AnyObject>> = msg_send![class!(QLPreviewPanel), sharedPreviewPanel];

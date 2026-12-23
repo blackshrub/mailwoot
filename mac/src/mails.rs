@@ -27,7 +27,7 @@ use engine::people::{People, addresses};
 use engine::place::{Folder, first as put_first};
 use engine::query::{self, Context, marks, search};
 use engine::store::{Account, Head, Store};
-use engine::{text, when};
+use engine::{Haste, haste, text, when};
 use engine::words::Words;
 use engine::bring::Brought;
 use engine::worker::{Around, Doing, Event, Tell, Worker};
@@ -296,7 +296,7 @@ impl Mails {
         let folder = dir.clone();
         std::thread::Builder::new().name("engine".into())
             // shortcut: a disk that cannot be read ends the program. One that cannot be written to is told and tried again.
-            .spawn(move || if let Err(trouble) = work(&folder, &asked, &answer, gmail) {
+            .spawn(move || if let Err(trouble) = { haste(Haste::Now); work }(&folder, &asked, &answer, gmail) {
                 eprintln!("The mail cannot be read: {trouble}");
                 let damaged = is_damaged(&trouble.to_string());
                 DispatchQueue::main().exec_async(move || crate::unreadable(damaged));
@@ -527,6 +527,7 @@ impl Mails {
         let own: Vec<String> = self.accounts.borrow().iter().map(|own| own.address.clone()).collect();
         let (file, names) = (self.dir.join("mail.db"), self.dir.join("names"));
         std::thread::spawn(move || {
+            haste(Haste::Later);
             if let Ok(names) = std::fs::read_to_string(names) {
                 Names::learn(&names);
             }
@@ -925,6 +926,7 @@ fn work(dir: &Path, asked: &Receiver<Ask>, answer: &Sender<Answer>, gmail: Gmail
 fn count_senders(dir: &Path, left: Vec<(String, u16, u32)>, answer: Sender<Answer>) -> Sender<()> {
     let ((tell, told), file) = (channel(), dir.join("mail.db"));
     std::thread::spawn(move || {
+        haste(Haste::Later);
         let Ok(store) = Store::open(&file) else { return };
         let mut more = told.recv().is_ok();
         while more {

@@ -65,6 +65,7 @@ pub fn fetch() {
     with_mails(|mails| file = mails.dir().join("names"));
     let address = trial.map_or_else(|| ADDRESS.into(), |trial| trial.replace("update.json", "names.txt"));
     std::thread::spawn(move || {
+        engine::haste(engine::Haste::Later);
         let Some(text) = update::get(&address).ok().flatten().and_then(|list| opened(&list)) else { return };
         if std::fs::write(&file, &text).is_ok() {
             Names::learn(&text);

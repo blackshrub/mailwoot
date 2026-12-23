@@ -247,6 +247,17 @@ impl Theme {
     }
 }
 
+/// Draws the letters of the first picture, as large and as heavy as they are in it.
+pub fn letters(pen: &Pen) {
+    // SAFETY: these statics are plain numbers that AppKit exports.
+    let (regular, half, bold) = unsafe { (NSFontWeightRegular, NSFontWeightSemibold, NSFontWeightBold) };
+    let color = rgb(0x000000);
+    for (n, (size, weight)) in [(14.0, half), (14.0, regular), (13.0, regular), (13.0, half), (13.0, bold), (12.0, regular), (11.0, half)].into_iter().enumerate() {
+        let letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.,:-";
+        pen.text(&Font::system(size, weight, 0.0), &color, letters, 0.0, 18.0 * n as f64, 18.0, 900.0);
+    }
+}
+
 pub struct Font {
     attributes: CFRetained<CFDictionary<CFString, CFType>>,
     ascent: f64,

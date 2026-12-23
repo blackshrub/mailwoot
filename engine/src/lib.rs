@@ -35,6 +35,33 @@ pub mod when;
 pub mod words;
 pub mod worker;
 
+/// How much the person waits for what a thread does. macOS goes by it when it shares out the cores: the fast ones are for what somebody waits
+/// for, and the thrifty ones save the battery with all the rest.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u32)]
+pub enum Haste {
+    /// The window waits for it.
+    Now = 0x21,
+    /// The person asked for it.
+    Soon = 0x19,
+    /// Nobody waits for it.
+    Later = 0x11,
+}
+
+/// From here on the thread that calls this works with such haste.
+pub fn haste(haste: Haste) {
+    #[cfg(target_vendor = "apple")]
+    {
+        unsafe extern "C" {
+            fn pthread_set_qos_class_self_np(class: u32, below: i32) -> i32;
+        }
+        // SAFETY: a thread may choose for itself at any time. The numbers are the ones of Apple's `sys/qos.h`.
+        unsafe { pthread_set_qos_class_self_np(haste as u32, 0) };
+    }
+    #[cfg(not(target_vendor = "apple"))]
+    let _ = haste;
+}
+
 /// Hands memory that nobody uses any more back to the system. Without this it stays with the program, and the peak of a busy minute would
 /// count as in use for the rest of the day.
 pub fn give_back() {

@@ -145,6 +145,7 @@ const HEIGHT: &str = "const tell = () => webkit.messageHandlers.height.postMessa
 
 impl Web {
     pub fn new(mtm: MainThreadMarker, into: &NSView, frame: NSRect) -> Retained<Self> {
+        crate::library("WebKit");
         // SAFETY: plain set-up calls on the main thread, with objects that live as long as the program.
         unsafe {
             let setup = WKWebViewConfiguration::new(mtm);
