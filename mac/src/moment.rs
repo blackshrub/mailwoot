@@ -150,7 +150,7 @@ pub fn ask(over: &NSWindow, title: &str, button: &str, choices: Vec<(String, Str
     let state = State { title: title.into(), choices, chosen: Cell::new(0), touch: Touch::default(), date: OnceCell::new() };
     // SAFETY: the usual way to make a view.
     let view: Retained<Moment> = unsafe { msg_send![super(Moment::alloc(mtm).set_ivars(state)), initWithFrame: rect(0.0, 0.0, WIDE, HIGH)] };
-    Touch::watch(&view);
+    Touch::watch(&view, false);
     let own = FIRST + STEP * view.ivars().choices.len() as f64;
     let date = NSDatePicker::initWithFrame(NSDatePicker::alloc(mtm), rect(180.0, own + 11.0, 220.0, 28.0));
     date.setDatePickerStyle(NSDatePickerStyle::TextFieldAndStepper);

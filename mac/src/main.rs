@@ -40,6 +40,7 @@ mod settings;
 mod sidebar;
 mod source;
 mod stack;
+mod strip;
 mod subs;
 mod tiles;
 mod toast;
@@ -1127,6 +1128,7 @@ pub fn redraw() {
         w.list.redraw();
         w.places.fit();
     });
+    with_window(|w| w.header.redress());
     reader::all().iter().for_each(|reader| reader.redress());
 }
 
@@ -1172,10 +1174,7 @@ fn show(mtm: MainThreadMarker) {
         with_window(|w| if w.list.meant().is_empty() { w.reader.close(w.list.mail(0)) });
         with_mails(|mails| mails.know());
         measure::mark("reader made");
-        with_window(|w| {
-            w.header.late();
-            w.settle();
-        });
+        with_window(Window::settle);
         UNTOLD.take().into_iter().for_each(|word| say(&word.title, &word.text, word.help));
         ask_to_sign_in();
     });
@@ -1308,7 +1307,7 @@ fn build(mtm: MainThreadMarker) -> Window {
     measure::mark("our views");
     let panes = NSSplitViewController::new(mtm);
     let items = [
-        (if measure::without("sidebar") { NSSplitViewItem::splitViewItemWithViewController(&side) } else { NSSplitViewItem::sidebarWithViewController(&side) }, 200.0, Some(340.0)),
+        (NSSplitViewItem::sidebarWithViewController(&side), 200.0, Some(340.0)),
         (NSSplitViewItem::contentListWithViewController(&middle), 320.0, Some(640.0)),
         (NSSplitViewItem::splitViewItemWithViewController(&right), 340.0, None),
     ];
@@ -1321,13 +1320,9 @@ fn build(mtm: MainThreadMarker) -> Window {
         panes.addSplitViewItem(item);
     }
     let split = panes.splitView();
-    if measure::with("sized") {
-        panes.setPreferredContentSize(area.size);
-    }
-    let early = measure::with("early").then(|| Header::new(&window, Some(split.clone())));
     window.setContentViewController(Some(&panes));
     measure::mark("panes");
-    let header = early.unwrap_or_else(|| Header::new(&window, Some(split.clone())));
+    let header = Header::new(&window, Some(split.clone()));
     measure::mark("toolbar");
     // The window takes the size of what it holds, and here it is the other way round.
     window.setFrame_display(area, false);

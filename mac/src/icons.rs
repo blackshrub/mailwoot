@@ -93,5 +93,6 @@ icons! {
     labels "preference-labels" "tag"  accounts "preference-accounts" "at"  appearance "preference-appearance" "paintbrush"
     actions "preference-customizeactions" "slider.horizontal.3"  shortcuts "preference-shortcuts" "keyboard"  signatures "preference-signatures" "signature"
     templates "preference-templates" "doc.on.doc"  snooze "preference-snoozeoptions" "moon.zzz"  schedule "send-later" "calendar.badge.clock"
+    refresh "refresh" "arrow.clockwise"  compose "pencil" "square.and.pencil"  sidebar "square" "sidebar.left"
     blocked "preference-blockedsenders" "hand.raised"  rules "preference-customizeactions" "line.3.horizontal.decrease.circle"  inboxes "inbox" "tray.2"  lists "email" "newspaper"  person "preference-accounts" "person.crop.circle"
 }

@@ -1,7 +1,7 @@
 //! Lays mails out on a thread of its own, so that no mail, however large or broken, holds up the window.
-use std::cell::{OnceCell, RefCell};
-use std::rc::Rc;
+use std::cell::RefCell;
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 use dispatch2::DispatchQueue;
@@ -15,20 +15,28 @@ use objc2_core_text::CTLine;
 use crate::letters::{self, Letters};
 use crate::pictures::key;
 
-/// A mail that is laid out, with its lines as Core Text draws them. A line is made when it is first seen.
+/// A line as Core Text draws it, or `None` when there is nothing to draw.
+struct Shaped(Option<CFRetained<CTLine>>);
+
+// SAFETY: a line never changes, and `Page::with_line` lets only one thread at a time use it, as Apple's Core Text guide asks.
+unsafe impl Send for Shaped {}
+// SAFETY: as above.
+unsafe impl Sync for Shaped {}
+
+/// A mail that is laid out, with its lines as Core Text draws them. A line is made when it is first seen. Several threads may draw it at once.
 pub struct Page {
-    pub scene: Rc<Scene>,
-    lines: Vec<OnceCell<Option<CFRetained<CTLine>>>>,
+    pub scene: Arc<Scene>,
+    lines: Vec<RwLock<Option<Shaped>>>,
     /// Only a dark window asks for it.
-    grounds: OnceCell<Vec<Option<Color>>>,
-    pictures: OnceCell<Vec<String>>,
+    grounds: OnceLock<Vec<Option<Color>>>,
+    pictures: OnceLock<Vec<String>>,
 }
 
 impl Page {
-    pub fn new(scene: impl Into<Rc<Scene>>) -> Self {
+    pub fn new(scene: impl Into<Arc<Scene>>) -> Self {
         let scene = scene.into();
-        let lines = scene.runs.iter().map(|_| OnceCell::new()).collect();
-        Self { scene, lines, grounds: OnceCell::new(), pictures: OnceCell::new() }
+        let lines = scene.runs.iter().map(|_| RwLock::new(None)).collect();
+        Self { scene, lines, grounds: OnceLock::new(), pictures: OnceLock::new() }
     }
 
     /// The names of its pictures in the store. A page belongs to one mail.
@@ -41,11 +49,15 @@ impl Page {
         self.grounds.get_or_init(|| self.scene.grounds())
     }
 
-    pub fn line(&self, run: usize) -> Option<&CFRetained<CTLine>> {
-        self.lines[run].get_or_init(|| {
+    /// Does something with the line of a run, if it has one. Another thread that wants the same line waits for that long.
+    pub fn with_line<R>(&self, run: usize, f: impl FnOnce(&CTLine) -> R) -> Option<R> {
+        // It locks for writing also to read, because a line belongs to one thread at a time.
+        let mut line = self.lines[run].write().unwrap_or_else(PoisonError::into_inner);
+        let shaped = line.get_or_insert_with(|| {
             let one = &self.scene.runs[run];
-            letters::line(Face { family: one.family, bold: one.bold, italic: one.italic, size: one.size }, self.scene.words(run), one.spacing)
-        }).as_ref()
+            Shaped(letters::line(Face { family: one.family, bold: one.bold, italic: one.italic, size: one.size }, self.scene.words(run), one.spacing))
+        });
+        shaped.0.as_deref().map(f)
     }
 }
 
@@ -61,7 +73,7 @@ pub struct Pages {
     done: Receiver<(u32, f32, Scene)>,
     /// The mails looked at last, the latest one at the end. Without their lines: those take four times as much as the rest, and go
     /// with the paper that shows them.
-    kept: RefCell<Vec<(u32, f32, Rc<Scene>)>>,
+    kept: RefCell<Vec<(u32, f32, Arc<Scene>)>>,
 }
 
 const KEPT: usize = 24;
@@ -104,7 +116,7 @@ impl Pages {
             if kept.len() >= KEPT {
                 kept.remove(0);
             }
-            kept.push((mail, width, Rc::new(scene)));
+            kept.push((mail, width, Arc::new(scene)));
             new.push(mail);
             if wait.is_some_and(|(wanted, _)| wanted == mail) {
                 wait = None;
@@ -117,7 +129,7 @@ impl Pages {
         self.kept.borrow_mut().clear();
     }
 
-    pub fn get(&self, mail: u32, width: f32) -> Option<Rc<Page>> {
-        self.kept.borrow().iter().find(|(one, wide, _)| *one == mail && *wide == width).map(|(.., scene)| Rc::new(Page::new(scene.clone())))
+    pub fn get(&self, mail: u32, width: f32) -> Option<Arc<Page>> {
+        self.kept.borrow().iter().find(|(one, wide, _)| *one == mail && *wide == width).map(|(.., scene)| Arc::new(Page::new(scene.clone())))
     }
 }

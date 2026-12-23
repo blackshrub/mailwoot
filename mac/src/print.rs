@@ -1,5 +1,5 @@
 //! A conversation on paper or in a PDF. Our page engine lays the mails out again for the width of the sheet.
-use std::rc::Rc;
+use std::sync::Arc;
 
 use block2::RcBlock;
 use engine::page::layout::Sizes;
@@ -22,7 +22,7 @@ const HEAD: f64 = 58.0;
 
 pub struct State {
     talk: Talk,
-    pages: Vec<Rc<Page>>,
+    pages: Vec<Arc<Page>>,
     /// Where each mail begins.
     tops: Vec<f64>,
     subject: f64,
@@ -115,7 +115,7 @@ fn sheet(mtm: MainThreadMarker, mail: u32, wide: f64) -> Option<Retained<Sheet>>
         }
         tops.push(top);
         top += HEAD + f64::from(scene.height) + 36.0;
-        pages.push(Rc::new(Page::new(scene)));
+        pages.push(Arc::new(Page::new(scene)));
     }
     // SAFETY: the usual way to make a view.
     Some(unsafe { msg_send![super(Sheet::alloc(mtm).set_ivars(State { talk, pages, tops, subject })), initWithFrame: rect(0.0, 0.0, wide, top)] })

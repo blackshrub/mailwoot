@@ -1,6 +1,6 @@
 //! Shows HTML the way the composer and the mail show it, for somebody who writes it by hand.
 use std::cell::RefCell;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use engine::page::layout::Sizes;
 use engine::page::scene::Scene;
@@ -19,7 +19,7 @@ use crate::{scenes, settings, with_window};
 const NO_MAIL: u32 = u32::MAX;
 
 #[derive(Default)]
-pub struct State(RefCell<Option<(String, Rc<Page>)>>);
+pub struct State(RefCell<Option<(String, Arc<Page>)>>);
 
 define_class!(
     // SAFETY: NSView may be subclassed, and only methods meant for it are overridden.
@@ -80,7 +80,7 @@ impl Preview {
             });
         }
         self.setFrameSize(NSSize::new(wide, f64::from(scene.height).max(40.0)));
-        self.ivars().0.replace(Some((html.into(), Rc::new(Page::new(scene)))));
+        self.ivars().0.replace(Some((html.into(), Arc::new(Page::new(scene)))));
         self.setNeedsDisplay(true);
     }
 

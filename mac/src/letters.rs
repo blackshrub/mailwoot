@@ -1,5 +1,5 @@
 //! The letters of macOS for the page engine: it asks how wide words are, on its own thread, and the window draws with the same typefaces.
-use std::cell::RefCell;
+use std::sync::{Mutex, PoisonError};
 
 use engine::page::text::{FAMILIES, Face, Line, SYSTEM, Shape};
 use objc2_core_foundation::{CFAttributedString, CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType, kCFBooleanTrue};
@@ -39,23 +39,26 @@ fn make(face: Face) -> CFRetained<CTFont> {
     }
 }
 
-thread_local! {
-    static FONTS: RefCell<Vec<(Face, CFRetained<CTFont>)>> = const { RefCell::new(vec![]) };
-}
+/// A typeface never changes, so every thread may use the same one.
+struct Font(CFRetained<CTFont>);
+
+// SAFETY: Apple's Core Text guide says that font objects may be used by several threads at once.
+unsafe impl Send for Font {}
+
+static FONTS: Mutex<Vec<(Face, Font)>> = Mutex::new(vec![]);
 
 /// The typeface at the size that is drawn.
 fn font(face: Face) -> CFRetained<CTFont> {
-    FONTS.with_borrow_mut(|fonts| {
-        if let Some((_, font)) = fonts.iter().find(|(one, _)| *one == face) {
-            return font.clone();
-        }
-        if fonts.len() > 300 {
-            fonts.clear();
-        }
-        let font = make(face);
-        fonts.push((face, font.clone()));
-        font
-    })
+    let mut fonts = FONTS.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((_, font)) = fonts.iter().find(|(one, _)| *one == face) {
+        return font.0.clone();
+    }
+    if fonts.len() > 300 {
+        fonts.clear();
+    }
+    let font = make(face);
+    fonts.push((face, Font(font.clone())));
+    font
 }
 
 fn shape(font: &CTFont, text: &str, spacing: f64) -> Option<CFRetained<CTLine>> {

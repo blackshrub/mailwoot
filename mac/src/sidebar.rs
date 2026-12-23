@@ -52,7 +52,7 @@ define_class!(
 
         #[unsafe(method(updateLayer))]
         fn update_layer(&self) {
-            crate::with_mails(|mails| tiles::show(self, self.bounds(), true, &|pen, dirty| self.draw(pen, dirty, &mails.accounts.borrow())));
+            crate::with_mails(|mails| tiles::show(self, self.bounds(), true, &[], &|pen, dirty| self.draw(pen, dirty, &mails.accounts.borrow())));
         }
 
         #[unsafe(method(mouseMoved:))]
@@ -332,7 +332,7 @@ impl Places {
         let this = Self::alloc(mtm).set_ivars(PlacesState { chosen: Cell::new(Some(START)), ..PlacesState::default() });
         // SAFETY: the usual way to make a view.
         let this: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: rect(0.0, 0.0, frame.size.width, ROW)] };
-        Touch::watch(&this);
+        Touch::watch(&this, false);
         this.registerForDraggedTypes(&NSArray::from_retained_slice(&[NSString::from_str(crate::list::DRAG)]));
         this.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
         this.fit();

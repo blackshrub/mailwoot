@@ -3,11 +3,11 @@ use std::cell::Cell;
 
 use block2::RcBlock;
 use objc2::rc::Retained;
-use objc2::runtime::AnyObject;
-use objc2::{AnyThread, class, msg_send};
-use objc2_app_kit::{NSAnimationContext, NSTrackingArea, NSTrackingAreaOptions as Track, NSView, NSWorkspace};
-use objc2_core_foundation::CGRect;
-use objc2_foundation::{NSRect, NSString};
+use objc2::runtime::{AnyClass, AnyObject};
+use objc2::{AnyThread, Message, class, msg_send};
+use objc2_app_kit::{NSAnimatablePropertyContainer, NSAnimationContext, NSTrackingArea, NSTrackingAreaOptions as Track, NSView, NSWorkspace};
+use objc2_core_foundation::{CGPoint, CGRect};
+use objc2_foundation::{NSNumber, NSPoint, NSRect, NSString};
 
 use crate::draw::{Pen, Theme};
 
@@ -19,9 +19,10 @@ pub struct Touch {
 }
 
 impl Touch {
-    /// From now on the view hears where the pointer is.
-    pub fn watch(view: &NSView) {
-        let how = Track::MouseEnteredAndExited | Track::MouseMoved | Track::ActiveInKeyWindow | Track::InVisibleRect;
+    /// From now on the view hears where the pointer is. What stands in a title bar listens also when its window has no keys, because in full
+    /// screen the title bar is a window of its own.
+    pub fn watch(view: &NSView, in_bar: bool) {
+        let how = Track::MouseEnteredAndExited | Track::MouseMoved | Track::InVisibleRect | if in_bar { Track::ActiveInActiveApp } else { Track::ActiveInKeyWindow };
         // SAFETY: a view is a valid owner, and it has the methods for the pointer.
         let area = unsafe { NSTrackingArea::initWithRect_options_owner_userInfo(NSTrackingArea::alloc(), NSRect::ZERO, how, Some(view), None) };
         view.addTrackingArea(&area);
@@ -33,9 +34,10 @@ impl Touch {
         }
     }
 
+    /// The finger feels it at once, so the answer is whole in the next frame. Only letting go blends.
     pub fn down(&self, view: &NSView, at: Option<usize>) {
         if self.down.replace(at) != at {
-            fade(view);
+            if at.is_some() { at_once(view) } else { fade(view) }
         }
     }
 
@@ -56,6 +58,16 @@ impl Touch {
     }
 }
 
+/// Draws the view again in the next frame, also while it still blends into what it was before.
+pub fn at_once(view: &NSView) {
+    // SAFETY: as in `fade`.
+    unsafe {
+        let layer: *mut AnyObject = msg_send![view, layer];
+        let () = msg_send![layer, removeAnimationForKey: &*NSString::from_str("blend")];
+    }
+    view.setNeedsDisplay(true);
+}
+
 /// Draws the view again and blends from the old picture into the new one.
 pub fn fade(view: &NSView) {
     // SAFETY: the types are the ones in Apple's documentation, and a view without a layer gives null, which takes any message.
@@ -70,10 +82,102 @@ pub fn fade(view: &NSView) {
     view.setNeedsDisplay(true);
 }
 
+/// Whether the person asked macOS for less motion.
+fn is_still() -> bool {
+    // SAFETY: the method exists since macOS 10.12.
+    unsafe { msg_send![&NSWorkspace::sharedWorkspace(), accessibilityDisplayShouldReduceMotion] }
+}
+
+/// The way from `by` points beside its place to the place itself, for the picture of a view that stands there already. So whatever happens to
+/// the view meanwhile need not wait, and a second way adds to the first one instead of breaking it off.
+fn way(class: &AnyClass, path: &str, by: f64) -> Retained<AnyObject> {
+    // SAFETY: the types are the ones in Apple's documentation of the animations of a property.
+    unsafe {
+        let way: Retained<AnyObject> = msg_send![class, animationWithKeyPath: &*NSString::from_str(path)];
+        let () = msg_send![&way, setFromValue: &*NSNumber::new_f64(by)];
+        let () = msg_send![&way, setToValue: &*NSNumber::new_f64(0.0)];
+        let () = msg_send![&way, setAdditive: true];
+        way
+    }
+}
+
+/// Lets a view come from another place to the one where it stands.
+pub fn slide(view: &NSView, from: NSPoint, seconds: f64) {
+    if is_still() {
+        return;
+    }
+    // SAFETY: the types are the ones in Apple's documentation, and a view without a layer gives null, which takes any message.
+    unsafe {
+        let layer: *mut AnyObject = msg_send![view, layer];
+        // The layer may count from the other side, so its own places are what counts.
+        let place = |at: NSPoint| -> CGPoint {
+            view.setFrameOrigin(at);
+            msg_send![layer, position]
+        };
+        let to = view.frame().origin;
+        let (was, is) = (place(from), place(to));
+        for (path, by) in [("position.x", was.x - is.x), ("position.y", was.y - is.y)] {
+            if by.abs() > 0.5 {
+                let way = way(class!(CABasicAnimation), path, by);
+                let () = msg_send![&way, setDuration: seconds];
+                let curve: Retained<AnyObject> = msg_send![class!(CAMediaTimingFunction), functionWithName: &*NSString::from_str("easeOut")];
+                let () = msg_send![&way, setTimingFunction: &*curve];
+                let () = msg_send![layer, addAnimation: &*way, forKey: None::<&NSString>];
+            }
+        }
+    }
+}
+
+/// Lets a view that a hand has let go of `x` points beside its place spring back, with the speed that the hand had, in points a second.
+pub fn spring(view: &NSView, x: f64, speed: f64, then: impl Fn() + 'static) {
+    if is_still() || x.abs() < 1.0 {
+        return then();
+    }
+    let back = way(class!(CASpringAnimation), "position.x", x);
+    let then = RcBlock::new(then);
+    // SAFETY: as in `slide`.
+    unsafe {
+        // It goes past its place by a hair, and is there after about a quarter of a second.
+        let () = msg_send![&back, setStiffness: 520.0_f64];
+        let () = msg_send![&back, setDamping: 38.0_f64];
+        // In parts of the whole way, towards its end.
+        let () = msg_send![&back, setInitialVelocity: (-speed / x).clamp(-20.0, 20.0)];
+        let long: f64 = msg_send![&back, settlingDuration];
+        let () = msg_send![&back, setDuration: long.min(0.6)];
+        let layer: *mut AnyObject = msg_send![view, layer];
+        let () = msg_send![class!(CATransaction), begin];
+        let () = msg_send![class!(CATransaction), setCompletionBlock: &*then];
+        let () = msg_send![layer, addAnimation: &*back, forKey: None::<&NSString>];
+        let () = msg_send![class!(CATransaction), commit];
+    }
+}
+
+/// Ends every motion of a view that shows something else from now on.
+pub fn stop(view: &NSView) {
+    // SAFETY: as in `slide`.
+    unsafe {
+        let layer: *mut AnyObject = msg_send![view, layer];
+        let () = msg_send![layer, removeAllAnimations];
+    }
+}
+
+/// Lets a view appear.
+pub fn come(view: &NSView) {
+    view.setAlphaValue(0.0);
+    let view = view.retain();
+    glide(0.15, move || view.animator().setAlphaValue(1.0), || {});
+}
+
+/// Lets a view disappear and takes it away. That is shorter than coming.
+pub fn leave(view: Retained<NSView>) {
+    stop(&view);
+    let last = view.clone();
+    glide(0.12, move || view.animator().setAlphaValue(0.0), move || last.removeFromSuperview());
+}
+
 /// Carries out `change`, which moves views through their `animator`, and then calls `then`. Who wants less motion gets the result at once.
 pub fn glide(seconds: f64, change: impl Fn() + 'static, then: impl Fn() + 'static) {
-    // SAFETY: the method exists since macOS 10.12.
-    let still: bool = unsafe { msg_send![&NSWorkspace::sharedWorkspace(), accessibilityDisplayShouldReduceMotion] };
+    let still = is_still();
     let change = RcBlock::new(move |context: std::ptr::NonNull<NSAnimationContext>| {
         // SAFETY: AppKit hands over the running context, and the types are the ones in Apple's documentation.
         unsafe {

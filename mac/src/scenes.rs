@@ -6,12 +6,12 @@ use engine::page::layout::Rect;
 use engine::page::night;
 use engine::page::scene::What;
 use engine::page::style::Color;
-use objc2_core_foundation::{CGPoint, CGRect};
-use objc2_core_graphics::{CGColorSpace, CGContext, CGGradient, CGGradientDrawingOptions};
+use objc2_core_foundation::{CFRetained, CGPoint, CGRect};
+use objc2_core_graphics::{CGColorSpace, CGContext, CGGradient, CGGradientDrawingOptions, CGImage};
 
 use crate::draw::{Pen, rect, rgb, themed};
 use crate::pages::Page;
-use crate::pictures::{Picture, Pictures};
+use crate::pictures::Pictures;
 
 /// A place in the text: a run, and a byte in it.
 pub type Spot = (usize, usize);
@@ -38,11 +38,11 @@ fn corners(to: &CGContext, area: CGRect, round: [f32; 4], inset: f64) {
 }
 
 /// Core Graphics counts upwards, so a picture is turned over around its own middle.
-fn image(to: &CGContext, picture: &Picture, area: CGRect) {
+fn image(to: &CGContext, picture: &CGImage, area: CGRect) {
     CGContext::save_g_state(Some(to));
     CGContext::translate_ctm(Some(to), area.origin.x, area.origin.y + area.size.height);
     CGContext::scale_ctm(Some(to), 1.0, -1.0);
-    CGContext::draw_image(Some(to), rect(0.0, 0.0, area.size.width, area.size.height), Some(&picture.image));
+    CGContext::draw_image(Some(to), rect(0.0, 0.0, area.size.width, area.size.height), Some(picture));
     CGContext::restore_g_state(Some(to));
 }
 
@@ -65,12 +65,31 @@ fn meets(a: &CGRect, b: &CGRect) -> bool {
     a.origin.y < b.origin.y + b.size.height && a.origin.y + a.size.height > b.origin.y
 }
 
+/// What a page needs of the window to be drawn. With it any thread can do that.
+pub struct Look {
+    pictures: Vec<Option<CFRetained<CGImage>>>,
+    dark: bool,
+    night: bool,
+}
+
+impl Look {
+    pub fn new(page: &Page, pictures: &Pictures, mail: u32) -> Self {
+        let (dark, night) = themed(|t| (t.dark, t.dark && t.adapts));
+        Self { pictures: page.pictures(mail).iter().map(|name| pictures.with(name, |picture| picture.image.clone())).collect(), dark, night }
+    }
+}
+
 /// Draws what lies in `dirty`, with the page's corner at `x`, `y`. `found` are the places that a search has found, with the one that it stands at.
 #[expect(clippy::too_many_arguments)]
-pub fn draw(pen: &Pen, page: &Page, pictures: &Pictures, mail: u32, (x, y): (f64, f64), dirty: CGRect, chosen: Option<(Spot, Spot)>, found: &[(Spot, Spot, bool)]) {
+pub fn draw(pen: &Pen, page: &Page, pictures: &Pictures, mail: u32, at: (f64, f64), dirty: CGRect, chosen: Option<(Spot, Spot)>, found: &[(Spot, Spot, bool)]) {
+    draw_with(pen, page, &Look::new(page, pictures, mail), at, dirty, chosen, found);
+}
+
+/// The same with a look from before. Only the thread of the window may have something chosen or found.
+pub fn draw_with(pen: &Pen, page: &Page, look: &Look, (x, y): (f64, f64), dirty: CGRect, chosen: Option<(Spot, Spot)>, found: &[(Spot, Spot, bool)]) {
     let to = &*pen.0;
     let scene = &page.scene;
-    let (dark, night) = themed(|t| (t.dark, t.dark && t.adapts));
+    let (dark, night) = (look.dark, look.night);
     if dark && !night {
         // A mail that keeps its colours needs the white paper that they were chosen for.
         pen.round(rect(x - 12.0, y - 12.0, f64::from(scene.width) + 24.0, f64::from(scene.height) + 24.0), 8.0, &rgb(0xffffff));
@@ -112,11 +131,11 @@ pub fn draw(pen: &Pen, page: &Page, pictures: &Pictures, mail: u32, (x, y): (f64
                 }
                 paint(to, if night { night::letters(run.color, page.grounds()[*at as usize]) } else { run.color });
                 let (left, base) = (x + f64::from(run.x), y + f64::from(run.base));
-                if let Some(line) = page.line(*at as usize) {
+                page.with_line(*at as usize, |line| {
                     CGContext::set_text_position(Some(to), left, base);
-                    // SAFETY: the context is the one of the view that is being drawn.
+                    // SAFETY: only this thread draws in the context.
                     unsafe { line.draw(to) };
-                }
+                });
                 let thick = f64::from((run.size / 14.0).max(1.0).round());
                 if run.under {
                     CGContext::fill_rect(Some(to), rect(left, base + f64::from((run.size * 0.11).round().max(1.0)), f64::from(run.w), thick));
@@ -126,25 +145,24 @@ pub fn draw(pen: &Pen, page: &Page, pictures: &Pictures, mail: u32, (x, y): (f64
                 }
             }
             What::Picture(at) => {
-                pictures.with(&page.pictures(mail)[*at as usize], |picture| {
-                    if square {
-                        return image(to, picture, area);
-                    }
-                    CGContext::save_g_state(Some(to));
-                    corners(to, area, item.round, 0.0);
-                    CGContext::clip(Some(to));
+                let Some(picture) = &look.pictures[*at as usize] else { continue };
+                if square {
                     image(to, picture, area);
-                    CGContext::restore_g_state(Some(to));
-                });
+                    continue;
+                }
+                CGContext::save_g_state(Some(to));
+                corners(to, area, item.round, 0.0);
+                CGContext::clip(Some(to));
+                image(to, picture, area);
+                CGContext::restore_g_state(Some(to));
             }
             What::Behind(at, first, repeat) => {
-                pictures.with(&page.pictures(mail)[*at as usize], |picture| {
-                    CGContext::save_g_state(Some(to));
-                    corners(to, area, item.round, 0.0);
-                    CGContext::clip(Some(to));
-                    behind(to, picture, area, first, *repeat, dirty);
-                    CGContext::restore_g_state(Some(to));
-                });
+                let Some(picture) = &look.pictures[*at as usize] else { continue };
+                CGContext::save_g_state(Some(to));
+                corners(to, area, item.round, 0.0);
+                CGContext::clip(Some(to));
+                behind(to, picture, area, first, *repeat, dirty);
+                CGContext::restore_g_state(Some(to));
             }
             What::Colors(way, stops) => {
                 CGContext::save_g_state(Some(to));
@@ -164,7 +182,7 @@ pub fn draw(pen: &Pen, page: &Page, pictures: &Pictures, mail: u32, (x, y): (f64
     }
 }
 
-fn behind(to: &CGContext, picture: &Picture, area: CGRect, first: &Rect, repeat: (bool, bool), dirty: CGRect) {
+fn behind(to: &CGContext, picture: &CGImage, area: CGRect, first: &Rect, repeat: (bool, bool), dirty: CGRect) {
     let (w, h) = (f64::from(first.w), f64::from(first.h));
     let (x, y) = (area.origin.x + f64::from(first.x), area.origin.y + f64::from(first.y));
     // From the first one that is still seen to the last one.
@@ -182,7 +200,7 @@ fn behind(to: &CGContext, picture: &Picture, area: CGRect, first: &Rect, repeat:
         // So many tiny ones are drawn by Core Graphics itself.
         CGContext::translate_ctm(Some(to), 0.0, y + h);
         CGContext::scale_ctm(Some(to), 1.0, -1.0);
-        return CGContext::draw_tiled_image(Some(to), rect(x, 0.0, w, h), Some(&picture.image));
+        return CGContext::draw_tiled_image(Some(to), rect(x, 0.0, w, h), Some(picture));
     }
     for row in 0..down {
         for column in 0..across {
@@ -196,7 +214,7 @@ fn left(page: &Page, run: usize, byte: usize) -> f64 {
     let (one, words) = (&page.scene.runs[run], page.scene.words(run));
     let unit = words.get(..byte).unwrap_or(words).encode_utf16().count() as isize;
     // SAFETY: the line is valid, and null means that the second offset is not wanted.
-    f64::from(one.x) + page.line(run).map_or(0.0, |line| unsafe { line.offset_for_string_index(unit, null_mut()) })
+    f64::from(one.x) + page.with_line(run, |line| unsafe { line.offset_for_string_index(unit, null_mut()) }).unwrap_or(0.0)
 }
 
 /// The box behind the chosen part of a run.
@@ -221,7 +239,7 @@ pub fn nearest(page: &Page, x: f64, y: f64) -> Option<(Spot, bool)> {
     let (run, (down, aside)) = (0..page.scene.runs.len()).map(|at| (at, far(at))).min_by(|(_, a), (_, b)| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)))?;
     let words = page.scene.words(run);
     // SAFETY: the line is valid.
-    let unit = page.line(run).map_or(0, |line| unsafe { line.string_index_for_position(CGPoint::new(x - f64::from(page.scene.runs[run].x), 0.0)) }).max(0) as usize;
+    let unit = page.with_line(run, |line| unsafe { line.string_index_for_position(CGPoint::new(x - f64::from(page.scene.runs[run].x), 0.0)) }).unwrap_or(0).max(0) as usize;
     let mut units = 0;
     let byte = words.char_indices().find(|(_, c)| {
         let here = units >= unit;

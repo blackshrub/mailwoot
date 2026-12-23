@@ -5,12 +5,12 @@ use std::time::Duration;
 use dispatch2::{DispatchQueue, DispatchTime};
 use objc2::rc::Retained;
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
-use objc2_app_kit::{NSAnimatablePropertyContainer, NSAutoresizingMaskOptions, NSView};
+use objc2_app_kit::{NSAutoresizingMaskOptions, NSView};
 use objc2_foundation::{NSRect, NSString};
 
 use crate::button::{Button, Style};
 use crate::draw::{Pen, rect, themed};
-use crate::touch::glide;
+use crate::touch::{come, leave};
 
 const HIGH: f64 = 44.0;
 const LINE: f64 = 18.0;
@@ -82,9 +82,7 @@ pub fn show(text: &str, back: Option<Back>, seconds: f64) {
         speak(&root, text);
         let toast = crate::glass::under(&toast);
         root.addSubview(&toast);
-        toast.setAlphaValue(0.0);
-        let shown = toast.clone();
-        glide(0.15, move || shown.animator().setAlphaValue(1.0), || {});
+        come(&toast);
         NOW.set(Some(toast));
     });
     let _ = DispatchQueue::main().after(DispatchTime::try_from(Duration::from_secs_f64(seconds)).unwrap_or(DispatchTime::NOW), move || if TURN.get() == turn { hide() });
@@ -107,7 +105,6 @@ pub fn speak(from: &NSView, text: &str) {
 pub fn hide() {
     TURN.set(TURN.get() + 1);
     if let Some(toast) = NOW.take() {
-        let (gone, last) = (toast.clone(), toast);
-        glide(0.12, move || gone.animator().setAlphaValue(0.0), move || last.removeFromSuperview());
+        leave(toast);
     }
 }

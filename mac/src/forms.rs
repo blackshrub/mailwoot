@@ -167,7 +167,7 @@ impl Page {
     pub fn new(mtm: MainThreadMarker, wide: f64) -> Retained<Self> {
         // SAFETY: the usual way to make a view.
         let this: Retained<Self> = unsafe { msg_send![super(Self::alloc(mtm).set_ivars(State::default())), initWithFrame: rect(0.0, 0.0, wide, 100.0)] };
-        Touch::watch(&this);
+        Touch::watch(&this, false);
         this
     }
 

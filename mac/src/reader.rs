@@ -4,6 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use engine::changes::Action;
@@ -23,7 +24,7 @@ use crate::paper::{BASE, Paper};
 use crate::pictures::Pictures;
 use crate::settings;
 use crate::stack::Stack;
-use crate::touch::fade;
+use crate::touch::{come, fade, leave};
 
 /// So long the window waits for a page before it shows the head of the mail without it. Nearly every page takes less than one.
 const PATIENCE: Duration = Duration::from_millis(12);
@@ -281,7 +282,7 @@ impl Reader {
         for (mail, _) in self.paper.opened() {
             // Another reader may have taken it from the thread, so what counts is whether it is another page than the one on the paper.
             let old = self.paper.page(mail);
-            if let Some(page) = self.pages.get(mail, self.room.get()).filter(|page| old.is_none_or(|old| !Rc::ptr_eq(&old.scene, &page.scene))) {
+            if let Some(page) = self.pages.get(mail, self.room.get()).filter(|page| old.is_none_or(|old| !Arc::ptr_eq(&old.scene, &page.scene))) {
                 on |= self.paper.take(mail, page);
             }
         }
@@ -420,6 +421,7 @@ impl Reader {
         let stack = self.stack.borrow_mut().get_or_insert_with(|| {
             let stack = Stack::new(self.scroll.mtm(), self.scroll.frame());
             root.addSubview_positioned_relativeTo(&stack, objc2_app_kit::NSWindowOrderingMode::Above, Some(&self.scroll));
+            come(&stack);
             stack
         }).clone();
         crate::with_window(|w| stack.show(count, &w.list.meant()));
@@ -435,6 +437,7 @@ impl Reader {
             let finder = Finder::new(self.scroll.mtm(), NSPoint::new(pane.origin.x + pane.size.width - find::WIDE - 16.0, pane.origin.y + 4.0));
             let under = crate::glass::under(&finder);
             root.addSubview(&under);
+            come(&under);
             self.under.replace(Some(under));
             finder
         }).clone();
@@ -462,7 +465,7 @@ impl Reader {
         let Some(under) = self.under.take() else { return };
         self.finder.take();
         self.paper.seek("");
-        under.removeFromSuperview();
+        leave(under);
         if let Some(window) = self.paper.window() {
             window.makeFirstResponder(Some(&self.paper));
         }

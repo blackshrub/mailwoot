@@ -1,12 +1,12 @@
-//! The toolbar of a window with mail: the name of the open place, the buttons for its conversations, and the search field. All of it is AppKit's
-//! own, so that it takes on the glass, the sizes and the motion of each macOS.
+//! The toolbar of a window with mail: the name of the open place, the buttons for its conversations, and the search field. The window with the list
+//! has our own one (`strip`), because it is there at every start. A conversation in a window of its own has the one of macOS.
 use std::cell::{Cell, OnceCell, RefCell};
 
 use objc2::rc::{Retained, Weak};
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSControl, NSControlTextEditingDelegate, NSImage, NSMenu, NSMenuDelegate, NSMenuToolbarItem, NSSearchFieldDelegate, NSSearchToolbarItem, NSSplitView,
+    NSAccessibility, NSApplication, NSControl, NSControlTextEditingDelegate, NSImage, NSMenu, NSMenuDelegate, NSMenuToolbarItem, NSSearchFieldDelegate, NSSearchToolbarItem, NSSplitView,
     NSTextFieldDelegate, NSTextView, NSToolbar, NSToolbarDelegate, NSToolbarDisplayMode, NSToolbarFlexibleSpaceItemIdentifier, NSToolbarItem, NSToolbarItemIdentifier,
     NSToolbarSidebarTrackingSeparatorItemIdentifier, NSToolbarSpaceItemIdentifier, NSToolbarToggleSidebarItemIdentifier, NSTrackingSeparatorToolbarItem, NSWindow,
     NSWindowToolbarStyle,
@@ -16,6 +16,7 @@ use objc2_foundation::{NSArray, NSNotification, NSObject, NSObjectProtocol, NSSt
 use crate::composer::{self, Start};
 use crate::deed::{self, Deed};
 use crate::reader;
+use crate::strip::Strip;
 
 /// A button by its name, what it does, and its symbol.
 const BUTTONS: [(&str, Do, &str); 9] = [
@@ -26,7 +27,7 @@ const BUTTONS: [(&str, Do, &str); 9] = [
     ("Trash", Do::Deed(Deed::Trash), "trash"),
     ("Reply", Do::Deed(Deed::Reply), "arrowshape.turn.up.left"),
     ("Forward", Do::Deed(Deed::Forward), "arrowshape.turn.up.right"),
-    (MORE, Do::Nothing, "ellipsis"),
+    (MORE, Do::More, "ellipsis"),
     ("Open in New Window", Do::Deed(Deed::Popout), "arrow.up.forward.square"),
 ];
 const MORE: &str = "More";
@@ -35,17 +36,19 @@ const SEARCH: &str = "Search";
 const BETWEEN: &str = "Between";
 
 #[derive(Clone, Copy, PartialEq)]
-enum Do {
+pub enum Do {
     Refresh,
     Compose,
     Deed(Deed),
-    Nothing,
+    /// Opens the menu with everything else.
+    More,
+    Sidebar,
 }
 
 #[derive(Default)]
 pub struct HeaderState {
     window: OnceCell<Weak<NSWindow>>,
-    bar: OnceCell<Retained<NSToolbar>>,
+    strip: OnceCell<Retained<Strip>>,
     /// The panes of the window with the list. A conversation in a window of its own has none.
     split: Option<Retained<NSSplitView>>,
     /// What works on a conversation, and so only while there is one.
@@ -88,12 +91,7 @@ define_class!(
     impl Header {
         #[unsafe(method(pressed:))]
         fn pressed(&self, item: &NSToolbarItem) {
-            match BUTTONS.get(item.tag() as usize).map(|button| button.1) {
-                Some(Do::Compose) => composer::open(Start::New),
-                Some(Do::Refresh) => crate::with_mails(|mails| mails.tell(engine::worker::Event::Check)),
-                Some(Do::Deed(deed)) => deed::run(deed, &self.mails()),
-                _ => {}
-            }
+            BUTTONS.get(item.tag() as usize).inspect(|button| self.run(button.1));
         }
 
         /// The x in the field. While somebody types, the field tells its delegate.
@@ -125,7 +123,13 @@ define_class!(
         fn changed(&self, _note: &NSNotification) {
             let typed = self.typed();
             self.ivars().searched.set(!typed.is_empty());
+            self.ivars().strip.get().inspect(|strip| strip.edited());
             crate::with_window(|w| w.search(&typed));
+        }
+
+        #[unsafe(method(controlTextDidEndEditing:))]
+        fn ended(&self, _note: &NSNotification) {
+            self.ivars().strip.get().inspect(|strip| strip.typing(false));
         }
 
         /// Escape ends the search. Return and the arrow down go to the list.
@@ -137,6 +141,9 @@ define_class!(
             }
             if ours {
                 crate::with_window(|w| {
+                    if !w.window.isKeyWindow() {
+                        w.window.makeKeyWindow();
+                    }
                     w.window.makeFirstResponder(Some(&w.list));
                 });
             }
@@ -155,6 +162,11 @@ pub fn symbol(name: &str, says: &str) -> Option<Retained<NSImage>> {
     NSImage::imageWithSystemSymbolName_accessibilityDescription(&NSString::from_str(name), Some(&NSString::from_str(says)))
 }
 
+/// Trial only: the window with the list gets the toolbar of macOS too, to see what ours saves.
+fn is_native() -> bool {
+    crate::measure::with("native")
+}
+
 impl Header {
     /// Gives a window its toolbar. `split` holds the panes of the window with the list.
     pub fn new(window: &NSWindow, split: Option<Retained<NSSplitView>>) -> Retained<Self> {
@@ -170,18 +182,13 @@ impl Header {
         bar.setDisplayMode(NSToolbarDisplayMode::IconOnly);
         bar.setAllowsUserCustomization(false);
         window.setToolbarStyle(NSWindowToolbarStyle::Unified);
-        if !crate::measure::without("toolbar") && !crate::measure::with("late") {
-            window.setToolbar(Some(&bar));
+        window.setToolbar(Some(&bar));
+        if let Some(split) = this.ivars().split.clone().filter(|_| !is_native())
+            && let Some(strip) = Strip::new(window, split, &this)
+        {
+            this.ivars().strip.set(strip).ok();
         }
-        this.ivars().bar.set(bar).ok();
         this
-    }
-
-    /// Trial only: the toolbar comes after the first picture.
-    pub fn late(&self) {
-        if crate::measure::with("late") && let Some(window) = self.window() {
-            window.setToolbar(self.ivars().bar.get().map(|bar| &**bar));
-        }
     }
 
     fn names(&self) -> Retained<NSArray<NSToolbarItemIdentifier>> {
@@ -194,22 +201,15 @@ impl Header {
         // Buttons side by side share one piece of glass, and a space parts them.
         let deeds = [&own[2], &own[3], &own[4], space, &own[5], &own[6], space, &own[7]];
         let mut names: Vec<&NSString> = vec![];
-        if crate::measure::with("empty") {
-            return NSArray::from_slice(&names);
-        }
-        if self.ivars().split.is_some() {
+        if self.ivars().split.is_some() && !is_native() {
+            // Our own ones stand there.
+        } else if self.ivars().split.is_some() {
             names.extend([toggle, side, stretch, &own[0], &own[1], &between]);
             names.extend(deeds);
-            names.extend([&*own[8], stretch]);
-            if !crate::measure::without("search") {
-                names.push(&search);
-            }
+            names.extend([&*own[8], stretch, &search]);
         } else {
             names.push(stretch);
             names.extend(deeds);
-        }
-        if crate::measure::with("simple") {
-            names.retain(|name| ![toggle, side, &*between].contains(name));
         }
         NSArray::from_slice(&names)
     }
@@ -236,7 +236,7 @@ impl Header {
         }
         let n = BUTTONS.iter().position(|button| button.0 == called)?;
         let (_, does, icon) = BUTTONS[n];
-        let item = if called == MORE && !crate::measure::with("simple") {
+        let item = if called == MORE {
             let item = NSMenuToolbarItem::initWithItemIdentifier(NSMenuToolbarItem::alloc(mtm), name);
             let menu = NSMenu::new(mtm);
             menu.setDelegate(Some(ProtocolObject::from_ref(self)));
@@ -255,14 +255,39 @@ impl Header {
         item.setTag(n as isize);
         item.setLabel(name);
         item.setToolTip(Some(name));
-        item.setImage(symbol(icon, &called).filter(|_| !crate::measure::without("symbols")).as_deref());
-        item.setBordered(!crate::measure::with("plain"));
+        item.setImage(symbol(icon, &called).as_deref());
+        item.setBordered(true);
         item.setAutovalidates(false);
         if !matches!(does, Do::Compose | Do::Refresh) {
             item.setEnabled(state.open.get());
             state.needs_mail.borrow_mut().push(item.clone());
         }
         Some(item)
+    }
+
+    pub fn run(&self, does: Do) {
+        match does {
+            Do::Compose => composer::open(Start::New),
+            Do::Refresh => crate::with_mails(|mails| mails.tell(engine::worker::Event::Check)),
+            Do::Deed(deed) => deed::run(deed, &self.mails()),
+            Do::More => {
+                if let Some(button) = self.ivars().strip.get().and_then(|strip| strip.button(MORE)) {
+                    deed::menu(self.mtm(), &self.mails(), true).popUpMenuPositioningItem_atLocation_inView(None, button.foot(), Some(&button));
+                }
+            }
+            // SAFETY: `toggleSidebar:` takes any sender or none.
+            Do::Sidebar => _ = unsafe { NSApplication::sharedApplication(self.mtm()).sendAction_to_from(sel!(toggleSidebar:), None, None) },
+        }
+    }
+
+    /// Trial only: presses a button by its name.
+    pub fn press(&self, name: &str) -> bool {
+        self.ivars().strip.get().and_then(|strip| strip.button(name)).is_some_and(|button| button.accessibilityPerformPress())
+    }
+
+    /// Everything looks different now.
+    pub fn redress(&self) {
+        self.ivars().strip.get().inspect(|strip| strip.redress());
     }
 
     fn window(&self) -> Option<Retained<NSWindow>> {
@@ -285,10 +310,14 @@ impl Header {
     pub fn opened(&self, open: bool) {
         if self.ivars().open.replace(open) != open {
             self.ivars().needs_mail.borrow().iter().for_each(|item| item.setEnabled(open));
+            self.ivars().strip.get().inspect(|strip| strip.opened(open));
         }
     }
 
     pub fn typed(&self) -> String {
+        if let Some(strip) = self.ivars().strip.get() {
+            return strip.typed();
+        }
         self.ivars().search.get().map(|item| item.searchField().stringValue().to_string()).unwrap_or_default()
     }
 
@@ -296,16 +325,23 @@ impl Header {
         if let Some(window) = self.window() {
             window.setTitle(&NSString::from_str(title));
         }
+        self.ivars().strip.get().inspect(|strip| strip.name(title));
     }
 
     /// The small line under the name.
     pub fn tell(&self, words: &str) {
+        if let Some(strip) = self.ivars().strip.get() {
+            return strip.tell(words);
+        }
         if let Some(window) = self.window().filter(|window| window.subtitle().to_string() != words) {
             window.setSubtitle(&NSString::from_str(words));
         }
     }
 
     pub fn focus(&self) {
+        if let Some(strip) = self.ivars().strip.get() {
+            return strip.focus();
+        }
         if let Some(item) = self.ivars().search.get() {
             item.beginSearchInteraction();
         }
@@ -319,6 +355,9 @@ impl Header {
 
     pub fn write(&self, text: &str) {
         self.ivars().searched.set(!text.is_empty());
+        if let Some(strip) = self.ivars().strip.get() {
+            return strip.write(text);
+        }
         if let Some(item) = self.ivars().search.get() {
             item.searchField().setStringValue(&NSString::from_str(text));
         }

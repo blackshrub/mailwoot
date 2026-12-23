@@ -77,6 +77,11 @@ pub fn sheet() -> Option<Retained<NSWindow>> {
 
 /// Presses a button of the toolbar of the window in front.
 pub fn press(name: &str) {
+    let mut done = false;
+    with_window(|w| done = front().is_some_and(|window| window == w.window) && w.header.press(name));
+    if done {
+        return;
+    }
     let items = front().and_then(|window| window.toolbar()).map(|bar| bar.items().to_vec()).unwrap_or_default();
     let item = items.into_iter().find(|item: &Retained<NSToolbarItem>| item.label().to_string() == name && item.isEnabled());
     if let Some(item) = item && let Some(action) = item.action() {

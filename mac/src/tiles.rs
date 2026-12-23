@@ -1,14 +1,17 @@
 //! The pictures of our views, made by ourselves. AppKit would keep eight bytes for each point of light, also for plain white.
 //! A view says `wantsUpdateLayer` and calls `show`, which draws it in bands and keeps of each band only what `engine::runs` finds in it.
+use std::ops::Range;
 use std::ptr::{from_ref, null_mut};
-use std::sync::mpsc::channel;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{Sender, channel};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use dispatch2::{DispatchQoS, DispatchQueue, GlobalQueueIdentifier};
 use engine::runs::{Run, split};
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2_app_kit::NSView;
-use objc2_core_foundation::{CFDictionary, CFNumber, CFRetained, CGAffineTransform, CGRect};
+use objc2_core_foundation::{CFDictionary, CFNumber, CFRetained, CGAffineTransform, CGRect, CGSize};
 use objc2_core_graphics::{CGBitmapContextCreate, CGColorSpace, CGContext, CGImageAlphaInfo, kCGColorSpaceSRGB};
 use objc2_foundation::NSString;
 use objc2_io_surface::{
@@ -56,26 +59,77 @@ struct Band {
     rows: usize,
     ground: u32,
     parts: Vec<(Run, Option<CFRetained<IOSurfaceRef>>)>,
-    canvas: Canvas,
 }
 
 // SAFETY: a surface may be used on any thread, and a band is only ever in the hands of one.
 unsafe impl Send for Band {}
 
 impl Band {
-    fn new(n: usize, rows: usize, wide: usize, mut canvas: Canvas) -> Self {
+    fn new(n: usize, rows: usize, wide: usize, canvas: &mut Canvas) -> Self {
         let pixels = &canvas.all()[..wide * rows];
         let (ground, runs) = split(pixels, wide);
         let parts = runs.into_iter().filter_map(|run| {
             let picture = if run.flat.is_none() { Some(keep(pixels, wide, &run)?) } else { None };
             Some((run, picture))
         }).collect();
-        Self { n, rows, ground, parts, canvas }
+        Self { n, rows, ground, parts }
+    }
+}
+
+/// Draws a part of a view on any thread.
+pub type Painter = Arc<dyn Fn(&mut Pen, CGRect) + Send + Sync>;
+
+/// The bands of one turn, and who draws them. The window's thread draws those that need the window. All the others are for whoever has time.
+struct Work {
+    wide: usize,
+    high: usize,
+    size: CGSize,
+    band: f64,
+    scale: f64,
+    shared: Vec<(usize, Painter)>,
+    next: AtomicUsize,
+    /// Canvases that are free again.
+    free: Mutex<Vec<Canvas>>,
+    done: Sender<Option<Band>>,
+}
+
+impl Work {
+    fn draw(&self, n: usize, paint: &dyn Fn(&mut Pen, CGRect)) -> Option<Canvas> {
+        let old = self.free.lock().unwrap_or_else(PoisonError::into_inner).pop();
+        let mut canvas = old.map(|mut old| {
+            old.all().fill(0);
+            old
+        }).or_else(|| Canvas::new(self.wide * self.high))?;
+        let top = n as f64 * self.band;
+        // SAFETY: the memory is as large as the numbers say and outlives the context, which goes at the end of this turn.
+        let to = unsafe {
+            let how = CGImageAlphaInfo::PremultipliedFirst.0 | 2 << 12;
+            CGBitmapContextCreate(canvas.all().as_mut_ptr().cast(), self.wide, self.high, 8, self.wide * 4, CGColorSpace::with_name(Some(kCGColorSpaceSRGB)).as_deref(), how)
+        }?;
+        CGContext::concat_ctm(Some(&to), CGAffineTransform { a: self.scale, b: 0.0, c: 0.0, d: -self.scale, tx: 0.0, ty: self.high as f64 + top * self.scale });
+        paint(&mut Pen::on(to), rect(0.0, top, self.size.width, self.band));
+        Some(canvas)
+    }
+
+    /// Keeps what is needed of a band.
+    fn cut(&self, n: usize, mut canvas: Canvas) -> Band {
+        let rows = self.high.min(((self.size.height - n as f64 * self.band) * self.scale).ceil() as usize);
+        let band = Band::new(n, rows, self.wide, &mut canvas);
+        self.free.lock().unwrap_or_else(PoisonError::into_inner).push(canvas);
+        band
+    }
+
+    /// Draws shared bands until none is left.
+    fn help(&self) {
+        while let Some((n, paint)) = self.shared.get(self.next.fetch_add(1, Ordering::Relaxed)) {
+            let _ = self.done.send(self.draw(*n, &**paint).map(|canvas| self.cut(*n, canvas)));
+        }
     }
 }
 
 /// Has every band ready that `area` of a flipped view touches, and lets go of the others. With `again` the ones that are there are old.
-pub fn show(view: &NSView, area: CGRect, again: bool, paint: &dyn Fn(&mut Pen, CGRect)) {
+/// `apart` says for which heights of the view a painter needs nothing of the window: such bands are drawn on several threads at once.
+pub fn show(view: &NSView, area: CGRect, again: bool, apart: &[(Range<f64>, Painter)], paint: &dyn Fn(&mut Pen, CGRect)) {
     let (Some(layer), size) = (view.layer(), view.bounds().size) else { return };
     let scale = view.window().map_or(2.0, |window| window.backingScaleFactor());
     let band = if size.height <= 2.0 * BAND { size.height.ceil().max(1.0) } else { BAND };
@@ -84,40 +138,42 @@ pub fn show(view: &NSView, area: CGRect, again: bool, paint: &dyn Fn(&mut Pen, C
     let wanted = (area.origin.y.max(0.0) / band) as usize..if wide == 0 { 0 } else { (end.max(0.0) / band).ceil() as usize };
     let there = bands(&layer);
     let missing: Vec<usize> = wanted.clone().filter(|n| again || !there.iter().any(|(one, _)| one == n)).collect();
-    // Only this thread may draw. While it draws the next band, others look for what to keep of the last one.
-    let (done, cut) = channel::<Band>();
-    let (mut new, mut free) = (vec![], vec![]);
+    let painter = |n: usize| {
+        let (top, end) = (n as f64 * band, ((n + 1) as f64 * band).min(size.height));
+        apart.iter().find(|(area, _)| missing.len() > 1 && area.start <= top && end <= area.end).map(|(_, painter)| painter.clone())
+    };
+    let (mut own, mut shared) = (vec![], vec![]);
     for n in &missing {
-        for mut one in cut.try_iter() {
-            free.push(std::mem::replace(&mut one.canvas, Canvas(null_mut(), 0)));
-            new.push(one);
-        }
-        let canvas = free.pop().map(|mut old: Canvas| {
-            old.all().fill(0);
-            old
-        });
-        let Some(mut canvas) = canvas.or_else(|| Canvas::new(wide * high)) else { continue };
-        let top = *n as f64 * band;
-        // SAFETY: the memory is as large as the numbers say and outlives the context, which goes at the end of this turn.
-        let Some(to) = (unsafe {
-            let how = CGImageAlphaInfo::PremultipliedFirst.0 | 2 << 12;
-            CGBitmapContextCreate(canvas.all().as_mut_ptr().cast(), wide, high, 8, wide * 4, CGColorSpace::with_name(Some(kCGColorSpaceSRGB)).as_deref(), how)
-        }) else { continue };
-        CGContext::concat_ctm(Some(&to), CGAffineTransform { a: scale, b: 0.0, c: 0.0, d: -scale, tx: 0.0, ty: high as f64 + top * scale });
-        part("draw", || paint(&mut Pen::on(to), rect(0.0, top, size.width, band)));
-        let (n, rows) = (*n, high.min(((size.height - top) * scale).ceil() as usize));
-        if missing.len() == 1 {
-            new.push(part("cut", || Band::new(n, rows, wide, canvas)));
-        } else {
-            let done = done.clone();
-            // This thread waits for it at the end.
-            DispatchQueue::global_queue(GlobalQueueIdentifier::QualityOfService(DispatchQoS::UserInteractive)).exec_async(move || {
-                let _ = done.send(Band::new(n, rows, wide, canvas));
-            });
+        match painter(*n) {
+            Some(painter) => shared.push((*n, painter)),
+            None => own.push(*n),
         }
     }
-    drop(done);
-    part("cut", || new.extend(cut));
+    let (done, cut) = channel();
+    let work = Arc::new(Work { wide, high, size, band, scale, shared, next: AtomicUsize::new(0), free: Mutex::default(), done });
+    let others = || DispatchQueue::global_queue(GlobalQueueIdentifier::QualityOfService(DispatchQoS::UserInteractive));
+    // This thread helps as well, once it is done with its own.
+    for _ in 0..work.shared.len().min(std::thread::available_parallelism().map_or(1, |cores| cores.get() - 1)) {
+        let work = work.clone();
+        others().exec_async(move || work.help());
+    }
+    let mut new = vec![];
+    for n in &own {
+        let Some(canvas) = part("draw", || work.draw(*n, paint)) else {
+            let _ = work.done.send(None);
+            continue;
+        };
+        if missing.len() == 1 {
+            new.push(part("cut", || work.cut(*n, canvas)));
+        } else {
+            // While this thread draws the next band, others look for what to keep of the last one.
+            let (work, n) = (work.clone(), *n);
+            others().exec_async(move || _ = work.done.send(Some(work.cut(n, canvas))));
+        }
+    }
+    part("help", || work.help());
+    let left = missing.len() - new.len();
+    part("cut", || new.extend(cut.iter().take(left).flatten()));
     part("layers", || {
         CATransaction::begin();
         // Otherwise every new picture would fade in.

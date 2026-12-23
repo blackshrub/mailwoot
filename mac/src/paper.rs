@@ -1,6 +1,7 @@
 //! What scrolls in the pane on the right: the subject of a conversation, its mails under each other, and the two buttons to answer.
 use std::cell::{Cell, OnceCell, RefCell};
-use std::rc::Rc;
+use std::ops::Range;
+use std::sync::Arc;
 
 use engine::guard;
 use engine::changes::Action;
@@ -20,7 +21,7 @@ use crate::mails::{INBOX_TAG, Letter, Meeting, Tags, Talk, Warning};
 use crate::pages::Page;
 use crate::reader;
 use crate::scenes::{self, Spot};
-use crate::tiles;
+use crate::tiles::{self, Painter};
 use crate::touch::{Touch, fade};
 use crate::web::Web;
 
@@ -91,7 +92,7 @@ struct Part {
     /// Its place on the paper. Zero high means that it stands behind the number.
     top: f64,
     high: f64,
-    page: Option<Rc<Page>>,
+    page: Option<Arc<Page>>,
     /// The height of the web view, for a mail that needs one.
     web: Option<f64>,
     /// From its top to its text. All addresses take more room than one line of them.
@@ -562,7 +563,7 @@ impl Paper {
     pub fn new(mtm: MainThreadMarker, frame: NSRect) -> (Retained<NSScrollView>, Retained<Self>) {
         // SAFETY: the usual way to make a view.
         let this: Retained<Self> = unsafe { msg_send![super(Self::alloc(mtm).set_ivars(State::default())), initWithFrame: rect(0.0, 0.0, frame.size.width, frame.size.height)] };
-        Touch::watch(&this);
+        Touch::watch(&this, false);
         let scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), frame);
         scroll.setAutomaticallyAdjustsContentInsets(false);
         scroll.setHasVerticalScroller(true);
@@ -586,8 +587,30 @@ impl Paper {
         let seen = self.visibleRect();
         let more = seen.size.height * more;
         let ready = rect(seen.origin.x, seen.origin.y - more, seen.size.width, seen.size.height + 2.0 * more);
-        tiles::show(self, ready, again, &|pen, dirty| self.paint(pen, dirty));
+        tiles::show(self, ready, again, &self.apart(), &|pen, dirty| self.paint(pen, dirty));
         ready
+    }
+
+    /// The heights at which there is nothing but the text of a mail, and what draws them on any thread.
+    fn apart(&self) -> Vec<(Range<f64>, Painter)> {
+        let state = self.ivars();
+        // The colours of what is chosen or found belong to the thread of the window.
+        if state.chosen.get().is_some_and(|(_, a, b)| a != b) || !state.hits.borrow().is_empty() {
+            return vec![];
+        }
+        let white = themed(|t| t.white.clone());
+        let mut apart: Vec<(Range<f64>, Painter)> = vec![];
+        for part in state.parts.borrow().iter().filter(|part| part.open && part.high > 0.0) {
+            let Some(page) = part.page.clone().filter(|page| !page.scene.unsure) else { continue };
+            crate::with_window(|w| {
+                let (look, white, top, high) = (scenes::Look::new(&page, &w.reader.pictures, part.letter.id), white.clone(), part.text_top(), f64::from(page.scene.height));
+                apart.push((top..top + high, Arc::new(move |pen: &mut Pen, dirty| {
+                    pen.fill(dirty, &white);
+                    scenes::draw_with(pen, &page, &look, (SIDE, top), dirty, None, &[]);
+                })));
+            });
+        }
+        apart
     }
 
     pub fn ahead(&self) {
@@ -666,7 +689,7 @@ impl Paper {
     }
 
     /// Takes a page that is ready. Says whether the mail is on the paper.
-    pub fn take(&self, mail: u32, page: Rc<Page>) -> bool {
+    pub fn take(&self, mail: u32, page: Arc<Page>) -> bool {
         let mut parts = self.ivars().parts.borrow_mut();
         let Some(part) = parts.iter_mut().find(|part| part.letter.id == mail) else { return false };
         part.page = Some(page);
@@ -717,7 +740,7 @@ impl Paper {
         self.setNeedsDisplay(true);
     }
 
-    pub fn page(&self, mail: u32) -> Option<Rc<Page>> {
+    pub fn page(&self, mail: u32) -> Option<Arc<Page>> {
         self.ivars().parts.borrow().iter().find(|part| part.letter.id == mail).and_then(|part| part.page.clone())
     }
 
@@ -910,7 +933,7 @@ impl Paper {
     }
 
     /// The part under a point, with the point as its page counts.
-    fn under(&self, at: NSPoint) -> Option<(usize, Rc<Page>, f64, f64)> {
+    fn under(&self, at: NSPoint) -> Option<(usize, Arc<Page>, f64, f64)> {
         let parts = self.ivars().parts.borrow();
         let (n, part) = parts.iter().enumerate().find(|(_, part)| part.open && (part.text_top() - 10.0..part.top + part.high + 10.0).contains(&at.y))?;
         Some((n, part.page.clone().filter(|page| !page.scene.unsure)?, at.x - SIDE, at.y - part.text_top()))

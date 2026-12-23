@@ -309,7 +309,7 @@ impl Subs {
         // SAFETY: the usual way to make a view.
         let this: Retained<Self> = unsafe { msg_send![super(Self::alloc(mtm).set_ivars(State::default())), initWithFrame: rect(0.0, 0.0, frame.size.width, frame.size.height)] };
         this.setWantsLayer(true);
-        Touch::watch(&this);
+        Touch::watch(&this, false);
         let scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), frame);
         scroll.setAutomaticallyAdjustsContentInsets(false);
         scroll.setHasVerticalScroller(true);
@@ -333,7 +333,7 @@ impl Subs {
         let seen = self.visibleRect();
         let more = seen.size.height * more;
         let ready = rect(seen.origin.x, seen.origin.y - more, seen.size.width, seen.size.height + 2.0 * more);
-        tiles::show(self, ready, again, &|pen, dirty| self.paint(pen, dirty));
+        tiles::show(self, ready, again, &[], &|pen, dirty| self.paint(pen, dirty));
         ready
     }
 

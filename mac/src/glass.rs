@@ -28,6 +28,16 @@ pub fn under(view: &NSView) -> Retained<NSView> {
 /// The ground of such a view where there is no glass.
 pub fn draw(pen: &Pen, t: &Theme, wide: f64, high: f64) {
     if !is_there() {
-        pen.shadowed(1.0, 4.0, &t.shade, || pen.round(rect(4.0, 4.0, wide - 8.0, high - 8.0), high.min(44.0) / 2.0 - 4.0, &t.white));
+        plain(pen, t, wide, high);
+    }
+}
+
+/// A capsule that floats a little, on a ground where glass would show nothing but white.
+pub fn plain(pen: &Pen, t: &Theme, wide: f64, high: f64) {
+    let (area, round) = (rect(4.0, 4.0, wide - 8.0, high - 8.0), high.min(44.0) / 2.0 - 4.0);
+    pen.shadowed(1.0, 4.0, &t.shade, || pen.round(area, round, &t.white));
+    if t.dark {
+        // A shadow does not show on black, so there the capsule is lighter than its ground.
+        pen.round(area, round, &t.pill);
     }
 }

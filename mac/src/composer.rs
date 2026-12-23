@@ -4,6 +4,7 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
+use std::sync::Arc;
 use std::time::Duration;
 
 use block2::RcBlock;
@@ -90,7 +91,7 @@ pub struct Sheet {
     files: RefCell<Vec<File>>,
     /// The older mail under the text, as HTML, and as it is drawn.
     quote: RefCell<String>,
-    page: RefCell<Option<Rc<Page>>>,
+    page: RefCell<Option<Arc<Page>>>,
     quoted: Cell<u32>,
     people: OnceCell<People>,
     /// Counts the changes, and what was saved last.
@@ -931,7 +932,7 @@ impl Sheet {
                     scene = Scene::new(&whole, wide, &mut fonts, &w.reader.pictures.sizes(mail, &scene.pictures));
                 });
             }
-            Rc::new(Page::new(scene))
+            Arc::new(Page::new(scene))
         });
         self.page.replace(page);
         self.desk.setNeedsDisplay(true);

@@ -28,7 +28,7 @@ use crate::mails::Found;
 use crate::measure::part;
 use crate::settings;
 use crate::tiles;
-use crate::touch::{Touch, fade, glide};
+use crate::touch::{Touch, fade, glide, slide, spring, stop};
 
 /// So wide the list is until the person moves its edge.
 pub const WIDTH: f64 = 420.0;
@@ -40,6 +40,7 @@ const AHEAD: f64 = 260.0;
 pub struct RowState {
     /// Its place in the list, and what it shows.
     n: Cell<usize>,
+    thread: Cell<u32>,
     line: RefCell<Line>,
     /// The colour of its account, where mail of several accounts is together.
     bar: Cell<Option<u32>>,
@@ -103,7 +104,7 @@ define_class!(
 
         #[unsafe(method(updateLayer))]
         fn update_layer(&self) {
-            tiles::show(self, self.bounds(), true, &|pen, _| draw_row(pen, self.ivars(), self.frame().size));
+            tiles::show(self, self.bounds(), true, &[], &|pen, _| draw_row(pen, self.ivars(), self.frame().size));
         }
 
         #[unsafe(method(isAccessibilityElement))]
@@ -137,7 +138,7 @@ define_class!(
 
 impl Row {
     fn new(mtm: MainThreadMarker) -> Retained<Self> {
-        let this = Self::alloc(mtm).set_ivars(RowState { n: Cell::new(usize::MAX), line: RefCell::default(), bar: Cell::new(None), marks: RefCell::default(), selected: Cell::new(false), picked: Cell::new(false), over: Cell::new(None), down: Cell::new(false), bare: Cell::new(false) });
+        let this = Self::alloc(mtm).set_ivars(RowState { n: Cell::new(usize::MAX), thread: Cell::new(u32::MAX), line: RefCell::default(), bar: Cell::new(None), marks: RefCell::default(), selected: Cell::new(false), picked: Cell::new(false), over: Cell::new(None), down: Cell::new(false), bare: Cell::new(false) });
         // SAFETY: the usual way to make a view.
         let this: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: rect(0.0, 0.0, WIDTH, ROW)] };
         this.setLayerContentsRedrawPolicy(NSViewLayerContentsRedrawPolicy::OnSetNeedsDisplay);
@@ -287,6 +288,9 @@ struct Swipe {
     mail: u32,
     /// How far the fingers have taken it.
     x: f64,
+    /// How fast they are, in points a second, and when that was.
+    speed: f64,
+    time: f64,
     /// What happens when they let go now.
     does: Option<Action>,
 }
@@ -365,6 +369,8 @@ pub enum Shown {
 pub struct ListState {
     found: RefCell<Found>,
     rows: RefCell<Vec<Retained<Row>>>,
+    /// A row that was let go of is on its way back.
+    returning: Cell<bool>,
     /// The width that the rows were laid out for.
     wide: Cell<f64>,
     selected: Cell<Option<usize>>,
@@ -801,7 +807,7 @@ impl List {
         // SAFETY: the usual way to make a view.
         let under: Retained<Under> = unsafe { msg_send![super(under), initWithFrame: rect(0.0, 0.0, WIDTH, ROW)] };
         under.setHidden(true);
-        Touch::watch(&this);
+        Touch::watch(&this, false);
         this.addSubview_positioned_relativeTo(&under, NSWindowOrderingMode::Below, None);
         this.ivars().under.set(under).ok();
         // A view that overrides `scrollWheel:` loses AppKit's fast scrolling, so swipes are picked out before they get there.
@@ -832,15 +838,18 @@ impl List {
                 && self.contains(n, at.y);
             let sideways = event.scrollingDeltaX().abs() > event.scrollingDeltaY().abs();
             state.sideways.set(here && sideways && settings::with(|settings| settings.swipe_actions));
-            state.swipe.set(self.mail(n).filter(|_| state.sideways.get()).map(|mail| Swipe { n, mail, x: 0.0, does: None }));
+            state.swipe.set(self.mail(n).filter(|_| state.sideways.get()).map(|mail| Swipe { n, mail, x: 0.0, speed: 0.0, time: event.timestamp(), does: None }));
         }
         if !state.sideways.get() || phase.is_empty() && event.momentumPhase().is_empty() {
             return false;
         }
         if phase.intersects(NSEventPhase::Ended | NSEventPhase::Cancelled) {
             self.let_go();
-        } else if !phase.is_empty() && let Some(swipe) = state.swipe.get() {
+        } else if !phase.is_empty() && let Some(mut swipe) = state.swipe.get() {
             let speed = event.scrollingDeltaX() / if event.isDirectionInvertedFromDevice() { 3.0 } else { -3.0 };
+            // The last events count most, and one alone may be uneven.
+            let long = (event.timestamp() - swipe.time).max(0.001);
+            (swipe.speed, swipe.time) = (swipe.speed * 0.4 + speed / long * 0.6, event.timestamp());
             self.pull(swipe, speed);
         }
         true
@@ -879,55 +888,56 @@ impl List {
         under.setHidden(shown.is_none());
     }
 
-    /// The fingers are up. A row that leaves the list goes all the way, any other one comes back.
+    /// The fingers are up. A row that leaves the list goes on with their speed until it is out, and any other one springs back while its mail
+    /// changes already.
     fn let_go(&self) {
-        let Some(swipe) = self.ivars().swipe.take() else { return };
+        let state = self.ivars();
+        let Some(swipe) = state.swipe.take() else { return };
         let Some(row) = self.row(swipe.n) else { return };
-        let leaves = matches!(swipe.does, Some(Action::Archive | Action::Trash));
-        let to = NSPoint::new(if leaves { self.wide().copysign(swipe.x) } else { 0.0 }, row.frame().origin.y);
-        glide(0.18, move || row.animator().setFrameOrigin(to), move || {
-            crate::with_window(|w| {
-                if let Some(action) = swipe.does {
-                    deed::act(&[swipe.mail], action);
-                } else if w.list.ivars().swipe.get().is_none() {
-                    w.list.ivars().under.get().expect("made with the list").setHidden(true);
-                }
-            });
-        });
+        let (x, y) = (row.frame().origin.x, row.frame().origin.y);
+        if let Some(action @ (Action::Archive | Action::Trash)) = swipe.does {
+            let way = self.wide() - x.abs();
+            let to = NSPoint::new(self.wide().copysign(swipe.x), y);
+            return glide((way / swipe.speed.abs().max(1.0)).clamp(0.08, 0.16), move || row.animator().setFrameOrigin(to), move || deed::act(&[swipe.mail], action));
+        }
+        row.setFrameOrigin(NSPoint::new(0.0, y));
+        state.returning.set(true);
+        spring(&row, x, swipe.speed, || crate::with_window(|w| {
+            let state = w.list.ivars();
+            state.returning.set(false);
+            if state.swipe.get().is_none() {
+                state.under.get().expect("made with the list").setHidden(true);
+            }
+        }));
+        if let Some(action) = swipe.does {
+            deed::act(&[swipe.mail], action);
+        }
     }
 
-    /// Shows another list from its top. A newer state of the same list keeps what is open and what is on the screen in place, and the rows
-    /// around a single change glide to their new places.
+    /// Shows another list from its top. A newer state of the same list keeps what is open and what is on the screen in place, and the rows that
+    /// stay glide from where they were to where they are.
     pub fn show(&self, found: Found) -> Shown {
         let state = self.ivars();
-        let (mut top, mut moved, chosen) = (0.0, None, state.selected.get());
+        let (mut top, chosen, seen) = (0.0, state.selected.get(), self.visibleRect().origin.y);
         let same = {
             let old = state.found.borrow();
             let same = !old.rows.is_empty() && old.number == found.number;
             let now = |n: usize| old.rows.get(n).and_then(|was| place_of(*was, &found.rows));
             state.selected.set(state.selected.get().filter(|_| same).and_then(now));
-            let seen = self.visibleRect().origin.y;
             if same && seen > 0.0 {
                 let first = old.heights.at(seen);
                 top = now(first).map_or(seen, |n| found.heights.top(n) + seen - old.heights.top(first));
             }
-            if same && old.rows.len().abs_diff(found.rows.len()) == 1 {
-                let n = old.rows.iter().zip(found.rows.iter()).take_while(|(was, is)| was.thread == is.thread).count();
-                if n >= old.heights.at(seen.max(0.0)) {
-                    let long = if old.rows.len() > found.rows.len() { &old.heights } else { &found.heights };
-                    moved = Some((n, (long.top(n + 1) - long.top(n)).copysign(old.rows.len() as f64 - found.rows.len() as f64)));
-                }
-            }
             same
         };
         self.setFrameSize(NSSize::new(self.wide(), found.heights.top(found.rows.len()).max(1.0)));
-        *state.found.borrow_mut() = found;
+        let old = state.found.replace(found);
         for row in state.rows.borrow().iter() {
             row.ivars().n.set(usize::MAX);
         }
         state.swipe.set(None);
         state.held.set(None);
-        if let Some(under) = state.under.get() {
+        if let Some(under) = state.under.get().filter(|_| !state.returning.get()) {
             under.setHidden(true);
         }
         {
@@ -938,18 +948,38 @@ impl List {
         self.lay_out();
         self.show_picked();
         self.look();
-        if let Some((from, by)) = moved {
-            // The row that is new shows as the others uncover it.
-            let from = if by < 0.0 { from + 1 } else { from };
-            let rows: Vec<_> = state.rows.borrow().iter().filter(|row| (from..usize::MAX).contains(&row.ivars().n.get())).cloned().collect();
-            let to = move |row: &Row, by: f64| NSPoint::new(0.0, row.frame().origin.y + by);
-            rows.iter().for_each(|row| row.setFrameOrigin(to(row, by)));
-            glide(0.2, move || rows.iter().for_each(|row| row.animator().setFrameOrigin(to(row, -by))), || {});
+        if same {
+            self.move_from(&old, seen.max(0.0));
         }
         match (same, chosen, state.selected.get()) {
             (false, ..) => Shown::Other,
             (true, Some(n), None) => Shown::Gone(n),
             _ => Shown::Same,
+        }
+    }
+
+    /// Lets the rows on the screen come from their places in the list from before, which was scrolled to `seen`. A row that is new shows as
+    /// the others uncover it.
+    fn move_from(&self, old: &Found, seen: f64) {
+        /// Further than this from its place a mail is looked for as new, and so many changes at once are no longer something to follow.
+        const NEAR: usize = 40;
+        let state = self.ivars();
+        let found = state.found.borrow();
+        if old.rows.len().abs_diff(found.rows.len()) > NEAR {
+            return;
+        }
+        let here = self.visibleRect();
+        for row in state.rows.borrow().iter() {
+            let n = row.ivars().n.get();
+            let Some(is) = found.rows.get(n) else { continue };
+            let from = n.saturating_sub(NEAR);
+            let Some(was) = old.rows.iter().skip(from).take(2 * NEAR).position(|was| was.thread == is.thread) else { continue };
+            let by = (old.heights.top(from + was) - seen) - (found.heights.top(n) - here.origin.y);
+            if by.abs() > 0.5 {
+                // One from far away only comes from the edge.
+                let by = by.clamp(-here.size.height, here.size.height);
+                slide(row, NSPoint::new(0.0, found.heights.top(n) + by), 0.2);
+            }
         }
     }
 
@@ -972,7 +1002,9 @@ impl List {
         }
         crate::with_mails(|mails| {
             for n in missing {
-                let slot = free.pop().unwrap_or_else(|| {
+                // A conversation keeps its row, because that may be on its way.
+                let own = free.iter().position(|&slot| rows[slot].ivars().thread.get() == found.rows[n].thread);
+                let slot = own.map(|at| free.swap_remove(at)).or_else(|| free.pop()).unwrap_or_else(|| {
                     let row = Row::new(self.mtm());
                     self.addSubview(&row);
                     rows.push(row);
@@ -981,6 +1013,9 @@ impl List {
                 let (row, top) = (&rows[slot], found.heights.top(n));
                 let shown = row.ivars();
                 shown.n.set(n);
+                if shown.thread.replace(found.rows[n].thread) != found.rows[n].thread {
+                    stop(row);
+                }
                 shown.selected.set(state.selected.get() == Some(n));
                 shown.picked.set(state.picked.borrow().contains(&found.rows[n].thread));
                 row.point(None, false);

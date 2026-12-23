@@ -362,7 +362,7 @@ impl Prefs {
         let board: Retained<Board> = unsafe { msg_send![super(Board::alloc(mtm).set_ivars(BoardState::default())), initWithFrame: rect(0.0, 0.0, SIDE, HIGH)] };
         board.setWantsLayer(true);
         board.setAutoresizingMask(all);
-        Touch::watch(&board);
+        Touch::watch(&board, false);
         at_side.addSubview(&board);
         let page = Page::new(mtm, WIDE);
         let scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), rect(0.0, 0.0, WIDE, HIGH));

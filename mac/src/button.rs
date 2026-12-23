@@ -22,6 +22,8 @@ pub enum Style {
     Framed,
     /// Words in the accent colour on glass.
     Toast,
+    /// In the toolbar.
+    Bar,
 }
 
 pub type Pick = fn(&Icons) -> &Icon;
@@ -75,10 +77,22 @@ define_class!(
             self.ivars().touch.over(self, None);
         }
 
+        /// In a title bar the window would take the press for a drag.
+        #[unsafe(method(mouseDownCanMoveWindow))]
+        fn moves_window(&self) -> bool {
+            false
+        }
+
+        /// A menu opens as the button goes down, so that one press can go on to an entry.
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self, _event: &NSEvent) {
-            if !self.ivars().off.get() {
-                self.ivars().touch.down(self, Some(0));
+            let state = self.ivars();
+            if !state.off.get() {
+                state.touch.down(self, Some(0));
+                if state.menu {
+                    (state.act)();
+                    state.touch.down(self, None);
+                }
             }
         }
 
@@ -87,7 +101,7 @@ define_class!(
             let at = self.convertPoint_fromView(event.locationInWindow(), None);
             let size = self.bounds().size;
             let inside = (0.0..size.width).contains(&at.x) && (0.0..size.height).contains(&at.y);
-            if self.ivars().touch.up(self, inside.then_some(0)).is_some() {
+            if self.ivars().touch.up(self, inside.then_some(0)).is_some() && !self.ivars().menu {
                 (self.ivars().act)();
             }
         }
@@ -130,7 +144,7 @@ impl Button {
         // SAFETY: the usual way to make a view.
         let this: Retained<Self> = unsafe { msg_send![super(Self::alloc(mtm).set_ivars(state)), initWithFrame: frame] };
         this.setWantsLayer(true);
-        Touch::watch(&this);
+        Touch::watch(&this, style == Style::Bar);
         if !hint.is_empty() {
             this.setToolTip(Some(&NSString::from_str(hint)));
         }
@@ -175,20 +189,23 @@ impl Button {
                 if state.style == Style::Framed {
                     pen.round(area, high / 2.0, &t.pill);
                 }
-                state.touch.draw(pen, t, 0, area, high / 2.0);
+                let inset = if state.style == Style::Bar { 3.0 } else { 0.0 };
+                state.touch.draw(pen, t, 0, rect(inset, inset, wide - 2.0 * inset, high - 2.0 * inset), high / 2.0 - inset);
             }
             let color = match state.style {
+                Style::Bar if state.off.get() => &t.faint,
                 _ if state.off.get() && !full => &t.grey,
                 Style::Full => &t.on_accent,
                 Style::Main | Style::Toast => &t.accent,
                 _ if state.on.get() => &t.accent,
-                Style::Framed => &t.text,
+                Style::Framed | Style::Bar => &t.text,
                 Style::Quiet => &t.grey,
             };
             let text = state.text.borrow();
             let font = if matches!(state.style, Style::Main | Style::Full) { &t.answer } else { &t.side };
             let words = if text.is_empty() { 0.0 } else { font.width(&text) };
-            let arrow = if state.menu { 12.0 } else { 0.0 };
+            let shows = state.menu && state.style != Style::Bar;
+            let arrow = if shows { 12.0 } else { 0.0 };
             let size = state.icon.map_or(0.0, |(_, size)| size);
             let gap = if size > 0.0 && words > 0.0 { 8.0 } else { 0.0 };
             let mut x = ((wide - size - gap - words - arrow) / 2.0).max(4.0);
@@ -200,7 +217,7 @@ impl Button {
                 pen.text(font, color, &text, x, 0.0, high, wide - x - arrow);
                 x += words;
             }
-            if state.menu {
+            if shows {
                 pen.icon(&t.icons.below, x.min(wide - 14.0), (high - 14.0) / 2.0, 14.0, color);
             }
         });

@@ -4,13 +4,13 @@ use std::cell::RefCell;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{DefinedClass, MainThreadOnly, class, define_class, msg_send};
-use objc2_app_kit::{NSAnimatablePropertyContainer, NSAutoresizingMaskOptions as Fit, NSView, NSWorkspace};
+use objc2_app_kit::{NSAutoresizingMaskOptions as Fit, NSView, NSWorkspace};
 use objc2_foundation::{NSNumber, NSRect, NSString};
 
 use crate::button::Pick;
 use crate::draw::{Font, Pen, rect, themed};
 use crate::list::List;
-use crate::touch::{fade, glide};
+use crate::touch::{fade, leave};
 
 pub enum What {
     /// The first mail is on its way.
@@ -132,13 +132,7 @@ pub fn is_shown() -> bool {
 pub fn show(list: &List, what: Option<What>) {
     let Some(what) = what else {
         if let Some(blank) = NOW.take() {
-            // SAFETY: a view without a layer gives null, which takes any message.
-            unsafe {
-                let layer: *mut AnyObject = msg_send![&blank, layer];
-                let () = msg_send![layer, removeAllAnimations];
-            }
-            let (gone, last) = (blank.clone(), blank);
-            glide(0.12, move || gone.animator().setAlphaValue(0.0), move || last.removeFromSuperview());
+            leave(blank.into_super());
         }
         return;
     };

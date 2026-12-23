@@ -119,12 +119,7 @@ pub fn mark(step: &'static str) {
     }
 }
 
-/// Trial only: `--without <part>` leaves a part of macOS out of the window, to see what it costs.
-pub fn without(part: &str) -> bool {
-    std::env::args().skip_while(|a| a != "--without").nth(1).is_some_and(|left_out| left_out == part)
-}
-
-/// The same the other way round: `--with <part>` tries another way to do something.
+/// Trial only: `--with <part>` tries another way to do something, to see what each of them costs.
 pub fn with(part: &str) -> bool {
     crate::option("--with").is_some_and(|tried| tried == part)
 }

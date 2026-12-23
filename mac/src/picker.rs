@@ -270,7 +270,7 @@ pub fn open(kind: Kind, mails: &[u32], account: Option<u16>) {
     };
     // SAFETY: the usual way to make a view.
     let view: Retained<Choices> = unsafe { msg_send![super(Choices::alloc(mtm).set_ivars(state)), initWithFrame: rect(0.0, 0.0, WIDE, ROW)] };
-    Touch::watch(&view);
+    Touch::watch(&view, false);
     view.fit();
     // SAFETY: the usual way to make a window. It is let go of when the sheet ends, so AppKit may not release it as well.
     let sheet = unsafe {

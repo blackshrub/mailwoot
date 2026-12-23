@@ -61,11 +61,10 @@ main() {
   pass memory "$dir/data" --unseen 3 --again "$dir/results/seen-again.png"
   wait
   again
-  # Nothing else runs while the speed is measured. What the toolbar costs the start and which part of it does, in turns, so that all meet the same Mac.
+  # Nothing else runs while the speed is measured. Our toolbar and the one of macOS take turns, so that both meet the same Mac.
   for i in 1 2 3 4; do
-    for part in nothing toolbar empty plain simple early sized late; do
-      how=--with; [ $part != toolbar ] || how=--without
-      open -n "$dir/Mailwoot.app" --args --data "$dir/data" --measure "$dir/results/parts-$part-$i.json" --start-only $how $part
+    for part in ours native; do
+      open -n "$dir/Mailwoot.app" --args --data "$dir/data" --measure "$dir/results/parts-$part-$i.json" --start-only --with $part
       until_there "$dir/results/parts-$part-$i.json" 8; sleep 0.2
     done
   done
