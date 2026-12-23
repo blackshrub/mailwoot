@@ -19,6 +19,8 @@ pub const PINNED: u16 = 256;
 pub const SNOOZED: u16 = 512;
 /// The time for which it was put off is over, and nobody has looked at it since.
 pub const BACK: u16 = 1024;
+/// The person waits for an answer to it.
+pub const WAITS: u16 = 4096;
 /// It says how to be taken off the list that it was sent to.
 pub const LIST: u16 = 2048;
 /// Deleted for good. Its number is never used again.

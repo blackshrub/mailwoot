@@ -100,6 +100,29 @@ pub fn zone(time: u32) -> String {
 
 pub const DAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
+/// By the hands of the clock, also on a day when the clock changes: so many days after today, and minutes after midnight.
+fn on_day(now: u32, days: i32, minutes: u16) -> u32 {
+    let mut time = local(midnight(now, -days));
+    (time.tm_hour, time.tm_min, time.tm_isdst) = (i32::from(minutes) / 60, i32::from(minutes) % 60, -1);
+    // SAFETY: the pointer is valid.
+    (unsafe { libc::mktime(&raw mut time) }) as u32
+}
+
+fn short_clock(minutes: u16) -> String {
+    let how = HOW.load(Relaxed);
+    let time = clock(i32::from(minutes) / 60, i32::from(minutes) % 60, how);
+    if how & 4 == 0 { time.trim_start_matches('0').to_string() } else { time }
+}
+
+/// How long somebody may take to answer: until this minute of a later day.
+pub fn waits(now: u32, minutes: u16) -> Vec<(String, String, u32)> {
+    let all = [("Tomorrow", 1), ("In 3 days", 3), ("In a week", 7)].map(|(name, days)| {
+        let (when, time) = (on_day(now, days, minutes), short_clock(minutes));
+        (name.to_string(), if days == 1 { time } else { format!("{} at {time}", DAYS[local(when).tm_wday as usize]) }, when)
+    });
+    all.into()
+}
+
 /// Edison's three times to put something off to, with their words. `at` has the minutes after midnight for today, for tomorrow and for the day
 /// `on` of next week, counted from Sunday. Today is left out when its time is over.
 pub fn choices(now: u32, at: [u16; 3], on: u8) -> Vec<(String, String, u32)> {
@@ -109,16 +132,7 @@ pub fn choices(now: u32, at: [u16; 3], on: u8) -> Vec<(String, String, u32)> {
     let next = format!("{} at ", DAYS[usize::from(on) % 7]);
     let words = [("Later today", ""), ("Tomorrow", ""), ("Next week", &next)];
     let all = words.into_iter().zip(days).zip(at).map(|(((name, day), days), minutes)| {
-        // By the hands of the clock, also on a day when the clock changes.
-        let mut time = local(midnight(now, -days));
-        (time.tm_hour, time.tm_min, time.tm_isdst) = (i32::from(minutes) / 60, i32::from(minutes) % 60, -1);
-        // SAFETY: the pointer is valid.
-        let when = (unsafe { libc::mktime(&raw mut time) }) as u32;
-        (name.to_string(), {
-            let how = HOW.load(Relaxed);
-            let time = clock(i32::from(minutes) / 60, i32::from(minutes) % 60, how);
-            format!("{day}{}", if how & 4 == 0 { time.trim_start_matches('0').to_string() } else { time })
-        }, when)
+        (name.to_string(), format!("{day}{}", short_clock(minutes)), on_day(now, days, minutes))
     });
     all.filter(|(_, _, when)| *when > now + 60).collect()
 }
@@ -140,6 +154,14 @@ mod tests {
             assert!(all[2].2 > midnight(now, -2) && all[2].2 < midnight(now, -9), "day {day}");
             assert_eq!(choices(midnight(now, 0) + 19 * 3600, [1080, 540, 545], 1).len(), 2);
         }
+    }
+
+    #[test]
+    fn gives_somebody_days_to_answer() {
+        let now = midnight(1_797_897_600, 0) + 23 * 3600;
+        let all = waits(now, 540);
+        assert_eq!(all.iter().map(|one| (one.0.as_str(), one.1.as_str())).collect::<Vec<_>>(), [("Tomorrow", "9:00"), ("In 3 days", "Friday at 9:00"), ("In a week", "Tuesday at 9:00")]);
+        assert_eq!(in_mail(all[0].2, now), "Tomorrow, 09:00");
     }
 
     #[test]

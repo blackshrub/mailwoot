@@ -17,7 +17,7 @@ pub fn under(view: &NSView) -> Retained<NSView> {
     }
     let frame = view.frame();
     let glass = NSGlassEffectView::initWithFrame(NSGlassEffectView::alloc(view.mtm()), frame);
-    glass.setCornerRadius(frame.size.height / 2.0);
+    glass.setCornerRadius(frame.size.height.min(44.0) / 2.0);
     glass.setAutoresizingMask(view.autoresizingMask());
     view.setFrame(rect(0.0, 0.0, frame.size.width, frame.size.height));
     view.setAutoresizingMask(Fit::ViewWidthSizable | Fit::ViewHeightSizable);
@@ -28,6 +28,6 @@ pub fn under(view: &NSView) -> Retained<NSView> {
 /// The ground of such a view where there is no glass.
 pub fn draw(pen: &Pen, t: &Theme, wide: f64, high: f64) {
     if !is_there() {
-        pen.shadowed(1.0, 4.0, &t.shade, || pen.round(rect(4.0, 4.0, wide - 8.0, high - 8.0), high / 2.0 - 4.0, &t.white));
+        pen.shadowed(1.0, 4.0, &t.shade, || pen.round(rect(4.0, 4.0, wide - 8.0, high - 8.0), high.min(44.0) / 2.0 - 4.0, &t.white));
     }
 }

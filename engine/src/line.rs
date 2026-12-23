@@ -1,6 +1,6 @@
 //! What the list shows of a conversation. Ported from Edison's `thread-list-participants.jsx`, `thread-list-columns.jsx`,
 //! `email-avatar.jsx` and `attachment-list.jsx`.
-use crate::index::{DRAFT, FLAGGED, Mail, PINNED, Row, SENT, SPAM, TRASH, UNREAD};
+use crate::index::{BACK, DRAFT, FLAGGED, Mail, PINNED, Row, SENT, SPAM, TRASH, UNREAD};
 use crate::names::{picture, shown};
 use crate::people::addresses;
 use crate::store::{Account, Head};
@@ -36,12 +36,15 @@ pub fn line(row: Row, mails: &[(Mail, Head)], mine: &[Account]) -> Line {
     let Some((newest, first_head)) = mails.iter().find(|(mail, _)| mail.id == row.mail) else { return Line::default() };
     // In Trash and Spam only what lies there belongs to the line, and everywhere else only the rest.
     let shown: Vec<&(Mail, Head)> = mails.iter().filter(|(mail, _)| (mail.flags ^ newest.flags) & (TRASH | SPAM) == 0).collect();
+    let text = shown.iter().rev().map(|(_, head)| &head.preview).find(|text| !text.is_empty()).cloned().unwrap_or_default();
+    // It came back because nobody wrote. Without a word the person would wonder what their own mail does up here.
+    let waited = shown.last().is_some_and(|(mail, _)| mail.flags & (BACK | SENT) == BACK | SENT);
     let (letter, colors) = avatar(&shown, newest.account, mine);
     Line {
         names: names(&shown, newest.account, mine),
         count: if row.count > 1 { format!("({})", row.count) } else { String::new() },
         subject: if first_head.subject.trim().is_empty() { "(No Subject)".into() } else { first_head.subject.clone() },
-        preview: shown.iter().rev().map(|(_, head)| &head.preview).find(|text| !text.is_empty()).cloned().unwrap_or_default(),
+        preview: if waited { format!("No answer yet. {text}") } else { text },
         date: newest.date,
         account: newest.account,
         letter,

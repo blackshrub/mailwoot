@@ -2,7 +2,7 @@
 //! over the reader all come here, so each of them says the same words and does the same thing.
 use engine::changes::Action;
 use engine::compose::is_address;
-use engine::index::{FLAGGED, INBOX, PINNED, SPAM, TRASH, UNREAD};
+use engine::index::{FLAGGED, INBOX, PINNED, SPAM, TRASH, UNREAD, WAITS};
 use engine::leave::{self, Leave};
 use engine::when;
 use engine::worker::{Event, Paper};
@@ -29,6 +29,8 @@ pub enum Deed {
     Flag,
     Pin,
     Snooze,
+    /// Says when nobody has answered.
+    Remind,
     Move,
     Labels,
     Block,
@@ -44,12 +46,12 @@ pub enum Deed {
 use Deed::*;
 
 /// A menu item keeps its place in here as its tag.
-pub const ALL: [Deed; 20] =
-    [Reply, ReplyAll, Forward, Archive, Trash, Spam, Read, Flag, Pin, Snooze, Move, Labels, Block, Leave, Print, Pdf, Original, Find, Popout, CopyLink];
+pub const ALL: [Deed; 21] =
+    [Reply, ReplyAll, Forward, Archive, Trash, Spam, Read, Flag, Pin, Snooze, Move, Labels, Block, Leave, Print, Pdf, Original, Find, Popout, CopyLink, Remind];
 
 /// The menu of a conversation. `None` is a line between two groups.
-const MENU: [Option<Deed>; 19] = [
-    Some(Reply), Some(ReplyAll), Some(Forward), None, Some(Archive), Some(Trash), Some(Spam), None, Some(Read), Some(Flag), Some(Pin), Some(Snooze), None, Some(Move),
+const MENU: [Option<Deed>; 20] = [
+    Some(Reply), Some(ReplyAll), Some(Forward), None, Some(Archive), Some(Trash), Some(Spam), None, Some(Read), Some(Flag), Some(Pin), Some(Snooze), Some(Remind), None, Some(Move),
     Some(Labels), None, Some(Block), Some(Leave), Some(Popout),
 ];
 /// What the reader adds to it.
@@ -83,6 +85,8 @@ impl Deed {
             Pin if all & PINNED != 0 => "Unpin Thread",
             Pin => "Pin Thread",
             Snooze => "Snooze Thread\u{2026}",
+            Remind if any & WAITS != 0 => "Cancel Reminder",
+            Remind => "Remind Me if Nobody Answers\u{2026}",
             Move => "Move to Folder\u{2026}",
             Labels => "Apply Labels\u{2026}",
             Block => "Block Sender\u{2026}",
@@ -106,6 +110,7 @@ impl Deed {
             Flag => |i| &i.flag,
             Pin => |i| &i.pin,
             Snooze => |i| &i.snoozed,
+            Remind => |i| &i.remind,
             Move => |i| &i.folder,
             Labels => |i| &i.label,
             Print => |i| &i.print,
@@ -148,6 +153,12 @@ impl Deed {
             _ if mails.is_empty() || self.single() && mails.len() > 1 => false,
             Archive => any & INBOX != 0 || all & (TRASH | SPAM) != 0,
             Snooze => all & (TRASH | SPAM) == 0,
+            // Only where the last word is the person's own.
+            Remind => {
+                let mut mine = any & WAITS != 0;
+                with_mails(|all| mine |= all.is_mine(mails[0]));
+                mine && all & (TRASH | SPAM) == 0
+            }
             Labels => account.is_some() && all & (TRASH | SPAM) == 0,
             Move => account.is_some(),
             Leave => {
@@ -227,6 +238,11 @@ fn many(count: usize) -> String {
     if count == 1 { "1 message".into() } else { format!("{count} messages") }
 }
 
+/// The days on offer to wait for an answer, at the time of the morning that the person set for snoozed mail.
+pub fn answer_times() -> Vec<(String, String, u32)> {
+    when::waits(when::now(), settings::with(|settings| settings.snooze[1]))
+}
+
 /// Does it, and says what was done where the list does not show it by itself.
 pub fn act(mails: &[u32], action: Action) {
     if mails.is_empty() {
@@ -239,6 +255,8 @@ pub fn act(mails: &[u32], action: Action) {
         Action::Spam => Some(format!("Marked {what} as Spam")),
         Action::Inbox => Some(format!("Moved {what} to Inbox")),
         Action::Snooze(until) => Some(format!("Snoozed {what} until {}", when::in_mail(until, when::now()))),
+        Action::Remind(until) => Some(format!("Reminder set for {}, if nobody answers", when::in_mail(until, when::now()))),
+        Action::Unremind => Some("Reminder canceled".into()),
         Action::Move(to, _) => {
             let mut name = String::new();
             with_mails(|all| name = all.flags(mails).2.and_then(|account| all.labels(account).into_iter().find(|label| label.0 == to)).map(|label| label.2).unwrap_or_default());
@@ -272,8 +290,10 @@ pub fn run(deed: Deed, mails: &[u32]) {
         Pin => either(all & PINNED != 0, Action::Unpin, Action::Pin),
         Snooze => {
             let mails = mails.to_vec();
-            with_window(|w| moment::ask(&w.window, "Snooze", "Snooze", settings::with(|settings| (settings.snooze, settings.snooze_day)), move |until| act(&mails, Action::Snooze(until))));
+            with_window(|w| moment::ask(&w.window, "Snooze", "Snooze", settings::with(|settings| when::choices(when::now(), settings.snooze, settings.snooze_day)), move |until| act(&mails, Action::Snooze(until))));
         }
+        Remind if any & WAITS != 0 => act(mails, Action::Unremind),
+        Remind => with_window(|w| moment::ask(&w.window, "Remind Me if Nobody Answers", "Remind Me", answer_times(), move |until| act(&[first], Action::Remind(until)))),
         Move => picker::open(picker::Kind::Move, mails, account),
         Labels => picker::open(picker::Kind::Labels, mails, account),
         Block => block(first),
@@ -393,7 +413,7 @@ fn has_left(mail: u32, said: &str, name: &str) {
         return toast::show(said, None, 5.0);
     }
     let name = name.to_string();
-    toast::show(&format!("{said}. Archive the {} in your Inbox?", many(inbox.len())), Some(("Archive", Box::new(move || crate::subs::clean(&name, &inbox)))), 10.0);
+    toast::show(&format!("{said}. {} still in your Inbox.", if inbox.len() == 1 { "One message is".into() } else { format!("{} messages are", inbox.len()) }), Some(("Archive", Box::new(move || crate::subs::clean(&name, &inbox)))), 10.0);
 }
 
 /// Tells the sender in the way that their mail asks for, so the mail stops for every program and not only for this one.
@@ -427,7 +447,7 @@ pub fn leave(mail: u32) {
                 let marker = composer::marker(&own);
                 let letter = leave::letter(own, to, subject, &text);
                 let raw = letter.raw(&marker, when::now());
-                mails.tell(Event::Write(Paper { account, marker, raw, thread: None, old: false }, Some(i64::from(when::now()) * 1000)));
+                mails.tell(Event::Write(Paper { account, marker, raw, thread: None, old: false, remind: 0 }, Some(i64::from(when::now()) * 1000)));
                 asked = true;
             });
             if asked {

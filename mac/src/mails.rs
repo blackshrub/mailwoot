@@ -11,20 +11,22 @@ use std::time::{Duration, Instant};
 
 use dispatch2::DispatchQueue;
 use engine::changes::Action;
-use engine::doubt::{Doubt, Known};
+use engine::code;
+use engine::doubt::{Doubt, Known, Names};
 use engine::first;
 use engine::google::Google;
 use engine::heights::Heights;
 use engine::index::{BACK, DRAFT, INBOX, Mail, PINNED, Row, SENT, SPAM, TRASH, UNREAD, place_of};
 use engine::leave::{self, Leave};
 use engine::line::{Line, line};
+use engine::logo::{Logos, Print};
 use engine::names::{picture, shown};
 use engine::compose::Origin;
 use engine::people::{People, addresses};
 use engine::place::{Folder, first as put_first};
 use engine::query::{Context, marks, search};
-use engine::store::{Account, Store};
-use engine::when;
+use engine::store::{Account, Head, Store};
+use engine::{text, when};
 use engine::words::Words;
 use engine::worker::{Around, Doing, Event, Tell, Worker};
 use objc2_app_kit::NSWorkspace;
@@ -123,6 +125,8 @@ pub struct Mails {
     first: Cell<Option<(Found, Counts)>>,
     /// When a page of Google was opened in the browser. Only this program can take its answer.
     pub signing_in: Cell<Option<Instant>>,
+    /// Whose logo is whose. Read when the first one is looked at.
+    logos: RefCell<Option<Logos>>,
 }
 
 /// One mail of an open conversation, without its text.
@@ -147,6 +151,10 @@ pub struct Letter {
     pub list: bool,
     /// The person has not sent it yet.
     pub draft: bool,
+    /// It lets the person in somewhere.
+    pub code: Option<String>,
+    /// When the person hears that nobody answered it.
+    pub waits: Option<String>,
     /// An answer could go to more people than one.
     pub several: bool,
     pub warning: Option<Warning>,
@@ -166,7 +174,7 @@ pub struct Warning {
 impl Warning {
     fn new(doubt: Doubt) -> Self {
         const FAKE: &str = "This may be a fake sender";
-        let (strong, excused) = (!matches!(doubt, Doubt::OtherAddress { .. } | Doubt::OtherPlace { .. } | Doubt::Private { .. } | Doubt::Unproven { .. }), !matches!(doubt, Doubt::Unproven { .. }));
+        let (strong, excused) = (!matches!(doubt, Doubt::OtherAddress { .. } | Doubt::OtherPlace { .. } | Doubt::Wears { .. } | Doubt::Private { .. } | Doubt::Unproven { .. }), !matches!(doubt, Doubt::Unproven { .. }));
         let (title, text) = match doubt {
             Doubt::Imitates { place, real } => (FAKE.into(), format!("The address ends in {place}. It looks like {real}, but it belongs to somebody else.")),
             Doubt::Mixed { place } => (FAKE.into(), format!("The address ends in {place}. It mixes letters of different alphabets that look the same.")),
@@ -175,6 +183,7 @@ impl Warning {
             Doubt::OtherAddress { name, known, from } => (format!("You know {name} by another address"), format!("You write to {known}. This message comes from {from}.")),
             Doubt::OtherPlace { name, known, place } => (format!("{name} usually writes from another address"), format!("Its messages came from {known} until now. This one comes from {place}. Be careful if you did not expect it.")),
             Doubt::Shows { company, place } => (format!("This is probably not {company}"), format!("The message shows the logo of {company}, but it comes from {place}.")),
+            Doubt::Wears { known, place } => (format!("This shows the logo of {known}"), format!("The message comes from {place}, which never wrote to you with this logo. Be careful if you did not expect it.")),
             Doubt::Private { name, place } => ("A company with a private address".into(), format!("Anybody can make an address at {place} and call it {name}. Banks and large companies write from their own.")),
             Doubt::Unproven { place } => ("The sender could not be confirmed".into(), format!("Gmail could not confirm that this message comes from {place}. Be careful with links and with requests for money.")),
         };
@@ -233,7 +242,7 @@ impl Mails {
                 let damaged = is_damaged(&trouble.to_string());
                 DispatchQueue::main().exec_async(move || crate::unreadable(damaged));
             })?;
-        Ok(Self { accounts: RefCell::new(accounts), kept_labels: RefCell::default(), dir, store, ask, events, answers, number: Cell::new(0), first: Cell::new(kept), signing_in: Cell::new(None) })
+        Ok(Self { accounts: RefCell::new(accounts), kept_labels: RefCell::default(), logos: RefCell::default(), dir, store, ask, events, answers, number: Cell::new(0), first: Cell::new(kept), signing_in: Cell::new(None) })
     }
 
     /// Lets the person sign in with Google in their browser, with this address if it is known. The account comes by itself after that.
@@ -286,7 +295,7 @@ impl Mails {
         let each = mails.iter().flat_map(|mail| {
             let mut mails = self.together(*mail);
             // A star belongs to one mail. Edison and Gmail put it on the newest, and so do we with a pin.
-            if matches!(action, Action::Flag | Action::Pin) {
+            if matches!(action, Action::Flag | Action::Pin | Action::Remind(_)) {
                 mails.drain(..mails.len().saturating_sub(1));
             }
             mails
@@ -409,6 +418,29 @@ impl Mails {
         Some((shown(&name, &address, false, about.account, &self.accounts.borrow()), head.subject, head.preview))
     }
 
+    /// Whether the last word of this conversation is the person's own.
+    pub fn is_mine(&self, mail: u32) -> bool {
+        self.together(mail).last().is_some_and(|last| last.flags & (SENT | DRAFT) == SENT)
+    }
+
+    /// Whom the person wrote to and what about, if this is a mail of their own that nobody answered.
+    pub fn unanswered(&self, mail: u32) -> Option<(String, String)> {
+        let (head, about) = (self.store.head(mail).ok()?, self.store.mail(mail).ok()?);
+        let to: Vec<String> = addresses(&head.to).iter().map(|(name, address)| shown(name, address, false, about.account, &self.accounts.borrow())).collect();
+        (about.flags & (SENT | BACK) == SENT | BACK).then(|| (to.join(", "), head.subject))
+    }
+
+    /// The code that a mail of today brings to sign in with.
+    pub fn code(&self, mail: u32) -> Option<String> {
+        self.code_in(&self.store.mail(mail).ok()?, &self.store.head(mail).ok()?, when::now())
+    }
+
+    fn code_in(&self, mail: &Mail, head: &Head, now: u32) -> Option<String> {
+        // Older ones let nobody in any more. The text is only read when the first words speak of a code.
+        let fresh = mail.date + 86_400 > now && mail.flags & (SENT | DRAFT | SPAM) == 0;
+        (fresh && code::may(&format!("{} {}", head.subject, head.preview))).then(|| code::find(&head.subject, &text::from_html(&self.body(mail.id))))?
+    }
+
     /// Whether a mail was made to look like one of somebody else.
     pub fn is_fake(&self, mail: u32) -> bool {
         let (Ok(head), Ok(about)) = (self.store.head(mail), self.store.mail(mail)) else { return false };
@@ -428,8 +460,11 @@ impl Mails {
             return;
         }
         let own: Vec<String> = self.accounts.borrow().iter().map(|own| own.address.clone()).collect();
-        let file = self.dir.join("mail.db");
+        let (file, names) = (self.dir.join("mail.db"), self.dir.join("names"));
         std::thread::spawn(move || {
+            if let Ok(names) = std::fs::read_to_string(names) {
+                Names::learn(&names);
+            }
             if let Ok(friends) = Store::open(&file).and_then(|store| store.friends()) {
                 let known = Arc::new(Known::new(&friends, &own));
                 KNOWN.write().unwrap_or_else(|broken| broken.into_inner()).replace((Instant::now(), known));
@@ -462,6 +497,25 @@ impl Mails {
         doubt.map(Warning::new).filter(|warning| !trusted || !warning.excused)
     }
 
+    /// A mail shows this picture first. From those that the person knows the app learns their logo, and with a stranger it looks whose it is.
+    pub fn wears(&self, mail: u32, print: Print) -> Option<Warning> {
+        let (about, head) = (self.store.mail(mail).ok()?, self.store.head(mail).ok()?);
+        let (_, address) = addresses(&head.from).into_iter().next()?;
+        if about.flags & (SENT | DRAFT | SPAM) != 0 || self.store.is_unproven(mail) {
+            return None;
+        }
+        let (known, mut logos) = (self.known(), self.logos.borrow_mut());
+        let logos = logos.get_or_insert_with(|| Logos::open(self.dir.join("logos")));
+        if let Some(place) = known.place_with_logo(&address) {
+            if let Some((file, text)) = logos.learn(print, &place) {
+                std::thread::spawn(move || std::fs::write(file, text));
+            }
+            return None;
+        }
+        let trusted = settings::with(|settings| settings.trusted.iter().any(|one| one.eq_ignore_ascii_case(&address)));
+        known.wears(logos, print, &address, &head.subject).filter(|_| !trusted).map(Warning::new)
+    }
+
     /// The conversation of a mail. What lies in Trash or Spam is only in it when the mail itself does, or when `all` of it is wanted.
     pub fn talk(&self, mail: u32, all: bool) -> Talk {
         let (accounts, now) = (self.accounts.borrow(), when::now());
@@ -491,6 +545,8 @@ impl Mails {
                 unread: one.flags & UNREAD != 0,
                 list: self.leave(one.id).is_some(),
                 draft: one.flags & DRAFT != 0,
+                code: self.code_in(one, head, now),
+                waits: self.store.waits(one.id).map(|until| when::in_mail(until, now)),
                 several: {
                     let is_mine = |address: &str| accounts.iter().any(|own| own.address.eq_ignore_ascii_case(address));
                     let mut others: Vec<String> = [&head.from, &head.to].into_iter().flat_map(|line| addresses(line)).map(|(_, address)| address.to_lowercase()).filter(|address| !is_mine(address)).collect();
@@ -562,6 +618,11 @@ impl Mails {
     /// Everybody the person ever wrote to or heard from.
     pub fn people(&self) -> People {
         self.store.people().unwrap_or_default()
+    }
+
+    /// When the person wants to hear that nobody answered the mail with this marker. 0 for not.
+    pub fn reminds(&self, marker: &str) -> u32 {
+        self.store.reminds(marker)
     }
 
     /// When the mail with this marker leaves, if it was scheduled.

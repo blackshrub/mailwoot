@@ -144,10 +144,9 @@ impl Moment {
 }
 
 /// Hangs the panel on a window. `then` gets the time in seconds since 1970, and always one that is still to come.
-pub fn ask(over: &NSWindow, title: &str, button: &str, (at, on): ([u16; 3], u8), then: impl Fn(u32) + 'static) {
+pub fn ask(over: &NSWindow, title: &str, button: &str, choices: Vec<(String, String, u32)>, then: impl Fn(u32) + 'static) {
     let mtm = over.mtm();
     let now = when::now();
-    let choices = when::choices(now, at, on);
     let state = State { title: title.into(), choices, chosen: Cell::new(0), touch: Touch::default(), date: OnceCell::new() };
     // SAFETY: the usual way to make a view.
     let view: Retained<Moment> = unsafe { msg_send![super(Moment::alloc(mtm).set_ivars(state)), initWithFrame: rect(0.0, 0.0, WIDE, HIGH)] };

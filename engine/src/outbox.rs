@@ -42,6 +42,8 @@ pub struct Written<'a> {
     pub thread: Option<u64>,
     /// Gmail may have a draft of it already.
     pub old: bool,
+    /// The person wants to be told at this second since 1970 if nobody has answered. 0 for not.
+    pub remind: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -137,15 +139,15 @@ impl Store {
             match known {
                 Some((id, 0 | 1 | 2 | 4, SEND | KEEP)) => {
                     // Nothing is under way for one that was stuck, so it may begin again.
-                    step.prepare_cached("UPDATE outbox SET raw = ?, after = ?, wish = ?, version = version + 1, trouble = '',
-                        step = CASE WHEN step != 4 THEN step WHEN draft = '' THEN 0 ELSE 2 END WHERE id = ?")?.execute(params![mail.raw, after, wish, id])?;
+                    step.prepare_cached("UPDATE outbox SET raw = ?, after = ?, wish = ?, remind = ?, version = version + 1, trouble = '',
+                        step = CASE WHEN step != 4 THEN step WHEN draft = '' THEN 0 ELSE 2 END WHERE id = ?")?.execute(params![mail.raw, after, wish, mail.remind, id])?;
                     Ok(Some(id))
                 }
                 Some(_) => Ok(None),
                 None => {
                     let thread = mail.thread.map_or(String::new(), |thread| format!("{thread:x}"));
-                    step.prepare_cached("INSERT INTO outbox (account, after, marker, raw, thread, wish, step) VALUES (?, ?, ?, ?, ?, ?, ?)")?
-                        .execute(params![mail.account, after, mail.marker, mail.raw, thread, wish, if mail.old { Step::Making } else { Step::New } as u8])?;
+                    step.prepare_cached("INSERT INTO outbox (account, after, marker, raw, thread, wish, step, remind) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")?
+                        .execute(params![mail.account, after, mail.marker, mail.raw, thread, wish, if mail.old { Step::Making } else { Step::New } as u8, mail.remind])?;
                     Ok(Some(step.last_insert_rowid()))
                 }
             }
@@ -161,6 +163,11 @@ impl Store {
     pub fn scheduled(&self, now: i64) -> Result<Vec<(u16, String, i64)>> {
         self.0.prepare_cached("SELECT account, marker, after FROM outbox WHERE wish = 0 AND step IN (0, 1, 2) AND after > ? ORDER BY after")?
             .query_map([now], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?.collect()
+    }
+
+    /// When the person wants to be told about a mail that nobody answered, by its marker. 0 for not.
+    pub fn reminds(&self, marker: &str) -> u32 {
+        self.0.prepare_cached("SELECT remind FROM outbox WHERE marker = ?").and_then(|mut one| one.query_row([marker], |row| row.get(0))).unwrap_or(0)
     }
 
     /// Stops a mail that was not sent yet, and keeps it as a draft. False when it is too late.
@@ -231,6 +238,12 @@ impl Out {
         self.save(step, trouble)
     }
 
+    /// Gmail has sent it and knows it by this number, so the wait for an answer begins if the person asked for that.
+    fn wait(&self, step: &Transaction, id: &str) -> Result<()> {
+        let Some(gmail) = crate::message::number(id) else { return Ok(()) };
+        step.prepare_cached("INSERT OR REPLACE INTO wait SELECT account, ?, remind FROM outbox WHERE id = ? AND remind > 0")?.execute(params![gmail.cast_signed(), self.id]).map(|_| ())
+    }
+
     /// Writes down that the call is about to go out, and gives the call.
     pub fn begin(&self, step: &Transaction, ask: &Ask, now: i64) -> Result<Going> {
         let found = format!("drafts?q=rfc822msgid:{}", in_address(&self.marker));
@@ -282,7 +295,9 @@ impl Out {
             (Ask::Change, Reply::Answer(404, _)) => (self.step, self.draft) = (Step::New, String::new()),
             (Ask::Make, _) if reply.is_lost() => (self.step, self.first, self.untidy) = (Step::Making, now, true),
             (Ask::Send, _) if reply.is_lost() => (self.step, self.first) = (Step::Sending, now),
-            (Ask::Send, Reply::Answer(200, _)) => {
+            (Ask::Send, Reply::Answer(200, body)) => {
+                let mail: Message = serde_json::from_slice(body).unwrap_or_default();
+                self.wait(step, &mail.id)?;
                 news = Some(Post::Sent(self.marker.clone()));
                 (self.step, self.draft) = (Step::Tidy, String::new());
             }
@@ -305,7 +320,8 @@ impl Out {
                 let thread: Thread = serde_json::from_slice(body).unwrap_or_default();
                 // shortcut: a mail that the person sent into the same conversation from another device within these minutes would count as well.
                 let sent = |m: &Message| m.label_ids.iter().any(|label| label == "SENT") && m.internal_date.parse().is_ok_and(|at: i64| at >= self.first - SEARCH);
-                if thread.messages.iter().any(sent) {
+                if let Some(mail) = thread.messages.iter().find(|m| sent(m)) {
+                    self.wait(step, &mail.id)?;
                     news = Some(Post::Sent(self.marker.clone()));
                     (self.step, self.draft) = (Step::Tidy, String::new());
                 } else if now >= self.first + SEARCH {

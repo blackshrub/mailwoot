@@ -566,3 +566,11 @@ pub fn find(words: &str) -> Option<NSPoint> {
     let area = page.ivars().spots.borrow().iter().find(|spot| spot.words.starts_with(words) && (spot.press == Press::Row) == words.is_empty()).map(|spot| spot.area).filter(|_| !scroll.isHidden())?;
     Some(page.convertPoint_toView(NSPoint::new(area.origin.x + area.size.width / 2.0, area.origin.y + area.size.height / 2.0), None))
 }
+
+/// The same for the first button that has something to mark as read.
+pub fn unread() -> Option<NSPoint> {
+    let (_, page) = PAGE.with_borrow(Clone::clone)?;
+    let senders = page.ivars().senders.borrow();
+    let area = page.ivars().spots.borrow().iter().find(|spot| spot.press == Press::Quiet && senders.get(spot.sender).is_some_and(|one| !one.unread.is_empty())).map(|spot| spot.area)?;
+    Some(page.convertPoint_toView(NSPoint::new(area.origin.x + area.size.width / 2.0, area.origin.y + area.size.height / 2.0), None))
+}

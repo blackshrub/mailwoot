@@ -64,6 +64,10 @@ pub enum Press {
     To(usize),
     /// Gets the pictures from the internet after all.
     Images(u32),
+    /// Copies the code that this mail brings.
+    Code(u32),
+    /// Waits for no answer any more.
+    Unremind(u32),
     Leave(u32),
     Block(u32),
     /// The sender of this mail is who they say they are.
@@ -108,10 +112,20 @@ impl Part {
 /// The right end of the head of an open mail.
 struct Corner {
     more: CGRect,
+    code: Option<CGRect>,
+    waits: Option<CGRect>,
     images: Option<CGRect>,
     block: Option<CGRect>,
     leave: Option<CGRect>,
     reply: CGRect,
+}
+
+fn copy(code: &str) -> String {
+    format!("Copy {code}")
+}
+
+fn reminder(when: &str) -> String {
+    format!("Reminder: {when}  \u{d7}")
 }
 
 fn corner(t: &Theme, part: &Part, wide: f64, y: f64) -> Corner {
@@ -122,9 +136,11 @@ fn corner(t: &Theme, part: &Part, wide: f64, y: f64) -> Corner {
         x -= w + 8.0;
         rect(x, y + 1.0, w, 28.0)
     };
+    let code = part.letter.code.as_ref().map(|code| pill(&copy(code)));
+    let waits = part.letter.waits.as_ref().map(|when| pill(&reminder(when)));
     let images = part.hides().then(|| pill("Load Images"));
     let (block, leave) = if part.letter.list && wide > ROOMY { (Some(pill("Block")), Some(pill("Unsubscribe"))) } else { (None, None) };
-    Corner { more, images, block, leave, reply: rect(x - 44.0, y + 1.0, 28.0, 28.0) }
+    Corner { more, code, waits, images, block, leave, reply: rect(x - 44.0, y + 1.0, 28.0, 28.0) }
 }
 
 /// The warning about a sender: its ground, its button, and the room for the text.
@@ -453,6 +469,13 @@ pub fn keep(text: &str) {
     board.setString_forType(&NSString::from_str(text), unsafe { NSPasteboardTypeString });
 }
 
+/// Programs that remember what was copied are asked to leave this out.
+pub fn copy_code(code: &str) {
+    keep(code);
+    NSPasteboard::generalPasteboard().setString_forType(&NSString::from_str(""), &NSString::from_str("org.nspasteboard.ConcealedType"));
+    crate::toast::show(&format!("Copied {code}"), None, 3.0);
+}
+
 impl Paper {
     /// Opens a link of a mail, whose words are these. When they name another place than the one it leads to, or when its sender may be a false
     /// one, the person decides.
@@ -473,9 +496,29 @@ impl Paper {
         }
     }
 
+    /// Something about the sender became clear when the pictures came. Says whether that is new.
+    pub fn warn(&self, mail: u32, warning: Warning) -> bool {
+        let mut parts = self.ivars().parts.borrow_mut();
+        let Some(part) = parts.iter_mut().find(|part| part.letter.id == mail && part.letter.warning.is_none()) else { return false };
+        part.letter.warning = Some(warning);
+        true
+    }
+
+    /// For trials: the subject on the paper.
+    pub fn title(&self) -> String {
+        self.ivars().subject.borrow().clone()
+    }
+
     /// Whether the person is warned about the sender of an open mail.
     pub fn warns(&self) -> bool {
         self.ivars().parts.borrow().iter().any(|part| part.open && part.warn > 0.0)
+    }
+
+    /// For trials: where the first thing of this kind is in the window.
+    pub fn spot(&self, is: impl Fn(&Press) -> bool) -> Option<NSPoint> {
+        let press = self.ivars().press.borrow();
+        let (area, _) = press.iter().find(|(_, press)| is(press))?;
+        Some(self.convertPoint_toView(NSPoint::new(area.origin.x + area.size.width / 2.0, area.origin.y + area.size.height / 2.0), None))
     }
 
     /// The same for a link in the mail that the web view shows.
@@ -551,7 +594,7 @@ impl Paper {
 
     /// Whether these are the mails that are on the paper already.
     pub fn has(&self, talk: &Talk) -> bool {
-        self.ivars().parts.borrow().iter().map(|part| part.letter.id).eq(talk.mails.iter().map(|letter| letter.id))
+        self.ivars().parts.borrow().iter().map(|part| (part.letter.id, &part.letter.waits)).eq(talk.mails.iter().map(|letter| (letter.id, &letter.waits)))
     }
 
     /// The same conversation with a mail more or less. What was open and where the person reads stays as it is, and what is new is open.
@@ -681,6 +724,8 @@ impl Paper {
                     let corner = corner(t, part, wide, y);
                     press.push((corner.reply, Press::Reply(id)));
                     press.push((corner.more, Press::Menu(id)));
+                    press.extend(corner.code.map(|area| (area, Press::Code(id))));
+                    press.extend(corner.waits.map(|area| (area, Press::Unremind(id))));
                     press.extend(corner.images.map(|area| (area, Press::Images(id))));
                     press.extend(corner.block.map(|area| (area, Press::Block(id))));
                     press.extend(corner.leave.map(|area| (area, Press::Leave(id))));
@@ -933,6 +978,11 @@ impl Paper {
                 reader::of(self, |reader| _ = reader.settle());
                 self.place(false);
             }
+            Press::Code(mail) => {
+                let code = state.parts.borrow().iter().find(|part| part.letter.id == mail).and_then(|part| part.letter.code.clone());
+                code.iter().for_each(|code| copy_code(code));
+            }
+            Press::Unremind(mail) => deed::act(&[mail], engine::changes::Action::Unremind),
             Press::Leave(mail) => deed::run(Deed::Leave, &[mail]),
             Press::Block(mail) => deed::run(Deed::Block, &[mail]),
             Press::Trust(mail) => {
@@ -1143,7 +1193,9 @@ impl Paper {
                     }
                 }
                 let corner = corner(t, part, wide, y);
-                for (area, words, wanted) in [(corner.images, "Load Images", Press::Images(letter.id)), (corner.block, "Block", Press::Block(letter.id)), (corner.leave, "Unsubscribe", Press::Leave(letter.id))] {
+                let code = letter.code.as_deref().map(copy).unwrap_or_default();
+                let waits = letter.waits.as_deref().map(reminder).unwrap_or_default();
+                for (area, words, wanted) in [(corner.code, &*code, Press::Code(letter.id)), (corner.waits, &waits, Press::Unremind(letter.id)), (corner.images, "Load Images", Press::Images(letter.id)), (corner.block, "Block", Press::Block(letter.id)), (corner.leave, "Unsubscribe", Press::Leave(letter.id))] {
                     if let (Some(area), Some(n)) = (area, place(wanted)) {
                         pen.round(area, 14.0, &t.field);
                         state.touch.draw(pen, t, n, area, 14.0);

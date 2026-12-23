@@ -3,6 +3,7 @@
 //! for what they sent. `worker` runs that for all accounts at once, and `google` signs in.
 pub mod bits;
 pub mod changes;
+pub mod code;
 pub mod compose;
 pub mod doubt;
 pub mod first;
@@ -13,6 +14,7 @@ pub mod heights;
 pub mod index;
 pub mod leave;
 pub mod line;
+pub mod logo;
 pub mod message;
 pub mod names;
 pub mod outbox;

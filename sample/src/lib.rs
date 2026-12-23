@@ -161,10 +161,14 @@ fn landscape(n: f32) -> Vec<u8> {
         rows.extend(row.iter().zip(&above).map(|(now, above)| now.wrapping_sub(*above)));
         above = row;
     }
+    png(WIDE, HIGH, &rows)
+}
+
+fn png(wide: usize, high: usize, rows: &[u8]) -> Vec<u8> {
     let mut packed = flate2::write::ZlibEncoder::new(vec![], flate2::Compression::best());
-    std::io::Write::write_all(&mut packed, &rows).expect("memory takes everything");
+    std::io::Write::write_all(&mut packed, rows).expect("memory takes everything");
     let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
-    let head = [&(WIDE as u32).to_be_bytes()[..], &(HIGH as u32).to_be_bytes(), &[8, 2, 0, 0, 0]].concat();
+    let head = [&(wide as u32).to_be_bytes()[..], &(high as u32).to_be_bytes(), &[8, 2, 0, 0, 0]].concat();
     for (kind, bytes) in [(b"IHDR", head), (b"IDAT", packed.finish().expect("memory takes everything")), (b"IEND", vec![])] {
         let mut sum = flate2::Crc::new();
         sum.update(kind);
@@ -172,6 +176,23 @@ fn landscape(n: f32) -> Vec<u8> {
         png.extend([&(bytes.len() as u32).to_be_bytes()[..], kind, &bytes, &sum.sum().to_be_bytes()].concat());
     }
     png
+}
+
+/// The logo of an invented shop: a sail over water, beside bars that stand for its name.
+pub fn logo() -> String {
+    const WIDE: usize = 240;
+    const HIGH: usize = 80;
+    let mut rows = Vec::with_capacity(HIGH * (WIDE * 3 + 1));
+    for y in 0..HIGH {
+        rows.push(0);
+        for x in 0..WIDE {
+            let sail = x >= 14 && x < 14 + y * 2 / 3 && (12..52).contains(&y);
+            let water = (10..70).contains(&x) && (56..66).contains(&y);
+            let name = [(88, 14, 22), (108, 14, 30), (130, 40, 30), (152, 14, 60), (176, 30, 40), (200, 14, 20)].iter().any(|(from, top, high)| (*from..from + 12).contains(&x) && (*top..top + high).contains(&y));
+            rows.extend(if sail || name { [18, 52, 86] } else if water { [0, 122, 255] } else { [255; 3] });
+        }
+    }
+    base64::Engine::encode(&base64::engine::general_purpose::STANDARD, png(WIDE, HIGH, &rows))
 }
 
 /// Tables and pictures.

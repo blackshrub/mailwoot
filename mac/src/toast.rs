@@ -13,12 +13,14 @@ use crate::draw::{Pen, rect, themed};
 use crate::touch::glide;
 
 const HIGH: f64 = 44.0;
+const LINE: f64 = 18.0;
 
 define_class!(
     // SAFETY: NSView may be subclassed, and only methods meant for it are overridden.
     #[unsafe(super(NSView))]
     #[name = "EmailToast"]
-    #[ivars = String]
+    /// The words, and the room for them.
+    #[ivars = (String, f64)]
     pub struct Toast;
 
     impl Toast {
@@ -32,8 +34,13 @@ define_class!(
             let Some(pen) = Pen::current() else { return };
             let area = self.bounds();
             themed(|t| {
-                crate::glass::draw(&pen, t, area.size.width, HIGH);
-                pen.text(&t.side, &t.text, self.ivars(), 20.0, 0.0, HIGH, area.size.width - 36.0);
+                let (words, room) = self.ivars();
+                crate::glass::draw(&pen, t, area.size.width, area.size.height);
+                if area.size.height > HIGH {
+                    pen.paragraph(&t.side, &t.text, words, 20.0, (area.size.height - 2.0 * LINE) / 2.0, LINE, *room, 2);
+                } else {
+                    pen.text(&t.side, &t.text, words, 20.0, 0.0, HIGH, *room);
+                }
             });
         }
     }
@@ -56,9 +63,12 @@ pub fn show(text: &str, back: Option<Back>, seconds: f64) {
         let words = themed(|t| t.side.width(text));
         let button = back.as_ref().map_or(0.0, |(name, _)| themed(|t| t.side.width(name)) + 26.0);
         let wide = (words + button + 52.0).min(root.bounds().size.width - 24.0);
-        let frame = rect(12.0, root.bounds().size.height - HIGH - 10.0, wide, HIGH);
+        // What does not fit beside the button goes on in a second line.
+        let room = wide - button - 36.0;
+        let high = if words > room { HIGH + LINE } else { HIGH };
+        let frame = rect(12.0, root.bounds().size.height - high - 10.0, wide, high);
         // SAFETY: the usual way to make a view.
-        let toast: Retained<Toast> = unsafe { msg_send![super(Toast::alloc(mtm).set_ivars(text.into())), initWithFrame: frame] };
+        let toast: Retained<Toast> = unsafe { msg_send![super(Toast::alloc(mtm).set_ivars((text.into(), room))), initWithFrame: frame] };
         toast.setWantsLayer(true);
         toast.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinYMargin);
         if let Some((name, act)) = back {
@@ -66,7 +76,7 @@ pub fn show(text: &str, back: Option<Back>, seconds: f64) {
                 hide();
                 act();
             };
-            toast.addSubview(&Button::new(mtm, rect(wide - button - 10.0, 8.0, button, 28.0), None, name, "", Style::Toast, false, act));
+            toast.addSubview(&Button::new(mtm, rect(wide - button - 10.0, (high - 28.0) / 2.0, button, 28.0), None, name, "", Style::Toast, false, act));
         }
         // VoiceOver says it, because it is gone before anybody could look for it.
         speak(&root, text);

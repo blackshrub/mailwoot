@@ -96,6 +96,18 @@ impl Server {
                 raw.insert_str(0, &format!("Authentication-Results: mx.google.com; dmarc={found} (p=NONE sp=NONE dis=NONE) header.from=mail.example\r\n"));
                 gmail.arrive(&["INBOX"], &raw, None);
             }
+            // A shop that writes with its logo, and somebody who took it.
+            for (at, from) in ["Harbor Goods <orders@office.example>", "Harbor Goods <orders@office.example>", "Delivery Desk <desk@parcel-help.example>"].into_iter().enumerate().filter(|_| n == 0) {
+                let html = format!("<p><img width=\"240\" height=\"80\" src=\"data:image/png;base64,{}\"></p><p>Hello,</p><p>Your delivery note is ready.</p>", sample::logo());
+                let letter = Letter { from: from.into(), to: address.clone(), subject: format!("Delivery note {}", at + 1), html, ..Letter::default() };
+                gmail.now = now - (50 - at as i64) * 3_600_000;
+                gmail.arrive(&["INBOX"], &String::from_utf8(letter.raw(&format!("mail-logo{at}.{address}"), (gmail.now / 1000) as u32)).expect("the engine writes text"), None);
+            }
+            if n == 0 {
+                let letter = Letter { from: "Harbor Bank <hello@harborbank.example>".into(), to: address.clone(), subject: "Sign in to Harbor Bank".into(), html: "<p>Hello,</p><p>Your verification code is:</p><h1>482 913</h1><p>It is valid for ten minutes.</p>".into(), ..Letter::default() };
+                gmail.now = now - 20 * 3_600_000;
+                gmail.arrive(&["INBOX"], &String::from_utf8(letter.raw(&format!("mail-code.{address}"), (gmail.now / 1000) as u32)).expect("the engine writes text"), None);
+            }
             gmail.now = now;
             Account { gmail, token: 0, revoked: false, closed: false }
         });
@@ -231,7 +243,7 @@ mod tests {
     use engine::bits::Bits;
     use engine::google::Google;
     use engine::changes::Action;
-    use engine::index::{BACK, FILES, SNOOZED};
+    use engine::index::{BACK, FILES, SNOOZED, WAITS};
     use engine::store::Store;
     use engine::words::{ANYWHERE, Words};
     use engine::worker::{Around, Done, Event, Keys, Paper, Request, Tell, Worker};
@@ -330,7 +342,7 @@ mod tests {
         world.pass(120_000);
         let all: Vec<(u32, engine::index::Mail)> = (1..200).filter_map(|id| Some((id, store.mail(id).ok()?))).collect();
         // Sixty in each account, and two false ones. One of these did not come from the place that it names.
-        assert_eq!(all.len(), 122);
+        assert_eq!(all.len(), 126);
         let unproven: Vec<u32> = all.iter().map(|(id, _)| *id).filter(|id| store.is_unproven(*id)).collect();
         assert!(unproven.len() == 1 && store.head(unproven[0]).unwrap().from.contains("harborgoods"));
         assert!(all.iter().any(|(id, _)| store.leave(*id).unwrap().contains("leave@list.example")));
@@ -369,7 +381,7 @@ mod tests {
             from: "Ratna \u{e9} <user1@mail.example>".into(), to: "Budi <budi@mail.example>".into(), subject: "Harga \u{2013} ongkos".into(),
             html: "<p>Halo <b>Budi</b> <img src=\"cid:g1\"></p>".into(), files: vec![file("daftar harga.pdf", ""), file("foto.png", "g1")], ..Letter::default()
         };
-        let paper = || Paper { account, marker: "ours@mail.example".into(), raw: letter.raw("ours@mail.example", (START / 1000) as u32), thread: None, old: false };
+        let paper = || Paper { account, marker: "ours@mail.example".into(), raw: letter.raw("ours@mail.example", (START / 1000) as u32), thread: None, old: false, remind: 0 };
         back.send(Event::Write(paper(), None)).unwrap();
         world.pass(20_000);
         let draft = (1..300).find(|id| store.mail(*id).is_ok_and(|mail| mail.flags & DRAFT != 0 && mail.account == account) && store.head(*id).unwrap().subject == letter.subject).unwrap();
@@ -476,6 +488,29 @@ mod tests {
         world.pass(20_000);
         assert_eq!((world.server.accounts[7].gmail.labels(gmail).unwrap().len(), store.mail(mail).unwrap().flags), (2, INBOX | UNREAD | BACK));
 
+        // A mail that waits for an answer stays where it is and comes back when nobody wrote. The Mac may sleep while the time runs out: then it looks
+        // for an answer first.
+        let sent = world.server.accounts[7].gmail.arrive(&["SENT"], "", None);
+        world.pass(20_000);
+        let ours = (1..).find(|id| store.mail(*id).is_ok_and(|mail| mail.account == seven && mail.flags == SENT && store.gmail(*id).unwrap().1 == sent)).unwrap();
+        let until = (world.now / 1000) as u32 + 60;
+        back.send(Event::Act(vec![ours], Action::Remind(until))).unwrap();
+        world.pass(5_000);
+        assert_eq!((store.mail(ours).unwrap().flags, store.waits(ours)), (SENT | WAITS, Some(until)));
+        world.pass(70_000);
+        assert_eq!((store.mail(ours).unwrap().flags, store.waits(ours)), (SENT | INBOX | BACK, None));
+        assert!(world.server.accounts[7].gmail.labels(sent).unwrap().contains("INBOX"));
+        back.send(Event::Act(vec![ours], Action::Remind((world.now / 1000) as u32 + 60))).unwrap();
+        world.pass(5_000);
+        back.send(Event::Online(false)).unwrap();
+        world.pass(5_000);
+        world.server.accounts[7].gmail.arrive(&["INBOX", "UNREAD"], "", Some(sent));
+        world.pass(90_000);
+        assert_eq!(store.mail(ours).unwrap().flags & (WAITS | BACK), WAITS);
+        back.send(Event::Online(true)).unwrap();
+        world.pass(20_000);
+        assert_eq!((store.mail(ours).unwrap().flags & (WAITS | BACK), store.waits(ours)), (0, None));
+
         // Mail from someone who is blocked goes to Trash without a word, and older mail stays.
         back.send(Event::Blocked(vec![("@example".into(), u32::MAX), ("@mail.example".into(), (world.now / 1000) as u32)])).unwrap();
         world.pass(1_000);
@@ -503,7 +538,7 @@ mod tests {
 
         // A mail that is written: a draft that follows every change, a send that is taken back in time, and one that is not.
         let nine = store.accounts().unwrap().iter().find(|account| account.address == "user9@mail.example").unwrap().id;
-        let paper = |marker: &str, text: &str| Paper { account: nine, marker: marker.into(), raw: format!("{marker}#{text}").into(), thread: None, old: false };
+        let paper = |marker: &str, text: &str| Paper { account: nine, marker: marker.into(), raw: format!("{marker}#{text}").into(), thread: None, old: false, remind: 0 };
         let ours = |marker: &str| (nine, marker.to_string());
         let drafts = |world: &World, marker: &str| world.server.accounts[9].gmail.drafts_of(marker).join(" ");
         back.send(Event::Write(paper("one", "a"), None)).unwrap();
@@ -525,6 +560,12 @@ mod tests {
         world.pass(4_000);
         assert_eq!((world.server.accounts[9].gmail.sent["one"], &*world.server.accounts[9].gmail.said["one"], drafts(&world, "one")), (1, "one#d", String::new()));
         assert_eq!(world.told().1, ["sent one"]);
+        // One that goes out with the wish to hear when nobody answers.
+        let until = (world.now / 1000) as u32 + 9_000;
+        back.send(Event::Write(Paper { remind: until, ..paper("three", "a") }, Some(world.now))).unwrap();
+        world.pass(30_000);
+        assert_eq!(world.told().1, ["sent three"]);
+        assert_eq!((1..9_000).filter_map(|id| store.waits(id)).collect::<Vec<_>>(), [until]);
         // Too late for all of these. A draft that is thrown away is gone at Gmail too.
         let (account, marker) = ours("one");
         back.send(Event::Hold(account, marker)).unwrap();
@@ -536,7 +577,7 @@ mod tests {
         back.send(Event::Away(account, marker)).unwrap();
         back.send(Event::Write(paper("two", "b"), None)).unwrap();
         world.pass(600_000);
-        assert_eq!((drafts(&world, "two"), world.server.accounts[9].gmail.sent["one"], world.server.accounts[9].gmail.sent.len()), (String::new(), 1, 1));
+        assert_eq!((drafts(&world, "two"), world.server.accounts[9].gmail.sent["one"], world.server.accounts[9].gmail.sent.len()), (String::new(), 1, 2));
         assert_eq!(world.told().1, ["late two"]);
 
         // Google forgets a token early. A second later all is well again.

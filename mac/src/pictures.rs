@@ -8,13 +8,15 @@ use std::time::Duration;
 
 use block2::RcBlock;
 use dispatch2::{DispatchQoS, DispatchQueue, DispatchTime, GlobalQueueIdentifier};
+use engine::logo::{self, Print};
 use engine::message::{Message, Picture as Sent};
 use engine::page::{inside, layout::Sizes};
 use engine::worker::Event;
 use objc2::rc::Retained;
 use objc2::{AnyThread, msg_send, sel};
 use objc2_core_foundation::{CFBoolean, CFData, CFDictionary, CFNumber, CFRetained, CFString, CFType};
-use objc2_core_graphics::CGImage;
+use objc2_core_graphics::{CGBitmapContextCreate, CGColorSpace, CGContext, CGImage, CGImageAlphaInfo, CGInterpolationQuality};
+use crate::draw::rect;
 use objc2_foundation::{
     NSData, NSError, NSHTTPURLResponse, NSMutableURLRequest, NSString, NSURL, NSURLCache, NSURLRequestCachePolicy, NSURLResponse, NSURLSession, NSURLSessionConfiguration,
 };
@@ -27,6 +29,8 @@ pub struct Picture {
     pub image: CFRetained<CGImage>,
     /// In points, as the mail counts.
     pub size: (f32, f32),
+    /// What it is known by, for the logos of senders.
+    print: Option<Print>,
 }
 
 enum State {
@@ -98,6 +102,16 @@ impl Pictures {
             Some((_, State::Here(picture))) => Some((address.clone(), picture.size)),
             _ => None,
         }).collect()
+    }
+
+    /// The first picture of a mail that could be a logo. `None` as long as one before it is on its way.
+    pub fn first(&self, mail: u32, addresses: &[String]) -> Option<Print> {
+        let all = self.all.borrow();
+        addresses.iter().take(6).map(|address| match all.get(&key(mail, address)) {
+            Some((_, State::Here(picture))) => Ok(picture.print),
+            Some((_, State::Gone)) => Ok(None),
+            _ => Err(()),
+        }).take_while(Result::is_ok).find_map(|picture| picture.ok()?)
     }
 
     /// `name` is what `key` made of its address.
@@ -255,6 +269,21 @@ fn decode(bytes: &[u8]) -> Option<Picture> {
         } else {
             source.thumbnail_at_index(0, Some(options(Some(&most)).as_opaque()))?
         };
-        Some(Picture { image, size: (wide as f32, high as f32) })
+        let size = (wide as f32, high as f32);
+        // A photo is no logo, and bringing it down would take longer.
+        let print = (wide <= 1400 && high <= 500).then(|| gray(&image)).flatten().and_then(|gray| logo::print(&gray, size));
+        Some(Picture { image, size, print })
     }
+}
+
+/// The picture in so few shades and dots that two copies of it look the same.
+fn gray(image: &CGImage) -> Option<[u8; logo::WIDE * logo::HIGH]> {
+    let mut dots = [255_u8; logo::WIDE * logo::HIGH];
+    let space = CGColorSpace::new_device_gray();
+    // SAFETY: the dots are one byte each and outlive the canvas.
+    let to = unsafe { CGBitmapContextCreate(dots.as_mut_ptr().cast(), logo::WIDE, logo::HIGH, 8, logo::WIDE, space.as_deref(), CGImageAlphaInfo::None.0) }?;
+    CGContext::set_interpolation_quality(Some(&to), CGInterpolationQuality::High);
+    CGContext::draw_image(Some(&to), rect(0.0, 0.0, logo::WIDE as f64, logo::HIGH as f64), Some(image));
+    drop(to);
+    Some(dots)
 }

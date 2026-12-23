@@ -7,7 +7,7 @@ use std::collections::HashSet;
 
 use rusqlite::{OptionalExtension, Result, Row, Transaction, params};
 
-use crate::index::{BACK, DRAFT, FLAGGED, INBOX, Mail, PINNED, SENT, SNOOZED, SPAM, TRASH, UNREAD};
+use crate::index::{BACK, DRAFT, FLAGGED, INBOX, Mail, PINNED, SENT, SNOOZED, SPAM, TRASH, UNREAD, WAITS};
 use crate::store::{Store, bytes, numbers};
 
 /// So long after a lost call, in milliseconds, its effect may still show up.
@@ -22,7 +22,7 @@ pub(crate) const FLAGS: [(&str, u16); 7] =
     [("INBOX", INBOX), ("UNREAD", UNREAD), ("STARRED", FLAGGED), ("SENT", SENT), ("DRAFT", DRAFT), ("TRASH", TRASH), ("SPAM", SPAM)];
 
 /// What Gmail does not know. It is kept only here, so nothing is sent about it.
-const OWN: [(&str, u16); 3] = [("PINNED", PINNED), ("SNOOZED", SNOOZED), ("BACK", BACK)];
+const OWN: [(&str, u16); 4] = [("PINNED", PINNED), ("SNOOZED", SNOOZED), ("BACK", BACK), ("WAITS", WAITS)];
 
 fn bit(label: &str) -> Option<u16> {
     FLAGS.iter().chain(&OWN).find(|(name, _)| *name == label).map(|(_, bit)| *bit)
@@ -46,6 +46,10 @@ pub enum Action {
     Unpin,
     /// Out of the Inbox until this second.
     Snooze(u32),
+    /// Comes back at this second if nobody has answered until then. It stays where it is.
+    Remind(u32),
+    /// Waits for no answer any more.
+    Unremind,
 }
 
 /// What takes the last action back.
@@ -377,6 +381,10 @@ pub(crate) fn doubtful(step: &Transaction, account: u16, before: i64) -> Result<
     mails.collect()
 }
 
+fn wait(step: &Transaction, mail: u32, until: u32) -> Result<()> {
+    step.prepare_cached("INSERT INTO later VALUES (?1, ?2) ON CONFLICT DO UPDATE SET until = ?2")?.execute(params![mail, until]).map(|_| ())
+}
+
 impl Store {
     /// Does it for the person. Gives back the mails as they are now, and what takes it back.
     pub fn act(&mut self, mails: &[u32], action: Action) -> Result<(Vec<Mail>, Undo)> {
@@ -393,8 +401,9 @@ impl Store {
                 let wants = match action {
                     Action::Archive => place(false),
                     Action::Inbox => place(true),
-                    Action::Trash => to(true, false, false),
-                    Action::Spam => to(false, true, false),
+                    // Who archives a mail still waits for the answer. Who throws it away does not.
+                    Action::Trash => [to(true, false, false), vec![("WAITS".into(), false)]].concat(),
+                    Action::Spam => [to(false, true, false), vec![("WAITS".into(), false)]].concat(),
                     Action::Read => vec![("UNREAD".into(), false), ("BACK".into(), false)],
                     Action::Unread => vec![("UNREAD".into(), true)],
                     Action::Pin | Action::Unpin => vec![("PINNED".into(), action == Action::Pin)],
@@ -411,10 +420,15 @@ impl Store {
                         let next = mails.get(n + 1).map(|next| by_id(step, *next)).transpose()?.flatten();
                         let last = next.is_none_or(|next| (next.mail.account, next.mail.thread) != (mail.mail.account, mail.mail.thread));
                         if last {
-                            step.prepare_cached("INSERT INTO later VALUES (?1, ?2) ON CONFLICT DO UPDATE SET until = ?2")?.execute(params![id, until])?;
+                            wait(step, *id, until)?;
                         }
-                        vec![("INBOX".into(), false), ("BACK".into(), false), ("SNOOZED".into(), last)]
+                        vec![("INBOX".into(), false), ("BACK".into(), false), ("WAITS".into(), false), ("SNOOZED".into(), last)]
                     }
+                    Action::Remind(until) => {
+                        wait(step, *id, until)?;
+                        vec![("BACK".into(), false), ("SNOOZED".into(), false), ("WAITS".into(), true)]
+                    }
+                    Action::Unremind => vec![("WAITS".into(), false)],
                     Action::Flag | Action::Unflag => vec![("STARRED".into(), action == Action::Flag)],
                     Action::Label(number) => vec![(label(number)?, true)],
                     Action::Unlabel(number) => vec![(label(number)?, false)],
@@ -430,7 +444,10 @@ impl Store {
                     // On its way through Trash a mail can lose its labels, so all of them are wanted back.
                     back.extend(was.into_iter().filter(|label| !["TRASH", "SPAM", "INBOX", "SENT", "DRAFT"].contains(&label.as_str())).map(|label| (label, true)));
                 }
-                if !back.is_empty() {
+                if back.is_empty() && matches!(action, Action::Remind(_)) {
+                    // Another time for the same wait.
+                    changed.push(mail.mail);
+                } else if !back.is_empty() {
                     mail.save(step)?;
                     changed.push(mail.mail);
                     undo.0.push((*id, back));
@@ -440,20 +457,32 @@ impl Store {
         })
     }
 
-    /// What was put off until now or before comes back into the Inbox as unread mail. Also gives the time of the next one.
-    pub fn back(&mut self, now: u32) -> Result<(Vec<Mail>, Option<u32>)> {
-        let next = |step: &Transaction| step.prepare_cached("SELECT min(until) FROM later")?.query_row([], |row| row.get::<_, Option<u32>>(0));
+    /// What was put off until now or before comes back into the Inbox as unread mail, and a mail that nobody has answered comes back with a mark. `seen`
+    /// says until when the mail of an account is known here: an answer can lie at Gmail while this Mac slept. Also gives the time of the next one.
+    pub fn back(&mut self, now: u32, seen: impl Fn(u16) -> i64) -> Result<(Vec<Mail>, Option<u32>)> {
         // Asked on every round, and nearly always with nothing to do.
         let first: Option<u32> = self.0.prepare_cached("SELECT min(until) FROM later")?.query_row([], |row| row.get(0))?;
         if first.is_none_or(|first| first > now) {
             return Ok((vec![], first));
         }
         self.step(|step| {
-            let due = step.prepare_cached("DELETE FROM later WHERE until <= ? RETURNING mail")?.query_map([now], |row| row.get::<_, u32>(0))?.collect::<Result<Vec<_>>>()?;
+            let all = step.prepare_cached("SELECT mail, until, account, flags & 4096 AND NOT flags & 512 FROM later JOIN mails ON id = mail WHERE until <= ?")?
+                .query_map([now], |row| Ok((row.get::<_, u32>(0)?, row.get::<_, u32>(1)?, row.get::<_, u16>(2)?, row.get::<_, bool>(3)?)))?.collect::<Result<Vec<_>>>()?;
+            let mut due = vec![];
+            for (id, until, account, waits) in all {
+                // New mail has a rank below 0 until it is here.
+                let coming = "SELECT EXISTS (SELECT 1 FROM unfetched WHERE account = ? AND rank < 0)";
+                if !waits || seen(account) >= i64::from(until) && !step.prepare_cached(coming)?.query_row([account], |row| row.get::<_, bool>(0))? {
+                    step.prepare_cached("DELETE FROM later WHERE mail = ?")?.execute([id])?;
+                    due.push(id);
+                }
+            }
             let mut back = vec![];
             for id in due {
-                let Some(mut mail) = by_id(step, id)?.filter(|mail| mail.mail.flags & SNOOZED != 0) else { continue };
-                for (label, on) in [("SNOOZED", false), ("BACK", true), ("INBOX", true), ("UNREAD", true)] {
+                let Some(mut mail) = by_id(step, id)?.filter(|mail| mail.mail.flags & (SNOOZED | WAITS) != 0) else { continue };
+                // The person knows what they wrote themselves, so that is not unread.
+                let unread = mail.mail.flags & (WAITS | UNREAD) != WAITS;
+                for (label, on) in [("SNOOZED", false), ("WAITS", false), ("BACK", true), ("INBOX", true), ("UNREAD", unread)] {
                     if mail.has(step, label)? != on {
                         mail.click(step, label, on, false)?;
                     }
@@ -461,7 +490,41 @@ impl Store {
                 mail.save(step)?;
                 back.push(mail.mail);
             }
-            Ok((back, next(step)?))
+            let next: Option<u32> = step.prepare_cached("SELECT min(until) FROM later")?.query_row([], |row| row.get(0))?;
+            Ok((back, next.map(|next| next.max(now + 5))))
+        })
+    }
+
+    /// Mail has come. What just went out begins to wait for its answer, and what has one waits no longer. Gives the mails that changed.
+    pub fn answered(&mut self, new: &[Mail]) -> Result<Vec<Mail>> {
+        // Asked for all mail that comes, and nearly always with nothing that waits.
+        let any = "SELECT EXISTS (SELECT 1 FROM later) OR EXISTS (SELECT 1 FROM wait)";
+        if new.is_empty() || !self.0.prepare_cached(any)?.query_row([], |row| row.get::<_, bool>(0))? {
+            return Ok(vec![]);
+        }
+        self.step(|step| {
+            let mut changed = vec![];
+            let sent = step.prepare_cached("DELETE FROM wait WHERE EXISTS (SELECT 1 FROM mails WHERE mails.account = wait.account AND mails.gmail = wait.gmail) RETURNING account, gmail, until")?
+                .query_map([], |row| Ok((row.get::<_, u16>(0)?, row.get::<_, i64>(1)?.cast_unsigned(), row.get::<_, u32>(2)?)))?.collect::<Result<Vec<_>>>()?;
+            for (account, gmail, until) in sent {
+                let Some(mut mail) = by_gmail(step, account, gmail)? else { continue };
+                wait(step, mail.mail.id, until)?;
+                mail.click(step, "WAITS", true, false)?;
+                mail.save(step)?;
+                changed.push(mail.mail);
+            }
+            for answer in new.iter().filter(|mail| mail.flags & (SENT | DRAFT | SPAM | TRASH) == 0) {
+                let waiting = step.prepare_cached("SELECT id FROM later JOIN mails ON id = mail WHERE flags & 4096 AND account = ? AND thread = ? AND date <= ?")?
+                    .query_map(params![answer.account, answer.thread.cast_signed(), answer.date], |row| row.get::<_, u32>(0))?.collect::<Result<Vec<_>>>()?;
+                for id in waiting {
+                    step.prepare_cached("DELETE FROM later WHERE mail = ?")?.execute([id])?;
+                    let Some(mut mail) = by_id(step, id)? else { continue };
+                    mail.click(step, "WAITS", false, false)?;
+                    mail.save(step)?;
+                    changed.push(mail.mail);
+                }
+            }
+            Ok(changed)
         })
     }
 

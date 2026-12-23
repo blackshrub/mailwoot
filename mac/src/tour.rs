@@ -95,6 +95,29 @@ fn choose(words: &str) {
     crate::subs::find(words).into_iter().for_each(|at| tap(at, Held::empty()));
 }
 
+fn tap_all(at: Option<NSPoint>) {
+    at.into_iter().for_each(|at| tap(at, Held::empty()));
+}
+
+/// The button that copies a code out of the open mail.
+fn code() -> Option<NSPoint> {
+    let mut at = None;
+    reader::with_front(|reader| at = reader.paper.spot(|press| matches!(press, crate::paper::Press::Code(_))));
+    at
+}
+
+/// The button that ends the wait for an answer to the open mail.
+fn reminder() -> Option<NSPoint> {
+    let mut at = None;
+    reader::with_front(|reader| at = reader.paper.spot(|press| matches!(press, crate::paper::Press::Unremind(_))));
+    at
+}
+
+fn copied() -> String {
+    // SAFETY: the name is one that AppKit exports.
+    objc2_app_kit::NSPasteboard::generalPasteboard().stringForType(unsafe { objc2_app_kit::NSPasteboardTypeString }).map_or_else(String::new, |text| text.to_string())
+}
+
 fn tap(at: NSPoint, held: Held) {
     with_window(|w| {
         for kind in [NSEventType::LeftMouseDown, NSEventType::LeftMouseUp] {
@@ -159,7 +182,7 @@ fn sent(all: &Value) -> u64 {
 
 type Step = (&'static str, fn(), Good, Of);
 
-const STEPS: [Step; 47] = [
+const STEPS: [Step; 56] = [
     ("start", || (), Here(|| { let mut any = false; with_window(|w| any = w.list.len() > 10); any }), Main),
     ("a click opens a mail", || click(1, Held::empty()), Here(|| { let mut open = false; with_window(|w| open = reader::open_in(&w.window).is_some()); open }), Main),
     ("a flag with its key", || command("s"), Gmail(|before, now| have(now, "STARRED") != have(before, "STARRED")), Nothing),
@@ -173,6 +196,12 @@ const STEPS: [Step; 47] = [
     ("reply in the toolbar", || { click(4, Held::empty()); press("Reply"); }, Here(other), Nothing),
     ("words in the reply", || typed("Thank you, this is the tour."), Here(other), Front),
     ("send in the toolbar", || press("Send"), Gmail(|before, now| sent(now) > sent(before)), Main),
+    // Gmail's answer has to be here before the conversation ends with the person's own mail.
+    ("the reply is here", || click(4, Held::empty()), Here(|| { let mut mine = false; crate::with_mails(|all| mine = mails().first().is_some_and(|mail| all.is_mine(*mail))); mine }), Nothing),
+    ("when nobody answers", || crate::deed::run(Deed::Remind, &mails()), Here(|| sheet().is_some()), Front),
+    ("not yet", shut, Here(|| sheet().is_none()), Nothing),
+    ("a reminder", || crate::deed::act(&mails(), engine::changes::Action::Remind(crate::deed::answer_times()[1].2)), Here(|| reminder().is_some()), Main),
+    ("no reminder", || tap_all(reminder()), Here(|| reminder().is_none()), Nothing),
     ("a new mail", || composer::open(Start::New), Here(other), Nothing),
     ("somebody to write to", || typed("somebody@mail.example, "), Here(other), Front),
     ("the new mail goes away", || press("Delete"), Here(|| !other()), Front),
@@ -191,13 +220,17 @@ const STEPS: [Step; 47] = [
     ("false senders found", || with_window(|w| w.header.search("limited")), Here(|| { let mut few = false; with_window(|w| few = (1..5).contains(&w.list.len())); few }), Nothing),
     ("a false sender", || click(0, Held::empty()), Here(|| { let mut warns = false; reader::with_front(|reader| warns = reader.paper.warns()); warns }), Main),
     ("a borrowed address", || { with_window(|w| w.header.search("new bank details")); std::thread::spawn(|| { std::thread::sleep(Duration::from_millis(400)); there(|| click(0, Held::empty())); }); }, Here(|| { let mut warns = false; reader::with_front(|reader| warns = reader.paper.warns()); warns }), Main),
+    ("two mails with a logo", || { with_window(|w| w.header.search("delivery note")); std::thread::spawn(|| [2, 1].into_iter().for_each(|row| { std::thread::sleep(Duration::from_millis(500)); there(move || click(row, Held::empty())); })); }, Here(|| { let mut open = false; reader::with_front(|reader| open = reader.paper.title().starts_with("Delivery note 2")); open }), Nothing),
+    ("the logo of somebody else", || click(0, Held::empty()), Here(|| { let mut warns = false; reader::with_front(|reader| warns = reader.paper.warns()); warns }), Main),
+    ("a mail with a code", || { with_window(|w| w.header.search("harbor bank")); std::thread::spawn(|| { std::thread::sleep(Duration::from_millis(400)); there(|| click(0, Held::empty())); }); }, Here(|| code().is_some()), Main),
+    ("copy the code", || tap_all(code()), Here(|| copied() == "482913"), Main),
     ("honest mail again", || with_window(|w| w.header.search("")), Here(|| !crate::blank::is_shown()), Nothing),
     ("an empty place", || with_window(|w| w.places.choose(Place { account: None, folder: Folder::Snoozed })), Here(crate::blank::is_shown), Main),
     ("back in the Inbox", || with_window(|w| w.places.choose(START)), Here(|| !crate::blank::is_shown()), Nothing),
     ("check for mail", || keys::run(What::Refresh), Here(|| { let mut told = false; with_window(|w| told = w.window.subtitle().to_string().contains("Updated")); told }), Main),
     ("search with its key", || command("k"), Here(|| { let mut typing = false; with_window(|w| typing = w.window.firstResponder().is_some_and(|one| one.downcast_ref::<objc2_app_kit::NSText>().is_some())); typing }), Main),
     ("subscriptions", || with_window(|w| { w.window.makeFirstResponder(Some(&w.list)); w.places.choose(Place { account: None, folder: Folder::Subscriptions }); }), Here(|| crate::subs::find("Unsubscribe").is_some()), Main),
-    ("auto-read", || choose("Auto-Read"), Gmail(|before, now| have(now, "UNREAD") < have(before, "UNREAD") && have(now, "INBOX") == have(before, "INBOX")), Main),
+    ("auto-read", || tap_all(crate::subs::unread()), Gmail(|before, now| have(now, "UNREAD") < have(before, "UNREAD") && have(now, "INBOX") == have(before, "INBOX")), Main),
     ("one of the senders", || choose(""), Here(|| crate::subs::find("Archive").is_some()), Main),
     ("unsubscribe", || choose("Unsubscribe"), Gmail(|before, now| sent(now) > sent(before)), Main),
     ("clear away", || choose("Archive"), Gmail(|before, now| have(now, "INBOX") < have(before, "INBOX") && have(now, "TRASH") == have(before, "TRASH")), Main),

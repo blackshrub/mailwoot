@@ -115,6 +115,8 @@ pub struct Sheet {
     leaves: Cell<i64>,
     /// When it leaves, for one that was scheduled.
     later: Cell<Option<i64>>,
+    /// When the person wants to hear that nobody answered, in seconds since 1970. 0 for not.
+    remind: Cell<u32>,
 }
 
 struct Buttons {
@@ -420,6 +422,7 @@ const FONT: isize = 100;
 const SIZE: isize = 200;
 const TEMPLATE: isize = 300;
 const SIGNATURE: isize = 400;
+const REMIND: isize = 500;
 
 fn line(field: &NSTokenField) -> String {
     field.objectValue().and_then(|all| all.downcast::<NSArray>().ok()).map(|all| {
@@ -601,7 +604,7 @@ impl Sheet {
             mtm, window, fields, from, subject, scroll, desk, text, buttons: OnceCell::new(), bar: OnceCell::new(), shown: Cell::new([true, true, false]), accounts, account: Cell::new(0),
             marker: RefCell::default(), thread: Cell::new(None), origin: RefCell::default(), old: Cell::new(false), files: RefCell::default(), quote: RefCell::default(),
             page: RefCell::default(), quoted: Cell::new(0), people: OnceCell::new(), version: Cell::new(0), saved: Cell::new(0), written: Cell::new(false), written_here: Cell::new(false),
-            waiting: Cell::new(0), due: Cell::new(None), away: Cell::new(false), signed: RefCell::default(), typed: RefCell::default(), lines: RefCell::default(), leaves: Cell::new(0), later: Cell::new(None),
+            waiting: Cell::new(0), due: Cell::new(None), away: Cell::new(false), signed: RefCell::default(), typed: RefCell::default(), lines: RefCell::default(), leaves: Cell::new(0), later: Cell::new(None), remind: Cell::new(0),
         });
         *ground.ivars().borrow_mut() = Rc::downgrade(&this);
         *this.desk.ivars().borrow_mut() = Rc::downgrade(&this);
@@ -625,6 +628,8 @@ impl Sheet {
         };
         let weak = Rc::downgrade(self);
         let templates = move |menu: &NSMenu| if let Some(sheet) = weak.upgrade() { sheet.templates(menu) };
+        let weak = Rc::downgrade(self);
+        let reminds = move |menu: &NSMenu| if let Some(sheet) = weak.upgrade() { sheet.reminds(menu) };
         let items = vec![
             Item::Stretch,
             Item::Press("Delete", "Delete this draft", "trash", act(Self::delete)),
@@ -633,6 +638,7 @@ impl Sheet {
             Item::Press("Insert Picture", "Put a picture into the text", "photo", act(|s| s.choose(true))),
             Item::Press("Attach Files", "Attach files (\u{21e7}\u{2318}A)", "paperclip", act(|s| s.choose(false))),
             Item::Space,
+            Item::Menu("Remind Me", "bell", Rc::new(reminds)),
             Item::Press("Send Later", "Send later", "clock", act(Self::ask_later)),
             Item::Main("Send", "Send (\u{2318}\u{21a9})", "paperplane.fill", act(|s| s.send(None))),
         ];
@@ -832,8 +838,10 @@ impl Sheet {
                 with_mails(|mails| {
                     self.thread.set(mails.about(mail).map(|(_, thread, ..)| thread));
                     self.later.set(mails.scheduled(&self.marker.borrow()));
+                    self.remind.set(mails.reminds(&self.marker.borrow()));
                 });
                 self.written.set(true);
+                self.tell_remind();
                 if let Some(when) = self.later.get() {
                     self.window.setTitle(&NSString::from_str(&format!("Leaves {}", when::in_mail((when / 1000) as u32, when::now()))));
                 }
@@ -1081,7 +1089,7 @@ impl Sheet {
         let letter = Letter { from: person(name, address), to, cc, bcc, subject: self.subject.stringValue().to_string(), html, files, origin: self.origin.borrow().clone() };
         let marker = self.marker.borrow().clone();
         let raw = letter.raw(&marker, when::now());
-        Paper { account: *account, marker, raw, thread: self.thread.get(), old: self.old.get() && !self.written_here.get() }
+        Paper { account: *account, marker, raw, thread: self.thread.get(), old: self.old.get() && !self.written_here.get(), remind: self.remind.get() }
     }
 
     fn write(&self, after: Option<i64>) {
@@ -1223,6 +1231,10 @@ impl Sheet {
 
     fn leave(&self, after: Option<i64>) {
         let wait = settings::with(|settings| settings.undo_send_delay).clamp(0, 60);
+        if let Some(when) = after && self.remind.get() > 0 {
+            // The days to answer begin when it goes out.
+            self.remind.set(self.remind.get().saturating_add(u32::try_from((when - milliseconds()) / 1000).unwrap_or(0)));
+        }
         self.leaves.set(after.unwrap_or_else(|| milliseconds() + wait * 1000));
         self.write(Some(self.leaves.get()));
         self.away.set(true);
@@ -1243,7 +1255,7 @@ impl Sheet {
 
     fn ask_later(&self) {
         let marker = self.marker.borrow().clone();
-        crate::moment::ask(&self.window, "Send Later", "Schedule", settings::with(|settings| (settings.later, settings.later_day)), move |when| if let Some(sheet) = find(&marker) { sheet.send(Some(i64::from(when) * 1000)) });
+        crate::moment::ask(&self.window, "Send Later", "Schedule", settings::with(|settings| when::choices(when::now(), settings.later, settings.later_day)), move |when| if let Some(sheet) = find(&marker) { sheet.send(Some(i64::from(when) * 1000)) });
     }
 
     fn given(&self, given: Given) {
@@ -1384,11 +1396,38 @@ impl Sheet {
         self.fill(menu, TEMPLATE, &names);
     }
 
+    /// How long the others may take to answer.
+    fn reminds(&self, menu: &NSMenu) {
+        let head = NSMenuItem::new(self.mtm);
+        head.setTitle(&NSString::from_str("Remind Me if Nobody Answers"));
+        head.setEnabled(false);
+        menu.addItem(&head);
+        let times = crate::deed::answer_times();
+        let mut names: Vec<String> = times.iter().map(|(name, time, _)| format!("{name}, {time}")).collect();
+        names.push("No Reminder".into());
+        self.fill(menu, REMIND, &names);
+        let now = times.iter().position(|one| one.2 == self.remind.get()).or((self.remind.get() == 0).then_some(times.len()));
+        if let Some(item) = now.and_then(|n| menu.itemWithTag(REMIND + n as isize)) {
+            item.setState(objc2_app_kit::NSControlStateValueOn);
+        }
+    }
+
+    fn tell_remind(&self) {
+        let until = self.remind.get();
+        let text = if until == 0 { String::new() } else { format!("Reminder {} if nobody answers", when::in_mail(until, when::now())) };
+        self.window.setSubtitle(&NSString::from_str(&text));
+    }
+
     fn picked(&self, tag: isize) {
         let n = (tag % 100) as usize;
         match tag / 100 * 100 {
             FONT => self.text.dress(&|look| look.family = if n == 0 { String::new() } else { FONTS[n].into() }),
             SIZE => self.text.dress(&|look| look.size = Some(SIZES[n]).filter(|size| *size != 14)),
+            REMIND => {
+                self.remind.set(crate::deed::answer_times().get(n).map_or(0, |one| one.2));
+                self.version.set(self.version.get() + 1);
+                self.tell_remind();
+            }
             TEMPLATE => {
                 let Some(one) = settings::with(|settings| settings.templates.get(n).cloned()) else { return };
                 if self.subject.stringValue().length() == 0 {

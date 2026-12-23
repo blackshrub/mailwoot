@@ -92,6 +92,8 @@ pub struct Paper {
     pub thread: Option<u64>,
     /// It was a draft at Gmail before this program knew it.
     pub old: bool,
+    /// When the person wants to be told if nobody has answered, in seconds since 1970. 0 for not.
+    pub remind: u32,
 }
 
 /// Takes the mail, or nothing if it cannot be had now.
@@ -373,7 +375,7 @@ impl Worker {
     pub fn round(&mut self, now: i64) -> Result<i64> {
         self.tell_doing(now)?;
         let mut wake = now + HOUR;
-        let (back, next) = self.store.back((now / 1000) as u32)?;
+        let (back, next) = self.store.back((now / 1000) as u32, |account| self.each.iter().find(|own| own.account.id == account).map_or(0, |own| own.sync.checked / 1000))?;
         if !back.is_empty() {
             self.hurry(None);
             (self.around.tell)(Tell::Back(back));
@@ -539,9 +541,9 @@ impl Worker {
                 }
             }
             Event::Write(paper, after) => {
-                let Paper { account, marker, raw, thread, old } = paper;
+                let Paper { account, marker, raw, thread, old, remind } = paper;
                 let late = self.gone.contains(&(account, marker.clone()));
-                if late || self.store.write(&Written { account, raw: &raw, marker: &marker, thread, old }, after)?.is_none() {
+                if late || self.store.write(&Written { account, raw: &raw, marker: &marker, thread, old, remind }, after)?.is_none() {
                     (self.around.tell)(Tell::Late(marker));
                 }
                 self.hurry(Some(account));
@@ -731,6 +733,11 @@ impl Worker {
                     news.changed.push(mail);
                 }
             }
+        }
+        let came: Vec<Mail> = news.changed.iter().filter(|mail| news.new.contains(&mail.id)).cloned().collect();
+        for mail in self.store.answered(&came)? {
+            news.changed.retain(|one| one.id != mail.id);
+            news.changed.push(mail);
         }
         news.new.retain(|id| news.changed.iter().any(|mail| mail.id == *id && is_news(mail)));
         for post in std::mem::take(&mut news.posts) {

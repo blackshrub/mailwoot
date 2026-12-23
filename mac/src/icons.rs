@@ -75,7 +75,7 @@ icons! {
     picture "attachment-img" "photo"  other "attachment-other" "doc"  spam "junk" "exclamationmark.octagon"  warning "junk" "exclamationmark.triangle.fill"
     unread "unread" "envelope.badge"  trash "trash" "trash"  more "more" "ellipsis"
     popout "popout" "arrow.up.forward.square"  inbox "inbox" "tray"  today "today" "calendar"
-    flag "flag" "flag"  pin "pin" "pin"  snoozed "snoozed" "clock"
+    flag "flag" "flag"  pin "pin" "pin"  snoozed "snoozed" "clock"  remind "preference-notifications" "bell"
     drafts "drafts" "doc"  search "search" "magnifyingglass"  read "read" "envelope.open"
     archive "archive" "archivebox"  email "email" "envelope.fill"  close "close" "xmark"
     sent "sent" "paperplane"  reply "reply" "arrowshape.turn.up.left"  forward "forward" "arrowshape.turn.up.right"

@@ -128,19 +128,22 @@ const TABLES: &str = "
         trouble TEXT NOT NULL DEFAULT '',
         wish INTEGER NOT NULL DEFAULT 0,
         version INTEGER NOT NULL DEFAULT 1,
-        known INTEGER NOT NULL DEFAULT 0
+        known INTEGER NOT NULL DEFAULT 0,
+        remind INTEGER NOT NULL DEFAULT 0
     );
     -- Whom the person deals with, counted when a mail comes in.
     CREATE TABLE people (address TEXT PRIMARY KEY, name TEXT NOT NULL, sent INTEGER NOT NULL, received INTEGER NOT NULL, last INTEGER NOT NULL) WITHOUT ROWID;
-    -- When a mail that was put off comes back, in seconds since 1970. It counts for as long as the mail has the flag.
+    -- When a mail that was put off comes back, or one that waits for an answer, in seconds since 1970. It counts for as long as the mail has the flag.
     CREATE TABLE later (mail INTEGER PRIMARY KEY REFERENCES mails (id) ON DELETE CASCADE, until INTEGER NOT NULL);
+    -- Mails that just went out and are not among `mails` yet. The person wants to be told at this time if nobody has answered.
+    CREATE TABLE wait (account INTEGER NOT NULL, gmail INTEGER NOT NULL, until INTEGER NOT NULL, PRIMARY KEY (account, gmail)) WITHOUT ROWID;
     -- How to leave the list that a mail came from.
     CREATE TABLE leave (mail INTEGER PRIMARY KEY REFERENCES mails (id) ON DELETE CASCADE, how TEXT NOT NULL);
     -- Mails that do not come from the place that their sender names, as the mail service found.
     CREATE TABLE unproven (mail INTEGER PRIMARY KEY REFERENCES mails (id) ON DELETE CASCADE);
     -- Mails whose words are not safely in the word index yet.
     CREATE TABLE unread_words (mail INTEGER PRIMARY KEY REFERENCES mails (id) ON DELETE CASCADE);
-    PRAGMA user_version = 5;";
+    PRAGMA user_version = 6;";
 
 /// From the first version to the second: mails that are still being written.
 const DRAFTS: &str = "ALTER TABLE outbox ADD COLUMN wish INTEGER NOT NULL DEFAULT 0;
@@ -160,6 +163,11 @@ const UNPROVEN: &str = "CREATE TABLE unproven (mail INTEGER PRIMARY KEY REFERENC
 /// To the fifth: a flag on what came through a list. 2048 is `LIST`, and 16 is `SENT`.
 const LISTS: &str = "UPDATE mails SET flags = flags | 2048 WHERE flags & 16 = 0 AND id IN (SELECT mail FROM leave);
     PRAGMA user_version = 5;";
+
+/// To the sixth: waiting for an answer.
+const WAITING: &str = "ALTER TABLE outbox ADD COLUMN remind INTEGER NOT NULL DEFAULT 0;
+    CREATE TABLE wait (account INTEGER NOT NULL, gmail INTEGER NOT NULL, until INTEGER NOT NULL, PRIMARY KEY (account, gmail)) WITHOUT ROWID;
+    PRAGMA user_version = 6;";
 
 /// The law of the United States gives a sender ten working days to take somebody off a list. Who writes after that did not do it.
 pub const PATIENCE: u32 = 14 * 86_400;
@@ -195,11 +203,12 @@ impl Store {
         db.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON; PRAGMA mmap_size = 268435456;")?;
         match db.pragma_query_value(None, "user_version", |row| row.get(0))? {
             0 => db.execute_batch(&format!("BEGIN; {TABLES} COMMIT;"))?,
-            1 => db.execute_batch(&format!("BEGIN; {DRAFTS} {LATER} {UNPROVEN} {LISTS} COMMIT;"))?,
-            2 => db.execute_batch(&format!("BEGIN; {LATER} {UNPROVEN} {LISTS} COMMIT;"))?,
-            3 => db.execute_batch(&format!("BEGIN; {UNPROVEN} {LISTS} COMMIT;"))?,
-            4 => db.execute_batch(&format!("BEGIN; {LISTS} COMMIT;"))?,
-            5 => {}
+            1 => db.execute_batch(&format!("BEGIN; {DRAFTS} {LATER} {UNPROVEN} {LISTS} {WAITING} COMMIT;"))?,
+            2 => db.execute_batch(&format!("BEGIN; {LATER} {UNPROVEN} {LISTS} {WAITING} COMMIT;"))?,
+            3 => db.execute_batch(&format!("BEGIN; {UNPROVEN} {LISTS} {WAITING} COMMIT;"))?,
+            4 => db.execute_batch(&format!("BEGIN; {LISTS} {WAITING} COMMIT;"))?,
+            5 => db.execute_batch(&format!("BEGIN; {WAITING} COMMIT;"))?,
+            6 => {}
             newer => return Err(rusqlite::Error::IntegralValueOutOfRange(0, newer)),
         }
         Ok(Self(db))
@@ -345,6 +354,12 @@ impl Store {
         }
         senders.sort_by_key(|one| (std::cmp::Reverse(one.lately), std::cmp::Reverse(one.last)));
         Ok(senders)
+    }
+
+    /// Until when the person waits for an answer to this mail.
+    pub fn waits(&self, mail: u32) -> Option<u32> {
+        let mut until = self.0.prepare_cached("SELECT until FROM later JOIN mails ON id = mail WHERE mail = ? AND flags & 4096").ok()?;
+        until.query_row([mail], |row| row.get(0)).ok()
     }
 
     pub fn is_unproven(&self, mail: u32) -> bool {
@@ -626,12 +641,12 @@ mod tests {
     fn an_older_store_learns_about_drafts() {
         let path = std::env::temp_dir().join(format!("email-older-{}.db", std::process::id()));
         let store = Store::open(&path).unwrap();
-        store.0.execute_batch("ALTER TABLE outbox DROP COLUMN wish; ALTER TABLE outbox DROP COLUMN version; ALTER TABLE outbox DROP COLUMN known; PRAGMA user_version = 1;
-            DROP TABLE later; DROP TABLE leave; DROP TABLE unproven;
+        store.0.execute_batch("ALTER TABLE outbox DROP COLUMN wish; ALTER TABLE outbox DROP COLUMN version; ALTER TABLE outbox DROP COLUMN known; ALTER TABLE outbox DROP COLUMN remind; PRAGMA user_version = 1;
+            DROP TABLE later; DROP TABLE leave; DROP TABLE unproven; DROP TABLE wait;
             INSERT INTO outbox (account, after, marker, raw, thread) VALUES (1, 0, 'old@mail.example', x'41', '');").unwrap();
         drop(store);
         let mut store = Store::open(&path).unwrap();
-        let written = |marker| crate::outbox::Written { account: 1, raw: b"B", marker, thread: None, old: false };
+        let written = |marker| crate::outbox::Written { account: 1, raw: b"B", marker, thread: None, old: false, remind: 0 };
         // The mail that waited is still to be sent, and a draft has room beside it.
         assert_eq!(store.0.query_row("SELECT wish FROM outbox", [], |row| row.get(0)), Ok(0));
         assert_eq!(store.write(&written("new@mail.example"), None).unwrap(), Some(2));

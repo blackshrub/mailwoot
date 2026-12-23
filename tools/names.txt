@@ -1,0 +1,31 @@
+# Names that are often misused, beside the ones that come with the app (engine/src/doubt.rs). A company and the places that belong to it. A place that
+# carries the name, such as revolut.com, needs no word here. With @ it is a place that is often imitated. No names that people have too.
+# After a change: tools/names.sh
+Bank Permata: permatabank.co.id permatabank.com
+Bank Danamon: danamon.co.id
+Bank Tabungan Negara: btn.co.id
+OCBC: ocbcnisp.com
+Maybank: maybank2u.com maybank2u.com.my
+SeaBank: seabank.co.id
+LinkAja: linkaja.id
+Lazada:
+Blibli:
+HSBC:
+Barclays:
+Revolut:
+Santander:
+Airbnb:
+Steam Support: steampowered.com
+Geek Squad: bestbuy.com
+MetaMask:
+Trust Wallet:
+USPS:
+@Barclays
+@Revolut
+@Santander
+@Airbnb
+@Lazada
+@Blibli
+@MetaMask
+@TrustWallet
+@Steampowered

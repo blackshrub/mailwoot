@@ -2,9 +2,10 @@
 //! word, a name that shows another address, and a check of the sender that failed at the mail service. It says so only when there is a good reason,
 //! because a warning that comes often is not read.
 use std::collections::{HashMap, HashSet};
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock, RwLock};
 
 use crate::guard::owned;
+use crate::logo::{Logos, Print};
 use crate::people::{Person, is_machine};
 use crate::words::split;
 
@@ -17,13 +18,15 @@ pub enum Doubt {
     /// The name shows this address, but the mail comes from another one.
     SaysOther { said: String, from: String },
     /// The name is that of a company, and the address belongs to somebody else.
-    NotFrom { company: &'static str, place: String },
+    NotFrom { company: String, place: String },
     /// The person writes with somebody of this name at another address.
     OtherAddress { name: String, known: String, from: String },
     /// A company that writes regularly has this name, and writes from another place.
     OtherPlace { name: String, known: String, place: String },
     /// The mail shows the sign of a company that it does not come from.
     Shows { company: String, place: String },
+    /// Its first picture is the logo of a place that the person knows.
+    Wears { known: String, place: String },
     /// It claims to be a company or an office, and writes from an address that anybody can make.
     Private { name: String, place: String },
     /// The mail service checked whether the mail comes from the place that it names, and it does not.
@@ -165,9 +168,78 @@ fn plain(name: &str) -> String {
     name.replace(' ', "").to_lowercase()
 }
 
-/// The names of all companies by their shape. A short name has too many neighbours that mean nothing by it.
-static SHAPES: LazyLock<HashMap<String, &'static str>> =
-    LazyLock::new(|| COMPANIES.iter().map(|(name, _, _)| *name).chain(PLACES).filter(|name| name.len() > 4).map(|name| (shape(&plain(name)), name)).collect());
+struct Company {
+    name: String,
+    /// Its words, by their shapes.
+    words: Vec<String>,
+    /// Places that belong to it beside the ones that carry its name.
+    places: Vec<String>,
+}
+
+impl Company {
+    fn owns(&self, place: &str) -> bool {
+        plain(&self.name) == label(place) || self.places.iter().any(|own| own == place)
+    }
+}
+
+/// Everybody whose name is often misused: the lists above, and what the website added to them since this version was made.
+pub struct Names {
+    companies: Vec<Company>,
+    /// All of them and the imitated places by their shape. A short name has too many neighbours that mean nothing by it.
+    shapes: HashMap<String, String>,
+}
+
+static NOW: RwLock<Option<Arc<Names>>> = RwLock::new(None);
+
+impl Default for Names {
+    fn default() -> Self {
+        Self::with("")
+    }
+}
+
+impl Names {
+    /// Each line of `more` is a company and the places that belong to it, "Harbor Bank: harborbank.example hb.example", or with "@" before it a place that
+    /// is often imitated. A line can only add: nobody can take a name out of the lists above.
+    pub fn with(more: &str) -> Self {
+        let mut all = Self { companies: vec![], shapes: HashMap::new() };
+        COMPANIES.iter().for_each(|(name, _, places)| all.add(name, places.iter().copied()));
+        PLACES.iter().for_each(|name| all.shape(name));
+        for line in more.lines().take(5000).map(str::trim).filter(|line| !line.starts_with('#')) {
+            let (name, places) = line.split_once(':').unwrap_or((line, ""));
+            match name.strip_prefix('@') {
+                _ if !(3..60).contains(&name.len()) => {}
+                Some(place) => all.shape(place),
+                None => all.add(name.trim(), places.split_whitespace()),
+            }
+        }
+        all
+    }
+
+    /// Takes the names of the website from now on.
+    pub fn learn(more: &str) {
+        NOW.write().unwrap_or_else(|broken| broken.into_inner()).replace(Arc::new(Self::with(more)));
+    }
+
+    fn now() -> Arc<Self> {
+        let now = NOW.read().unwrap_or_else(|broken| broken.into_inner()).clone();
+        now.unwrap_or_default()
+    }
+
+    fn add<'a>(&mut self, name: &str, places: impl Iterator<Item = &'a str>) {
+        let places = places.map(str::to_lowercase);
+        if let Some(known) = self.companies.iter_mut().find(|one| one.name.eq_ignore_ascii_case(name)) {
+            return known.places.extend(places);
+        }
+        self.companies.push(Company { name: name.into(), words: name.split(' ').map(|word| shape(&word.to_lowercase())).collect(), places: places.collect() });
+        self.shape(name);
+    }
+
+    fn shape(&mut self, name: &str) {
+        if name.len() > 4 {
+            self.shapes.insert(shape(&plain(name)), name.into());
+        }
+    }
+}
 
 /// Whether a name is this one, with nothing beside it but words that sound official.
 fn is_named(form: &[String], its: &[String]) -> bool {
@@ -186,9 +258,6 @@ fn sign(body: &str) -> Option<String> {
     body.split("<img").skip(1).take(8).find_map(of)
 }
 
-/// The words of each company, by their shapes.
-static NAMES: LazyLock<Vec<Vec<String>>> = LazyLock::new(|| COMPANIES.iter().map(|(_, words, _)| words.split(' ').map(shape).collect()).collect());
-
 static SIGNS: LazyLock<HashSet<String>> = LazyLock::new(|| OFFICIAL.iter().map(|word| shape(word)).collect());
 
 /// From so many mails on, a place that the person never wrote to is known as well.
@@ -206,12 +275,13 @@ pub struct Known {
     companies: Vec<(Vec<String>, String, String)>,
     /// The places as they are written, and the addresses that the person writes to.
     own: HashSet<String>,
+    names: Arc<Names>,
 }
 
 impl Known {
     /// `people` are those that the person wrote to and those that wrote to them.
     pub fn new(people: &[Person], own: &[String]) -> Self {
-        let mut known = Self::default();
+        let mut known = Self { names: Names::now(), ..Self::default() };
         let place_of = |address: &str| owned(address.to_lowercase().rsplit('@').next().unwrap_or_default()).to_string();
         let mut places: HashMap<String, (u32, u32)> = own.iter().map(|own| (place_of(own), (u32::MAX, 0))).collect();
         for one in people {
@@ -222,7 +292,7 @@ impl Known {
         places.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
         for (place, (sent, _)) in places {
             let form = shape(&seen(label(&place)).unwrap_or_default());
-            let taken = SHAPES.get(&form).is_some_and(|name| plain(name) != label(&place)) || known.places.get(&form).is_some_and(|other| label(other) != label(&place));
+            let taken = known.names.shapes.get(&form).is_some_and(|name| plain(name) != label(&place)) || known.places.get(&form).is_some_and(|other| label(other) != label(&place));
             // Writing often does not make a false place a real one.
             if sent == 0 && taken {
                 continue;
@@ -270,7 +340,7 @@ impl Known {
                 return Some(Doubt::Mixed { place: shown });
             }
             let form = shape(label);
-            let company = SHAPES.get(&form).filter(|name| plain(name) != *label).map(|name| (*name).to_string());
+            let company = self.names.shapes.get(&form).filter(|name| plain(name) != *label).cloned();
             let known = || self.places.get(&form).filter(|known| self::label(known) != label).cloned();
             if let Some(real) = company.or_else(known) {
                 return Some(Doubt::Imitates { place: shown, real });
@@ -283,10 +353,8 @@ impl Known {
             }
         }
         let form: Vec<String> = words(name).iter().map(|word| shape(word)).collect();
-        for ((company, its, places), names) in COMPANIES.iter().zip(&*NAMES) {
-            if is_named(&form, names) && plain(its) != *label && !places.contains(&place) {
-                return Some(Doubt::NotFrom { company, place: shown });
-            }
+        if let Some(company) = self.names.companies.iter().find(|one| is_named(&form, &one.words) && !one.owns(place)) {
+            return Some(Doubt::NotFrom { company: company.name.clone(), place: shown });
         }
         if !self.own.contains(place)
             && let Some((_, name, known)) = self.companies.iter().find(|(its, _, known)| is_named(&form, its) && self::label(known) != label)
@@ -307,13 +375,31 @@ impl Known {
         !self.own.contains(&address) && address.rsplit('@').next().is_some_and(|place| !self.own.contains(owned(place)) || FREE.contains(&owned(place)))
     }
 
+    /// The place of an address that is known well enough to learn its logo.
+    pub fn place_with_logo(&self, address: &str) -> Option<String> {
+        let address = address.to_lowercase();
+        let place = owned(address.rsplit('@').next()?);
+        (self.own.contains(place) && !FREE.contains(&place)).then(|| place.to_string())
+    }
+
+    /// Whether the first picture in the mail of a stranger is the logo of somebody else. Who passes a mail on shows the logo that is in it.
+    pub fn wears(&self, logos: &Logos, print: Print, address: &str, subject: &str) -> Option<Doubt> {
+        let small = subject.trim_start().to_lowercase();
+        if ["fwd:", "fw:", "wg:", "tr:", "rv:", "i:", "enc:", "re:", "aw:"].iter().any(|sign| small.starts_with(sign)) || !self.is_stranger(address) {
+            return None;
+        }
+        let address = address.to_lowercase();
+        let place = owned(address.rsplit('@').next()?);
+        let known = logos.whose(print, place).filter(|known| self.own.contains(*known) && label(known) != label(place))?;
+        Some(Doubt::Wears { known: known.into(), place: place.split('.').map(seen).collect::<Option<Vec<_>>>()?.join(".") })
+    }
+
     /// Whether the mail of a stranger shows the sign of a company that it does not come from.
     pub fn shows(&self, body: &str, address: &str) -> Option<Doubt> {
         let address = address.to_lowercase();
         let place = owned(address.rsplit('@').next()?);
         let form: Vec<String> = words(&sign(body)?).iter().map(|word| shape(word)).collect();
-        let listed = COMPANIES.iter().zip(&*NAMES).filter(|((name, ..), _)| !EVERYWHERE.contains(name));
-        let listed = listed.filter(|((_, its, places), _)| plain(its) != label(place) && !places.contains(&place)).find(|(_, names)| is_named(&form, names)).map(|((name, ..), _)| (*name).to_string());
+        let listed = self.names.companies.iter().filter(|one| !EVERYWHERE.contains(&&*one.name) && !one.owns(place)).find(|one| is_named(&form, &one.words)).map(|one| one.name.clone());
         let learned = || self.companies.iter().find(|(its, _, known)| label(known) != label(place) && is_named(&form, its)).map(|(_, name, _)| name.clone());
         let place = place.split('.').map(seen).collect::<Option<Vec<_>>>()?.join(".");
         listed.or_else(learned).map(|company| Doubt::Shows { company, place })
@@ -351,7 +437,7 @@ mod tests {
         assert_eq!(of("Ana Reyes", "ana@studi0norte.example"), Some(Doubt::Imitates { place: "studi0norte.example".into(), real: "studionorte.example".into() }));
         assert!(matches!(of("", "a@harb0rgoods.example"), Some(Doubt::Imitates { .. })));
         assert_eq!(of("ceo@bank.example", "x@gmail.com"), Some(Doubt::SaysOther { said: "ceo@bank.example".into(), from: "x@gmail.com".into() }));
-        assert_eq!(of("PayPal Support", "x@secure-login.example"), Some(Doubt::NotFrom { company: "PayPal", place: "secure-login.example".into() }));
+        assert_eq!(of("PayPal Support", "x@secure-login.example"), Some(Doubt::NotFrom { company: "PayPal".into(), place: "secure-login.example".into() }));
         assert!(matches!(of("Pаypal", "x@secure-login.example"), Some(Doubt::NotFrom { .. })), "a Cyrillic letter in the name");
         assert!(matches!(of("BCA", "info@bca-promo.example"), Some(Doubt::NotFrom { .. })));
         for name in ["PT Bank Central Asia Tbk", "Halo BCA", "Tim Keamanan Tokopedia", "Security PayPal", "PayPal Inc.", "DHL Express", "Layanan Nasabah Bank Mandiri", "BPJS Kesehatan"] {
@@ -410,5 +496,15 @@ mod tests {
         let of = |how: &str| format!("mx.google.com;\r\n dkim=pass header.i=@a.example;\r\n spf=pass smtp.mailfrom=a@a.example;\r\n dmarc={how} (p=NONE sp=NONE dis=NONE) header.from=b.example");
         assert!(failed(&of("fail"), "") && !failed(&of("pass"), "") && !failed(&of("fail"), "<list.example>") && !failed("", ""));
         assert!(!failed(&format!("{}; arc=pass (i=1)", of("fail")), "") && failed(&of("fail").replace("p=NONE", "p=REJECT"), "<list.example>"));
+    }
+
+    #[test]
+    fn learns_more_names_and_never_forgets_one() {
+        let known = Known { names: Arc::new(Names::with("# added later\nHarbor Bank: harborbank.example hb.example\n@Riverpost\nPayPal: paypal-mail.example\n:x\n")), ..Known::default() };
+        assert!(matches!(known.doubt("Harbor Bank", "x@elsewhere.example", false), Some(Doubt::NotFrom { company, .. }) if company == "Harbor Bank"));
+        assert_eq!(known.doubt("Harbor Bank Support", "x@hb.example", false), None);
+        assert!(matches!(known.doubt("Post", "x@rlverpost.example", false), Some(Doubt::Imitates { real, .. }) if real == "Riverpost"));
+        assert_eq!(known.doubt("PayPal", "x@paypal-mail.example", false), None, "a new place of a known company");
+        assert!(known.doubt("PayPal", "x@elsewhere.example", false).is_some() && known.doubt("Netflix", "x@elsewhere.example", false).is_some());
     }
 }

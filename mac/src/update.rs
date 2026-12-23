@@ -169,6 +169,7 @@ pub fn watch() {
     fn round() {
         if settings::with(|settings| settings.auto_update) {
             check();
+            crate::names::fetch();
         }
         later(AGAIN);
     }
@@ -200,7 +201,7 @@ pub fn check() {
     });
 }
 
-fn get(url: &str) -> Result<Option<Vec<u8>>, &'static str> {
+pub fn get(url: &str) -> Result<Option<Vec<u8>>, &'static str> {
     // Only a trial has such an address.
     if let Some(path) = url.strip_prefix("file://") {
         return if option("--updates").is_some() { std::fs::read(path).map(Some).map_err(|_| "The file of this trial is not there.") } else { Ok(None) };

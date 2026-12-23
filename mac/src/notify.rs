@@ -84,16 +84,23 @@ fn next() {
         1..5 => (Some(waiting.remove(0)), waiting.len()),
         many => {
             waiting.clear();
-            show("many", &format!("{many} Unread Messages"), "", "");
+            show("many", &format!("{many} Unread Messages"), "", "", "");
             (None, 0)
         }
     });
     if let Some(mail) = one {
         crate::with_mails(|mails| {
-            if let Some((from, subject, preview)) = mails.brief(mail) {
+            if let Some((to, subject)) = mails.unanswered(mail) {
+                show(&mail.to_string(), "No answer yet", &to, &subject, "mail");
+            } else if let Some((from, subject, preview)) = mails.brief(mail) {
+                let fake = mails.is_fake(mail);
+                let code = mails.code(mail).filter(|_| !fake);
                 let (subtitle, body) = if subject.is_empty() { (preview, String::new()) } else { (subject, preview) };
-                let from = if mails.is_fake(mail) { format!("Possibly fake: {from}") } else { from };
-                show(&mail.to_string(), &from, &subtitle, &body);
+                let from = if fake { format!("Possibly fake: {from}") } else { from };
+                match code {
+                    Some(code) => show(&mail.to_string(), &from, &format!("Your code is {code}"), &subtitle, "code"),
+                    None => show(&mail.to_string(), &from, &subtitle, &body, "mail"),
+                }
             }
         });
     }
@@ -104,7 +111,8 @@ fn next() {
     }
 }
 
-fn show(id: &str, title: &str, subtitle: &str, body: &str) {
+/// `kind` says what macOS offers beside it.
+fn show(id: &str, title: &str, subtitle: &str, body: &str, kind: &str) {
     // SAFETY: the types are the ones in Apple's documentation.
     unsafe {
         let content: Retained<NSObject> = msg_send![class!(UNMutableNotificationContent), new];
@@ -112,9 +120,7 @@ fn show(id: &str, title: &str, subtitle: &str, body: &str) {
         let () = msg_send![&content, setTitle: &*NSString::from_str(title)];
         let () = msg_send![&content, setSubtitle: &*NSString::from_str(subtitle)];
         let () = msg_send![&content, setBody: &*NSString::from_str(body)];
-        if id.bytes().all(|letter| letter.is_ascii_digit()) {
-            let () = msg_send![&content, setCategoryIdentifier: &*NSString::from_str("mail")];
-        }
+        let () = msg_send![&content, setCategoryIdentifier: &*NSString::from_str(kind)];
         if settings::with(|settings| settings.notification_sound) {
             let () = msg_send![&content, setSound: &*sound];
         }
@@ -127,35 +133,43 @@ fn show(id: &str, title: &str, subtitle: &str, body: &str) {
 
 /// This account gets no mail until the person signs in again, and there is no window that could say so.
 pub fn lost(address: &str) {
-    show("sign in", "Sign in again", address, "Until then no new mail comes for this account.");
+    show("sign in", "Sign in again", address, "Until then no new mail comes for this account.", "");
 }
 
-/// What the person can do with a mail without opening the app.
-const ACTIONS: [(&str, &str); 2] = [("read", "Mark as Read"), ("archive", "Archive")];
+/// What the person can do with a mail without opening the app. A single one stands on the notification itself, so a code has nothing beside it.
+const ACTIONS: [(&str, &[(&str, &str)]); 2] = [("mail", &[("read", "Mark as Read"), ("archive", "Archive")]), ("code", &[("copy", "Copy Code")])];
 
 fn offer_actions() {
     // SAFETY: the types are the ones in Apple's documentation.
     unsafe {
-        let actions = ACTIONS.map(|(id, title)| -> Retained<NSObject> {
-            msg_send![class!(UNNotificationAction), actionWithIdentifier: &*NSString::from_str(id), title: &*NSString::from_str(title), options: 0_usize]
+        let kinds = ACTIONS.map(|(kind, actions)| -> Retained<NSObject> {
+            let actions: Vec<Retained<NSObject>> = actions.iter().map(|(id, title)| {
+                msg_send![class!(UNNotificationAction), actionWithIdentifier: &*NSString::from_str(id), title: &*NSString::from_str(title), options: 0_usize]
+            }).collect();
+            let actions = NSArray::from_retained_slice(&actions);
+            msg_send![class!(UNNotificationCategory), categoryWithIdentifier: &*NSString::from_str(kind), actions: &*actions, intentIdentifiers: &*NSArray::<NSString>::new(), options: 0_usize]
         });
-        let actions = NSArray::from_retained_slice(&actions);
-        let category: Retained<NSObject> = msg_send![
-            class!(UNNotificationCategory), categoryWithIdentifier: &*NSString::from_str("mail"), actions: &*actions, intentIdentifiers: &*NSArray::<NSString>::new(), options: 0_usize
-        ];
-        let all: Retained<NSObject> = msg_send![class!(NSSet), setWithObject: &*category];
+        let all: Retained<NSObject> = msg_send![class!(NSSet), setWithArray: &*NSArray::from_retained_slice(&kinds)];
         let () = msg_send![&center(), setNotificationCategories: &*all];
     }
 }
 
-/// Which of these the person chose. `None` when they clicked the notification itself.
-pub fn chosen(response: &NSObject) -> Option<Action> {
+/// What the person pressed on a notification.
+pub enum Chosen {
+    /// The notification itself.
+    Mail,
+    Act(Action),
+    Copy,
+}
+
+pub fn chosen(response: &NSObject) -> Chosen {
     // SAFETY: a response always has the name of what was chosen.
     let id: Retained<NSString> = unsafe { msg_send![response, actionIdentifier] };
     match &*id.to_string() {
-        "read" => Some(Action::Read),
-        "archive" => Some(Action::Archive),
-        _ => None,
+        "read" => Chosen::Act(Action::Read),
+        "archive" => Chosen::Act(Action::Archive),
+        "copy" => Chosen::Copy,
+        _ => Chosen::Mail,
     }
 }
 

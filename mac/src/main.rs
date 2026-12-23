@@ -19,6 +19,7 @@ mod measure;
 mod mails;
 mod moment;
 mod net;
+mod names;
 mod notify;
 mod gallery;
 mod letters;
@@ -922,9 +923,16 @@ define_class!(
         #[unsafe(method(userNotificationCenter:didReceiveNotificationResponse:withCompletionHandler:))]
         fn clicked(&self, _center: &NSObject, response: &NSObject, done: &Block<dyn Fn()>) {
             let mail = notify::clicked(response);
-            if let (Some(action), Some(mail)) = (notify::chosen(response), mail) {
-                with_mails(|mails| mails.act(&[mail], action));
-                return done.call(());
+            match (notify::chosen(response), mail) {
+                (notify::Chosen::Act(action), Some(mail)) => {
+                    with_mails(|mails| mails.act(&[mail], action));
+                    return done.call(());
+                }
+                (notify::Chosen::Copy, Some(mail)) => {
+                    with_mails(|mails| mails.code(mail).iter().for_each(|code| paper::copy_code(code)));
+                    return done.call(());
+                }
+                _ => {}
             }
             DispatchQueue::main().exec_async(move || {
                 bring();
@@ -1400,7 +1408,7 @@ pub fn menu() {
         ]),
         ("Thread", vec![
             Entry::Deed(Deed::Reply), Entry::Deed(Deed::ReplyAll), Entry::Deed(Deed::Forward), Line, Entry::Deed(Deed::Archive), Entry::Deed(Deed::Flag), Entry::Deed(Deed::Trash), Entry::Deed(Deed::Move),
-            Entry::Deed(Deed::Labels), Entry::Deed(Deed::Snooze), Entry::Deed(Deed::Pin), Line, Entry::Deed(Deed::Read), Do("Mark All as Read\u{2026}", sel!(readAll:), "", none), Entry::Deed(Deed::Spam), Entry::Deed(Deed::Block), Entry::Deed(Deed::Leave), Line,
+            Entry::Deed(Deed::Labels), Entry::Deed(Deed::Snooze), Entry::Deed(Deed::Remind), Entry::Deed(Deed::Pin), Line, Entry::Deed(Deed::Read), Do("Mark All as Read\u{2026}", sel!(readAll:), "", none), Entry::Deed(Deed::Spam), Entry::Deed(Deed::Block), Entry::Deed(Deed::Leave), Line,
             Entry::Deed(Deed::Popout), Entry::Deed(Deed::CopyLink), Entry::Deed(Deed::Pdf), Entry::Deed(Deed::Original),
         ]),
         ("Window", vec![

@@ -49,6 +49,8 @@ pub struct Reader {
     room: Cell<f32>,
     /// With how many pictures each page was asked for last.
     asked: RefCell<HashMap<u32, usize>>,
+    /// Mails whose first picture was looked at, to know whose logo it is.
+    seen_logo: RefCell<HashSet<u32>>,
 }
 
 thread_local! {
@@ -192,7 +194,7 @@ impl Reader {
         let header = window.as_deref().map(|window| Header::new(window, None));
         let (scroll, paper) = Paper::new(mtm, area);
         let room = Cell::new(paper.room());
-        Self { scroll, paper, pictures, pages, window, header, finder: RefCell::default(), under: RefCell::default(), stack: RefCell::default(), open: Cell::new(None), all: Cell::new(false), room, asked: RefCell::default() }
+        Self { scroll, paper, pictures, pages, window, header, finder: RefCell::default(), under: RefCell::default(), stack: RefCell::default(), open: Cell::new(None), all: Cell::new(false), room, asked: RefCell::default(), seen_logo: RefCell::default() }
     }
 
     /// The buttons of the toolbar need a conversation to work on.
@@ -216,6 +218,7 @@ impl Reader {
     /// Puts the conversation of a mail on the paper. `all` brings the mails in Trash and Spam with it.
     pub fn show(&self, mail: u32, all: bool) {
         self.all.set(all);
+        self.seen_logo.borrow_mut().clear();
         part("conversation", || crate::with_mails(|mails| self.paper.show(Some(mails.talk(mail, all)), Some(mail))));
         self.bring(true);
     }
@@ -296,7 +299,7 @@ impl Reader {
 
     /// Asks for the pictures of the open mails, and lays a mail out again once more of their sizes are known. Says whether it did.
     pub fn settle(&self) -> Option<u32> {
-        let mut again = None;
+        let (mut again, mut warned) = (None, false);
         for (mail, outside) in self.paper.opened() {
             let Some(page) = self.paper.page(mail).filter(|page| !page.scene.unsure) else { continue };
             self.pictures.fetch(mail, &page.scene.pictures, outside);
@@ -305,6 +308,16 @@ impl Reader {
                 self.ask(mail, sizes);
                 again = Some(mail);
             }
+            if !self.seen_logo.borrow().contains(&mail) && let Some(print) = self.pictures.first(mail, &page.scene.pictures) {
+                self.seen_logo.borrow_mut().insert(mail);
+                let mut warning = None;
+                crate::with_mails(|mails| warning = mails.wears(mail, print));
+                warned |= warning.is_some_and(|warning| self.paper.warn(mail, warning));
+            }
+        }
+        if warned {
+            fade(&self.paper);
+            self.paper.place(false);
         }
         self.pictures.tidy(&seen());
         again
