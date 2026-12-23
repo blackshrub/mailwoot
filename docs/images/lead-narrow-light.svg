@@ -1,0 +1,79 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 404 668" role="img" aria-label="From HTML to finished layout: the nearest rival, PlutoBook, needs 4.7 × as much. The slowest 5 % of mails: the nearest rival, PlutoBook, needs 6 × as much. Memory during that race: the nearest rival, Blitz in Flectar, needs 1.8 × as much. From a key to every result: the nearest rival, FTS5, newest 50, needs 24 × as much. The slowest 5 % of keys: the nearest rival, FTS5, newest 50, needs 44 × as much. Index on disk: the nearest rival, FTS5, needs 1.2 × as much. Building that index: the nearest rival, Tantivy, needs 1.2 × as much. An inbox of 63,251: the nearest rival, SQLite, needs 15 × as much. Unread mail of all accounts: the nearest rival, SQLite, needs 20 × as much" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif">
+<rect width="100%" height="100%" fill="#ffffff"/>
+<path d="M4.0 28V634" stroke="#0a74ea" stroke-opacity="1" stroke-width="4"/>
+<text x="4.0" y="654.0" fill="#1f2328" font-size="13" font-weight="600">Mailwoot, 1 ×</text>
+<path d="M124.0 28V634" stroke="#59636e" stroke-opacity="0.22" stroke-width="1"/>
+<text x="124.0" y="654.0" fill="#59636e" font-size="13" text-anchor="middle">10 ×</text>
+<path d="M243.9 28V634" stroke="#59636e" stroke-opacity="0.22" stroke-width="1"/>
+<text x="243.9" y="654.0" fill="#59636e" font-size="13" text-anchor="middle">100 ×</text>
+<path d="M363.9 28V634" stroke="#59636e" stroke-opacity="0.22" stroke-width="1"/>
+<text x="363.9" y="654.0" fill="#59636e" font-size="13" text-anchor="middle">1,000 ×</text>
+<text x="13.0" y="48.0" fill="#59636e" font-size="14">Showing a mail</text>
+<text x="13.0" y="75.0" fill="#1f2328" font-size="14" font-weight="600">From HTML to finished layout</text>
+<path d="M4 92H173.9" stroke="#59636e" stroke-opacity=".35" stroke-width="2"/>
+<circle cx="173.9" cy="92" r="5.5" fill="#8c959f" stroke="#ffffff" stroke-width="1.5"/>
+<circle cx="132.2" cy="92" r="5.5" fill="#8c959f" stroke="#ffffff" stroke-width="1.5"/>
+<circle cx="123.5" cy="92" r="5.5" fill="#8c959f" stroke="#ffffff" stroke-width="1.5"/>
+<circle cx="119.9" cy="92" r="5.5" fill="#8c959f" stroke="#ffffff" stroke-width="1.5"/>
+<circle cx="112.0" cy="92" r="5.5" fill="#8c959f" stroke="#ffffff" stroke-width="1.5"/>
+<circle cx="101.4" cy="92" r="5.5" fill="#8c959f" stroke="#ffffff" stroke-width="1.5"/>
+<circle cx="84.7" cy="92" r="5.5" fill="#8c959f" stroke="#ffffff" stroke-width="1.5"/>
+<text x="400" y="75" text-anchor="end" font-size="14" fill="#59636e">PlutoBook <tspan fill="#1f2328" font-weight="600">4.7 ×</tspan></text>
+<text x="13.0" y="129.0" fill="#1f2328" font-size="14" font-weight="600">The slowest 5 % of mails</text>
+<path d="M4 146H169.1" stroke="#59636e" stroke-opacity=".35" stroke-width="2"/>
+<circle cx="169.1" cy="146" r="5.5" fill="#8c959f" stroke="#ffffff" stroke-width="1.5"/>
+<circle cx="124.0" cy="146" r="5.5" fill="#8c959f" stroke="#ffffff" stroke-width="1.5"/>
+<circle cx="119.2" cy="146" r="5.5" fill="#8c959f" stroke="#ffffff" stroke-width="1.5"/>
+<circle cx="113.8" cy="146" r="5.5" fill="#8c959f" stroke="#ffffff" stroke-width="1.5"/>
+<circle cx="113.6" cy="146" r="5.5" fill="#8c959f" stroke="#ffffff" stroke-width="1.5"/>
+<circle cx="107.7" cy="146" r="5.5" fill="#8c959f" stroke="#ffffff" stroke-width="1.5"/>
+<circle cx="97.7" cy="146" r="5.5" fill="#8c959f" stroke="#ffffff" stroke-width="1.5"/>
+<text x="400" y="129" text-anchor="end" font-size="14" fill="#59636e">PlutoBook <tspan fill="#1f2328" font-weight="600">6 ×</tspan></text>
+<text x="13.0" y="183.0" fill="#1f2328" font-size="14" font-weight="600">Memory during that race</text>
+<path d="M4 200H50.6" stroke="#59636e" stroke-opacity=".35" stroke-width="2"/>
+<circle cx="50.6" cy="200" r="5.5" fill="#8c959f" stroke="#ffffff" stroke-width="1.5"/>
+<circle cx="42.8" cy="200" r="5.5" fill="#8c959f" stroke="#ffffff" stroke-width="1.5"/>
+<circle cx="39.9" cy="200" r="5.5" fill="#8c959f" stroke="#ffffff" stroke-width="1.5"/>
+<circle cx="33.2" cy="200" r="5.5" fill="#8c959f" stroke="#ffffff" stroke-width="1.5"/>
+<text x="400" y="183" text-anchor="end" font-size="14" fill="#59636e">Blitz in Flectar <tspan fill="#1f2328" font-weight="600">1.8 ×</tspan></text>
+<text x="13.0" y="248.0" fill="#59636e" font-size="14">Searching 230,000 mails</text>
+<text x="13.0" y="275.0" fill="#1f2328" font-size="14" font-weight="600">From a key to every result</text>
+<path d="M4 292H373.8" stroke="#59636e" stroke-opacity=".35" stroke-width="2"/>
+<circle cx="373.8" cy="292" r="5.5" fill="#8c959f" stroke="#ffffff" stroke-width="1.5"/>
+<circle cx="358.2" cy="292" r="5.5" fill="#8c959f" stroke="#ffffff" stroke-width="1.5"/>
+<circle cx="330.2" cy="292" r="5.5" fill="#8c959f" stroke="#ffffff" stroke-width="1.5"/>
+<circle cx="305.3" cy="292" r="5.5" fill="#8c959f" stroke="#ffffff" stroke-width="1.5"/>
+<circle cx="170.6" cy="292" r="5.5" fill="#8c959f" stroke="#ffffff" stroke-width="1.5"/>
+<text x="400" y="275" text-anchor="end" font-size="14" fill="#59636e">FTS5, newest 50 <tspan fill="#1f2328" font-weight="600">24 ×</tspan></text>
+<text x="13.0" y="329.0" fill="#1f2328" font-size="14" font-weight="600">The slowest 5 % of keys</text>
+<path d="M4 346H381.3" stroke="#59636e" stroke-opacity=".35" stroke-width="2"/>
+<circle cx="381.3" cy="346" r="5.5" fill="#8c959f" stroke="#ffffff" stroke-width="1.5"/>
+<circle cx="324.0" cy="346" r="5.5" fill="#8c959f" stroke="#ffffff" stroke-width="1.5"/>
+<circle cx="255.1" cy="346" r="5.5" fill="#8c959f" stroke="#ffffff" stroke-width="1.5"/>
+<circle cx="216.3" cy="346" r="5.5" fill="#8c959f" stroke="#ffffff" stroke-width="1.5"/>
+<circle cx="201.7" cy="346" r="5.5" fill="#8c959f" stroke="#ffffff" stroke-width="1.5"/>
+<text x="400" y="329" text-anchor="end" font-size="14" fill="#59636e">FTS5, newest 50 <tspan fill="#1f2328" font-weight="600">44 ×</tspan></text>
+<text x="13.0" y="383.0" fill="#1f2328" font-size="14" font-weight="600">Index on disk</text>
+<path d="M4 400H83.4" stroke="#59636e" stroke-opacity=".35" stroke-width="2"/>
+<circle cx="83.4" cy="400" r="5.5" fill="#8c959f" stroke="#ffffff" stroke-width="1.5"/>
+<circle cx="38.1" cy="400" r="5.5" fill="#8c959f" stroke="#ffffff" stroke-width="1.5"/>
+<circle cx="18.9" cy="400" r="5.5" fill="#8c959f" stroke="#ffffff" stroke-width="1.5"/>
+<circle cx="11.8" cy="400" r="5.5" fill="#8c959f" stroke="#ffffff" stroke-width="1.5"/>
+<text x="400" y="383" text-anchor="end" font-size="14" fill="#59636e">FTS5 <tspan fill="#1f2328" font-weight="600">1.2 ×</tspan></text>
+<text x="13.0" y="437.0" fill="#1f2328" font-size="14" font-weight="600">Building that index</text>
+<path d="M4 454H116.2" stroke="#59636e" stroke-opacity=".35" stroke-width="2"/>
+<circle cx="116.2" cy="454" r="5.5" fill="#8c959f" stroke="#ffffff" stroke-width="1.5"/>
+<circle cx="71.1" cy="454" r="5.5" fill="#8c959f" stroke="#ffffff" stroke-width="1.5"/>
+<circle cx="45.9" cy="454" r="5.5" fill="#8c959f" stroke="#ffffff" stroke-width="1.5"/>
+<circle cx="15.5" cy="454" r="5.5" fill="#8c959f" stroke="#ffffff" stroke-width="1.5"/>
+<text x="400" y="437" text-anchor="end" font-size="14" fill="#59636e">Tantivy <tspan fill="#1f2328" font-weight="600">1.2 ×</tspan></text>
+<text x="13.0" y="502.0" fill="#59636e" font-size="14">Listing 21 accounts</text>
+<text x="13.0" y="529.0" fill="#1f2328" font-size="14" font-weight="600">An inbox of 63,251</text>
+<path d="M4 546H145.7" stroke="#59636e" stroke-opacity=".35" stroke-width="2"/>
+<circle cx="145.7" cy="546" r="5.5" fill="#8c959f" stroke="#ffffff" stroke-width="1.5"/>
+<text x="400" y="529" text-anchor="end" font-size="14" fill="#59636e">SQLite <tspan fill="#1f2328" font-weight="600">15 ×</tspan></text>
+<text x="13.0" y="583.0" fill="#1f2328" font-size="14" font-weight="600">Unread mail of all accounts</text>
+<path d="M4 600H159.2" stroke="#59636e" stroke-opacity=".35" stroke-width="2"/>
+<circle cx="159.2" cy="600" r="5.5" fill="#8c959f" stroke="#ffffff" stroke-width="1.5"/>
+<text x="400" y="583" text-anchor="end" font-size="14" fill="#59636e">SQLite <tspan fill="#1f2328" font-weight="600">20 ×</tspan></text>
+</svg>

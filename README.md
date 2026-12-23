@@ -37,40 +37,45 @@ It is young. It reads, writes, sorts and searches your mail today. There is no d
 
 ## The scoreboard
 
-Every metric we have raced, with the closest rival in each:
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/images/lead-narrow-dark.svg">
+  <source media="(max-width: 600px)" srcset="docs/images/lead-narrow-light.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/lead-dark.svg">
+  <img src="docs/images/lead-light.svg" width="896" alt="Nine metrics on one scale, with Mailwoot as the line at the left and every rival as a dot. The nearest rival needs 4.7 times as long for the layout of a mail, 6 times for the slowest 5 %, 1.8 times the memory, 24 times as long for a key, 44 times for the slowest 5 % of keys, 1.2 times the disk, 1.2 times as long to build the index, 15 times for an inbox and 20 times for the unread mail.">
+</picture>
 
-| | Mailwoot | Second place | Our lead |
-| --- | ---: | --- | ---: |
-| **Showing a mail** | | | |
-| From HTML to finished layout | **0.37 ms** | 1.74 ms, PlutoBook | **4.7 × as fast** |
-| The same, for the slowest 5 % of mails | **0.95 ms** | 5.74 ms, PlutoBook | **6 × as fast** |
-| Mails that look as they do in WebKit | **125 of 125** | 121, Chromium | **4 more** |
-| Memory during that race | **20.1 MB** | 35.2 MB, Blitz in Flectar | **43 % less** |
-| **Searching 230,000 mails** | | | |
-| From a key to every result | **0.04 ms** | 1.07 ms, FTS5 for the newest 50 | **24 × as fast** |
-| The same, for the slowest 5 % of keys | **1.06 ms** | 47.09 ms, FTS5 for the newest 50 | **44 × as fast** |
-| Index on disk | **59.1 MB** | 68.6 MB, FTS5 | **14 % smaller** |
-| Building that index | **13.3 s** | 16.6 s, Tantivy | **1.2 × as fast** |
-| **Listing them in 21 accounts** | | | |
-| An inbox of 63,251 conversations | **5.97 ms** | 90.58 ms, SQLite | **15 × as fast** |
-| Unread mail of every account | **2.74 ms** | 53.93 ms, SQLite | **20 × as fast** |
+The blue line is Mailwoot and every dot is a rival. A dot at 10 × needs ten times as much time, memory or disk as we do. No dot is on our side of the line. The tenth metric is how a mail looks, and there [all 125 of ours are right](#speed-is-worth-nothing-if-the-mail-looks-wrong).
 
-Browser engines run in several processes, so they are not in the memory race. These are races between engines on one Linux server. [Whole apps on one Mac](#what-stands-behind-the-line-at-the-top) come next. [How each figure was measured](docs/benchmarks.md)
+These are races between engines on one Linux server. Browser engines run in several processes, so they are not in the memory race. [Whole apps on one Mac](#what-stands-behind-the-line-at-the-top) come next. [Every figure, and how it was measured](docs/benchmarks.md#the-scoreboard)
+
+### First with every single mail
+
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/images/mails-narrow-dark.svg">
+  <source media="(max-width: 600px)" srcset="docs/images/mails-narrow-light.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/mails-dark.svg">
+  <img src="docs/images/mails-light.svg" width="896" alt="125 dots for each of eight layout engines, one for each mail, on a scale from 0.1 to 30 ms. All dots of Mailwoot stand between 0.2 and 1.14 ms. Most of the others stand between 1 and 10 ms, and those of litehtml between 5 and 30.">
+</picture>
+
+Each dot is one of 125 newsletters and receipts, and Mailwoot was the fastest with each of them. Our slowest mail took 1.14 ms. The middle mail of the next engine took 1.74 ms.
 
 ## Numbers without a rival yet
 
 Nobody has stood beside us in these so far. We measure them all the same.
 
-| | |
-| ---: | --- |
-| **22 MB** | of memory with the window closed, while Mailwoot stays ready for your next mail |
-| **250,000** | senders checked in one second, on one core. Each takes 0.004 ms |
-| **0.24 s** | from the start to the first picture, with 60,000 mails in 21 accounts |
-| **2.9 ms** | from a key in the search field to the new list on your Mac. A 120 Hz screen needs 8.3 ms for its next picture |
-| **15.8 ms** | from a click to the next mail. The blink of an eye takes about six times as long |
-| **76&nbsp;of&nbsp;76** | searches done before the screen could draw again, the slowest in 2.1 ms |
-| **4.7 MB** | for the whole program, with its three engines inside |
-| **0** | servers of ours between you and Gmail |
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/images/blink-narrow-dark.svg">
+  <source media="(max-width: 600px)" srcset="docs/images/blink-narrow-light.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/blink-dark.svg">
+  <img src="docs/images/blink-light.svg" width="896" alt="What fits in 100 ms, the blink of an eye: 6 mails opened at 15.8 ms each, 18 folders at 5.5 ms, or 34 searches at 2.9 ms.">
+</picture>
+
+If you could press that fast, a blink would be long enough for six mails, 18 folders or 34 searches. Each block is as wide as the time that Mailwoot took on a MacBook Pro.
+
+- **250,000 senders** checked in one second, on one core. Each takes 0.004 ms
+- **0.24 s** from the start to the first picture, with 60,000 mails in 21 accounts
+- **4.7 MB** for the whole program, with its three engines inside
+- **0 servers** of ours between you and Gmail
 
 [Where each of them comes from](docs/benchmarks.md#figures-without-a-rival)
 
@@ -128,23 +133,53 @@ Nothing is hidden, sorted into another tab or thrown away unless you say so.
 
 ## On a Mac
 
-| MacBook Pro with M4 Pro, 60,000 mails in 21 accounts | |
-| --- | --- |
-| **Memory with the window open**, after reading 60 mails | **57 MB** |
-| **Memory with the window closed**, once you work in another app for two minutes | **22 MB** |
-| From a click to the next mail on the screen | 15.8 ms |
-| From a click to a mail far down the list | 17.4 ms |
-| From a key in the search field to the new list | 2.9 ms |
-| From a click to another folder | 5.5 ms |
-| Pictures missed in 1,440 while reading, scrolling and flinging at 120 Hz | 3 |
-| Pictures missed in 360 while the scroller is dragged through all 60,000 mails | 56 |
-| From the start to the first picture | 0.24 s |
+A MacBook Pro with M4 Pro, 60,000 invented mails in 21 accounts, a screen with 120 pictures a second.
+
+### A search is there in the next picture
+
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/images/frames-narrow-dark.svg">
+  <source media="(max-width: 600px)" srcset="docs/images/frames-narrow-light.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/frames-dark.svg">
+  <img src="docs/images/frames-light.svg" width="896" alt="Times on a Mac beside the pictures of a 120 Hz screen. From a key to the new list: 2.9 ms in the middle, 10.2 at worst. Another folder: 5.5 and 16.7. The next mail: 15.8 and 22.3. A mail far down the list: 17.4 and 24.7.">
+</picture>
+
+The blue bands are the pictures of the screen, one every 8.3 ms. In the middle, a search and a folder are ready for the very next one, and the next mail is ready for the second.
+
+### 22 MB when you close the window
+
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/images/memory-narrow-dark.svg">
+  <source media="(max-width: 600px)" srcset="docs/images/memory-narrow-light.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/memory-dark.svg">
+  <img src="docs/images/memory-light.svg" width="896" alt="Memory from the start on: 38 MB just started, 57 MB after 60 mails, 54 MB with the window covered, 22 MB with the window closed, 41 MB with the window open again. The most at any moment was 85 MB.">
+</picture>
 
 How it gets there: on this screen macOS keeps eight bytes for each pixel that an app draws the usual way. We draw into surfaces of our own, cut so that a part of one colour takes nothing, black on white takes one byte and colour takes four. When you close the window, the app starts itself again without one, in a twentieth of a second, and stays the same app to macOS.
 
-These are the figures of 23 December 2026, with the new look of macOS 27, in a window of 1728 x 1084 points that shows newsletters with their pictures. That morning the same window took 84 MB, and the next mail came after 19.3 ms. Since then the main window has a toolbar of our own, which starts 0.04 s sooner than the one of macOS and takes 7.5 MB less, and several cores draw the text of a mail. Dragging the scroller got worse in that run, from 1 missed picture to 56. Several cores draw the list too since then, and the new figure comes here after the next run on that Mac.
+### 1,440 pictures of scrolling, three missed
 
-The app measured itself, with invented mail and no connection to Gmail. The times are middle values. [How they were taken](docs/benchmarks.md#on-a-mac)
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/images/scroll-narrow-dark.svg">
+  <source media="(max-width: 600px)" srcset="docs/images/scroll-narrow-light.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/scroll-dark.svg">
+  <img src="docs/images/scroll-light.svg" width="896" alt="360 pictures for each way to scroll. Missed: 1 at reading speed, 1 in a quick swipe, 1 in a hard fling, none through an open mail, 56 with the scroller dragged through the whole list.">
+</picture>
+
+Every square is one picture of the screen. The fifth way to scroll is the hard one: the scroller flies through all 60,000 mails, and every row is new in every picture. In this run 56 of 360 came late, after 1 in the run before. Several cores draw the list since then, and the new figure comes here after the next run on that Mac.
+
+### Timed, rebuilt, timed again
+
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/images/versions-narrow-dark.svg">
+  <source media="(max-width: 600px)" srcset="docs/images/versions-narrow-light.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/versions-dark.svg">
+  <img src="docs/images/versions-light.svg" width="896" alt="Eight figures before and after each rebuild. Memory after 60 mails from 84 to 63 to 57 MB. The most memory at once from 143 to 75 to 85 MB. A click to the next mail from 19.3 to 15.8 ms. Start from 277 to 239 ms. The middle search from 1.33 to 2.07 to 0.04 ms. The slowest 5 % of searches from 20.5 to 4.86 to 1.06 ms. Building the index from 40.7 to 17.4 to 13.3 s. The index on disk from 91 to 54.1 to 59.1 MB.">
+</picture>
+
+Not every line goes down each time. In its last step the index grew by 5 MB, and its middle search became 50 times as fast. The first four come from the Mac, the others from the index on our server.
+
+The app measured itself on 23 December 2026, with the look of macOS 27, in a window of 1728 x 1084 points, without a connection to Gmail. [How they were taken](docs/benchmarks.md#on-a-mac)
 
 ## The engine in your mail app
 
@@ -157,18 +192,27 @@ One mail, eight engines, slowed down 1,000 times:
   <img src="docs/images/race-light.svg" width="896" alt="A race from HTML to finished layout. Mailwoot 0.37 ms, PlutoBook 1.74, Blitz 2.4, Blitz in Flectar 2.94, Chromium 3.42, WebKit 3.67, Gecko 4.33, litehtml 9.65.">
 </picture>
 
-| Engine | Found in | One mail | Next to ours | Looks like WebKit |
-| --- | --- | ---: | ---: | ---: |
-| **Mailwoot** | | **0.37 ms** | | **125 of 125** |
-| Blitz in Flectar | Flectar Mail | 2.94 ms | 7.9 × as long | 27 |
-| Chromium | Mailspring, KMail | 3.42 ms | 9.2 × as long | 121 |
-| WebKit | Apple Mail, Evolution, Geary | 3.67 ms | 9.9 × as long | the measure |
-| Gecko | Thunderbird | 4.33 ms | 11.7 × as long | 86 |
-| litehtml | Hyperbox, with changes of its own | 9.65 ms | 26 × as long | 87 |
+From the HTML of a mail to its finished layout, the median of 125 public newsletters and receipts. And this is where you find those engines:
 
-From the HTML of a mail to its finished layout, the median of 125 public newsletters and receipts.
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/images/apps-narrow-dark.svg">
+  <source media="(max-width: 600px)" srcset="docs/images/apps-narrow-light.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/apps-dark.svg">
+  <img src="docs/images/apps-light.svg" width="896" alt="The time that the engine of each mail app takes for one mail. Mailwoot 0.37 ms, Flectar Mail 2.94, Mailspring and KMail 3.42, Apple Mail, Evolution and Geary 3.67, Thunderbird 4.33, Hyperbox 9.65.">
+</picture>
+
+These are the times of the engines, not of the finished apps. Hyperbox has changes of its own in litehtml, and that copy was not raced.
 
 ### Speed is worth nothing if the mail looks wrong
+
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/images/waffle-narrow-dark.svg">
+  <source media="(max-width: 600px)" srcset="docs/images/waffle-narrow-light.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/waffle-dark.svg">
+  <img src="docs/images/waffle-light.svg" width="896" alt="125 squares for each engine, filled when the mail looks as it does in WebKit. Mailwoot 125, Chromium 121, litehtml 87, Gecko 86, Blitz in Flectar 27, PlutoBook 14, Blitz 13.">
+</picture>
+
+One square for each of the 125 mails. WebKit is the engine behind Apple Mail, so it is our measure. This is what a different look means:
 
 <picture>
   <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/images/likeness-narrow-dark.webp">
@@ -177,7 +221,7 @@ From the HTML of a mail to its finished layout, the median of 125 public newslet
   <img src="docs/images/likeness-light.webp" width="896" alt="The same newsletter four times. WebKit and Mailwoot draw it the same way. litehtml moves the pictures to the left, and Blitz breaks a row of four products into two rows.">
 </picture>
 
-WebKit is the engine behind Apple Mail, so it is our measure. The mail above is one of the 125, chosen because it shows what goes wrong elsewhere. The grey boxes stand in for its photos.
+The mail above is one of the 125, chosen because it shows what goes wrong elsewhere. The grey boxes stand in for its photos.
 
 <picture>
   <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/images/wall-narrow-dark.webp">

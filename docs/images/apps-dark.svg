@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 876 320" role="img" aria-label="Mailwoot, own engine: 0.37 ms. Flectar Mail, Blitz, own copy: 2.94 ms. Mailspring, Chromium: 3.42 ms. KMail, Chromium: 3.42 ms. Apple Mail, WebKit: 3.67 ms. Evolution, WebKit: 3.67 ms. Geary, WebKit: 3.67 ms. Thunderbird, Gecko: 4.33 ms. Hyperbox, litehtml: 9.65 ms" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif">
+<rect width="100%" height="100%" fill="#0d1117"/>
+<text x="2.0" y="27.0" fill="#f0f6fc" font-size="14" font-weight="600">Mailwoot</text>
+<text x="112.0" y="27.0" fill="#9198a1" font-size="13">own engine</text>
+<path d="M250 16h15.9q4.0 0 4.0 4.0v6.0q0 4.0 -4.0 4.0h-15.9z" fill="#3ba4ff"/>
+<text x="278.9" y="28.0" fill="#f0f6fc" font-size="14" font-weight="600">0.37 ms</text>
+<text x="2.0" y="61.0" fill="#f0f6fc" font-size="14">Flectar Mail</text>
+<text x="112.0" y="61.0" fill="#9198a1" font-size="13">Blitz, own copy</text>
+<path d="M250 50h154.4q4.0 0 4.0 4.0v6.0q0 4.0 -4.0 4.0h-154.4z" fill="#59626d"/>
+<text x="417.4" y="62.0" fill="#f0f6fc" font-size="14">2.94 ms</text>
+<text x="2.0" y="95.0" fill="#f0f6fc" font-size="14">Mailspring</text>
+<text x="112.0" y="95.0" fill="#9198a1" font-size="13">Chromium</text>
+<path d="M250 84h180.3q4.0 0 4.0 4.0v6.0q0 4.0 -4.0 4.0h-180.3z" fill="#59626d"/>
+<text x="443.3" y="96.0" fill="#f0f6fc" font-size="14">3.42 ms</text>
+<text x="2.0" y="129.0" fill="#f0f6fc" font-size="14">KMail</text>
+<text x="112.0" y="129.0" fill="#9198a1" font-size="13">Chromium</text>
+<path d="M250 118h180.3q4.0 0 4.0 4.0v6.0q0 4.0 -4.0 4.0h-180.3z" fill="#59626d"/>
+<text x="443.3" y="130.0" fill="#f0f6fc" font-size="14">3.42 ms</text>
+<text x="2.0" y="163.0" fill="#f0f6fc" font-size="14">Apple Mail</text>
+<text x="112.0" y="163.0" fill="#9198a1" font-size="13">WebKit</text>
+<path d="M250 152h193.8q4.0 0 4.0 4.0v6.0q0 4.0 -4.0 4.0h-193.8z" fill="#59626d"/>
+<text x="456.8" y="164.0" fill="#f0f6fc" font-size="14">3.67 ms</text>
+<text x="2.0" y="197.0" fill="#f0f6fc" font-size="14">Evolution</text>
+<text x="112.0" y="197.0" fill="#9198a1" font-size="13">WebKit</text>
+<path d="M250 186h193.8q4.0 0 4.0 4.0v6.0q0 4.0 -4.0 4.0h-193.8z" fill="#59626d"/>
+<text x="456.8" y="198.0" fill="#f0f6fc" font-size="14">3.67 ms</text>
+<text x="2.0" y="231.0" fill="#f0f6fc" font-size="14">Geary</text>
+<text x="112.0" y="231.0" fill="#9198a1" font-size="13">WebKit</text>
+<path d="M250 220h193.8q4.0 0 4.0 4.0v6.0q0 4.0 -4.0 4.0h-193.8z" fill="#59626d"/>
+<text x="456.8" y="232.0" fill="#f0f6fc" font-size="14">3.67 ms</text>
+<text x="2.0" y="265.0" fill="#f0f6fc" font-size="14">Thunderbird</text>
+<text x="112.0" y="265.0" fill="#9198a1" font-size="13">Gecko</text>
+<path d="M250 254h229.3q4.0 0 4.0 4.0v6.0q0 4.0 -4.0 4.0h-229.3z" fill="#59626d"/>
+<text x="492.3" y="266.0" fill="#f0f6fc" font-size="14">4.33 ms</text>
+<text x="2.0" y="299.0" fill="#f0f6fc" font-size="14">Hyperbox</text>
+<text x="112.0" y="299.0" fill="#9198a1" font-size="13">litehtml</text>
+<path d="M250 288h516.0q4.0 0 4.0 4.0v6.0q0 4.0 -4.0 4.0h-516.0z" fill="#59626d"/>
+<text x="779.0" y="300.0" fill="#f0f6fc" font-size="14">9.65 ms</text>
+</svg>

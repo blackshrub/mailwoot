@@ -2,12 +2,12 @@
 :root {
   color-scheme: light dark;
   --ground: #fff; --ink: #0b1b33; --soft: #4c5f79; --line: #dbe5f1; --link: #0a55d6; --panel: #eef5fd;
-  --paper-top: #59c3ff; --paper-low: #0a5cf0; --fold: #0b4fd0; --fold-ink: #fff; --fold-soft: #d6e6ff; --bar: #ffffff70; --shade: #04318a59; --false: #c22f1c; --false-ground: #fdeeea; --mine: #0a5cf0; --rival: #b9c7d9; --edge: #c9dbf0;
+  --paper-top: #59c3ff; --paper-low: #0a5cf0; --fold: #0b4fd0; --fold-ink: #fff; --fold-soft: #d6e6ff; --bar: #ffffff70; --shade: #04318a59; --false: #c22f1c; --false-ground: #fdeeea; --mine: #0a5cf0; --mark: #7c8fa8; --edge: #c9dbf0;
 }
 @media (prefers-color-scheme: dark) {
   :root {
     --ground: #0d1420; --ink: #edf3fb; --soft: #a3b5cc; --line: #243349; --link: #7dbbff; --panel: #141e2e;
-    --paper-top: #2f86d8; --paper-low: #0b3fae; --fold: #0b2f7a; --fold-soft: #b9d1f7; --bar: #ffffff5c; --shade: #0009; --false: #ff9482; --false-ground: #3a1d1b; --mine: #6fb4ff; --rival: #46566e; --edge: #2c3d57;
+    --paper-top: #2f86d8; --paper-low: #0b3fae; --fold: #0b2f7a; --fold-soft: #b9d1f7; --bar: #ffffff5c; --shade: #0009; --false: #ff9482; --false-ground: #3a1d1b; --mine: #6fb4ff; --mark: #5d7191; --edge: #2c3d57;
   }
 }
 * { box-sizing: border-box }
@@ -114,27 +114,22 @@ h1 span { white-space: nowrap }
 
 .score { padding: 104px 0 0 }
 .score > .lead, .alone .lead { margin-top: 16px; max-width: 41rem; font-size: 19px; color: var(--soft) }
-.heat { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; margin-top: 56px }
-.heat p { color: var(--soft) }
-.duels { list-style: none; margin: 18px 0 0; padding: 0 }
-.duels li { display: grid; grid-template-columns: 4fr 6fr 9.5rem; gap: 0 40px; align-items: center; padding: 18px 0; border-top: 1px solid var(--line) }
-.duels li:last-child { border-bottom: 1px solid var(--line) }
-h4 { margin: 0; font-size: 17px; line-height: 1.35; font-weight: 650 }
-.duels p { font-size: 15px; line-height: 1.4; color: var(--soft) }
-.duels dl { margin: 0; display: grid; gap: 6px }
-.duels dl div { display: grid; grid-template-columns: 8.2rem 1fr; gap: 12px; align-items: center; font-size: 15px; line-height: 1.3; color: var(--soft) }
-.duels dd { margin: 0 6.4rem 0 0; display: flex; align-items: center }
-.duels dd::before { content: ""; flex: 0 0 calc(var(--w) * 1%); min-width: 3px; height: 14px; border-radius: 3px; background: var(--rival) }
-.duels dd span { padding-left: 10px; font-variant-numeric: tabular-nums; white-space: nowrap }
-.duels .ours { color: var(--ink) }
-.duels .ours dd::before { background: var(--mine) }
-.duels .lead-by { text-align: right }
-.lead-by b { display: block; font: 600 38px/1 Funnel, -apple-system, "Segoe UI", system-ui, sans-serif; letter-spacing: -.035em; color: var(--mine); white-space: nowrap }
-.ahead { margin-top: 32px; max-width: 46rem; color: var(--soft) }
+.plot { display: grid; grid-template-columns: 5fr 7fr; gap: 8px 72px; align-items: baseline; margin-top: 88px }
+.plot h3 { font-size: 28px }
+.plot p { color: var(--soft); font-size: 18px }
+.chart { position: relative; margin: 32px 0 0 }
+.chart svg, .chart img { display: block; width: 100%; height: auto }
+.chart .slim { display: none }
+.rivals { touch-action: pan-y }
+.rivals circle { transition: r .12s }
+.rivals .near { r: 8px; fill: var(--ink) }
+.tip { position: absolute; translate: -50% calc(-100% - 8px); padding: 5px 11px; border-radius: 9px; background: var(--ink); color: var(--ground); font-size: 15px; font-weight: 600; white-space: nowrap; pointer-events: none }
+.key { margin-top: 20px; max-width: 46rem; color: var(--soft) }
+.ahead { margin-top: 64px; max-width: 46rem; color: var(--soft) }
 .ahead b { color: var(--ink); font-weight: 650 }
 
 .alone { margin-top: 104px; background: var(--panel); padding: 88px 0 80px }
-.figures { margin: 40px 0 0; display: grid; grid-template-columns: 1fr 1fr; gap: 0 72px }
+.figures { margin: 88px 0 0; display: grid; grid-template-columns: 1fr 1fr; gap: 0 72px }
 .figures div { padding: 24px 0 28px; border-top: 1px solid var(--edge) }
 .figures dt { font: 600 clamp(60px, 8vw, 104px)/1 Funnel, -apple-system, "Segoe UI", system-ui, sans-serif; letter-spacing: -.05em; color: var(--mine); white-space: nowrap }
 .figures small { font-size: .42em; letter-spacing: -.02em; font-weight: 560; margin-left: .22em }
@@ -171,12 +166,15 @@ footer p { max-width: 38rem }
   .does, .guard, .score, .alone, .gmail, .next { margin-top: 72px }
   .does, .guard, .score { padding: 0 }
   .alone { padding: 64px 0 56px }
-  .duels li { grid-template-columns: 1fr auto; gap: 14px 20px; align-items: start }
-  .duels dl { grid-column: 1 / -1; grid-row: 2 }
+  .plot { grid-template-columns: 1fr; margin-top: 64px }
   .next { padding: 64px 0 }
   .gmail { padding: 56px 0 }
   .gmail dd { border-top: 0; padding-top: 0 }
   .gmail dt { padding-bottom: 6px }
+}
+@media (max-width: 760px) {
+  .chart .wide { display: none }
+  .chart .slim { display: block }
 }
 @media (max-width: 600px) {
   .in, .words { width: calc(100% - 40px) }

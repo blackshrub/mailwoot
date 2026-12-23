@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 876 126" role="img" aria-label="From the start to the first picture: Ours 239 ms, macOS 277 ms. Memory after the start: Ours 39 MB, macOS 46.5 MB" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif">
+<rect width="100%" height="100%" fill="#0d1117"/>
+<text x="16" y="28" fill="#f0f6fc" font-size="14" font-weight="600">From the start to the first picture</text>
+<text x="16" y="46" fill="#9198a1" font-size="12">ms, less is better</text>
+<text x="136" y="75" text-anchor="end" fill="#f0f6fc" font-size="13" font-weight="600">Ours</text>
+<path d="M144 65h178.9q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-178.9z" fill="#3ba4ff"><title>Ours: 239 ms</title></path>
+<text x="333.9" y="75" fill="#f0f6fc" font-size="13" font-weight="600">239</text>
+<text x="136" y="101" text-anchor="end" fill="#f0f6fc" font-size="13">macOS</text>
+<path d="M144 91h208.0q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-208.0z" fill="#59626d"><title>macOS: 277 ms</title></path>
+<text x="363.0" y="101" fill="#f0f6fc" font-size="13">277</text>
+<text x="446" y="28" fill="#f0f6fc" font-size="14" font-weight="600">Memory after the start</text>
+<text x="446" y="46" fill="#9198a1" font-size="12">MB, less is better</text>
+<text x="566" y="75" text-anchor="end" fill="#f0f6fc" font-size="13" font-weight="600">Ours</text>
+<path d="M574 65h173.8q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-173.8z" fill="#3ba4ff"><title>Ours: 39 MB</title></path>
+<text x="758.8" y="75" fill="#f0f6fc" font-size="13" font-weight="600">39</text>
+<text x="566" y="101" text-anchor="end" fill="#f0f6fc" font-size="13">macOS</text>
+<path d="M574 91h208.0q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-208.0z" fill="#59626d"><title>macOS: 46.5 MB</title></path>
+<text x="793.0" y="101" fill="#f0f6fc" font-size="13">46.5</text>
+</svg>

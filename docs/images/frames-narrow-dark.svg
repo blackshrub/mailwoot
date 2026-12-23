@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 404 352" role="img" aria-label="From a key to the new list: 2.9 ms in the middle, 4 for the slowest 5 %, 10.2 at worst. Another folder: 5.5 ms in the middle, 10.9 for the slowest 5 %, 16.7 at worst. The next mail: 15.8 ms in the middle, 20.9 for the slowest 5 %, 22.3 at worst. A mail far down the list: 17.4 ms in the middle, 23.8 for the slowest 5 %, 24.7 at worst" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif">
+<rect width="100%" height="100%" fill="#0d1117"/>
+<rect x="4.0" y="28" width="99.0" height="268" fill="#3ba4ff" fill-opacity="0.11"/>
+<text x="53.5" y="18.0" fill="#9198a1" font-size="13" text-anchor="middle">1st picture</text>
+<text x="103.0" y="316.0" fill="#9198a1" font-size="12" text-anchor="middle">8.3</text>
+<rect x="103.0" y="28" width="99.0" height="268" fill="#3ba4ff" fill-opacity="0.04"/>
+<text x="152.5" y="18.0" fill="#9198a1" font-size="13" text-anchor="middle">2nd</text>
+<text x="202.0" y="316.0" fill="#9198a1" font-size="12" text-anchor="middle">16.7</text>
+<rect x="202.0" y="28" width="99.0" height="268" fill="#3ba4ff" fill-opacity="0.11"/>
+<text x="251.5" y="18.0" fill="#9198a1" font-size="13" text-anchor="middle">3rd</text>
+<text x="301.0" y="316.0" fill="#9198a1" font-size="12" text-anchor="middle">25.0</text>
+<rect x="301.0" y="28" width="99.0" height="268" fill="#3ba4ff" fill-opacity="0.04"/>
+<text x="350.5" y="18.0" fill="#9198a1" font-size="13" text-anchor="middle">4th</text>
+<text x="400.0" y="316.0" fill="#9198a1" font-size="12" text-anchor="end">33.3 ms</text>
+<text x="10.0" y="52.0" fill="#f0f6fc" font-size="14" font-weight="600">From a key to the new list</text>
+<path d="M38.5 72H125.2" stroke="#f0f6fc" stroke-opacity=".45" stroke-width="2"/>
+<path d="M125.2 65v14" stroke="#f0f6fc" stroke-opacity=".45" stroke-width="2"/>
+<circle cx="51.5" cy="72" r="4.5" fill="#f0f6fc" stroke="#0d1117" stroke-width="1.5"/>
+<path d="M4 64H34.5q4 0 4 4v8q0 4 -4 4H4z" fill="#3ba4ff"/>
+<text x="394.0" y="52.0" fill="#f0f6fc" font-size="14" font-weight="600" text-anchor="end">2.9 ms</text>
+<text x="10.0" y="116.0" fill="#f0f6fc" font-size="14" font-weight="600">Another folder</text>
+<path d="M69.3 136H202.4" stroke="#f0f6fc" stroke-opacity=".45" stroke-width="2"/>
+<path d="M202.4 129v14" stroke="#f0f6fc" stroke-opacity=".45" stroke-width="2"/>
+<circle cx="133.5" cy="136" r="4.5" fill="#f0f6fc" stroke="#0d1117" stroke-width="1.5"/>
+<path d="M4 128H65.3q4 0 4 4v8q0 4 -4 4H4z" fill="#3ba4ff"/>
+<text x="394.0" y="116.0" fill="#f0f6fc" font-size="14" font-weight="600" text-anchor="end">5.5 ms</text>
+<text x="10.0" y="180.0" fill="#f0f6fc" font-size="14" font-weight="600">The next mail</text>
+<path d="M191.7 200H268.9" stroke="#f0f6fc" stroke-opacity=".45" stroke-width="2"/>
+<path d="M268.9 193v14" stroke="#f0f6fc" stroke-opacity=".45" stroke-width="2"/>
+<circle cx="252.3" cy="200" r="4.5" fill="#f0f6fc" stroke="#0d1117" stroke-width="1.5"/>
+<path d="M4 192H187.7q4 0 4 4v8q0 4 -4 4H4z" fill="#3ba4ff"/>
+<text x="394.0" y="180.0" fill="#f0f6fc" font-size="14" font-weight="600" text-anchor="end">15.8 ms</text>
+<text x="10.0" y="244.0" fill="#f0f6fc" font-size="14" font-weight="600">A mail far down the list</text>
+<path d="M210.7 264H297.4" stroke="#f0f6fc" stroke-opacity=".45" stroke-width="2"/>
+<path d="M297.4 257v14" stroke="#f0f6fc" stroke-opacity=".45" stroke-width="2"/>
+<circle cx="286.7" cy="264" r="4.5" fill="#f0f6fc" stroke="#0d1117" stroke-width="1.5"/>
+<path d="M4 256H206.7q4 0 4 4v8q0 4 -4 4H4z" fill="#3ba4ff"/>
+<text x="394.0" y="244.0" fill="#f0f6fc" font-size="14" font-weight="600" text-anchor="end">17.4 ms</text>
+<path d="M4 330h16q4 0 4 4v2q0 4 -4 4h-16z" fill="#3ba4ff"/>
+<text x="32.0" y="340.0" fill="#9198a1" font-size="13">the middle</text>
+<circle cx="128" cy="335" r="4.5" fill="#f0f6fc"/>
+<text x="140.0" y="340.0" fill="#9198a1" font-size="13">slowest 5 %</text>
+<path d="M236 328v14" stroke="#f0f6fc" stroke-opacity=".45" stroke-width="2"/>
+<text x="246.0" y="340.0" fill="#9198a1" font-size="13">the worst</text>
+</svg>
