@@ -207,6 +207,8 @@ pub struct Frame {
     pub edge: [f32; 4],
     pub line: [Stroke; 4],
     pub color: [Color; 4],
+    /// How many dots the screen has for each point.
+    pub dots: f32,
 }
 
 /// The pieces of a line along words, for a painter with so many dots to a point. `holes` are where letters cross it.
@@ -243,6 +245,11 @@ pub fn stripe(area: &Rect, how: Stroke, holes: &[(f32, f32)], scale: f32, mut pu
     piece(from, area.w);
 }
 
+/// How thick each of the two lines of a double one is.
+fn third(edge: f32, dots: f32) -> f32 {
+    (edge * dots / 3.0).floor().max(1.0) / dots
+}
+
 /// Longer lines than this have no gaps, because no window shows them whole.
 const LONG: f32 = 20_000.0;
 
@@ -273,8 +280,8 @@ fn dashes(area: Rect, line: Stroke, color: Color, out: &mut Vec<Item>) {
 }
 
 pub fn frame(f: &Frame, out: &mut Vec<Item>) {
-    let Frame { area, round, edge, line, color } = *f;
-    let has = |side: usize| edge[side] > 0.0 && color[side][3] > 0;
+    let Frame { area, round, edge, line, color, dots } = *f;
+    let has = |side: usize| edge[side] > 0.0 && color[side][3] > 0 && line[side] != Stroke::Held;
     if area.w <= 0.0 || area.h <= 0.0 || !(0..4).any(has) {
         return;
     }
@@ -284,8 +291,8 @@ pub fn frame(f: &Frame, out: &mut Vec<Item>) {
     if same && !straight {
         match line[0] {
             Stroke::Solid => return put(area, round, What::Edge(edge[0], color[0], None)),
-            Stroke::Double if edge[0] >= 3.0 => {
-                let thin = (edge[0] / 3.0).ceil();
+            Stroke::Double if edge[0] * dots >= 3.0 => {
+                let thin = third(edge[0], dots);
                 put(area, round, What::Edge(thin, color[0], None));
                 let gap = [edge[0] - thin; 4];
                 return put(shrunk(&area, gap), within(&round, gap), What::Edge(thin, color[0], None));
@@ -343,10 +350,10 @@ pub fn frame(f: &Frame, out: &mut Vec<Item>) {
         let bands = match line[side] {
             Stroke::Inset => vec![(0.0, 1.0, sunk(true))],
             Stroke::Outset => vec![(0.0, 1.0, sunk(false))],
-            Stroke::Groove if edge[side] >= 2.0 => half(sunk(true), sunk(false)),
-            Stroke::Ridge if edge[side] >= 2.0 => half(sunk(false), sunk(true)),
-            Stroke::Double if edge[side] >= 3.0 => {
-                let thin = (edge[side] / 3.0).ceil() / edge[side];
+            Stroke::Groove if edge[side] * dots >= 2.0 => half(sunk(true), sunk(false)),
+            Stroke::Ridge if edge[side] * dots >= 2.0 => half(sunk(false), sunk(true)),
+            Stroke::Double if edge[side] * dots >= 3.0 => {
+                let thin = third(edge[side], dots) / edge[side];
                 vec![(0.0, thin, color[side]), (1.0 - thin, 1.0, color[side])]
             }
             _ => vec![(0.0, 1.0, color[side])],
@@ -448,7 +455,7 @@ mod tests {
 
     fn drawn(edge: [f32; 4], line: [Stroke; 4], color: [Color; 4], radius: f32) -> Vec<Item> {
         let mut out = vec![];
-        frame(&Frame { area: BOX, round: round([radius; 4], None, BOX.w, BOX.h), edge, line, color }, &mut out);
+        frame(&Frame { area: BOX, round: round([radius; 4], None, BOX.w, BOX.h), edge, line, color, dots: 1.0 }, &mut out);
         out
     }
 

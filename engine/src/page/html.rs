@@ -5,7 +5,7 @@ use super::names::{ALL, OLD};
 
 macro_rules! tags { ($($id:ident $name:literal),* $(,)?) => {
     #[derive(Clone, Copy, PartialEq, Eq, Debug)] #[repr(u8)] #[allow(clippy::upper_case_acronyms)] pub enum Tag { Text, Other, $($id),* }
-    impl Tag { pub fn of(name: &[u8]) -> Tag { let mut b = [0u8; 12]; if name.len() > 12 { return Tag::Other; } for (i, c) in name.iter().enumerate() { b[i] = c.to_ascii_lowercase(); } match &b[..name.len()] { $($name => Tag::$id,)* _ => Tag::Other } } }
+    impl Tag { pub fn of(name: &[u8]) -> Tag { let mut b = [0u8; 12]; if name.len() > 12 { return Tag::Other; } for (i, c) in name.iter().enumerate() { b[i] = c.to_ascii_lowercase(); } match &b[..name.len()] { $($name => Tag::$id,)* b"dir" | b"menu" => Tag::Ul, b"hgroup" | b"legend" | b"search" => Tag::Div, b"listing" | b"xmp" | b"plaintext" => Tag::Pre, _ => Tag::Other } } }
 } }
 tags! { Html b"html", Head b"head", Body b"body", Div b"div", P b"p", Span b"span", A b"a", B b"b", Strong b"strong", I b"i", Em b"em", U b"u", S b"s", Strike b"strike", Del b"del", Font b"font", Br b"br", Hr b"hr", Img b"img", Table b"table",
 Tbody b"tbody", Thead b"thead", Tfoot b"tfoot", Tr b"tr", Td b"td", Th b"th", Caption b"caption", Colgroup b"colgroup", Col b"col", Center b"center", Ul b"ul", Ol b"ol", Li b"li", Dl b"dl", Dt b"dt", Dd b"dd", H1 b"h1", H2 b"h2", H3 b"h3", H4 b"h4", H5 b"h5", H6 b"h6",
@@ -30,6 +30,8 @@ pub struct Dom<'a> {
     pub attrs: Vec<(&'a str, &'a str)>,
     /// Each style sheet with the screens that it is for.
     pub css: Vec<(&'a str, &'a str)>,
+    /// Whether a node stands in one that was made after it.
+    mixed: bool,
     pub quirks: bool,
     pub almost: bool,
 }
@@ -39,6 +41,11 @@ impl<'a> Dom<'a> {
         let (a, b) = self.nodes[n as usize].attrs;
         self.attrs[a as usize..b as usize].iter().find(|x| x.0.eq_ignore_ascii_case(name)).map(|x| x.1)
     }
+    fn list(&self, n: u32) -> &[(&'a str, &'a str)] {
+        let (a, b) = self.nodes[n as usize].attrs;
+        &self.attrs[a as usize..b as usize]
+    }
+    #[inline(always)]
     fn add(&mut self, parent: u32, tag: Tag, attrs: (u32, u32), text: &'a str) -> u32 {
         let id = self.nodes.len() as u32;
         let prev = if parent == NONE { NONE } else { self.nodes[parent as usize].last };
@@ -50,6 +57,57 @@ impl<'a> Dom<'a> {
                 self.nodes[prev as usize].next = id
             }
             self.nodes[parent as usize].last = id;
+        }
+        id
+    }
+    /// Moves a node with all that is in it to the end of another one.
+    #[inline(never)]
+    fn hang(&mut self, n: u32, parent: u32) {
+        let Node { parent: old, prev, next, .. } = self.nodes[n as usize];
+        if prev == NONE { self.nodes[old as usize].first = next } else { self.nodes[prev as usize].next = next }
+        if next == NONE { self.nodes[old as usize].last = prev } else { self.nodes[next as usize].prev = prev }
+        let last = std::mem::replace(&mut self.nodes[parent as usize].last, n);
+        if last == NONE { self.nodes[parent as usize].first = n } else { self.nodes[last as usize].next = n }
+        (self.nodes[n as usize].parent, self.nodes[n as usize].prev, self.nodes[n as usize].next) = (parent, last, NONE);
+    }
+    /// Numbers the nodes in the order of the mail, so that each one comes after the one around it.
+    #[inline(never)]
+    fn sort(&mut self) {
+        let mut to = vec![NONE; self.nodes.len()];
+        let (mut order, mut n) = (Vec::with_capacity(to.len()), 0);
+        loop {
+            to[n as usize] = order.len() as u32;
+            order.push(n);
+            let node = &self.nodes[n as usize];
+            let (mut next, mut up) = (if node.first == NONE { node.next } else { node.first }, node.parent);
+            while next == NONE && up != NONE {
+                (next, up) = (self.nodes[up as usize].next, self.nodes[up as usize].parent);
+            }
+            if next == NONE {
+                break;
+            }
+            n = next;
+        }
+        let new = |n: u32| if n == NONE { NONE } else { to[n as usize] };
+        self.nodes = order
+            .iter()
+            .map(|n| {
+                let node = self.nodes[*n as usize];
+                Node { parent: new(node.parent), first: new(node.first), last: new(node.last), next: new(node.next), prev: new(node.prev), ..node }
+            })
+            .collect();
+    }
+    /// Adds a node in front of another one.
+    #[inline(never)]
+    fn before(&mut self, next: u32, tag: Tag, attrs: (u32, u32), text: &'a str) -> u32 {
+        let id = self.nodes.len() as u32;
+        let Node { parent, prev, .. } = self.nodes[next as usize];
+        self.nodes.push(Node { tag, parent, first: NONE, last: NONE, next, prev, attrs, text });
+        self.nodes[next as usize].prev = id;
+        if prev == NONE {
+            self.nodes[parent as usize].first = id
+        } else {
+            self.nodes[prev as usize].next = id
         }
         id
     }
@@ -95,34 +153,127 @@ fn closes_p(t: Tag) -> bool {
             | Dd
     )
 }
+/// The formats that nobody has ended yet, each cell with its own.
+#[derive(Default)]
+struct Active {
+    all: Vec<u32>,
+    /// Each open cell: its place among the open elements, its node, and how many formats were there before it.
+    cells: Vec<(usize, u32, usize)>,
+}
+impl Active {
+    /// The place of the first format of the innermost cell.
+    fn from(&self) -> usize {
+        self.cells.last().map_or(0, |cell| cell.2)
+    }
+    /// Whether a format was closed only because the block around it ended.
+    fn waits(&self, stack: &[u32]) -> bool {
+        self.all[self.from()..].last().is_some_and(|n| !stack.contains(n))
+    }
+    /// Leaves out the formats of cells that have ended.
+    fn forget(&mut self, stack: &[u32]) {
+        while let Some((_, _, from)) = self.cells.pop_if(|(at, cell, _)| stack.get(*at) != Some(cell)) {
+            self.all.truncate(from);
+        }
+    }
+}
+/// Opens again what was closed only because the block around it ended, as in `<p><b>one<p>two`.
+#[inline(never)]
+fn reopen(d: &mut Dom, stack: &mut Vec<u32>, active: &mut Active) {
+    let from = active.from();
+    let formats = &mut active.all[from..];
+    let from = formats.iter().rposition(|n| stack.contains(n)).map_or(0, |at| at + 1);
+    for one in &mut formats[from..] {
+        if stack.len() >= 400 {
+            return;
+        }
+        let Node { tag, attrs, text, .. } = d.nodes[*one as usize];
+        *one = d.add(*stack.last().unwrap(), tag, attrs, text);
+        stack.push(*one);
+    }
+}
+/// Ends a format such as `<b>`. A block that began in it stays open and goes on without it, as browsers do it.
+fn end_format(d: &mut Dom, stack: &mut Vec<u32>, active: &mut Active, tag: Tag) {
+    let from = active.from();
+    let active = &mut active.all;
+    if let Some(at) = active[from..].iter().rposition(|n| d.nodes[*n as usize].tag == tag) {
+        active.remove(from + at);
+    }
+    let wall = stack.iter().rposition(|n| matches!(d.nodes[*n as usize].tag, Tag::Td | Tag::Th | Tag::Table | Tag::Caption)).map_or(0, |at| at + 1).max(1);
+    let Some(mut at) = stack.iter().rposition(|n| d.nodes[*n as usize].tag == tag).filter(|at| *at >= wall) else { return };
+    for _ in 0..8 {
+        let Some(block) = (at + 1..stack.len()).find(|i| closes_p(d.nodes[stack[*i] as usize].tag) || matches!(d.nodes[stack[*i] as usize].tag, Tag::Li | Tag::Dt | Tag::Dd)) else { break };
+        d.mixed = true;
+        // The formats between them begin again around the block.
+        let mut up = stack[at - 1];
+        for i in at + 1..block {
+            let Node { tag, attrs, text, .. } = d.nodes[stack[i] as usize];
+            let again = d.add(up, tag, attrs, text);
+            active.iter_mut().filter(|n| **n == stack[i]).for_each(|n| *n = again);
+            stack[i] = again;
+            up = again;
+        }
+        d.hang(stack[block], up);
+        let Node { tag, attrs, text, .. } = d.nodes[stack[at] as usize];
+        let inside = d.nodes[stack[block] as usize].first;
+        stack.remove(at);
+        let block = block - 1;
+        if inside == NONE {
+            return;
+        }
+        // What stands in the block already keeps the format.
+        let again = d.add(stack[block], tag, attrs, text);
+        let mut kid = inside;
+        while kid != again {
+            let next = d.nodes[kid as usize].next;
+            d.hang(kid, again);
+            kid = next;
+        }
+        if block + 1 == stack.len() {
+            return;
+        }
+        stack.insert(block + 1, again);
+        at = block + 1;
+    }
+    stack.truncate(at);
+}
+/// Whether an element holds only parts of a table.
+fn is_table(t: Tag) -> bool {
+    use Tag::*;
+    matches!(t, Table | Tbody | Thead | Tfoot | Tr)
+}
 fn is_format(t: Tag) -> bool {
     use Tag::*;
-    matches!(t, A | B | Strong | I | Em | U | S | Strike | Font | Small | Big | Code | Tt)
+    matches!(t, A | B | Strong | I | Em | U | S | Strike | Font | Small | Big | Code | Tt | Nobr)
 }
 
 pub fn parse(src: &str) -> Dom<'_> {
     use Tag::*;
     let b = src.as_bytes();
-    let mut d = Dom { nodes: Vec::with_capacity(src.len() / 24), attrs: Vec::with_capacity(src.len() / 30), css: vec![], quirks: true, almost: true };
+    let mut d = Dom { nodes: Vec::with_capacity(src.len() / 24), attrs: Vec::with_capacity(src.len() / 30), css: vec![], mixed: false, quirks: true, almost: true };
     let html = d.add(NONE, Html, (0, 0), "");
     let body = d.add(html, Body, (0, 0), "");
     let mut stack = vec![body];
+    let mut active = Active::default();
     let (mut p, mut told) = (0, false);
     while p < b.len() {
         let lt = memchr(b'<', &b[p..]).map_or(b.len(), |i| p + i);
         if lt > p {
             let t = &src[p..lt];
             let top = *stack.last().unwrap();
-            let in_table = matches!(d.nodes[top as usize].tag, Table | Tbody | Thead | Tfoot | Tr);
+            let in_table = is_table(d.nodes[top as usize].tag);
+            let blank = || t.bytes().all(|c| c.is_ascii_whitespace());
+            if !in_table && active.waits(&stack) && !blank() {
+                reopen(&mut d, &mut stack, &mut active);
+            }
+            let top = *stack.last().unwrap();
             if !in_table {
                 // The end of the line that a `<pre>` begins on is not part of it.
                 let first = d.nodes[top as usize].tag == Pre && d.nodes[top as usize].last == NONE;
                 d.add(top, Text, (0, 0), if first { t.strip_prefix("\r\n").or_else(|| t.strip_prefix('\n')).unwrap_or(t) } else { t });
-            } else if t.bytes().any(|c| !c.is_ascii_whitespace()) {
+            } else if !blank() {
                 // Text between cells belongs in front of the table.
                 let table = stack.iter().rposition(|n| d.nodes[*n as usize].tag == Table).unwrap();
-                let before = d.nodes[stack[table] as usize].parent;
-                d.add(before, Text, (0, 0), t);
+                d.before(stack[table], Text, (0, 0), t);
             }
             p = lt;
             if p >= b.len() {
@@ -227,14 +378,20 @@ pub fn parse(src: &str) -> Dom<'_> {
                 d.add(top, Br, (0, 0), "");
                 continue;
             }
+            if is_format(tag) {
+                end_format(&mut d, &mut stack, &mut active, tag);
+                continue;
+            }
             let wall = if matches!(tag, Table | Tbody | Thead | Tfoot | Tr | Td | Th) {
                 0
             } else {
                 stack.iter().rposition(|n| matches!(tag_at(&d, *n), Td | Th | Table)).map_or(0, |i| i + 1)
             };
             let Some(at) = stack.iter().rposition(|n| tag_at(&d, *n) == tag).filter(|i| *i >= wall.max(1)) else { continue };
-            // A format that closes around blocks goes on after them, as </b> in the middle of a cell does in browsers.
             stack.truncate(at);
+            if matches!(tag, Table | Tbody | Thead | Tfoot | Tr | Td | Th | Caption) {
+                active.forget(&stack);
+            }
             continue;
         }
         match tag {
@@ -268,6 +425,25 @@ pub fn parse(src: &str) -> Dom<'_> {
             Head | Meta | Link | Base => continue,
             _ => {}
         }
+        // A part of a table ends what stands between the parts, and a table there ends the table around it.
+        let part = matches!(tag, Tbody | Thead | Tfoot | Tr | Td | Th | Caption | Colgroup | Col);
+        let mut table = None;
+        if part || is_table(tag_at(&d, *stack.last().unwrap())) {
+            let at = stack.iter().rposition(|n| matches!(tag_at(&d, *n), Table | Tbody | Thead | Tfoot | Tr | Td | Th) || tag == Col && tag_at(&d, *n) == Colgroup);
+            if let Some(at) = at.filter(|at| part && !matches!(tag_at(&d, stack[*at]), Td | Th)) {
+                stack.truncate(at + 1);
+            }
+            if !part {
+                table = stack.iter().rposition(|n| tag_at(&d, *n) == Table);
+            }
+            match tag {
+                // A form there holds nothing, and its fields are in the cells.
+                Form => continue,
+                Table => stack.truncate(table.take().unwrap_or(1).max(1)),
+                _ => {}
+            }
+            active.forget(&stack);
+        }
         // What a new element ends.
         let pop_to = |d: &Dom, stack: &mut Vec<u32>, want: &[Tag], wall: &[Tag]| {
             if let Some(i) = stack.iter().rposition(|n| want.contains(&tag_at(d, *n)) || wall.contains(&tag_at(d, *n)))
@@ -287,7 +463,7 @@ pub fn parse(src: &str) -> Dom<'_> {
             }
             Li => pop_to(&d, &mut stack, &[Li], &[Ul, Ol, Td, Th, Table]),
             Dt | Dd => pop_to(&d, &mut stack, &[Dt, Dd], &[Dl, Td, Th, Table]),
-            A => pop_to(&d, &mut stack, &[A], &[Td, Th, Table]),
+            A | Nobr => end_format(&mut d, &mut stack, &mut active, tag),
             Td | Th => pop_to(&d, &mut stack, &[Td, Th], &[Tr, Table]),
             Tr => pop_to(&d, &mut stack, &[Tr], &[Table]),
             Tbody | Thead | Tfoot | Caption | Colgroup => pop_to(&d, &mut stack, &[Tbody, Thead, Tfoot, Caption, Colgroup], &[Table]),
@@ -310,18 +486,39 @@ pub fn parse(src: &str) -> Dom<'_> {
         if matches!(tag, Tr | Tbody | Thead | Tfoot) && !matches!(tag_at(&d, *stack.last().unwrap()), Table | Tbody | Thead | Tfoot) {
             continue;
         }
+        if table.is_none() && !part && !closes_p(tag) && !matches!(tag, Li | Dt | Dd) && active.waits(&stack) {
+            reopen(&mut d, &mut stack, &mut active);
+        }
         let top = *stack.last().unwrap();
-        let n = d.add(
-            top,
-            tag,
-            attrs,
-            if tag == Other { &src[s..s + b[s..].iter().take_while(|c| !c.is_ascii_whitespace() && **c != b'>' && **c != b'/').count()] } else { "" },
-        );
+        let name = if tag == Other { &src[s..s + b[s..].iter().take_while(|c| !c.is_ascii_whitespace() && **c != b'>' && **c != b'/').count()] } else { "" };
+        // What stands between the cells belongs in front of the table.
+        let n = match table {
+            Some(table) => d.before(stack[table], tag, attrs, name),
+            None => d.add(top, tag, attrs, name),
+        };
         // Nobody nests this deep but somebody who wants to break the program: further ones stand beside each other.
         if !is_void(tag) && stack.len() < 400 {
             stack.push(n);
+            if matches!(tag, Td | Th | Caption) {
+                let at = stack.len() - 1;
+                active.forget(&stack[..at]);
+                active.cells.push((at, n, active.all.len()));
+            } else if is_format(tag) {
+                // Of the same kind browsers remember three.
+                let from = active.from();
+                let active = &mut active.all;
+                let same = |one: &u32| d.nodes[*one as usize].tag == tag && d.list(*one) == d.list(n);
+                if active[from..].iter().filter(|one| same(one)).count() >= 3
+                    && let Some(at) = active[from..].iter().position(same)
+                {
+                    active.remove(from + at);
+                }
+                active.push(n);
+            }
         }
-        let _ = is_format;
+    }
+    if d.mixed {
+        d.sort();
     }
     d
 }

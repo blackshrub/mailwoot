@@ -3,7 +3,7 @@ use super::frame::{Frame, Round, SQUARE, Shade, Shadow, Step, Stroke, frame, rou
 use super::ground::{Fit, Kind};
 use super::html::{NONE, Tag, decode_attr};
 use super::layout::{Page, Rect, Seams, Side, Sizes, halves};
-use super::style::{Color, Display, Len, Sheet, Style};
+use super::style::{ROOT, Color, Display, Len, Sheet, Style};
 use super::text::Fonts;
 
 #[derive(Clone, Debug)]
@@ -111,15 +111,36 @@ const HIDDEN: f32 = 3.0;
 impl Scene {
     pub fn new(html: &str, width: f32, fonts: &mut Fonts, sizes: &Sizes) -> Self {
         super::open(html, width, fonts, sizes, |page, height, sheet| {
-            let mut walk = Walk { scene: Scene { width, height: height.clamp(0.0, super::style::MOST), unsure: sheet.unsure, ..Scene::default() }, sheet, sizes };
+            let mut walk = Walk { scene: Scene { width, height: height.clamp(0.0, super::style::MOST), unsure: sheet.unsure || page.unsure, ..Scene::default() }, sheet, sizes, dots: page.fonts.dots };
             walk.canvas(page);
             walk.node(page, 0, (0.0, 0.0), NONE, 1.0);
             let mut scene = walk.scene;
             scene.text = std::mem::take(&mut page.buf);
             scene.unsure |= !scene.text.is_ascii() && scene.text.chars().any(strange);
             scene.order();
+            scene.reach();
             scene
         })
+    }
+
+    /// Makes room at the end for what stands below its box, because that box is not as high as what it holds.
+    fn reach(&mut self) {
+        let (mut cuts, mut low) = (0, self.height);
+        for item in &self.items {
+            match &item.what {
+                What::Cut => cuts += 1,
+                What::Uncut => cuts -= 1,
+                What::Text(run) if cuts == 0 => {
+                    let run = &self.runs[*run as usize];
+                    if run.base > self.height + run.size * 0.25 && run.color[3] > 0 {
+                        low = low.max(run.base + (run.size * 0.25).ceil());
+                    }
+                }
+                What::Picture(_) if cuts == 0 => low = low.max(item.area.y + item.area.h),
+                _ => {}
+            }
+        }
+        self.height = low.min(super::style::MOST);
     }
 
     /// Puts the runs in the order of reading. The items that point to them follow.
@@ -213,6 +234,8 @@ struct Walk<'a, 'b> {
     scene: Scene,
     sheet: &'a Sheet<'b>,
     sizes: &'a Sizes,
+    /// How many dots of the screen go into each point.
+    dots: f32,
 }
 
 fn faint(color: Color, opacity: f32) -> Color {
@@ -244,13 +267,18 @@ impl Walk<'_, '_> {
         }) as u32
     }
 
+    /// The nearest place where a dot of the screen begins, so that edges are sharp.
+    fn dot(&self, at: f32) -> f32 {
+        (at * self.dots).round() / self.dots
+    }
+
     /// What is behind the text of a box: colour, picture and frame.
     fn ground(&mut self, s: &Style, x: f32, y: f32, w: f32, h: f32, opacity: f32) {
         if s.unseen {
             return;
         }
-        let (x0, y0) = (x.round(), y.round());
-        let (w, h) = ((x + w).round() - x0, (y + h).round() - y0);
+        let (x0, y0) = (self.dot(x), self.dot(y));
+        let (w, h) = (self.dot(x + w) - x0, self.dot(y + h) - y0);
         if w <= 0.0 && h <= 0.0 {
             return;
         }
@@ -264,6 +292,8 @@ impl Walk<'_, '_> {
         for shadow in shadows.iter().rev().filter(|shadow| !shadow.inside) {
             self.shadow(shadow, area, corners, s, opacity);
         }
+        let whole = (area, corners);
+        let (area, corners) = if rare.is_some_and(|rare| rare.inner) { (shrunk(&area, edge), within(&corners, edge)) } else { whole };
         if s.bg[3] > 0 && w > 0.0 && h > 0.0 {
             self.scene.items.push(Item { area, round: corners, role, what: What::Fill(faint(s.bg, opacity)) });
         }
@@ -279,25 +309,27 @@ impl Walk<'_, '_> {
                     let own = self.sizes.get(&self.scene.pictures[picture as usize]).copied().unwrap_or((0.0, 0.0));
                     // It is measured from inside the frame, and goes on under the frame.
                     let (px, py, pw, ph) = ground.area(w - edge[1] - edge[3], h - edge[0] - edge[2], own);
-                    (own.0 > 0.0 && pw > 0.0 && ph > 0.0).then_some(What::Behind(picture, Rect { x: px + edge[3], y: py + edge[0], w: pw, h: ph }, ground.repeat))
+                    let (left, top) = if rare.is_some_and(|rare| rare.inner) { (0.0, 0.0) } else { (edge[3], edge[0]) };
+                    (own.0 > 0.0 && pw > 0.0 && ph > 0.0).then_some(What::Behind(picture, Rect { x: px + left, y: py + top, w: pw, h: ph }, ground.repeat))
                 }
             };
             if let Some(what) = what {
                 self.scene.items.push(Item { area, round: corners, role, what });
             }
         }
+        let (area, corners) = whole;
         for shadow in shadows.iter().rev().filter(|shadow| shadow.inside) {
             self.shadow(shadow, shrunk(&area, edge), within(&corners, edge), s, opacity);
         }
         if edge.iter().sum::<f32>() > 0.0 {
             let color = std::array::from_fn(|side| faint(s.border_c[side].unwrap_or(s.color), opacity));
-            frame(&Frame { area, round: corners, edge, line: s.line, color }, &mut self.scene.items);
+            frame(&Frame { area, round: corners, edge, line: s.line, color, dots: self.dots }, &mut self.scene.items);
         }
         if let Some((wide, line, color, off)) = rare.map(|rare| rare.outline).filter(|line| line.0 > 0.0 && line.1 > Stroke::Hidden) {
             let out = -(wide + off);
             let round = corners.map(|r| if r[0] > 0.0 { [(r[0] - out).max(0.0), (r[1] - out).max(0.0)] } else { r });
             let color = [faint(color.unwrap_or(s.color), opacity); 4];
-            frame(&Frame { area: shrunk(&area, [out; 4]), round, edge: [wide; 4], line: [line; 4], color }, &mut self.scene.items);
+            frame(&Frame { area: shrunk(&area, [out; 4]), round, edge: [wide; 4], line: [line; 4], color, dots: self.dots }, &mut self.scene.items);
         }
     }
 
@@ -333,7 +365,7 @@ impl Walk<'_, '_> {
     fn seams(&mut self, seams: &Seams, (x, y): (f32, f32), opacity: f32) {
         let mut all: Vec<(Side, Rect, bool)> = vec![];
         for edge in &seams.edges {
-            let place = |list: &[f32], at: u32, from: f32| (from + list.get(at as usize).copied().unwrap_or(0.0)).round();
+            let place = |list: &[f32], at: u32, from: f32| self.dot(from + list.get(at as usize).copied().unwrap_or(0.0));
             let (a, b) = (place(&seams.xs, edge.from.0, x), place(&seams.xs, edge.to.0, x));
             let (l, r) = (a.min(b), a.max(b));
             let (t, d) = (place(&seams.ys, edge.from.1, y), place(&seams.ys, edge.to.1, y));
@@ -375,7 +407,13 @@ impl Walk<'_, '_> {
         }
         for (side, area, level) in whole {
             let edge = if level { [area.h, 0.0, 0.0, 0.0] } else { [0.0, 0.0, 0.0, area.w] };
-            frame(&Frame { area, round: SQUARE, edge, line: [side.line; 4], color: [faint(side.color, opacity); 4] }, &mut self.scene.items);
+            // What looks sunk in or raised for one cell is a groove or a ridge between two.
+            let how = match side.line {
+                Stroke::Inset => Stroke::Ridge,
+                Stroke::Outset => Stroke::Groove,
+                how => how,
+            };
+            frame(&Frame { area, round: SQUARE, edge, line: [how; 4], color: [faint(side.color, opacity); 4], dots: self.dots }, &mut self.scene.items);
         }
     }
 
@@ -386,6 +424,8 @@ impl Walk<'_, '_> {
         if known(s.w) || known(s.h) || s.unseen || opacity == 0.0 {
             return;
         }
+        // Pictures are always drawn whole here.
+        self.scene.unsure |= opacity < 1.0;
         let side = |side: usize| s.pad[side].or0(area.w) + s.b(side);
         let inner = Rect { x: area.x + side(3), y: area.y + side(0), w: area.w - side(1) - side(3), h: area.h - side(0) - side(2) };
         let Some(address) = page.d.attr(n, "src").filter(|address| !address.trim().is_empty()) else { return };
@@ -448,7 +488,7 @@ impl Walk<'_, '_> {
             };
             let of = page.s[line.node as usize];
             // Where the letters of the element that asked for the line stand.
-            let base = (base - page.shift(frag.node) + page.shift(line.node)).round();
+            let base = self.dot(base - page.shift(frag.node) + page.shift(line.node));
             let thick = line.thick.unwrap_or(line.size / 16.0).max(0.0);
             let face = page.fonts.find(of.family, of.bold, of.italic, line.size);
             let up = (page.fonts.faces[face].up * line.size / page.fonts.faces[face].upem).round();
@@ -498,10 +538,26 @@ impl Walk<'_, '_> {
         if tag == Tag::Img {
             return self.picture(page, n, Rect { x: ax, y: ay, w: r.w, h: r.h }, link, opacity);
         }
-        if boxed && s.display != Display::Column {
-            self.ground(&s, ax, ay, r.w, r.h, opacity);
-        }
         let table = matches!(s.display, Display::Row | Display::Group);
+        if table {
+            // A row has no frame, and its colour is only behind its cells. A shadow or a line around it goes to the browser.
+            self.scene.unsure |= s.rare.checked_sub(1).map(|at| &self.sheet.more.rares[at as usize]).is_some_and(|rare| rare.shadows.iter().any(|one| !one.inside) || rare.outline.0 > 0.0 && rare.outline.1 > Stroke::Hidden);
+            if s.ground > 0 {
+                self.ground(&Style { bg: s.bg, ground: s.ground, unseen: s.unseen, ..ROOT }, ax, ay, r.w, r.h, opacity);
+            }
+        } else if boxed && s.display != Display::Column {
+            if s.display == Display::Cell {
+                for behind in [page.d.nodes[up as usize].parent, up] {
+                    let behind = &page.s[behind as usize];
+                    if matches!(behind.display, Display::Row | Display::Group) && behind.bg[3] > 0 && behind.ground == 0 {
+                        self.ground(&Style { bg: behind.bg, unseen: behind.unseen, ..ROOT }, ax, ay, r.w, r.h, opacity);
+                    }
+                }
+            }
+            // The words over a table stand outside its frame.
+            let over = if matches!(s.display, Display::Table | Display::InlineTable) { page.over.get(&n).copied().unwrap_or(0.0) } else { 0.0 };
+            self.ground(&s, ax, ay + over, r.w, r.h - over, opacity);
+        }
         let (cx, cy) = match s.display {
             _ if table => (x, y),
             Display::Cell => (ax, ay + page.tail(n)),
@@ -523,13 +579,19 @@ impl Walk<'_, '_> {
             let frag = page.frags[next as usize];
             next = frag.next;
             let own = page.s[frag.node as usize];
-            let (mut cx, mut cy) = (cx, cy);
-            if self.sheet.more.moves && frag.node != n {
+            let (mut cx, mut cy, mut opacity) = (cx, cy, opacity);
+            if (self.sheet.more.moves || self.sheet.more.fades) && frag.node != n {
                 let mut at = frag.node;
                 while at != n && at != NONE {
-                    let (dx, dy) = if page.d.nodes[at as usize].tag == Tag::Text { (0.0, 0.0) } else { self.moved(&page.s[at as usize]) };
-                    (cx, cy) = (cx + dx, cy + dy);
+                    if page.d.nodes[at as usize].tag != Tag::Text {
+                        let (dx, dy) = self.moved(&page.s[at as usize]);
+                        (cx, cy) = (cx + dx, cy + dy);
+                        opacity *= page.s[at as usize].opacity.clamp(0.0, 1.0);
+                    }
                     at = page.d.nodes[at as usize].parent;
+                }
+                if opacity <= 0.0 {
+                    continue;
                 }
             }
             if frag.text.0 == frag.text.1 {
@@ -545,7 +607,7 @@ impl Walk<'_, '_> {
             if own.unseen {
                 continue;
             }
-            let (left, base) = (cx + frag.x, (cy + frag.y).round());
+            let (left, base) = (cx + frag.x, self.dot(cy + frag.y));
             self.scene.unsure |= own.rtl;
             if frag.node == n && own.display == Display::ListItem {
                 let mark = page.buf[frag.text.0 as usize..].chars().next();
@@ -554,8 +616,8 @@ impl Walk<'_, '_> {
                     let face = page.fonts.find(own.family, own.bold, own.italic, own.size);
                     let up = (page.fonts.faces[face].up * own.size / page.fonts.faces[face].upem).round();
                     let part = (up * 2.0 / 3.0).floor();
-                    let size = ((part + 1.0) / 2.0).floor();
-                    let area = Rect { x: if own.inside { left.round() - 1.0 } else { (cx + frag.x + frag.w + own.size * 0.5 - part - 8.0).round() }, y: base - up + (3.0 * (up - part) / 2.0).floor(), w: size, h: size };
+                    let size = (up * 2.0 / 3.0 + 1.0) / 2.0;
+                    let area = Rect { x: if own.inside { self.dot(left) - 1.0 } else { self.dot(cx + frag.x + frag.w + own.size * 0.5 - part - 7.0) }, y: base - up + (3.0 * (up - part) / 2.0).floor(), w: size, h: size };
                     let color = faint(own.color, opacity);
                     let what = if kind == 1 { What::Edge(1.0, color, None) } else { What::Fill(color) };
                     self.scene.items.push(Item { area, round: [[if kind == 2 { 0.0 } else { size / 2.0 }; 2]; 4], role: Role::Letter, what });

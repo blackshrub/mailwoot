@@ -19,7 +19,9 @@ use text::Fonts;
 pub fn open<T>(html: &str, width: f32, fonts: &mut Fonts, sizes: &Sizes, then: impl FnOnce(&mut Page, f32, &style::Sheet) -> T) -> T {
     fonts.tidy();
     let mut dom = html::parse(html);
-    let mut sheet = style::Sheet::read(&dom.css, width);
+    let bare: Vec<_> = dom.css.iter().map(|(_, css)| style::bare(css)).collect();
+    let css: Vec<_> = dom.css.iter().zip(&bare).map(|((screens, css), bare)| (*screens, bare.as_deref().unwrap_or(css))).collect();
+    let mut sheet = style::Sheet::read(&css, width);
     let mut styles = style::styles(&dom, &mut sheet, width);
     style::complete(&mut dom, &mut styles);
     let mut page = Page::new(&dom, styles, fonts, sizes);
@@ -131,11 +133,10 @@ mod tests {
         for (rule, all) in [
             ("img:first-child", "100000"), ("img:last-child", "000001"), ("img:nth-child(2n+1)", "100101"), ("img:nth-child(-n+2)", "110000"), ("img:nth-last-child(2)", "000010"), ("img:nth-of-type(3)", "001000"),
             ("img:not(.x)", "010111"), ("img:not(.x, [title])", "000111"), ("img:is(.y, [src=f])", "001001"), ("img:where(.x)", "101000"), ("img[title='two words' i]", "010000"), ("img[title*='']", "000000"),
-            (".sm\\:b img:first-child", "100000"), ("img:hover, img.y", "001000"), ("img:unheard, img.y", "000000"), ("img::-moz-focus-inner, img", "000000"), ("p:empty ~ img", "000000"), ("/* one */ p + /* two */ img", "001000"),
+            (".sm\\:b img:first-child", "100000"), ("img:hover, img.y", "001000"), ("img:unheard, img.y", "000000"), ("img::-moz-focus-inner, img", "000000"), ("p:empty ~ img", "000000"), ("/* it's; one { */ p + /* two, */ img", "001000"), ("/* a */ i /* , { */, .y /* b */", "001000"),
             ("img:first-of-type, img:last-of-type", "100001"), ("div[lang|=en] > img", "111111"), ("@media (width < 500px) { img.y", "001000"), ("@supports (display: grid) { img.y", "001000"), ("@supports (-ms-ime-align: auto) { img.y", "000000"),
         ] {
-            let closed = if rule.starts_with('@') { rule.to_string() } else { rule.replace("/* two */ ", "") };
-            assert_eq!(hit(&closed), (all.to_string(), false), "{rule}");
+            assert_eq!(hit(rule), (all.to_string(), false), "{rule}");
         }
         assert!(hit("div:has(p) img").1 && !hit("table:has(p) img").1);
     }
@@ -208,6 +209,114 @@ mod tests {
         let height = |start: &str, inside: &str| boxes(&format!("{start}<table cellspacing=0 cellpadding=0><tr><td class=x>{inside}</table>"), 700.0, Tag::Td).2[0].h;
         assert_eq!((height(OLD, picture), height(NEW, picture)), (60.0, 64.0));
         assert_eq!(height(OLD, &format!("{picture} {picture}")), 64.0);
+    }
+
+    #[test]
+    fn words_in_a_float_are_there_and_a_float_moves_the_words_before_it() {
+        let page = scene("<div style='float:left'>one</div>", &[]);
+        assert!(page.items.iter().any(|item| matches!(item.what, scene::What::Text { .. })));
+        let float = |html: &str| boxes(&format!("{NEW}{html}"), 300.0, Tag::Div).2;
+        assert_eq!((float("<div style='float:left'>one</div>")[0].w, float("<div style='float:left'>one</div>")[0].h), (30.0, 20.0));
+        // Ten letters and the float have room in one line, and thirty have not.
+        let high = |words: &str| boxes(&format!("{NEW}{words}<div style='float:left;width:50px;height:20px'></div>"), 300.0, Tag::Div).2[0].y;
+        assert_eq!((high("ten&nbsp;letters"), high("thirty&nbsp;letters&nbsp;without&nbsp;a&nbsp;space")), (0.0, 20.0));
+    }
+
+    #[test]
+    fn an_element_makes_its_line_high_without_words_of_its_own() {
+        let height = |start: &str, inside: &str| boxes(&format!("{start}<table cellspacing=0 cellpadding=0><tr><td class=x>{inside}</table>"), 700.0, Tag::Td).2[0].h;
+        let small = "<span style='font-size:40px'><span style='font-size:10px'>a</span></span>";
+        assert_eq!((height(NEW, small), height(OLD, small)), (40.0, 10.0));
+        // In a page of old the margins of the browser do not count at the edges of a cell, and those of the mail do.
+        let page = "<body style='margin:0'>";
+        assert_eq!((height(page, "<p>a</p>"), height(page, "<p style='margin:5px 0'>a</p>"), height(NEW, "<p>a</p>")), (16.0, 26.0, 60.0));
+    }
+
+    #[test]
+    fn columns_share_a_table_as_browsers_do_it() {
+        let wide = |table: &str| boxes(&format!("{NEW}{table}"), 700.0, Tag::Td).2.iter().map(|cell| cell.w).collect::<Vec<_>>();
+        let cell = |of: &str, px: u32| format!("<td {of}><div style='width:{px}px;height:5px'></div></td>");
+        let table = |rows: String| format!("<table width=600 cellspacing=0 cellpadding=0>{rows}</table>");
+        // By what they hold, by what they ask for, and an empty one gets nothing.
+        assert_eq!(wide(&table(format!("<tr>{}{}<td class=x></td>", cell("class=x", 100), cell("class=x", 200)))), [200.0, 400.0, 0.0]);
+        assert_eq!(wide(&table(format!("<tr>{}{}", cell("width='70%'", 10), cell("class=x", 10)))), [420.0, 180.0]);
+        // What a cell over both asks for is theirs in equal parts, when neither asks for a part itself.
+        assert_eq!(wide(&table(format!("<tr><td colspan=2 width='10%'></td><tr>{}{}", cell("class=x", 180), cell("class=x", 60)))), [600.0, 360.0, 240.0]);
+    }
+
+    #[test]
+    fn a_column_that_wants_no_width_leaves_all_of_it_to_the_others() {
+        let wide = |table: &str| boxes(&format!("{NEW}{table}"), 700.0, Tag::Th).2.iter().map(|cell| cell.w.round()).collect::<Vec<_>>();
+        // The Foundation templates have an empty column of this kind in every table.
+        let none = "<th class=x style='width:0;padding:0'></th>";
+        assert_eq!(wide(&format!("<table style='width:300px;border-spacing:0'><tr><th class=x style='padding:0'>two words</th>{none}</table>")), [300.0, 0.0]);
+    }
+
+    #[test]
+    fn a_part_of_the_width_is_counted_before_the_margins() {
+        let wide = |html: &str, tag: Tag| boxes(&format!("{NEW}{html}"), 400.0, tag).2[0].w;
+        assert_eq!(wide("<div style='width:90%;margin:0 20px'>a</div>", Tag::Div), 360.0);
+        assert_eq!(wide("<div style='max-width:80%;margin:0 20px'>a</div>", Tag::Div), 320.0);
+        assert_eq!(wide("<div style='float:left;width:50%;margin:10px'>a</div>", Tag::Div), 200.0);
+        assert_eq!(wide("<table width='90%' style='margin:0 20px'><tr><td>a</table>", Tag::Table), 360.0);
+        assert_eq!(wide("<div style='margin:0 20px'>a</div>", Tag::Div), 360.0);
+    }
+
+    #[test]
+    fn a_format_goes_on_until_it_is_closed() {
+        let bold = |html: &str| {
+            let scene = scene(html, &[]);
+            scene.runs.iter().enumerate().filter(|(_, run)| run.bold).map(|(at, _)| scene.words(at).trim().to_string()).collect::<Vec<_>>().join(" ")
+        };
+        assert_eq!(bold("<p><b>one<p>two</b> three"), "one two");
+        assert_eq!(bold("<b><p>one</b>two</p>three"), "one");
+        assert_eq!(bold("<table><tr><td><b>one<td>two</table>three"), "one");
+        assert_eq!(bold("<i>a<b>one</i>two</b>three"), "one two");
+    }
+
+    #[test]
+    fn what_stands_between_cells_goes_in_front_of_the_table() {
+        let scene = scene("<table><tr>first<td>cell</td><form><p>second</p></form></tr></table>", &[]);
+        let base = |word: &str| (0..scene.runs.len()).find(|at| scene.words(*at) == word).map(|at| scene.runs[at].base).unwrap();
+        assert!(base("first") < base("second") && base("second") < base("cell"));
+    }
+
+    #[test]
+    fn lines_break_and_end_as_in_browsers() {
+        let high = |html: &str| boxes(&format!("{NEW}<div class=x>{html}</div>"), 300.0, Tag::Div).2[0].h;
+        // The end of an element after a <br> is no line of its own.
+        assert_eq!(high("<a style='padding:10px'>a<br></a>"), high("a"));
+        // An item with an empty block in it has no height, and one with nothing in it has a line.
+        assert_eq!(high("<ul style='margin:0'><li><div></div><li>a</ul>"), high("a"));
+        assert_eq!(high("<ul style='margin:0'><li><li>a</ul>"), high("a<br>a"));
+        // An element that holds a block still makes the words before it as high as its own would be.
+        assert!(high("a<span style='line-height:50px'><div style='line-height:20px'>b</div></span>") > high("a<div style='line-height:20px'>b</div>"));
+    }
+
+    #[test]
+    fn a_table_that_shares_its_lines_draws_each_of_them_once() {
+        let scene = scene("<table style='border-collapse:collapse;color:#123'><tr><td>a<td style='border-top:5px solid red'>b<td>c</table>", &[]);
+        let lines: Vec<_> = scene.items.iter().filter(|item| item.role == scene::Role::Frame).map(|item| &item.what).collect();
+        assert!(matches!(lines[..], [scene::What::Fill([255, 0, 0, 255])]), "{lines:?}");
+    }
+
+    #[test]
+    fn a_button_ends_with_its_last_word() {
+        let wide = |html: &str| scene(html, &[]).items.iter().find(|item| matches!(item.what, scene::What::Fill(_))).map(|item| item.area.w);
+        let button = |words: &str| format!("<a style='background:#06c;padding:5px'>{words}</a>");
+        assert_eq!(wide(&button("Go ")), wide(&button("Go")));
+        assert_eq!(wide(&(button("Go ") + "<br>b")), wide(&button("Go")));
+    }
+
+    #[test]
+    fn a_ground_can_end_inside_the_frame() {
+        let fill = |clip: &str| {
+            let scene = scene(&format!("<div style='border:5px solid red;background:#fd0;background-clip:{clip}'>a</div>"), &[]);
+            (scene.items.iter().find(|item| matches!(item.what, scene::What::Fill(_))).map(|item| (item.area.x, item.area.w)), scene.unsure)
+        };
+        assert_eq!(fill("padding-box"), (Some((5.0, 190.0)), false));
+        assert_eq!(fill("border-box"), (Some((0.0, 200.0)), false));
+        assert!(fill("text").1);
     }
 
     #[test]

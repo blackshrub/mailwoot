@@ -90,6 +90,8 @@ pub struct Page<'a, 'f> {
     base: Vec<f32>,
     blocky: Vec<u8>,
     items: Vec<Vec<Item>>,
+    /// Room for the places where a word may break, so that not every word asks for its own.
+    cuts: Vec<(usize, bool)>,
     almost: bool,
     /// The own size of each picture. Zero as long as nobody knows it.
     own: HashMap<u32, (f32, f32), FixedState>,
@@ -99,6 +101,14 @@ pub struct Page<'a, 'f> {
     pub seams: HashMap<u32, Seams, FixedState>,
     /// The inline elements with a ground or a frame that the line before this one did not end.
     still: Vec<u32>,
+    /// Where the letters of the first line of a block stand.
+    begin: Vec<f32>,
+    /// How high the captions over a table are.
+    pub over: HashMap<u32, f32, FixedState>,
+    /// The columns of tables that were measured and are not laid out yet.
+    ready: HashMap<u32, (Grid, Vec<Col>, f32), FixedState>,
+    /// Whether something in it is better drawn by a browser.
+    pub unsure: bool,
 }
 /// Where the columns and rows of a table begin and end, and the lines that stand there.
 #[derive(Default)]
@@ -123,6 +133,19 @@ pub struct Side {
 pub fn halves(wide: f32) -> (f32, f32) {
     (((wide + 1.0) / 2.0).floor(), (wide / 2.0).floor())
 }
+/// How many elements end right here, and how much room their edges take.
+fn closing(it: &[Item]) -> (usize, f32) {
+    it.iter().take_while(|t| matches!(t.kind, Kind::Close)).fold((0, 0.0), |(n, w), t| (n + 1, w + t.w))
+}
+/// What a cell asks for that wants no width at all: it is as narrow as its longest word, and still counts as one with a width.
+const LEAST: f32 = 0.001;
+/// Marks a space that is a tab, which reaches to the next multiple of eight spaces.
+const TAB: f32 = -8.0;
+fn tab(x: f32, space: f32) -> f32 {
+    let stop = 8.0 * space;
+    let left = stop - x % stop;
+    if stop <= 0.0 { 0.0 } else if left < space / 2.0 { left + stop } else { left }
+}
 pub type Sizes = HashMap<String, (f32, f32), FixedState>;
 
 fn join(a: f32, b: f32) -> f32 {
@@ -132,6 +155,10 @@ fn outer(v: f32, s: &Style, f: f32) -> f32 {
     if s.border_box { v.max(f) } else { v + f }
 }
 const FAR: f32 = 1e6;
+/// Browsers count in parts of 64.
+fn whole(x: f32) -> f32 {
+    (x * 64.0).floor() / 64.0
+}
 
 /// Whether a line may end between `c` and `next`, as WebKit does it. `last` stands before them. `keep` is `word-break: keep-all`.
 fn ends(last: Option<char>, c: char, next: char, keep: bool) -> bool {
@@ -201,11 +228,16 @@ impl<'a, 'f> Page<'a, 'f> {
             base: vec![f32::NAN; n],
             blocky: vec![0; n],
             items: vec![],
+            cuts: vec![],
             almost: d.almost,
             own: HashMap::default(),
             nums: HashMap::default(),
             seams: HashMap::default(),
             still: vec![],
+            begin: vec![f32::NAN; n],
+            over: HashMap::default(),
+            ready: HashMap::default(),
+            unsure: false,
         };
         let mut edged = vec![];
         for i in (1..n).rev() {
@@ -240,6 +272,19 @@ impl<'a, 'f> Page<'a, 'f> {
         }
         let mut last: HashMap<u32, i32, FixedState> = HashMap::default();
         for i in 1..n {
+            if p.blocky[i] == 1 && p.s[i].display == Display::Inline {
+                // What stands in an inline element with a block in it, is placed by the block around that element.
+                let up = p.s[d.nodes[i].parent as usize];
+                (p.s[i].align, p.s[i].center, p.s[i].indent) = (up.align, up.center, up.indent);
+                // Its ground and frame are only around the words that stand in it directly, and its size counts for nothing.
+                let s = p.s[i];
+                let wide = [1, 3].iter().any(|side| s.b(*side) > 0.0 || s.pad[*side] != Len::Px(0.0) || !matches!(s.margin[*side], Len::Auto | Len::Px(0.0)));
+                let seen = s.bg[3] > 0 || s.ground > 0 || s.b(0) + s.b(2) > 0.0;
+                let words = p.kids(i as u32).any(|kid| !p.gone(kid) && p.is_inline(kid) && !p.empty_text(kid));
+                p.unsure |= wide || seen && words;
+                let none = Len::Px(0.0);
+                p.s[i] = Style { bg: [0; 4], ground: 0, border: [0.0; 4], pad: [none; 4], margin: [none; 4], w: Len::Auto, h: Len::Auto, min_w: Len::Auto, max_w: Len::Auto, min_h: Len::Auto, max_h: Len::Auto, ..s };
+            }
             if p.s[i].display == Display::ListItem && !matches!(p.s[i].list, 0 | 1 | 3 | 4) {
                 let up = d.nodes[i].parent;
                 let number = |n: u32, name| d.attr(n, name).and_then(|value| value.trim().parse::<i32>().ok());
@@ -265,13 +310,7 @@ impl<'a, 'f> Page<'a, 'f> {
         }
         let side = |n: u32, i: usize| {
             let s = self.st(n);
-            // What looks sunk in or raised for one cell is a groove or a ridge between two.
-            let line = match s.line[i] {
-                Stroke::Inset => Stroke::Ridge,
-                Stroke::Outset => Stroke::Groove,
-                line => line,
-            };
-            Side { wide: s.b(i), line, color: s.border_c[i].unwrap_or(s.color) }
+            Side { wide: s.b(i), line: s.line[i], color: s.border_c[i].unwrap_or(s.color) }
         };
         let beats = |a: Side, b: Side| a.line == Stroke::Hidden || b.line != Stroke::Hidden && (a.wide, a.line) > (b.wide, b.line);
         let (rows, cols) = (g.rows.len() as u32, g.cols as u32);
@@ -357,6 +396,50 @@ impl<'a, 'f> Page<'a, 'f> {
                 _ => false,
             }
     }
+    /// Whether `n` is an inline element with a block in it. It is no box of its own: what it holds counts as children of the block around it.
+    fn open(&self, n: u32) -> bool {
+        self.blocky[n as usize] == 1 && self.st(n).display == Display::Inline && !self.st(n).out
+    }
+    /// The first child that counts from `c` on, which is a child of `n`, and the next one after `c`.
+    fn from(&self, mut c: u32, n: u32) -> u32 {
+        while c != NONE && self.open(c) {
+            match self.d.nodes[c as usize].first {
+                NONE => return self.after(c, n),
+                first => c = first,
+            }
+        }
+        c
+    }
+    fn after(&self, mut c: u32, n: u32) -> u32 {
+        loop {
+            let node = &self.d.nodes[c as usize];
+            if node.next != NONE {
+                return self.from(node.next, n);
+            }
+            c = node.parent;
+            if c == n || c == NONE {
+                return NONE;
+            }
+        }
+    }
+    /// The inline elements around a child of the block `n` that hold blocks as well, from the outer one on.
+    fn around(&self, c: u32, n: u32) -> Vec<u32> {
+        let mut all = vec![];
+        let mut up = if c == NONE { n } else { self.d.nodes[c as usize].parent };
+        while up != n && up != NONE {
+            all.push(up);
+            up = self.d.nodes[up as usize].parent;
+        }
+        all.reverse();
+        all
+    }
+    /// Notes which of those elements end and which begin between two children. They make the line as high as their own words would be.
+    fn between(&self, a: &[u32], b: &[u32], out: &mut Vec<Item>) {
+        let same = a.iter().zip(b).take_while(|(a, b)| a == b).count();
+        for (kind, list) in [(Kind::Close, &a[same..]), (Kind::Open, &b[same..])] {
+            out.extend(list.iter().map(|node| Item { kind, node: *node, w: 0.0, up: 0.0, down: 0.0, split: false }));
+        }
+    }
     fn frame(&self, n: u32, of: f32) -> [f32; 4] {
         let s = self.st(n);
         std::array::from_fn(|i| s.pad[i].or0(of) + s.b(i))
@@ -371,8 +454,8 @@ impl<'a, 'f> Page<'a, 'f> {
         let (u, d) = ((f.up * k).round(), (f.down * k).round());
         let lh = match s.lh {
             LineH::Normal => u + d + (f.gap * k).round(),
-            LineH::Num(x) => x * s.size,
-            LineH::Px(p) => p,
+            LineH::Num(x) => whole(x * s.size),
+            LineH::Px(p) => whole(p),
         };
         let up = u + (lh - u - d) / 2.0;
         (up, lh - up)
@@ -391,7 +474,7 @@ impl<'a, 'f> Page<'a, 'f> {
         let open = edge[0] > 0.0;
         let above = if open { around[0] } else { 0.0 };
         let top = edge[0] + if open { self.top(body, inner) } else { join(self.top(body, inner), around[0]) };
-        let h = self.any(body, whole - edge[1] - l - r, &mut fl, around[3] + l, above + top, None);
+        let h = self.any(body, (whole - edge[1] - l - r, inner), &mut fl, around[3] + l, above + top, None);
         self.r[body as usize].x = l;
         self.r[body as usize].y = top;
         let tail = join(self.tail[body as usize], m[2].or0(inner));
@@ -403,7 +486,7 @@ impl<'a, 'f> Page<'a, 'f> {
     /// The margin above a block, with those of the first blocks in it.
     fn top(&self, n: u32, w: f32) -> f32 {
         let s = self.st(n);
-        let m = s.margin[0].or0(w);
+        let mut m = s.margin[0].or0(w);
         if !matches!(s.display, Display::Block | Display::ListItem | Display::Inline) || s.pad[0].or0(w) + s.b(0) > 0.0 || s.apart() || s.float != 0 {
             return m;
         }
@@ -417,9 +500,47 @@ impl<'a, 'f> Page<'a, 'f> {
                 }
                 return m;
             }
-            return join(m, self.top(c, w));
+            let hollow = self.hollow(c);
+            if !(self.d.quirks && self.d.nodes[n as usize].tag == Tag::Body && self.usual(c, 0)) {
+                m = join(m, self.top(c, w));
+                if hollow {
+                    m = join(m, self.st(c).margin[2].or0(w));
+                }
+            }
+            if !hollow {
+                return m;
+            }
         }
         m
+    }
+    /// Whether a block holds nothing and has no height, so that the margins above and below it are one.
+    fn hollow(&self, n: u32) -> bool {
+        let s = self.st(n);
+        matches!(s.display, Display::Block | Display::Inline)
+            && !s.apart()
+            && s.h.fixed().is_none_or(|h| h == 0.0)
+            && s.min_h.fixed().is_none_or(|h| h == 0.0)
+            && [0, 2].iter().all(|side| s.pad[*side].or0(0.0) + s.b(*side) == 0.0)
+            && self.vacant(n, true)
+    }
+    /// Whether the margin above (0) or below (2) a block is only the one that browsers give. In a page of old it does not count at the edge of a cell or of the page.
+    fn usual(&self, n: u32, side: usize) -> bool {
+        let s = self.st(n);
+        let own = s.margin[side] != Len::Px(0.0);
+        if own && s.usual & 1 << side == 0 {
+            return false;
+        }
+        if !matches!(s.display, Display::Block | Display::ListItem | Display::Inline) || s.pad[side].or0(0.0) + s.b(side) > 0.0 || s.apart() || s.float != 0 {
+            return own;
+        }
+        let mut c = if side == 0 { self.d.nodes[n as usize].first } else { self.d.nodes[n as usize].last };
+        while c != NONE {
+            if !self.gone(c) && self.st(c).float == 0 && !(self.is_inline(c) && self.empty_text(c)) {
+                return if self.is_inline(c) { own } else { self.usual(c, side) || own && self.st(c).margin[side] == Len::Px(0.0) };
+            }
+            c = if side == 0 { self.d.nodes[c as usize].next } else { self.d.nodes[c as usize].prev };
+        }
+        own
     }
     fn empty_text(&self, n: u32) -> bool {
         let x = &self.d.nodes[n as usize];
@@ -429,6 +550,97 @@ impl<'a, 'f> Page<'a, 'f> {
                 && x.tag != Tag::Br
                 && self.frame(n, 0.0).iter().sum::<f32>() == 0.0
                 && self.kids(n).all(|c| self.gone(c) || self.empty_text(c)))
+    }
+
+    /// The block whose first line has the mark of the list item `n`. Without one the mark has a line of its own.
+    fn marked(&self, n: u32) -> Option<u32> {
+        let mut next = self.from(self.d.nodes[n as usize].first, n);
+        while next != NONE {
+            let c = next;
+            next = self.after(c, n);
+            if self.gone(c) || self.st(c).float != 0 {
+                continue;
+            }
+            if self.is_inline(c) {
+                if self.empty_text(c) {
+                    continue;
+                }
+                return Some(n);
+            }
+            let list = matches!(self.d.nodes[c as usize].tag, Tag::Ul | Tag::Ol);
+            if !matches!(self.st(c).display, Display::Block | Display::ListItem) || self.d.quirks && list && self.st(n).display == Display::ListItem {
+                return None;
+            }
+            let found = self.marked(c);
+            if found.is_some() {
+                return found;
+            }
+        }
+        None
+    }
+    /// Whether nothing stands in it, or with `blocks` nothing but blocks that are empty too.
+    fn vacant(&self, n: u32, blocks: bool) -> bool {
+        self.kids(n).all(|c| self.gone(c) || if self.is_inline(c) { self.empty_text(c) } else { blocks && self.st(c).float == 0 && self.hollow(c) })
+    }
+    /// The mark of a list item, how wide it is, and whether it counts.
+    fn mark(&mut self, n: u32, s: &Style) -> ((u32, u32), f32, bool) {
+        let at = self.buf.len() as u32;
+        let counts = !matches!(s.list, 1 | 3 | 4);
+        if counts {
+            let k = self.nums.get(&n).copied().unwrap_or(1);
+            self.buf.push_str(&format!("{}.", count(k, s.list)));
+        } else {
+            self.buf.push_str(match s.list {
+                3 => "◦",
+                4 => "▪",
+                _ => "•",
+            });
+        }
+        let f = self.fonts.find(s.family, s.bold, s.italic, s.size);
+        let w = self.fonts.width(f, &self.buf[at as usize..]) * s.size / self.fonts.faces[f].upem;
+        ((at, self.buf.len() as u32), w, counts)
+    }
+    /// Puts the mark in front of a list item. The letters beside it stand on `base`.
+    fn put_mark(&mut self, n: u32, s: &Style, x0: f32, base: f32) {
+        let (text, w, counts) = self.mark(n, s);
+        let f = self.fonts.find(s.family, s.bold, s.italic, s.size);
+        let gap = if counts { self.fonts.space(f) * s.size / self.fonts.faces[f].upem } else { s.size * 0.5 };
+        self.put(n, Frag { node: n, text, x: x0 - w - gap, y: base, w, h: 0.0, next: NONE });
+    }
+
+    /// How wide a box is that has to be `force` wide, or may take `avail`. One that shrinks takes no more than it needs.
+    fn width(&mut self, n: u32, s: &Style, (avail, of): (f32, f32), force: Option<f32>, shrink: bool) -> f32 {
+        let f = self.frame(n, of);
+        let fx = f[1] + f[3];
+        let limit = |w: f32| {
+            let w = s.max_w.px(of).map_or(w, |m| w.min(outer(m, s, fx)));
+            s.min_w.px(of).map_or(w, |m| w.max(outer(m, s, fx)))
+        };
+        if let Some(w) = force {
+            return w;
+        }
+        if shrink && s.w == Len::Auto {
+            let (a, b) = self.intrinsic(n);
+            // What is counted in parts of the box around it is not in there.
+            let f = self.frame(n, 0.0);
+            let more = fx - f[1] - f[3];
+            return limit((b + more).min(avail.max(a + more)).max(a + more));
+        }
+        limit(s.w.px(of).map_or(if shrink { avail.max(0.0) } else { avail }, |w| outer(w, s, fx)))
+    }
+    /// How wide `any` makes a box that shrinks, without placing what is in it.
+    fn takes(&mut self, n: u32, (avail, of): (f32, f32)) -> f32 {
+        let s = *self.st(n);
+        if self.own.contains_key(&n) {
+            self.picture(n, Some(of), None).0
+        } else if matches!(s.display, Display::Table | Display::InlineTable) {
+            let (a, b) = self.intrinsic(n);
+            let w = s.w.px(of).unwrap_or(b.min(avail));
+            let w = s.max_w.px(of).map_or(w, |m| w.min(m));
+            s.min_w.px(of).map_or(w, |m| w.max(m)).max(a)
+        } else {
+            self.width(n, &s, (avail, of), None, true)
+        }
     }
 
     /// The size of a picture with its frame, for a box around it that is `of` wide.
@@ -456,40 +668,28 @@ impl<'a, 'f> Page<'a, 'f> {
     }
 
     /// Lays a box out in the width it may take and gives its height. `force` is a width that its container has worked out.
-    fn any(&mut self, n: u32, avail: f32, fl: &mut Floats, ox: f32, oy: f32, force: Option<f32>) -> f32 {
+    fn any(&mut self, n: u32, (avail, of): (f32, f32), fl: &mut Floats, ox: f32, oy: f32, force: Option<f32>) -> f32 {
         if self.own.contains_key(&n) {
-            let (w, h) = self.picture(n, Some(avail), force);
+            // From here on nobody knows how wide the box around it is.
+            let f = self.frame(n, of);
+            for side in 0..4 {
+                self.s[n as usize].pad[side] = Len::Px(f[side] - self.st(n).b(side));
+            }
+            let (w, h) = self.picture(n, Some(of), force);
             (self.r[n as usize].w, self.r[n as usize].h) = (w, h);
             return h;
         }
         let s = *self.st(n);
-        let f = self.frame(n, avail);
+        let f = self.frame(n, of);
         let (fx, fy) = (f[1] + f[3], f[0] + f[2]);
         if matches!(s.display, Display::Table | Display::InlineTable) {
-            return self.table(n, avail, force);
+            return self.table(n, (avail, of), force);
         }
-        let limit = |w: f32| {
-            let w = s.max_w.px(avail).map_or(w, |m| w.min(outer(m, &s, fx)));
-            s.min_w.px(avail).map_or(w, |m| w.max(outer(m, &s, fx)))
-        };
         let shrink = s.float != 0 || matches!(s.display, Display::InlineBlock | Display::InlineFlex);
-        let w = force.unwrap_or_else(|| {
-            limit(if let Some(w) = s.w.px(avail) {
-                self.outer(w, &s, fx)
-            } else if shrink {
-                avail.max(0.0)
-            } else {
-                avail
-            })
-        });
-        let w = if force.is_none() && shrink && s.w == Len::Auto {
-            let (a, b) = self.intrinsic(n);
-            limit(b.min(avail.max(a)).max(a))
-        } else {
-            w
-        };
+        let w = self.width(n, &s, (avail, of), force, shrink);
         let inner = (w - fx).max(0.0);
         self.head[n as usize] = (NONE, NONE);
+        (self.base[n as usize], self.begin[n as usize]) = (f32::NAN, f32::NAN);
         self.tail[n as usize] = 0.0;
         let h = if matches!(s.display, Display::Flex | Display::InlineFlex) {
             self.flex(n, inner, f[3], f[0], s.h.fixed().map(|h| self.outer(h, &s, fy) - fy))
@@ -509,11 +709,16 @@ impl<'a, 'f> Page<'a, 'f> {
         {
             h = self.outer(x, &s, fy);
         }
-        if let Some(x) = s.max_h.fixed() {
+        // Cells do not listen to these two.
+        if let Some(x) = s.max_h.fixed().filter(|_| s.display != Display::Cell) {
             h = h.min(self.outer(x, &s, fy));
         }
-        if let Some(x) = s.min_h.fixed() {
-            h = h.max(self.outer(x, &s, fy));
+        if let Some(x) = s.min_h.fixed().filter(|_| s.display != Display::Cell) {
+            let least = self.outer(x, &s, fy);
+            if least > h {
+                // The margin of the last one in it has room inside.
+                (h, self.tail[n as usize]) = (least, 0.0);
+            }
         }
         self.r[n as usize].w = w;
         self.r[n as usize].h = h;
@@ -526,10 +731,29 @@ impl<'a, 'f> Page<'a, 'f> {
         let mut y = 0.0;
         let mut m = 0.0;
         let mut first = true;
-        let mut c = self.d.nodes[n as usize].first;
+        let mut c = self.from(self.d.nodes[n as usize].first, n);
         let s = *self.st(n);
+        // Whether nothing stands in it yet.
+        let mut lead = true;
+        // Whether the margins of the browser count for nothing at the edge, whether that edge is still open, and whether `m` is such a margin.
+        let edge = self.d.quirks && (s.display == Display::Cell || self.d.nodes[n as usize].tag == Tag::Body);
+        let (mut open, mut usual) = (edge, false);
+        let marked = if s.display == Display::ListItem && s.list != 0 { self.marked(n) } else { Some(n) };
+        if marked.is_none() || s.inside && marked != Some(n) {
+            let (up, down) = self.metrics(&s);
+            if s.inside {
+                let (text, w, _) = self.mark(n, &s);
+                self.put(n, Frag { node: n, text, x: x0, y: y0 + up, w, h: 0.0, next: NONE });
+            } else {
+                self.put_mark(n, &s, x0, y0 + up);
+            }
+            // A mark in front takes room only where there is nothing beside it.
+            if s.inside || self.vacant(n, false) {
+                (y, first) = (up + down, false);
+            }
+        }
         while c != NONE {
-            let next = self.d.nodes[c as usize].next;
+            let next = self.after(c, n);
             if self.gone(c) {
                 c = next;
                 continue;
@@ -537,7 +761,7 @@ impl<'a, 'f> Page<'a, 'f> {
             if self.is_inline(c) {
                 let mut e = next;
                 while e != NONE && (self.is_inline(e) || self.gone(e) || self.st(e).float != 0) {
-                    e = self.d.nodes[e as usize].next;
+                    e = self.after(e, n);
                 }
                 let mut k = c;
                 let mut empty = true;
@@ -546,15 +770,16 @@ impl<'a, 'f> Page<'a, 'f> {
                         empty = false;
                         break;
                     }
-                    k = self.d.nodes[k as usize].next;
+                    k = self.after(k, n);
                 }
                 if !empty {
                     let at = y + m;
-                    let h = self.lines(n, c, e, w, x0, y0 + at, fl, ox, oy + at);
-                    if h > 0.0 {
+                    if let Some(h) = self.lines(n, (c, e), lead, w, x0, y0 + at, fl, ox, oy + at) {
+                        lead = false;
                         y = at + h;
                         m = 0.0;
                         first = false;
+                        (open, usual) = (false, false);
                     }
                 }
                 c = e;
@@ -568,9 +793,13 @@ impl<'a, 'f> Page<'a, 'f> {
                 c = next;
                 continue;
             }
-            let mt = self.top(c, w);
+            lead = false;
+            let drop = open && self.usual(c, 0);
+            let mt = if drop { 0.0 } else { self.top(c, w) };
             let mut at = if first && !wall { y } else { y + join(m, mt) };
-            first = false;
+            // Those of an empty block at the top are a part of the margin of this box already.
+            let drop = drop || first && !wall && self.hollow(c);
+            first = first && drop && !wall;
             if cs.clear != 0 {
                 at = at.max(fl.end(cs.clear) - oy);
             }
@@ -591,7 +820,7 @@ impl<'a, 'f> Page<'a, 'f> {
                     }
                 }
             }
-            let h = self.any(c, r - l - ml - mr, fl, ox + l + ml, oy + at, None);
+            let h = self.any(c, (r - l - ml - mr, w), fl, ox + l + ml, oy + at, None);
             let cw = self.r[c as usize].w;
             let room = r - l - cw;
             let auto = (cs.margin[3] == Len::Auto, cs.margin[1] == Len::Auto);
@@ -606,15 +835,41 @@ impl<'a, 'f> Page<'a, 'f> {
             };
             self.r[c as usize].x = x0 + l + x;
             self.r[c as usize].y = y0 + at;
+            // The last line in it is the last line of this box, but the first one is that of a cell.
+            let base = y0 + at + self.base[c as usize];
+            if !base.is_nan() && if s.display == Display::Cell { self.base[n as usize].is_nan() } else { cs.display != Display::Table } {
+                self.base[n as usize] = base;
+            }
             let mb = cs.margin[2].or0(w);
             let t = self.tail[c as usize];
-            if h == 0.0 && matches!(cs.display, Display::Block | Display::Inline) {
-                m = join(join(m, mt), mb);
+            if h == 0.0 && matches!(cs.display, Display::Block | Display::Inline) && (cs.apart() || self.hollow(c)) {
+                if !drop {
+                    if edge && (mt != 0.0 || mb != 0.0) {
+                        usual = (usual || m == 0.0) && self.usual(c, 2);
+                    }
+                    m = join(join(m, mt), mb);
+                }
             } else {
                 y = at + h;
                 m = join(mb, t);
+                open = false;
+                first = false;
+                usual = edge && self.usual(c, 2);
             }
             c = next;
+        }
+        if usual {
+            m = 0.0;
+        }
+        if let Some(of) = marked.filter(|_| !s.inside && s.display == Display::ListItem && s.list != 0) {
+            let (mut base, mut up) = (self.begin[of as usize], of);
+            while up != n {
+                base += self.r[up as usize].y;
+                up = self.d.nodes[up as usize].parent;
+            }
+            if !base.is_nan() {
+                self.put_mark(n, &s, x0, base);
+            }
         }
         if floor {
             (y + m).max(0.0)
@@ -628,7 +883,7 @@ impl<'a, 'f> Page<'a, 'f> {
     fn float(&mut self, c: u32, w: f32, x0: f32, up: f32, fl: &mut Floats, ox: f32, y: f32) {
         let s = *self.st(c);
         let m: [f32; 4] = std::array::from_fn(|i| s.margin[i].or0(w));
-        let h = self.any(c, w - m[1] - m[3], &mut Floats::default(), 0.0, 0.0, None) + m[0] + m[2];
+        let h = self.any(c, (w - m[1] - m[3], w), &mut Floats::default(), 0.0, 0.0, None) + m[0] + m[2];
         let cw = self.r[c as usize].w + m[1] + m[3];
         let mut y = y.max(fl.0.last().map_or(0.0, |f| f.y));
         if s.clear != 0 {
@@ -653,7 +908,13 @@ impl<'a, 'f> Page<'a, 'f> {
         let s = *self.st(n);
         let node = self.d.nodes[n as usize];
         if s.float != 0 {
-            out.push(Item { kind: Kind::Box, node: n, w: 0.0, up: -1.0, down: 0.0, split: true });
+            let (mut most, mut least) = (0.0, -1.0);
+            if measure {
+                let m = s.margin[1].or0(0.0) + s.margin[3].or0(0.0);
+                let (a, b) = self.intrinsic(n);
+                (most, least) = (b + m, a + m);
+            }
+            out.push(Item { kind: Kind::Box, node: n, w: most, up: least, down: 0.0, split: true });
             return;
         }
         if node.tag == Tag::Text {
@@ -672,7 +933,10 @@ impl<'a, 'f> Page<'a, 'f> {
         if s.display == Display::Inline {
             let f = self.frame(n, w);
             let (ml, mr) = (s.margin[3].or0(w), s.margin[1].or0(w));
-            let mark = f.iter().sum::<f32>() > 0.0 || ml != 0.0 || mr != 0.0 || s.bg[3] > 0 || s.ground > 0 || s.rare > 0;
+            let mark = f.iter().sum::<f32>() > 0.0 || ml != 0.0 || mr != 0.0 || s.bg[3] > 0 || s.ground > 0 || s.rare > 0 || !measure && !self.almost && {
+                let up = self.st(node.parent);
+                s.valign != VAlign::Baseline || (s.size, s.lh, s.family, s.bold, s.italic) != (up.size, up.lh, up.family, up.bold, up.italic)
+            };
             if mark {
                 out.push(Item { kind: Kind::Open, node: n, w: ml + f[3], up: 0.0, down: 0.0, split: false });
             }
@@ -691,7 +955,7 @@ impl<'a, 'f> Page<'a, 'f> {
             out.push(Item { kind: Kind::Box, node: n, w: b + m[1] + m[3], up: a + m[1] + m[3], down: 0.0, split: true });
             return;
         }
-        let h = self.any(n, w - m[1] - m[3], &mut Floats::default(), 0.0, 0.0, None);
+        let h = self.any(n, (w - m[1] - m[3], w), &mut Floats::default(), 0.0, 0.0, None);
         let bw = self.r[n as usize].w;
         let b = if s.clip || self.base[n as usize].is_nan() { h + m[2] } else { self.base[n as usize] };
         out.push(Item { kind: Kind::Box, node: n, w: bw + m[1] + m[3], up: b + m[0], down: h + m[2] - b, split: true });
@@ -706,6 +970,7 @@ impl<'a, 'f> Page<'a, 'f> {
         let mut split = *space || out.last().is_some_and(|item| matches!(item.kind, Kind::Box));
         let mut at_start = true;
         let bytes = t.as_bytes();
+        let signs = memchr::memchr(b'&', bytes).is_some();
         let mut i = 0;
         while i < bytes.len() {
             let c = bytes[i];
@@ -718,7 +983,9 @@ impl<'a, 'f> Page<'a, 'f> {
                     continue;
                 }
                 if keep || !*space {
-                    out.push(Item { kind: Kind::Space, node: n, w: sp, up: 0.0, down: 0.0, split: false });
+                    // How far a tab goes is known when its place in the line is.
+                    let up = if keep && c == b'\t' { TAB } else { 0.0 };
+                    out.push(Item { kind: Kind::Space, node: n, w: sp, up, down: sp, split: false });
                     if !keep {
                         *space = true;
                     }
@@ -730,7 +997,7 @@ impl<'a, 'f> Page<'a, 'f> {
             let e = memchr::memchr3(b' ', b'\n', b'\t', &bytes[i..]).map_or(bytes.len(), |e| i + e);
             let e = bytes[i..e].iter().position(|c| *c == b'\r').map_or(e, |x| i + x.max(1));
             let at = self.buf.len();
-            decode(&t[i..e], &mut self.buf);
+            if signs { decode(&t[i..e], &mut self.buf) } else { self.buf.push_str(&t[i..e]) }
             match s.upper {
                 1 => {
                     let u = self.buf[at..].to_uppercase();
@@ -743,19 +1010,24 @@ impl<'a, 'f> Page<'a, 'f> {
                     self.buf.push_str(&u);
                 }
                 3 => {
-                    if let Some(c) = self.buf[at..].chars().next() {
-                        let r = self.buf[at + c.len_utf8()..].to_string();
-                        self.buf.truncate(at);
-                        self.buf.extend(c.to_uppercase());
-                        self.buf.push_str(&r);
+                    let word = self.buf.split_off(at);
+                    // Whether the letters go on from the element before, and what stood before the last sign.
+                    let (mut within, mut joined) = (at_start && !*space, false);
+                    for c in word.chars() {
+                        let letter = c.is_alphanumeric();
+                        if letter && !within && !joined { self.buf.extend(c.to_uppercase()) } else { self.buf.push(c) }
+                        // These do not end a word when a letter follows: "don't", "e.g".
+                        joined = within && matches!(c, '\'' | '\u{2019}' | '.' | '\u{b7}' | '\u{ad}');
+                        within = letter || c == '_';
                     }
                 }
                 _ => {}
             }
             let mut from = at;
-            let plain = self.buf.as_bytes()[at..].iter().all(u8::is_ascii_alphanumeric);
+            // Nothing breaks after a letter or a number, and nothing follows the last sign.
+            let plain = self.buf.as_bytes()[at..].split_last().is_none_or(|(last, rest)| last.is_ascii() && rest.iter().all(u8::is_ascii_alphanumeric));
             // Where a line may break inside, and whether a hyphen shows there then.
-            let mut cuts = vec![];
+            let mut cuts = std::mem::take(&mut self.cuts);
             if !plain {
                 let (mut last, mut before) = (None, None);
                 for (p, next) in self.buf[at..].char_indices() {
@@ -775,26 +1047,27 @@ impl<'a, 'f> Page<'a, 'f> {
                 split = back.next().zip(self.buf[at..].chars().next()).is_some_and(|(c, next)| ends(back.next(), c, next, s.cuts == 2));
             }
             cuts.push((self.buf.len(), false));
-            for (to, soft) in &cuts {
+            for (to, soft) in cuts.drain(..) {
                 // The sign that says where a word may be cut has no width.
                 if self.buf[from..].starts_with('\u{ad}') {
                     from += 2;
                 }
-                if *to > from {
-                    let word = &self.buf[from..*to];
+                if to > from {
+                    let word = &self.buf[from..to];
                     let mut w = self.fonts.width(f, word) * k;
                     if s.spacing != 0.0 {
                         w += s.spacing * word.chars().count() as f32;
                     }
-                    out.push(Item { kind: Kind::Word(from as u32, *to as u32), node: n, w, up: 0.0, down: 0.0, split });
-                    from = *to;
+                    out.push(Item { kind: Kind::Word(from as u32, to as u32), node: n, w, up: 0.0, down: 0.0, split });
+                    from = to;
                 }
                 split = !soft;
-                if *soft && s.hyphens != 1 {
+                if soft && s.hyphens != 1 {
                     let w = self.fonts.width(f, "-") * k;
                     out.push(Item { kind: Kind::Soft, node: n, w: 0.0, up: w, down: 0.0, split: false });
                 }
             }
+            self.cuts = cuts;
             at_start = false;
             split = false;
             *space = false;
@@ -803,57 +1076,49 @@ impl<'a, 'f> Page<'a, 'f> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn lines(&mut self, n: u32, a: u32, e: u32, w: f32, x0: f32, y0: f32, fl: &mut Floats, ox: f32, oy: f32) -> f32 {
+    fn lines(&mut self, n: u32, (a, e): (u32, u32), lead: bool, w: f32, x0: f32, y0: f32, fl: &mut Floats, ox: f32, oy: f32) -> Option<f32> {
         let mut it = self.items.pop().unwrap_or_default();
         it.clear();
         let mut space = true;
         let mut c = a;
+        // In old mails only words make a line high.
+        let mixed = !self.almost && self.d.nodes[n as usize].first != NONE && self.kids(n).any(|c| self.open(c));
+        let mut inside = vec![];
+        if mixed {
+            // What ends right before the first word is still on this line.
+            let before = self.kids(n).take_while(|c| *c != a).last().filter(|c| self.open(*c));
+            inside = before.map_or(vec![], |c| vec![c]);
+            it.extend(inside.iter().map(|node| Item { kind: Kind::Open, node: *node, w: 0.0, up: 0.0, down: 0.0, split: false }));
+        }
         while c != e {
+            if mixed {
+                let now = self.around(c, n);
+                self.between(&inside, &now, &mut it);
+                inside = now;
+            }
             self.gather(c, w, &mut it, &mut space, false);
-            c = self.d.nodes[c as usize].next;
+            c = self.after(c, n);
+        }
+        if mixed && e != NONE {
+            let now = self.around(e, n);
+            self.between(&inside, &now, &mut it);
         }
         let s = *self.st(n);
         let nowrap = matches!(s.white, White::Nowrap | White::Pre);
         let (su, sd) = self.metrics(&s);
-        let mut indent = 0.0;
-        if s.indent != Len::Px(0.0) {
-            let mut before = self.d.nodes[a as usize].prev;
-            while before != NONE && (self.gone(before) || self.st(before).float != 0 || self.is_inline(before) && self.empty_text(before)) {
-                before = self.d.nodes[before as usize].prev;
-            }
-            if before == NONE {
-                indent = s.indent.or0(w);
-            }
-        }
+        let mut indent = if lead { s.indent.or0(w) } else { 0.0 };
         let mut y = 0.0;
         let mut i = 0;
         let mut waiting: Vec<u32> = vec![];
         let outer = std::mem::take(&mut self.still);
-        if s.display == Display::ListItem && s.list != 0 && self.head[n as usize].0 == NONE {
-            let at = self.buf.len() as u32;
-            let counts = !matches!(s.list, 1 | 3 | 4);
-            if counts {
-                let k = self.nums.get(&n).copied().unwrap_or(1);
-                self.buf.push_str(&format!("{}.", count(k, s.list)));
-            } else {
-                self.buf.push_str(match s.list {
-                    3 => "◦",
-                    4 => "▪",
-                    _ => "•",
-                });
-            }
+        if s.display == Display::ListItem && s.list != 0 && s.inside && lead && self.marked(n) == Some(n) {
+            let ((at, to), wide, counts) = self.mark(n, &s);
             let f = self.fonts.find(s.family, s.bold, s.italic, s.size);
-            let t = self.buf[at as usize..].to_string();
-            let mw = self.fonts.width(f, &t) * s.size / self.fonts.faces[f].upem;
-            let to = self.buf.len() as u32;
-            if s.inside && !it.is_empty() {
-                let face = &self.fonts.faces[f];
-                let w = if counts { mw + s.size / 4.0 } else { (face.up * s.size / face.upem).round() };
-                it.insert(0, Item { kind: Kind::Word(at, to), node: n, w, up: 0.0, down: 0.0, split: false });
-            } else {
-                self.put(n, Frag { node: n, text: (at, to), x: x0 - mw - if counts { 5.0 } else { s.size * 0.5 }, y: y0 + su, w: mw, h: 0.0, next: NONE });
-            }
+            let face = &self.fonts.faces[f];
+            let w = if counts { wide + s.size / 4.0 } else { (face.up * s.size / face.upem).round() };
+            it.insert(0, Item { kind: Kind::Word(at, to), node: n, w, up: 0.0, down: 0.0, split: false });
         }
+        let mut real = false;
         while i < it.len() {
             let (l, r) = if fl.0.is_empty() {
                 (0.0, w)
@@ -868,19 +1133,27 @@ impl<'a, 'f> Page<'a, 'f> {
             let mut x = 0.0;
             let mut good = None;
             let mut end = it.len();
-            let mut hard = false;
+            let (mut hard, mut broke) = (false, 0);
             let mut j = i;
             let mut any = false;
             while j < it.len() {
                 let t = it[j];
                 match t.kind {
                     Kind::Break => {
-                        end = j + 1;
-                        hard = true;
+                        // What ends right after it stays on this line.
+                        end = j + 1 + closing(&it[j + 1..]).0;
+                        (hard, broke) = (true, t.node);
                         break;
                     }
                     Kind::Box if t.up == -1.0 && self.st(t.node).float != 0 => {
-                        if !any || x + 1.0 < room {
+                        // One that has room beside the words before it stands in this line, and moves them. Any other comes below.
+                        let fits = !any || {
+                            let m = self.st(t.node).margin.map(|m| m.or0(w));
+                            let wide = self.takes(t.node, (w - m[1] - m[3], w)) + m[1] + m[3];
+                            let end = if matches!(it[j - 1].kind, Kind::Space) { it[j - 1].w } else { 0.0 };
+                            self.st(t.node).clear == 0 && x - end + wide <= room + 0.05
+                        };
+                        if fits {
                             let mut tmp = Floats(std::mem::take(&mut fl.0));
                             self.float(t.node, w, x0, y0 - oy, &mut tmp, ox, oy + y);
                             fl.0 = tmp.0;
@@ -890,19 +1163,23 @@ impl<'a, 'f> Page<'a, 'f> {
                         it[j].kind = Kind::Close;
                         it[j].w = 0.0;
                         it[j].node = NONE;
-                        if !any {
+                        if fits {
                             end = usize::MAX;
                             break;
                         }
                     }
                     Kind::Space => {
                         let own = self.st(t.node).white;
+                        if t.up == TAB {
+                            it[j].w = tab(x, t.down);
+                        }
                         if !any && !matches!(own, White::Pre | White::PreWrap) {
                             it[j].w = 0.0;
                         }
                         x += it[j].w;
                         if !matches!(own, White::Nowrap | White::Pre) || self.d.nodes[t.node as usize].tag == Tag::Wbr && any {
-                            good = Some(j + 1);
+                            // What ends after the space stays on this line.
+                            good = Some(j + 1 + closing(&it[j + 1..]).0);
                         }
                     }
                     Kind::Soft => {
@@ -912,13 +1189,14 @@ impl<'a, 'f> Page<'a, 'f> {
                     }
                     _ => {
                         let wrap = !nowrap && (j == start || !matches!(self.st(t.node.min(self.s.len() as u32 - 1)).white, White::Nowrap | White::Pre));
-                        if t.split && any && wrap && matches!(t.kind, Kind::Box) {
-                            good = Some(j);
-                        } else if t.split && any && wrap && matches!(t.kind, Kind::Word(..)) && !matches!(it[j - 1].kind, Kind::Space | Kind::Soft) {
-                            good = Some(j);
+                        if t.split && any && wrap && (matches!(t.kind, Kind::Box) || matches!(t.kind, Kind::Word(..)) && !matches!(it[j - 1].kind, Kind::Space | Kind::Soft)) {
+                            // An element that begins here goes to the next line with what is in it.
+                            good = Some(j - it[start..j].iter().rev().take_while(|t| matches!(t.kind, Kind::Open)).count());
                         }
-                        if x + t.w > room + 0.05 && !matches!(t.kind, Kind::Close | Kind::Open) {
-                            if wrap && let Some((cut, w)) = self.hyphen(&t, room - x) {
+                        // The end of an element stays with its last word.
+                        let end_of = closing(&it[j + 1..]).1;
+                        if x + t.w + end_of > room + 0.05 && !matches!(t.kind, Kind::Close | Kind::Open) {
+                            if wrap && x + t.w > room + 0.05 && let Some((cut, w)) = self.hyphen(&t, room - x) {
                                 let Kind::Word(a, b) = t.kind else { unreachable!("only words are cut") };
                                 let own = *self.st(t.node);
                                 let f = self.fonts.find(own.family, own.bold, own.italic, own.size);
@@ -995,10 +1273,12 @@ impl<'a, 'f> Page<'a, 'f> {
                 self.buf.push('-');
                 *last = Item { kind: Kind::Word(at, at + 1), w: last.up, up: 0.0, ..*last };
             }
-            y += self.line(n, &s, &mut it[start..end], (l, room), x0, y0 + y, (su, sd), hard, end == all);
+            if let Some(h) = self.line(n, &s, &mut it[start..end], (l, room), x0, y0 + y, (su, sd), hard, end == all) {
+                (y, real) = (y + h, true);
+            }
             indent = 0.0;
-            if hard && self.d.nodes[it[end - 1].node as usize].tag == Tag::Br {
-                y = y.max(fl.end_of(self.st(it[end - 1].node).clear) - oy);
+            if hard && self.d.nodes[broke as usize].tag == Tag::Br {
+                y = y.max(fl.end_of(self.st(broke).clear) - oy);
             }
             i = end;
             for f in waiting.drain(..) {
@@ -1009,7 +1289,7 @@ impl<'a, 'f> Page<'a, 'f> {
         }
         self.items.push(it);
         self.still = outer;
-        y
+        (real || y > 0.0).then_some(y)
     }
     /// Where a word that does not fit in `room` is cut with a hyphen, and how wide the part before it is.
     fn hyphen(&mut self, t: &Item, room: f32) -> Option<(u32, f32)> {
@@ -1050,9 +1330,12 @@ impl<'a, 'f> Page<'a, 'f> {
         self.head[n as usize].1 = id;
     }
     #[allow(clippy::too_many_arguments)]
-    fn line(&mut self, n: u32, s: &Style, it: &mut [Item], (l, room): (f32, f32), x0: f32, y: f32, (su, sd): (f32, f32), hard: bool, last: bool) -> f32 {
+    fn line(&mut self, n: u32, s: &Style, it: &mut [Item], (l, room): (f32, f32), x0: f32, y: f32, (su, sd): (f32, f32), hard: bool, last: bool) -> Option<f32> {
         // Spaces that the mail wants to keep count as words do.
         let kept = |t: &Item| matches!(t.kind, Kind::Space) && t.w > 0.0 && matches!(self.st(t.node).white, White::Pre | White::PreWrap);
+        // A space at the end takes no room, also when an element with an edge ends after it.
+        let after = it.iter().rposition(|t| !matches!(t.kind, Kind::Space | Kind::Break | Kind::Close) || kept(t)).map_or(0, |at| at + 1);
+        it[after..].iter_mut().filter(|t| matches!(t.kind, Kind::Space)).for_each(|t| t.w = 0.0);
         let end = it
             .iter()
             .rposition(|t| !matches!(t.kind, Kind::Space | Kind::Break | Kind::Close) || matches!(t.kind, Kind::Close) && t.w > 0.0 || (hard || last) && kept(t))
@@ -1067,11 +1350,11 @@ impl<'a, 'f> Page<'a, 'f> {
                     _ => {}
                 }
             }
-            return 0.0;
+            return None;
         }
         let direct = |t: &Item| self.d.nodes[t.node as usize].parent == n;
-        // In old mails a <br> after a picture does not make the line higher.
-        let br = !self.almost || !it.iter().any(|t| matches!(t.kind, Kind::Box));
+        // In old mails a <br> after a word or a picture does not make the line higher.
+        let br = !self.almost || !it.iter().any(|t| matches!(t.kind, Kind::Word(..) | Kind::Box));
         // Nor does a space at the end of the line.
         let line = &it[..end.max(hard as usize * it.len())];
         let content = line.iter().rposition(|t| !matches!(t.kind, Kind::Space | Kind::Break | Kind::Close)).map_or(0, |at| at + 1);
@@ -1081,15 +1364,44 @@ impl<'a, 'f> Page<'a, 'f> {
             .filter(|(at, t)| *at < content || !matches!(t.kind, Kind::Space))
             .map(|(_, t)| t)
             .any(|t| (matches!(t.kind, Kind::Word(..)) || br && matches!(t.kind, Kind::Break) || matches!(t.kind, Kind::Space) && t.w > 0.0) && direct(t));
-        let (mut up, mut down) = if words || !self.almost { (su, sd) } else { (0.0, 0.0) };
-        let mut tall: f32 = 0.0;
+        let (mut up, mut down) = if words || !self.almost { (su, sd) } else { (-FAR, -FAR) };
+        // How high those are that stand at the top of the line, and those at the bottom.
+        let mut tall = [0.0f32; 2];
         let mut prev = NONE;
         let mut pm = (su, sd, 0.0);
         let mut ys: [f32; 128] = [0.0; 128];
+        if !self.almost {
+            // An element inside the line makes it as high as its own text would be, also when it holds none.
+            let same = |a: &Style| (a.size, a.lh, a.family, a.bold, a.italic) == (s.size, s.lh, s.family, s.bold, s.italic);
+            // One that ends before anything else comes was on the line before.
+            let gone = it.iter().take_while(|t| !matches!(t.kind, Kind::Word(..) | Kind::Box | Kind::Break | Kind::Open)).filter(|t| matches!(t.kind, Kind::Close)).count();
+            let last = self.still.len() - gone.min(self.still.len());
+            let mut i = 0;
+            while let Some(node) = self.still.get(i).copied().or_else(|| it[..end].get(i - self.still.len()).map(|t| if matches!(t.kind, Kind::Open) { t.node } else { NONE })) {
+                i += 1;
+                if node == NONE || (last + 1..=self.still.len()).contains(&i) || same(self.st(node)) && self.st(node).valign == VAlign::Baseline && self.d.nodes[node as usize].parent == n {
+                    continue;
+                }
+                let ((a, b), dy) = (self.metrics(&self.s[node as usize].clone()), self.shift(node));
+                if matches!(self.st(node).valign, VAlign::Top | VAlign::Bottom) {
+                    let tall = &mut tall[(self.s[node as usize].valign == VAlign::Bottom) as usize];
+                    *tall = tall.max(a + b);
+                    continue;
+                }
+                up = up.max(a - dy);
+                down = down.max(b + dy);
+            }
+        }
         for (i, t) in it.iter().enumerate() {
             let mut dy = 0.0;
             match t.kind {
                 Kind::Break if !br => {}
+                Kind::Space if t.w > 0.0 && i < content && !direct(t) => {
+                    let (a, b);
+                    ((a, b), dy) = (self.metrics(&self.s[t.node as usize].clone()), self.shift(t.node));
+                    up = up.max(a - dy);
+                    down = down.max(b + dy);
+                }
                 Kind::Word(..) | Kind::Break => {
                     if t.node != prev {
                         let (a, b) = self.metrics(&self.s[t.node as usize].clone());
@@ -1109,8 +1421,8 @@ impl<'a, 'f> Page<'a, 'f> {
                             VAlign::Middle => (t.up - t.down) / 2.0 - self.half(&ps),
                             VAlign::Half => (t.up - t.down) / 2.0,
                             VAlign::Rise => -rise,
-                            VAlign::Sub => (ps.size / 5.0 + 1.0).floor(),
-                            VAlign::Super => -(ps.size / 3.0 + 1.0).floor(),
+                            VAlign::Sub => whole(ps.size / 5.0 + 1.0),
+                            VAlign::Super => -whole(ps.size / 3.0 + 1.0),
                             VAlign::TextTop | VAlign::TextBottom => {
                                 let f = self.fonts.find(ps.family, ps.bold, ps.italic, ps.size);
                                 let (f, k) = (&self.fonts.faces[f], ps.size / self.fonts.faces[f].upem);
@@ -1119,7 +1431,8 @@ impl<'a, 'f> Page<'a, 'f> {
                             _ => 0.0,
                         };
                     if matches!(v, VAlign::Top | VAlign::Bottom) {
-                        tall = tall.max(t.up + t.down)
+                        let tall = &mut tall[(v == VAlign::Bottom) as usize];
+                        *tall = tall.max(t.up + t.down)
                     } else {
                         up = up.max(t.up - dy);
                         down = down.max(t.down + dy);
@@ -1131,9 +1444,11 @@ impl<'a, 'f> Page<'a, 'f> {
                 ys[i] = dy;
             }
         }
-        if tall > up + down {
-            down = tall - up;
+        if up == -FAR {
+            (up, down) = (0.0, 0.0);
         }
+        down = down.max(tall[0] - up);
+        up = up.max(tall[1] - down);
         let h = up + down;
         let free = (room - used).max(0.0);
         let x = x0
@@ -1151,14 +1466,16 @@ impl<'a, 'f> Page<'a, 'f> {
                 extra = free / k as f32;
             }
         }
-        // Letters stand on a whole pixel of the line, boxes where the sums put them. Browsers do the same.
-        let (base, line) = (y + up, y + up.floor());
+        let base = y + up;
         if s.rtl && it[..end].iter().all(|t| matches!(t.kind, Kind::Box | Kind::Space)) {
             it[..end].reverse();
             ys[..end.min(128)].reverse();
         }
         if self.base[n as usize].is_nan() || !matches!(self.st(n).display, Display::Cell) {
             self.base[n as usize] = base;
+        }
+        if self.begin[n as usize].is_nan() {
+            self.begin[n as usize] = base;
         }
         let mut open: Vec<(u32, f32, u32)> = std::mem::take(&mut self.still).into_iter().map(|node| (node, x, 1)).collect();
         let mut bg: Vec<Frag> = vec![];
@@ -1175,12 +1492,12 @@ impl<'a, 'f> Page<'a, 'f> {
         for (i, t) in it[..end].iter().enumerate() {
             let dy = ys[i.min(127)];
             match t.kind {
-                Kind::Word(a, b) => self.put(n, Frag { node: t.node, text: (a, b), x: x1, y: line + dy, w: t.w, h: 0.0, next: NONE }),
+                Kind::Word(a, b) => self.put(n, Frag { node: t.node, text: (a, b), x: x1, y: base + dy, w: t.w, h: 0.0, next: NONE }),
                 Kind::Space => {
                     if t.w > 0.0 && self.st(t.node).lines > 0 {
                         let at = self.buf.len() as u32;
                         self.buf.push(' ');
-                        self.put(n, Frag { node: t.node, text: (at, at + 1), x: x1, y: line + dy, w: t.w + extra, h: 0.0, next: NONE });
+                        self.put(n, Frag { node: t.node, text: (at, at + 1), x: x1, y: base + dy, w: t.w + extra, h: 0.0, next: NONE });
                     }
                     x1 += if t.w > 0.0 { extra } else { 0.0 };
                 }
@@ -1246,7 +1563,7 @@ impl<'a, 'f> Page<'a, 'f> {
                 }
             }
         }
-        h
+        Some(h)
     }
 
     /// How far below the line of the letters an element stands, because of `vertical-align` on it and on those around it.
@@ -1257,8 +1574,8 @@ impl<'a, 'f> Page<'a, 'f> {
             if self.d.nodes[k as usize].tag != Tag::Text && self.s[k as usize].valign != VAlign::Baseline && up != NONE {
                 let (s, ps) = (self.s[k as usize], self.s[up as usize]);
                 dy += match s.valign {
-                    VAlign::Sub => (ps.size / 5.0 + 1.0).floor(),
-                    VAlign::Super => -(ps.size / 3.0 + 1.0).floor(),
+                    VAlign::Sub => whole(ps.size / 5.0 + 1.0),
+                    VAlign::Super => -whole(ps.size / 3.0 + 1.0),
                     VAlign::Rise => -s.rise,
                     VAlign::Middle => {
                         let (a, b) = self.metrics(&s);
@@ -1275,6 +1592,11 @@ impl<'a, 'f> Page<'a, 'f> {
     fn half(&mut self, s: &Style) -> f32 {
         let f = self.fonts.find(s.family, s.bold, s.italic, s.size);
         self.fonts.faces[f].x / self.fonts.faces[f].upem * s.size / 2.0
+    }
+
+    /// A table is as wide as the longest word over it.
+    fn titled(&mut self, g: &Grid) -> f32 {
+        g.captions.iter().fold(0.0, |most, c| self.intrinsic(*c).0.max(most))
     }
 
     /// The least width of a box, and the one at which nothing breaks. Without its margins.
@@ -1300,22 +1622,27 @@ impl<'a, 'f> Page<'a, 'f> {
             (w, w)
         } else if matches!(s.display, Display::Table | Display::InlineTable) {
             let g = self.grid(n);
-            let c = self.columns(&g);
-            let gaps = self.gaps(n).0 * (c.len() + 1) as f32 * !c.is_empty() as u8 as f32;
-            let (mut a, mut b) = (c.iter().map(|c| c.min).sum::<f32>() + gaps + fx, c.iter().map(|c| c.max.max(c.px)).sum::<f32>() + gaps + fx);
+            let gap = self.gaps(n).0;
+            let (c, spans) = self.columns(&g, gap);
+            let gaps = gap * (c.len() + 1) as f32 * !c.is_empty() as u8 as f32;
+            let whole = if self.scales(n) { Self::whole(&c, spans) } else { spans };
+            let words = self.titled(&g);
+            let (mut a, mut b) = ((c.iter().map(|c| c.min).sum::<f32>() + gaps + fx).max(words), (c.iter().map(|c| c.max).sum::<f32>().max(whole) + gaps + fx).max(words));
             if let Some(w) = s.w.fixed() {
                 a = a.max(w);
                 b = a;
             }
+            self.ready.insert(n, (g, c, spans));
             (a, b)
         } else {
             let (mut min, mut max): (f32, f32) = (0.0, 0.0);
-            let mut c = self.d.nodes[n as usize].first;
+            let mut c = self.from(self.d.nodes[n as usize].first, n);
             let mut floats = 0.0;
             let row = matches!(s.display, Display::Flex | Display::InlineFlex) && !s.dir_col;
             let (mut ra, mut rb) = (0.0, 0.0);
+            let mut indent = s.indent.fixed().unwrap_or(0.0);
             while c != NONE {
-                let next = self.d.nodes[c as usize].next;
+                let next = self.after(c, n);
                 if self.gone(c) {
                     c = next;
                     continue;
@@ -1325,24 +1652,32 @@ impl<'a, 'f> Page<'a, 'f> {
                     it.clear();
                     let mut space = true;
                     let mut e = c;
-                    while e != NONE && (self.is_inline(e) || self.gone(e)) {
+                    while e != NONE && (self.is_inline(e) || self.gone(e) || self.st(e).float != 0) {
                         self.gather(e, 0.0, &mut it, &mut space, true);
-                        e = self.d.nodes[e as usize].next;
+                        e = self.after(e, n);
                     }
                     let nowrap = matches!(s.white, White::Nowrap | White::Pre);
-                    let (mut line, mut word, mut trail) = (s.indent.fixed().unwrap_or(0.0), 0.0f32, 0.0f32);
-                    for t in &it {
+                    let (mut line, mut word, mut trail) = (indent + floats, indent, 0.0f32);
+                    indent = 0.0;
+                    // Where nothing stands before a word, it takes the indent along.
+                    let mut fresh = true;
+                    for (at, t) in it.iter().enumerate() {
+                        let begins = matches!(t.kind, Kind::Box | Kind::Word(..));
                         match t.kind {
                             Kind::Break => {
-                                max = max.max(line - trail);
-                                min = min.max(word);
-                                line = 0.0;
-                                word = 0.0;
+                                let end = closing(&it[at + 1..]).1;
+                                max = max.max(line - trail + end);
+                                min = min.max(word + end);
+                                (line, word) = (-end, -end);
                                 trail = 0.0;
                             }
                             Kind::Space => {
+                                let mut t = *t;
+                                if t.up == TAB {
+                                    t.w = tab(line, t.down);
+                                }
                                 line += t.w;
-                                trail = t.w;
+                                trail = if self.st(t.node).white == White::Pre { 0.0 } else { t.w };
                                 if nowrap {
                                     word += t.w
                                 } else {
@@ -1356,7 +1691,7 @@ impl<'a, 'f> Page<'a, 'f> {
                                 if nowrap {
                                     word += t.w
                                 } else {
-                                    min = min.max(word).max(t.up);
+                                    min = min.max(word).max(t.up + if fresh { word } else { 0.0 });
                                     word = 0.0;
                                 }
                             }
@@ -1366,10 +1701,15 @@ impl<'a, 'f> Page<'a, 'f> {
                                     word = 0.0;
                                 }
                             }
+                            // A space before the end of an element is still at the end of the line.
+                            Kind::Open | Kind::Close => {
+                                line += t.w;
+                                word += t.w;
+                            }
                             _ => {
                                 let own = self.st(t.node.min(self.s.len() as u32 - 1));
                                 let any = matches!(t.kind, Kind::Word(..)) && (own.brk == 2 || matches!(own.cuts, 1 | 3)) && !matches!(own.white, White::Nowrap | White::Pre);
-                                if (t.split || any) && !nowrap {
+                                if (t.split || any) && !nowrap && !fresh {
                                     min = min.max(word);
                                     word = 0.0;
                                 }
@@ -1378,9 +1718,12 @@ impl<'a, 'f> Page<'a, 'f> {
                                 trail = 0.0;
                             }
                         }
+                        fresh &= !begins;
                     }
                     max = max.max(line - trail);
                     min = min.max(if nowrap { word - trail } else { word });
+                    // What floats before a block stands beside it, and beside words it is counted already.
+                    floats = if it.iter().all(|t| matches!(t.kind, Kind::Box | Kind::Space) && (t.w == 0.0 || self.st(t.node).float != 0)) { line - trail } else { 0.0 };
                     self.items.push(it);
                     c = e;
                     continue;
@@ -1392,12 +1735,17 @@ impl<'a, 'f> Page<'a, 'f> {
                     ra += a + m;
                     rb += b + m;
                 } else if cs.float != 0 {
+                    if cs.clear != 0 {
+                        floats = 0.0;
+                    }
                     floats += b + m;
                     min = min.max(a + m);
                     max = max.max(floats);
                 } else {
+                    let beside = matches!(cs.display, Display::Table | Display::Flex) || cs.apart();
                     min = min.max(a + m);
-                    max = max.max(b + m);
+                    max = max.max(b + m + if beside && cs.clear == 0 { floats } else { 0.0 });
+                    floats = 0.0;
                 }
                 c = next;
             }
@@ -1409,7 +1757,9 @@ impl<'a, 'f> Page<'a, 'f> {
                 }
                 max = rb;
             }
-            let (mut a, mut b) = (min + fx, max.max(min) + fx);
+            // Browsers count in parts of 64, and content always has room enough.
+            let room = |x: f32| (x * 64.0 - 0.01).ceil() / 64.0;
+            let (mut a, mut b) = (room(min) + fx, room(max.max(min)) + fx);
             if let Some(m) = s.max_w.fixed() {
                 let m = self.outer(m, &s, fx);
                 a = a.min(m);
@@ -1479,89 +1829,260 @@ impl<'a, 'f> Page<'a, 'f> {
                 for h in &mut held[x..x + cs as usize] {
                     *h = y as u32 + rs;
                 }
-                g.cells.push(Cell { node: c, x: x as u32, y: y as u32, cs, rs: rs.min((rows.len() - y) as u32) });
+                g.cells.push(Cell { node: c, first: x as u32, span: cs, x: x as u32, y: y as u32, cs, rs: rs.min((rows.len() - y) as u32) });
                 x += cs as usize;
             }
         }
-        g.cols = held.len();
+        // Columns that no cell begins or ends in are one column.
+        let mut edge = vec![0u32; held.len() + 1];
+        for k in &g.cells {
+            edge[k.x as usize] = 1;
+            edge[(k.x + k.cs) as usize] = 1;
+        }
+        if !g.cells.is_empty() && edge.contains(&0) {
+            let mut count = 0;
+            for i in 0..edge.len() {
+                if edge[i] > 0 && i < held.len() {
+                    g.of.push(if edge[i + 1] > 0 { i as u32 } else { NONE });
+                }
+                count += edge[i];
+                edge[i] = count;
+            }
+            for k in &mut g.cells {
+                let (from, to) = (edge[k.x as usize], edge[(k.x + k.cs) as usize]);
+                (k.first, k.x, k.cs) = (k.x, from - 1, to - from);
+            }
+            g.cols = count as usize - 1;
+        } else {
+            g.cols = held.len();
+            g.of = (0..held.len() as u32).collect();
+        }
         g.rows = rows;
         g
     }
-    fn columns(&mut self, g: &Grid) -> Vec<Col> {
-        let mut c = vec![Col::default(); g.cols];
-        let mut wide: Vec<(Cell, f32, f32)> = vec![];
-        for k in &g.cells {
-            let (mut a, mut b) = self.intrinsic(k.node);
-            let s = *self.st(k.node);
-            let f = self.frame(k.node, 0.0);
-            if s.white == White::Nowrap && s.w.fixed().is_some() {
-                b = b.max(a);
-            }
-            let px = s.w.fixed().map_or(0.0, |w| self.outer(w, &s, f[1] + f[3]));
-            if px > 0.0 {
-                b = px.max(a);
-            }
-            a = a.max(0.0);
-            if k.cs > 1 {
-                wide.push((*k, a, b));
-                continue;
-            }
-            let x = &mut c[k.x as usize];
-            x.min = x.min.max(a);
-            x.max = x.max.max(b);
-            if let Len::Mix(p, _) = s.w {
-                x.pct = x.pct.max(p);
-            }
-            x.px = x.px.max(px.max(if px > 0.0 { a } else { 0.0 }));
-        }
-        for (x, wide) in c.iter_mut().zip(&g.wide) {
-            match *wide {
-                Len::Px(px) if px > 0.0 => {
-                    x.px = x.px.max(px).max(x.min);
-                    x.max = x.px;
+    /// How wide a cell says it is, with its own space around the content. `<col>` speaks for a cell that says nothing.
+    fn says(&self, k: &Cell, g: &Grid) -> Len {
+        let s = self.st(k.node);
+        let own = match s.w {
+            Len::Auto => {
+                let of = &g.wide[(k.first as usize).min(g.wide.len())..];
+                match of.first() {
+                    Some(Len::Mix(p, x)) if k.span == 1 => return Len::Mix(*p, *x),
+                    Some(Len::Px(_)) => {
+                        let of = &of[..of.len().min(k.span as usize)];
+                        let sum = of.iter().map(|one| one.fixed()).sum::<Option<f32>>();
+                        return sum.map_or(Len::Auto, Len::Px);
+                    }
+                    _ => return Len::Auto,
                 }
-                Len::Mix(p, _) => x.pct = x.pct.max(p),
+            }
+            // A sum of points and parts says nothing here.
+            Len::Mix(_, px) if px != 0.0 => return Len::Auto,
+            own => own,
+        };
+        let f = self.frame(k.node, 0.0);
+        own.fixed().map_or(own, |px| Len::Px(if px > 0.0 { self.outer(px, s, f[1] + f[3]) } else { LEAST }))
+    }
+    /// How narrow and how wide each column can be, as WebKit works it out.
+    fn columns(&mut self, g: &Grid, gap: f32) -> (Vec<Col>, f32) {
+        let mut c = vec![Col { empty: true, ..Col::default() }; g.cols];
+        // Which cell gave each column its width in points, and which one the most.
+        let mut from = vec![(NONE, NONE); g.cols];
+        let mut wide: Vec<(Cell, f32, f32, Len)> = vec![];
+        for (x, of) in c.iter_mut().zip(&g.of) {
+            match g.wide.get(*of as usize) {
+                Some(Len::Mix(p, _)) => x.pct = p.max(0.0),
+                Some(Len::Px(px)) => (x.px, x.max) = (*px, *px),
                 _ => {}
             }
         }
-        wide.sort_by_key(|w| w.0.cs);
-        for (k, a, b) in wide {
-            let r = k.x as usize..(k.x + k.cs) as usize;
-            let part = &mut c[r];
-            let have: f32 = part.iter().map(|c| c.min).sum();
-            let most: f32 = part.iter().map(|c| c.max).sum();
-            let grow = |part: &mut [Col], more: f32, max: bool| {
-                if more <= 0.0 {
-                    return;
+        for k in &g.cells {
+            let (mut a, mut b) = self.intrinsic(k.node);
+            let says = self.says(k, g);
+            if let Some(px) = says.fixed().filter(|px| *px > LEAST) {
+                if self.d.quirks && self.d.attr(k.node, "nowrap").is_some() {
+                    a = a.max(px);
                 }
-                let free: Vec<usize> = {
-                    let f: Vec<usize> = (0..part.len()).filter(|i| part[*i].px == 0.0 && part[*i].pct == 0.0).collect();
-                    if f.is_empty() { (0..part.len()).collect() } else { f }
-                };
-                let sum: f32 = free.iter().map(|i| part[*i].max).sum();
-                let n = free.len() as f32;
-                for i in free {
-                    let add = if sum > 0.0 { more * part[i].max / sum } else { more / n };
-                    if max { part[i].max += add } else { part[i].min += add }
+                b = a.max(px);
+            }
+            let s = self.st(k.node);
+            let holds = self.d.nodes[k.node as usize].first != NONE || s.bg[3] > 0 || s.ground > 0 || self.frame(k.node, 0.0).iter().any(|side| *side > 0.0);
+            let (x, from) = (&mut c[k.x as usize], &mut from[k.x as usize]);
+            x.empty &= !holds;
+            x.min = x.min.max((holds || k.cs > 1 && says.fixed().is_some_and(|px| px > 0.0)) as u8 as f32);
+            x.max = x.max.max(x.min);
+            if k.cs > 1 || k.span > 1 {
+                wide.push((*k, a, b, says));
+                continue;
+            }
+            x.min = x.min.max(a);
+            if b > x.max {
+                x.max = b;
+                from.1 = k.node;
+            }
+            match says {
+                Len::Mix(p, _) if p > x.pct => (x.pct, x.px) = (p, 0.0),
+                Len::Px(px) if px > 0.0 && x.pct == 0.0 && (px > x.px || px == x.px && from.1 == k.node) => {
+                    x.px = px;
+                    from.0 = k.node;
                 }
-            };
-            grow(part, b - most, true);
-            grow(part, a - have, false);
-            if let Len::Mix(p, _) = self.st(k.node).w {
-                let had: f32 = part.iter().map(|c| c.pct).sum();
-                let free: Vec<usize> = (0..part.len()).filter(|i| part[*i].pct == 0.0).collect();
-                if p > had && !free.is_empty() {
-                    let sum: f32 = free.iter().map(|i| part[*i].max).sum();
-                    for i in &free {
-                        part[*i].pct = if sum > 0.0 { (p - had) * part[*i].max / sum } else { (p - had) / free.len() as f32 };
-                    }
+                _ => {}
+            }
+        }
+        for (x, from) in c.iter_mut().zip(&from) {
+            // Pages of old count on it that a width does not hold when another cell of the column needs more.
+            if self.d.quirks && x.px > 0.0 && x.max > x.px && from.0 != from.1 {
+                x.px = 0.0;
+            }
+            x.max = x.max.max(x.min);
+            x.own = (x.px, x.pct);
+        }
+        // Those over fewer columns come first, and of the same kind the last one.
+        wide.reverse();
+        wide.sort_by_key(|(k, ..)| (k.span, std::cmp::Reverse(k.x)));
+        let mut whole = 0.0f32;
+        for (k, a, b, says) in wide {
+            // The space between the columns is a part of the cell.
+            let between = gap * (k.cs - 1) as f32;
+            whole = whole.max(Self::span(&mut c[k.x as usize..(k.x + k.cs) as usize], a - between, b - between, says));
+        }
+        (c, whole)
+    }
+    /// How wide the columns are when each has the part of the table that it wants, and its content on one line.
+    fn whole(c: &[Col], spans: f32) -> f32 {
+        const LEAST: f32 = 1.0 / 12800.0;
+        let (mut most, mut other, mut rest) = (spans, 0.0, 1.0f32);
+        for x in c {
+            if x.pct > 0.0 {
+                let part = x.pct.min(rest);
+                most = most.max(x.max / part.max(LEAST));
+                rest -= part;
+            } else {
+                other += x.max;
+            }
+        }
+        most.max(other / rest.max(LEAST)).min(FAR)
+    }
+    /// Whether the parts of the table that its columns want count for how wide it would like to be. They do not in a cell of another table.
+    fn scales(&self, n: u32) -> bool {
+        std::iter::successors(Some(n), |n| Some(self.d.nodes[*n as usize].parent).filter(|up| *up != NONE)).skip(1).all(|up| self.st(up).display != Display::Cell)
+    }
+    /// What a cell over some columns asks of them.
+    fn span(c: &mut [Col], mut a: f32, mut b: f32, says: Len) -> f32 {
+        let (mut pct, mut fixed) = (0.0, 0.0);
+        let (mut parts, mut points, mut auto) = (true, true, false);
+        for x in c.iter_mut() {
+            if x.own.1 > 0.0 {
+                pct += x.own.1;
+                points = false;
+            } else if x.own.0 > 0.0 {
+                fixed += x.own.0;
+                parts = false;
+            } else {
+                auto = true;
+                points = false;
+                if x.pct > 0.0 {
+                    pct += x.pct;
+                } else {
+                    x.px = 0.0;
+                    parts = false;
                 }
             }
         }
-        for x in &mut c {
-            x.max = x.max.max(x.min);
+        let (least, mut most): (f32, f32) = (c.iter().map(|x| x.min).sum(), c.iter().map(|x| x.max).sum());
+        let want = if let Len::Mix(p, _) = says { p } else { 0.0 };
+        let part = want > 0.0 && pct <= want && !parts;
+        // Whether a part of the table comes from another cell over some columns, and not from the column itself.
+        let lent = !part && auto && c.iter().any(|x| x.own.1 == 0.0 && x.pct > 0.0);
+        // How wide the table is when this cell has the part of it that it wants.
+        let table = if part { most.max(b) / want } else { 0.0 };
+        if part {
+            // The columns without a part of their own share what is missing.
+            let mut missing = want - pct;
+            let mut sum: f32 = c.iter().filter(|x| x.pct == 0.0).map(|x| x.max.max(1.0)).sum();
+            for x in c.iter_mut().filter(|x| x.pct == 0.0) {
+                if sum <= 0.0 {
+                    break;
+                }
+                let own = missing * x.max / sum;
+                sum -= x.max.max(1.0);
+                missing -= own;
+                (x.px, x.pct) = (0.0, own.max(0.0));
+            }
         }
-        c
+        if a > least {
+            if points {
+                for x in c.iter_mut() {
+                    let own = x.min.max(a * x.own.0 / fixed);
+                    fixed -= x.own.0;
+                    a -= own;
+                    x.min = own;
+                }
+            } else if parts {
+                for x in c.iter_mut() {
+                    let own = if x.own.1 > 0.0 { x.own.1 } else { x.pct };
+                    x.min = x.min.max(own * a / pct);
+                    x.max = own * b / pct;
+                }
+                b = 0.0;
+            } else if lent && fixed == 0.0 {
+                c.iter_mut().filter(|x| x.pct > 0.0).for_each(|x| x.min = x.min.max(x.pct * a / pct));
+            } else if !auto || pct == 0.0 || fixed > 0.0 {
+                // Beside a part of the table, a column without a width of its own keeps what it holds.
+                let (mut high, mut low) = (most, least);
+                // First those with points, and then the others by what they hold.
+                let mut done = [false; 200];
+                for (x, done) in c.iter_mut().zip(&mut done) {
+                    if high >= 0.0 && x.own.0 > 0.0 && x.own.1 == 0.0 && auto && fixed <= a {
+                        let own = x.min.max(x.own.0);
+                        fixed -= x.own.0;
+                        low -= x.min;
+                        high -= x.max;
+                        a -= own;
+                        x.min = own;
+                        *done = true;
+                    }
+                }
+                if lent && c.iter().any(|x| x.own.0 == 0.0 && x.pct == 0.0) {
+                    for (x, done) in c.iter().zip(&mut done).filter(|(x, _)| x.own.1 == 0.0 && x.pct > 0.0) {
+                        a -= x.min;
+                        low -= x.min;
+                        high -= x.max;
+                        *done = true;
+                    }
+                }
+                for (x, _) in c.iter_mut().zip(&done).filter(|(_, done)| !**done) {
+                    if high < 0.0 || low >= a {
+                        break;
+                    }
+                    let own = x.min.max(if high > 0.0 { a * x.max / high } else { a }).min(x.min + (a - low));
+                    high -= x.max;
+                    low -= x.min;
+                    a -= own;
+                    x.min = own;
+                }
+            }
+        }
+        if !part {
+            if b > most {
+                for x in c.iter_mut() {
+                    if most < 0.0 {
+                        break;
+                    }
+                    let own = x.max.max(if most > 0.0 { b * x.max / most } else { b });
+                    most -= x.max;
+                    b -= own;
+                    x.max = own;
+                }
+            }
+        } else {
+            c.iter_mut().for_each(|x| x.max = x.max.max(x.min));
+        }
+        // Where all of them are empty, they count as if they held something.
+        if c.iter().all(|x| x.empty) {
+            c.iter_mut().for_each(|x| x.empty = false);
+        }
+        table
     }
     /// The columns of a table with `table-layout: fixed`, which only looks at `<col>` and the first row.
     fn fixed(&self, g: &Grid, w: f32) -> Vec<Col> {
@@ -1586,41 +2107,29 @@ impl<'a, 'f> Page<'a, 'f> {
         }
         c
     }
-    fn table(&mut self, n: u32, avail: f32, force: Option<f32>) -> f32 {
+    fn table(&mut self, n: u32, (avail, of): (f32, f32), force: Option<f32>) -> f32 {
         let s = *self.st(n);
-        let f = self.frame(n, avail);
+        let f = self.frame(n, of);
         let fx = if s.collapse { s.b(1) + s.b(3) } else { f[1] + f[3] };
-        let g = self.grid(n);
+        let (g, cols, spans) = self.ready.remove(&n).unwrap_or_else(|| (self.grid(n), vec![], f32::NAN));
         let (gx, gy) = self.gaps(n);
         self.head[n as usize] = (NONE, NONE);
         self.tail[n as usize] = 0.0;
-        let mut cols = if s.fixed && s.w != Len::Auto {
-            self.fixed(&g, s.w.px(avail).unwrap_or(0.0))
+        let (mut cols, spans) = if s.fixed && s.w != Len::Auto {
+            (self.fixed(&g, s.w.px(of).unwrap_or(0.0)), 0.0)
+        } else if spans.is_nan() {
+            self.columns(&g, gx)
         } else {
-            self.columns(&g)
+            (cols, spans)
         };
         let around = fx + gx * (g.cols + 1) as f32 * (g.cols > 0) as u8 as f32;
-        let least: f32 = cols.iter().map(|c| c.min).sum::<f32>() + around;
-        let mut most: f32 = cols.iter().map(|c| c.max.max(c.px)).sum::<f32>() + around;
-        if s.w == Len::Auto {
-            for c in &cols {
-                if c.pct > 0.0 && c.pct <= 1.0 {
-                    most = most.max(c.max / c.pct + around);
-                }
-            }
-            let p: f32 = cols.iter().map(|c| c.pct).sum();
-            if p > 0.0 && p < 1.0 {
-                let rest: f32 = cols.iter().filter(|c| c.pct == 0.0).map(|c| c.max).sum();
-                most = most.max(rest / (1.0 - p) + around);
-            } else if p >= 1.0 && cols.iter().any(|c| c.pct == 0.0 && c.max > 0.0) {
-                most = FAR;
-            }
-        }
-        let mut w = force.or(s.w.px(avail)).unwrap_or_else(|| most.min(avail));
-        if let Some(m) = s.max_w.px(avail) {
+        let least: f32 = (cols.iter().map(|c| c.min).sum::<f32>() + around).max(self.titled(&g));
+        let most = cols.iter().map(|c| c.max).sum::<f32>().max(if s.w == Len::Auto { Self::whole(&cols, spans) } else { 0.0 }) + around;
+        let mut w = force.or(s.w.px(of)).unwrap_or_else(|| most.min(avail));
+        if let Some(m) = s.max_w.px(of) {
             w = w.min(m);
         }
-        if let Some(m) = s.min_w.px(avail) {
+        if let Some(m) = s.min_w.px(of) {
             w = w.max(m);
         }
         let w = w.max(if s.fixed { 0.0 } else { least });
@@ -1639,24 +2148,43 @@ impl<'a, 'f> Page<'a, 'f> {
         xs.push(x);
         let mut top = 0.0;
         for c in &g.captions {
-            let h = self.any(*c, w, &mut Floats::default(), 0.0, 0.0, None);
+            let h = self.any(*c, (w, w), &mut Floats::default(), 0.0, 0.0, None);
             self.r[*c as usize].x = 0.0;
             self.r[*c as usize].y = top;
             top += h;
         }
+        if top > 0.0 {
+            self.over.insert(n, top);
+        }
         let mut hs: Vec<f32> = g.rows.iter().map(|r| self.st(*r).h.fixed().unwrap_or(0.0)).collect();
+        // How high each cell is by what it holds, and by what it asks for as well.
         let mut need = Vec::with_capacity(g.cells.len());
         let mut bases = vec![0.0f32; g.rows.len()];
+        let want = s.h.fixed().unwrap_or(0.0).max(s.min_h.fixed().unwrap_or(0.0));
+        // The height that each row asks for, if the table asks for one to share. A part of the table counts more than points.
+        let mut says: Vec<Len> = if want > 0.0 { g.rows.iter().map(|r| self.st(*r).h).collect() } else { vec![] };
+        // What a cell counts in parts is counted from the inside of the table.
+        let room = (w - fx).max(0.0);
         for k in &g.cells {
             let cw = xs[(k.x + k.cs) as usize] - gx - xs[k.x as usize];
             self.base[k.node as usize] = f32::NAN;
-            let h = self.any(k.node, cw, &mut Floats::default(), 0.0, 0.0, Some(cw));
-            need.push(h);
-            let cs = *self.st(k.node);
-            let h = cs.h.fixed().map_or(h, |x| {
-                let f = self.frame(k.node, cw);
-                h.max(outer(x, &cs, if self.d.quirks { 0.0 } else { f[0] + f[2] }))
+            let h = self.any(k.node, (room, room), &mut Floats::default(), 0.0, 0.0, Some(cw));
+            let cs = self.st(k.node);
+            let tall = cs.h.fixed().map_or(h, |x| {
+                let f = self.frame(k.node, room);
+                h.max(outer(x, cs, if self.d.quirks { 0.0 } else { f[0] + f[2] }))
             });
+            need.push((h, tall));
+            let h = tall;
+            if let Some(row) = says.get_mut(k.y as usize) {
+                match (cs.h, *row) {
+                    _ if k.rs > 1 => {}
+                    (Len::Mix(p, _), Len::Mix(q, _)) if p > q => *row = cs.h,
+                    (Len::Mix(p, _), Len::Px(_) | Len::Auto) if p > 0.0 => *row = cs.h,
+                    (Len::Px(px), Len::Auto) if px > 0.0 => *row = cs.h,
+                    _ => {}
+                }
+            }
             if k.rs == 1 {
                 hs[k.y as usize] = hs[k.y as usize].max(h);
                 if self.st(k.node).valign == VAlign::Baseline && !self.base[k.node as usize].is_nan() {
@@ -1664,7 +2192,7 @@ impl<'a, 'f> Page<'a, 'f> {
                 }
             }
         }
-        for (k, h) in g.cells.iter().zip(&need) {
+        for (k, (h, tall)) in g.cells.iter().zip(&need) {
             if k.rs == 1 && self.st(k.node).valign == VAlign::Baseline && !self.base[k.node as usize].is_nan() {
                 let y = k.y as usize;
                 hs[y] = hs[y].max(h + bases[y] - self.base[k.node as usize]);
@@ -1672,20 +2200,31 @@ impl<'a, 'f> Page<'a, 'f> {
             if k.rs > 1 {
                 let r = k.y as usize..(k.y + k.rs) as usize;
                 let have: f32 = hs[r.clone()].iter().sum::<f32>() + gy * (k.rs - 1) as f32;
-                if *h > have {
-                    hs[r.end - 1] += h - have;
+                if *tall > have {
+                    hs[r.end - 1] += tall - have;
                 }
             }
         }
         let fy = if s.collapse { s.b(0) + s.b(2) } else { f[0] + f[2] };
         let total: f32 = hs.iter().sum::<f32>() + gy * (hs.len() + 1) as f32 * (!hs.is_empty()) as u8 as f32 + fy;
-        let want = s.h.fixed().unwrap_or(0.0).max(s.min_h.fixed().unwrap_or(0.0));
         if want > total && !hs.is_empty() {
-            let more = want - total;
-            let sum: f32 = hs.iter().sum();
-            let k = hs.len() as f32;
-            for h in &mut hs {
-                *h += if sum > 0.0 { more * *h / sum } else { more / k };
+            // First those that ask for a part of the table, then those that ask for nothing, and else all of them.
+            let mut more = want - total;
+            for (h, says) in hs.iter_mut().zip(&says) {
+                if let Len::Mix(p, _) = says {
+                    let own = (want * p - *h).clamp(0.0, more);
+                    (*h, more) = (*h + own, more - own);
+                }
+            }
+            let free = says.iter().filter(|says| matches!(says, Len::Auto)).count();
+            let (sum, k) = (hs.iter().sum::<f32>(), hs.len() as f32);
+            for (h, says) in hs.iter_mut().zip(&says) {
+                *h += match says {
+                    Len::Auto => more / free as f32,
+                    _ if free > 0 => 0.0,
+                    _ if sum > 0.0 => more * *h / sum,
+                    _ => more / k,
+                };
             }
         }
         let mut ys = Vec::with_capacity(hs.len() + 1);
@@ -1709,7 +2248,7 @@ impl<'a, 'f> Page<'a, 'f> {
                 self.r[c as usize] = b.unwrap_or_default();
             }
         }
-        for (k, h) in g.cells.iter().zip(&need) {
+        for (k, (h, _)) in g.cells.iter().zip(&need) {
             let full = ys[(k.y + k.rs) as usize] - gy - ys[k.y as usize];
             let room = full - h;
             let dy = match self.st(k.node).valign {
@@ -1729,10 +2268,11 @@ impl<'a, 'f> Page<'a, 'f> {
             seams.ys = ys.clone();
         }
         let h = if g.rows.is_empty() { top + fy + want } else { y + if s.collapse { s.b(2) } else { f[2] } };
-        if let Some(k) = g.cells.first() {
-            let b = self.base[k.node as usize];
-            self.base[n as usize] = if b.is_nan() { h } else { ys[0] + b + self.tail[k.node as usize] };
-        }
+        // Its line is that of the first row, or else where the content of that row ends.
+        self.base[n as usize] = match bases.first() {
+            Some(base) if *base > 0.0 => ys[0] + base,
+            _ => g.cells.iter().zip(&need).filter(|(k, _)| k.y == 0).map(|(k, (need, _))| ys[0] + self.tail[k.node as usize] + need - self.frame(k.node, room)[2]).fold(f32::NAN, f32::max),
+        };
         self.r[n as usize].w = w;
         self.r[n as usize].h = h;
         h
@@ -1762,7 +2302,7 @@ impl<'a, 'f> Page<'a, 'f> {
                     y += s.gap.0;
                 }
                 y += m(self, *c, 0);
-                let h = self.any(*c, room, &mut Floats::default(), 0.0, 0.0, force);
+                let h = self.any(*c, (room, w), &mut Floats::default(), 0.0, 0.0, force);
                 let free = room - self.r[*c as usize].w;
                 let auto = cs.margin[1] == Len::Auto && cs.margin[3] == Len::Auto;
                 let q = &mut self.r[*c as usize];
@@ -1826,13 +2366,7 @@ impl<'a, 'f> Page<'a, 'f> {
             let mut tall: f32 = 0.0;
             for k in i..e {
                 let c = kids[k];
-                let h = if self.d.nodes[c as usize].tag == Tag::Text {
-                    let h = self.lines(n, c, self.d.nodes[c as usize].next, size[k], x0, y0 + y, &mut Floats::default(), 0.0, 0.0);
-                    self.r[c as usize].h = h;
-                    h
-                } else {
-                    self.any(c, size[k], &mut Floats::default(), 0.0, 0.0, Some(size[k]))
-                };
+                let h = self.any(c, (size[k], w), &mut Floats::default(), 0.0, 0.0, Some(size[k]));
                 tall = tall.max(h + m(self, c, 0) + m(self, c, 2));
             }
             if let Some(h) = height
@@ -1884,6 +2418,9 @@ impl<'a, 'f> Page<'a, 'f> {
             y += tall + if e < kids.len() { s.gap.0 } else { 0.0 };
             i = e;
         }
+        if let Some(first) = kids.first() {
+            self.base[n as usize] = self.r[*first as usize].y + self.base[*first as usize];
+        }
         y
     }
 }
@@ -1891,6 +2428,8 @@ impl<'a, 'f> Page<'a, 'f> {
 struct Grid {
     /// What `<col>` says of the width of each column.
     wide: Vec<Len>,
+    /// Which of those each column is, and `NONE` where it is more than one of them.
+    of: Vec<u32>,
     rows: Vec<u32>,
     cells: Vec<Cell>,
     cols: usize,
@@ -1899,6 +2438,9 @@ struct Grid {
 #[derive(Clone, Copy)]
 struct Cell {
     node: u32,
+    /// Where it begins and how far it goes in the words of the mail, for `<col>`.
+    first: u32,
+    span: u32,
     x: u32,
     y: u32,
     cs: u32,
@@ -1908,8 +2450,13 @@ struct Cell {
 pub struct Col {
     min: f32,
     max: f32,
+    /// How wide it is to be, in points or as a part of the table. Without either its content says it.
     px: f32,
     pct: f32,
+    /// The same, before the cells over more than one column had their say.
+    own: (f32, f32),
+    /// No cell in it has anything.
+    empty: bool,
     w: f32,
 }
 /// The columns of a table with `table-layout: fixed`: those without a width share what is left, and without such a one all of them shrink or grow.
@@ -1926,80 +2473,106 @@ fn settle(c: &mut [Col], w: f32) {
         };
     }
 }
-/// Shares the width of a table among its columns the way browsers do: percent first, then fixed widths, then the rest by content.
+/// Shares the width of a table among its columns as WebKit does it: percent first, then points, then the rest by content.
 fn share(c: &mut [Col], w: f32) {
-    if c.is_empty() {
-        return;
-    }
+    // Browsers count in parts of 64.
+    let cut = |x: f32| (x * 64.0).floor() / 64.0;
+    let (part, point) = (|x: &Col| x.pct > 0.0, |x: &Col| x.pct == 0.0 && x.px > 0.0);
+    let auto = |x: &Col| x.pct == 0.0 && x.px == 0.0;
     let mut left = w;
-    let sum_pct: f32 = c.iter().map(|c| c.pct).sum::<f32>().max(1.0);
-    let is = |c: &Col| {
-        if c.pct > 0.0 {
-            2
-        } else if c.px > 0.0 {
-            1
-        } else {
-            0
-        }
-    };
     for x in c.iter_mut() {
         x.w = x.min;
-        if is(x) == 2 {
-            x.w = x.min.max(x.pct / sum_pct * w);
-        }
+        left -= x.w;
     }
-    left -= c.iter().map(|c| c.w).sum::<f32>();
-    if left < 0.0 {
-        let mut over = -left;
-        let room: f32 = c.iter().filter(|x| is(x) == 2).map(|x| x.w - x.min).sum();
-        if room > 0.0 {
-            let k = (over / room).min(1.0);
-            for x in c.iter_mut().filter(|x| is(x) == 2) {
-                x.w -= (x.w - x.min) * k;
+    let mut parts: f32 = c.iter().map(|x| x.pct).sum();
+    if left > 0.0 && parts > 0.0 {
+        for x in c.iter_mut().filter(|x| part(x)) {
+            let own = x.min.max(cut(x.pct * w));
+            left += x.w - own;
+            x.w = own;
+        }
+        if parts > 1.0 {
+            // What is too much goes from the last ones.
+            let mut over = w * (parts - 1.0);
+            for x in c.iter_mut().rev().filter(|x| part(x)) {
+                let less = x.w.min(over);
+                over -= less;
+                let own = x.min.max(x.w - less);
+                left += x.w - own;
+                x.w = own;
             }
-            over -= room * k;
         }
-        let _ = over;
-        return;
     }
-    for want in [1, 0] {
-        let need: f32 = c.iter().filter(|x| is(x) == want).map(|x| (if want == 1 { x.px } else { x.max }).max(x.min) - x.w).sum();
-        if need > 0.0 {
-            let k = (left / need).min(1.0);
-            for x in c.iter_mut().filter(|x| is(x) == want) {
-                x.w += ((if want == 1 { x.px } else { x.max }).max(x.min) - x.w) * k;
+    if left > 0.0 {
+        for x in c.iter_mut().filter(|x| point(x) && x.px > x.w) {
+            left += x.w - x.px;
+            x.w = x.px;
+        }
+    }
+    // Empty columns get nothing, but where all of them are empty they share.
+    if c.iter().all(|x| auto(x) && x.empty) {
+        c.iter_mut().for_each(|x| x.empty = false);
+    }
+    let full = |x: &Col| auto(x) && !x.empty;
+    if left > 0.0 && c.iter().any(full) {
+        left += c.iter().filter(|x| full(x)).map(|x| x.w).sum::<f32>();
+        let mut sum: f32 = c.iter().filter(|x| full(x)).map(|x| x.max).sum();
+        // Where they hold nothing at all, each gets the same.
+        let same = sum <= 0.0;
+        if same {
+            sum = c.iter().filter(|x| full(x)).count() as f32;
+        }
+        for x in c.iter_mut().filter(|x| full(x)) {
+            let max = if same { 1.0 } else { x.max };
+            if sum <= 0.0 {
+                break;
             }
-            left -= need * k;
+            x.w = x.w.max(cut(left * max / sum));
+            left -= x.w;
+            sum -= max;
         }
     }
-    if left > 0.01 {
-        let kind = if c.iter().any(|x| is(x) == 0) {
-            0
-        } else if c.iter().any(|x| is(x) == 1) {
-            1
-        } else {
-            2
-        };
-        let sum: f32 = c
-            .iter()
-            .filter(|x| is(x) == kind)
-            .map(|x| match kind {
-                0 => x.max,
-                1 => x.px,
-                _ => x.pct,
-            })
-            .sum();
-        let k = c.iter().filter(|x| is(x) == kind).count() as f32;
-        for x in c.iter_mut().filter(|x| is(x) == kind) {
-            x.w += if sum > 0.0 {
-                left * match kind {
-                    0 => x.max,
-                    1 => x.px,
-                    _ => x.pct,
-                } / sum
-            } else {
-                left / k
-            };
+    if left > 0.0 {
+        let mut sum: f32 = c.iter().filter(|x| point(x)).map(|x| x.max).sum();
+        for x in c.iter_mut().filter(|x| point(x) && x.max > 0.0) {
+            let more = cut(left * x.max / sum);
+            left -= more;
+            sum -= x.max;
+            x.w += more;
+        }
+    }
+    // Parts that only come from a cell over some columns do not count here: then all get the same.
+    if left > 0.0 && parts < 1.0 && c.iter().any(|x| x.own.1 > 0.0) {
+        for x in c.iter_mut().filter(|x| part(x)) {
+            let more = cut(left * x.pct / parts);
+            left -= more;
+            parts -= x.pct;
+            x.w += more;
+            if left <= 0.0 || parts <= 0.0 {
+                break;
+            }
+        }
+    }
+    let mut count = c.iter().filter(|x| !auto(x) || !x.empty).count() as f32;
+    if left > 0.0 {
+        for x in c.iter_mut().rev().filter(|x| !auto(x) || !x.empty) {
+            let more = cut(left / count);
+            left -= more;
+            count -= 1.0;
+            x.w += more;
+        }
+    }
+    // Too much was given: it comes back from those whose content says it, then from points, and then from percent.
+    for kind in [&auto as &dyn Fn(&Col) -> bool, &point, &part] {
+        let mut room: f32 = c.iter().filter(|x| kind(x)).map(|x| x.w - x.min).sum();
+        for x in c.iter_mut().rev().filter(|x| kind(x)) {
+            if left >= 0.0 || room <= 0.0 {
+                break;
+            }
+            let less = left * (x.w - x.min) / room;
+            room -= x.w - x.min;
+            x.w += less;
+            left -= less;
         }
     }
 }

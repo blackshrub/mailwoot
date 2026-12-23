@@ -132,6 +132,8 @@ pub struct Style {
     pub min_h: Len,
     pub max_h: Len,
     pub margin: [Len; 4],
+    /// Which of the margins above (1) and below (4) come from the browser and not from the mail, in a page of old.
+    pub usual: u8,
     pub pad: [Len; 4],
     pub border: [f32; 4],
     pub line: [Stroke; 4],
@@ -162,6 +164,8 @@ pub struct Style {
     pub size: f32,
     pub family: u8,
     pub bold: bool,
+    /// Whether the letters are so light that `bolder` only makes them regular.
+    pub thin: bool,
     pub italic: bool,
     pub lh: LineH,
     pub align: Align,
@@ -213,6 +217,7 @@ pub const ROOT: Style = Style {
     min_h: Len::Auto,
     max_h: Len::Auto,
     margin: [Len::Px(0.0); 4],
+    usual: 0,
     pad: [Len::Px(0.0); 4],
     border: [3.0; 4],
     line: [Stroke::None; 4],
@@ -239,6 +244,7 @@ pub const ROOT: Style = Style {
     size: 16.0,
     family: 1,
     bold: false,
+    thin: false,
     italic: false,
     lh: LineH::Normal,
     align: Align::Start,
@@ -277,6 +283,7 @@ impl Style {
             size: self.size,
             family: self.family,
             bold: self.bold,
+            thin: self.thin,
             italic: self.italic,
             lh: self.lh,
             align: self.align,
@@ -323,6 +330,8 @@ pub struct Rare {
     /// The other radius of each corner, when they are not round but longer to one side.
     pub tall: Option<[f32; 4]>,
     pub outline: (f32, Stroke, Option<Color>, f32),
+    /// Whether the ground ends inside the frame.
+    pub inner: bool,
     pub fit: Option<Fit>,
     /// Whether it moves from its place by the four numbers after this.
     pub moves: bool,
@@ -330,7 +339,7 @@ pub struct Rare {
 }
 impl Default for Rare {
     fn default() -> Self {
-        Self { shadows: vec![], tall: None, outline: (3.0, Stroke::None, None, 0.0), fit: None, moves: false, at: [Len::Auto; 4] }
+        Self { shadows: vec![], tall: None, outline: (3.0, Stroke::None, None, 0.0), inner: false, fit: None, moves: false, at: [Len::Auto; 4] }
     }
 }
 /// What stands beside the styles, because few elements have it.
@@ -343,6 +352,8 @@ pub struct More {
     pub glows: Vec<Vec<Shadow>>,
     /// Whether any element moves from its place.
     pub moves: bool,
+    /// Whether one can be seen through.
+    pub fades: bool,
     /// The lines that the element which is read now asks for itself.
     own: Own,
     /// The typefaces of each list of names. A mail writes the same few on every element.
@@ -506,7 +517,11 @@ pub(super) fn cut_top(s: &str, on: u8) -> impl Iterator<Item = &str> {
 fn decls<'a>(body: &'a str, into: &mut Vec<Decl<'a>>) {
     for one in cut_top(body, b';') {
         let Some(colon) = one.find(':') else { continue };
-        let (name, mut value) = (one[..colon].trim(), one[colon + 1..].trim());
+        let (mut name, mut value) = (one[..colon].trim(), one[colon + 1..].trim());
+        // Only a `style` attribute still has comments here.
+        while let Some((_, rest)) = name.strip_prefix("/*").and_then(|rest| rest.split_once("*/")) {
+            name = rest.trim_start();
+        }
         let mut important = false;
         if let Some(i) = value.rfind('!')
             && value[i + 1..].trim().eq_ignore_ascii_case("important")
@@ -516,6 +531,21 @@ fn decls<'a>(body: &'a str, into: &mut Vec<Decl<'a>>) {
         }
         if !name.is_empty() && !value.is_empty() {
             into.push(Decl { name, value, important });
+        }
+    }
+}
+/// Rules without their comments, which can stand anywhere: in a selector, in a value and with brackets in them. `None` when there are none.
+pub fn bare(css: &str) -> Option<String> {
+    let mut at = memchr::memmem::find(css.as_bytes(), b"/*")?;
+    let (mut out, mut rest) = (String::with_capacity(css.len()), css);
+    loop {
+        out.push_str(&rest[..at]);
+        // Without a space the words at both sides would become one.
+        out.push(' ');
+        rest = rest[at + 2..].split_once("*/").map_or("", |(_, rest)| rest);
+        match rest.find("/*") {
+            Some(next) => at = next,
+            None => return Some(out + rest),
         }
     }
 }
@@ -735,10 +765,6 @@ impl<'a> Sheet<'a> {
             while i < b.len() && (b[i].is_ascii_whitespace() || b[i] == b'}' || b[i] == b';') {
                 i += 1;
             }
-            if css[i.min(b.len())..].starts_with("/*") {
-                i = css[i..].find("*/").map_or(b.len(), |e| i + e + 2);
-                continue;
-            }
             if css[i.min(b.len())..].starts_with("<!--") {
                 i += 4;
                 continue;
@@ -784,16 +810,7 @@ impl<'a> Sheet<'a> {
                 continue;
             }
             let from = self.decls.len() as u32;
-            if body.contains("/*") {
-                let mut rest = body;
-                while let Some(o) = rest.find("/*") {
-                    decls(&rest[..o], &mut self.decls);
-                    rest = rest[o..].find("*/").map_or("", |c| &rest[o + c + 2..]);
-                }
-                decls(rest, &mut self.decls);
-            } else {
-                decls(body, &mut self.decls);
-            }
+            decls(body, &mut self.decls);
             let range = (from, self.decls.len() as u32);
             if range.0 == range.1 {
                 continue;
@@ -802,10 +819,7 @@ impl<'a> Sheet<'a> {
             let nested = body.contains('{');
             let began = self.rules.len();
             for sel in cut_top(head, b',') {
-                let mut sel = sel.trim();
-                while let Some(rest) = sel.strip_prefix("/*").and_then(|rest| rest.split_once("*/")) {
-                    sel = rest.1.trim_start();
-                }
+                let sel = sel.trim();
                 let mut parts = vec![];
                 let mut join = Join::None;
                 let sb = sel.as_bytes();
@@ -1117,9 +1131,20 @@ fn fit_mono(s: &mut Style, up: &Style) {
         s.size *= if s.mono { 0.8125 } else { 1.0 / 0.8125 };
     }
 }
+/// Whether letters of this weight are bold, and whether they are light.
+fn weight(v: &str, up: &Style) -> Option<(bool, bool)> {
+    Some(match v.parse::<u32>() {
+        Ok(w) => (w >= 600, w < 350),
+        _ if eq(v, "bold") => (true, false),
+        _ if eq(v, "normal") => (false, false),
+        _ if eq(v, "bolder") => (!up.thin, false),
+        _ if eq(v, "lighter") => (false, !up.bold),
+        _ => return None,
+    })
+}
 /// The parts of `font`. Without a size and a typeface it is none, and browsers leave it out.
 struct Font<'a> {
-    bold: bool,
+    weight: &'a str,
     italic: bool,
     size: &'a str,
     lh: Option<&'a str>,
@@ -1129,20 +1154,19 @@ fn font(v: &str) -> Option<Font<'_>> {
     let v = v.trim();
     for (names, size) in [(&["caption", "icon", "menu", "message-box"][..], "13px"), (&["small-caption", "status-bar"], "11px")] {
         if names.iter().any(|name| eq(name, v)) {
-            return Some(Font { bold: false, italic: false, size, lh: None, family: "-apple-system" });
+            return Some(Font { weight: "normal", italic: false, size, lh: None, family: "-apple-system" });
         }
     }
-    let (mut bold, mut italic, mut at) = (false, false, 0);
+    let (mut weight, mut italic, mut at) = ("normal", false, 0);
     loop {
         let rest = &v[at..];
         let word = &rest[..rest.find(|c: char| c.is_ascii_whitespace()).unwrap_or(rest.len())];
         if word.is_empty() {
             return None;
         }
-        let weight = word.parse::<u32>().ok().filter(|weight| *weight > 0);
-        let known = ["normal", "oblique", "small-caps", "lighter", "condensed", "expanded", "semi-condensed", "semi-expanded", "extra-condensed", "extra-expanded", "ultra-condensed", "ultra-expanded"];
-        if eq(word, "bold") || eq(word, "bolder") || weight.is_some() {
-            bold = weight.is_none_or(|weight| weight >= 600);
+        let known = ["normal", "oblique", "small-caps", "condensed", "expanded", "semi-condensed", "semi-expanded", "extra-condensed", "extra-expanded", "ultra-condensed", "ultra-expanded"];
+        if ["bold", "bolder", "lighter"].iter().any(|one| eq(one, word)) || word.parse::<u32>().is_ok_and(|weight| weight > 0) {
+            weight = word;
         } else if eq(word, "italic") {
             italic = true;
         } else if !known.iter().any(|one| eq(one, word)) {
@@ -1169,7 +1193,7 @@ fn font(v: &str) -> Option<Font<'_>> {
         None => (None, rest),
     };
     let good = WORDS.iter().any(|one| eq(one.0, size)) || eq(size, "smaller") || eq(size, "larger") || size.contains('(') || size.starts_with(|c: char| c.is_ascii_digit() || c == '.') && (size.ends_with('%') || size.ends_with(|c: char| c.is_ascii_alphabetic()) || number(size) == Some(0.0));
-    (good && !family.is_empty()).then_some(Font { bold, italic, size, lh, family })
+    (good && !family.is_empty()).then_some(Font { weight, italic, size, lh, family })
 }
 fn side(x: &str) -> Option<usize> {
     match x {
@@ -1202,14 +1226,14 @@ fn copy(s: &mut Style, of: &Style, n: &str) {
         "min-height" => same!(min_h),
         "max-width" => same!(max_w),
         "max-height" => same!(max_h),
-        "margin" => same!(margin),
+        "margin" => same!(margin, usual),
         "padding" => same!(pad),
         "background-color" => same!(bg),
         "background" => same!(bg, ground),
         "background-image" | "background-repeat" | "background-position" | "background-size" => same!(ground),
         "color" => same!(color),
         "font-family" => same!(family, mono),
-        "font-weight" => same!(bold),
+        "font-weight" => same!(bold, thin),
         "font-style" => same!(italic),
         "line-height" => same!(lh),
         "font" => same!(family, mono, bold, italic, lh),
@@ -1238,7 +1262,10 @@ fn copy(s: &mut Style, of: &Style, n: &str) {
         "border-width" => same!(border),
         "border-style" => same!(line),
         _ => match n.split_once('-').and_then(|(a, b)| Some((a, side(b.split('-').next()?)?, b.split_once('-').map_or("", |(_, what)| what)))) {
-            Some(("margin", i, _)) => s.margin[i] = of.margin[i],
+            Some(("margin", i, _)) => {
+                s.margin[i] = of.margin[i];
+                s.usual &= !(1 << i);
+            }
             Some(("padding", i, _)) => s.pad[i] = of.pad[i],
             Some(("border", i, what)) => {
                 if matches!(what, "" | "width") {
@@ -1398,10 +1425,15 @@ fn apply(s: &mut Style, up: &Style, d: &Decl, vw: View, odd: &mut Odd, more: &mu
                 more.moves = true;
             }
         }
-        "visibility" => set!(unseen, Some(!eq(v, "visible"))),
+        "visibility" => {
+            // A row or a column that is folded away gives its room to the others.
+            odd.set(Odd::VALUE, eq(v, "collapse"));
+            set!(unseen, Some(!eq(v, "visible")))
+        }
         "opacity" => {
             if let Some(o) = number(v) {
-                s.opacity = o
+                s.opacity = o;
+                more.fades |= o < 1.0;
             }
         }
         "overflow" | "overflow-x" | "overflow-y" => {
@@ -1418,7 +1450,7 @@ fn apply(s: &mut Style, up: &Style, d: &Decl, vw: View, odd: &mut Odd, more: &mu
         "max-height" => set!(max_h, if eq(v, "none") { Some(Len::Auto) } else { len(v, em, vw) }),
         "margin" => {
             if let Some(m) = cut_top(v, b' ').filter(|x| !x.is_empty()).map(|x| len(x, em, vw)).collect::<Option<Vec<_>>>().and_then(four) {
-                s.margin = m;
+                (s.margin, s.usual) = (m, 0);
             }
         }
         "padding" => {
@@ -1429,6 +1461,9 @@ fn apply(s: &mut Style, up: &Style, d: &Decl, vw: View, odd: &mut Odd, more: &mu
         "margin-inline" | "margin-block" | "padding-inline" | "padding-block" => {
             let two: Option<Vec<Len>> = cut_top(v, b' ').filter(|x| !x.is_empty()).map(|x| len(x, em, vw)).collect();
             if let Some((a, b)) = two.and_then(|two| Some((*two.first()?, *two.last()?))) {
+                if n == "margin-block" {
+                    s.usual = 0;
+                }
                 let of = if n.starts_with('m') { &mut s.margin } else { &mut s.pad };
                 if n.ends_with("inline") { (of[3], of[1]) = (a, b) } else { (of[0], of[2]) = (a, b) }
             }
@@ -1467,15 +1502,11 @@ fn apply(s: &mut Style, up: &Style, d: &Decl, vw: View, odd: &mut Odd, more: &mu
             set!(family, more.family(v));
         }
         // A word that is no weight, such as "regular", changes nothing.
-        "font-weight" => set!(
-            bold,
-            match v.parse::<u32>() {
-                Ok(w) => Some(w >= 600),
-                _ if eq(v, "bold") || eq(v, "bolder") => Some(true),
-                _ if eq(v, "normal") || eq(v, "lighter") => Some(false),
-                _ => None,
+        "font-weight" => {
+            if let Some(weight) = weight(v, up) {
+                (s.bold, s.thin) = weight;
             }
-        ),
+        }
         "font-style" => set!(italic, Some(eq(v, "italic") || eq(v, "oblique"))),
         "line-height" => set!(
             lh,
@@ -1493,7 +1524,8 @@ fn apply(s: &mut Style, up: &Style, d: &Decl, vw: View, odd: &mut Odd, more: &mu
         ),
         "font" => {
             if let Some(font) = font(v) {
-                (s.bold, s.italic, s.lh, s.mono) = (font.bold, font.italic, LineH::Normal, eq(font.family, "monospace"));
+                (s.bold, s.thin) = weight(font.weight, up).unwrap_or_default();
+                (s.italic, s.lh, s.mono) = (font.italic, LineH::Normal, eq(font.family, "monospace"));
                 s.family = more.family(font.family).unwrap_or(s.family);
                 if let Some(high) = font.lh {
                     apply(s, up, &Decl { name: "line-height", value: high, important: false }, vw, odd, more);
@@ -1598,6 +1630,13 @@ fn apply(s: &mut Style, up: &Style, d: &Decl, vw: View, odd: &mut Odd, more: &mu
                     s.glow = more.glows.len() as u32;
                 }
             }
+        }
+        "background-clip" => {
+            let inner = eq(v, "padding-box");
+            if s.rare > 0 || inner {
+                more.rare(s).inner = inner;
+            }
+            odd.take(n, v)
         }
         "box-shadow" => {
             if let Some(all) = shadows(v, em, vw)
@@ -1799,7 +1838,8 @@ fn apply(s: &mut Style, up: &Style, d: &Decl, vw: View, odd: &mut Odd, more: &mu
             match a {
                 "margin" => {
                     if let (Some(i), Some(l)) = (side(b), len(v, em, vw)) {
-                        s.margin[i] = l
+                        s.margin[i] = l;
+                        s.usual &= !(1 << i);
                     }
                 }
                 "padding" => {
@@ -1922,6 +1962,16 @@ fn attr_len(v: &str) -> Option<Len> {
     Some(if v[end..].starts_with('%') { Len::Mix(n / 100.0, 0.0) } else { Len::Px(n) })
 }
 
+/// What an element is when it floats or stands in a flexible box. Then a cell is no part of a table any more.
+fn alone(display: Display) -> Display {
+    use Display::*;
+    match display {
+        Inline | InlineBlock | Cell | Row | Group | Caption | Column => Block,
+        InlineTable => Table,
+        InlineFlex => Flex,
+        x => x,
+    }
+}
 /// The style of every node. A text has the style of the element around it.
 pub fn styles<'a>(d: &Dom<'a>, sheet: &mut Sheet<'a>, vw: f32) -> Vec<Style> {
     let mut out: Vec<Style> = Vec::with_capacity(d.nodes.len());
@@ -1937,12 +1987,16 @@ pub fn styles<'a>(d: &Dom<'a>, sheet: &mut Sheet<'a>, vw: f32) -> Vec<Style> {
         let node = &d.nodes[n as usize];
         let up = if node.parent == NONE { ROOT } else { out[node.parent as usize] };
         if node.tag == Tag::Text {
-            out.push(Style { display: Display::Inline, ..up });
+            out.push(Style { display: Display::Inline, float: 0, clear: 0, ..up });
             continue;
         }
         let mut s = up.child();
         more.own = Own::default();
         usual(d, n, &mut s, &up, &mut more.own, &mut link);
+        if d.quirks && node.tag == Tag::Table {
+            // In a page of old a table does not take the colour of what is around it, but that of the page.
+            s.color = out.get(1).map_or(ROOT.color, |body| body.color);
+        }
         if matches!(node.tag, Tag::Body | Tag::Table | Tag::Td | Tag::Th | Tag::Tr)
             && let Some(address) = d.attr(n, "background").map(str::trim).filter(|address| !address.is_empty())
         {
@@ -2035,11 +2089,7 @@ pub fn styles<'a>(d: &Dom<'a>, sheet: &mut Sheet<'a>, vw: f32) -> Vec<Style> {
             s.display = Display::InlineBlock;
         }
         if s.float != 0 {
-            s.display = match s.display {
-                Display::Inline | Display::InlineBlock => Display::Block,
-                Display::InlineTable => Display::Table,
-                x => x,
-            };
+            s.display = alone(s.display);
         }
         if s.out {
             s.hidden = false;
@@ -2049,11 +2099,7 @@ pub fn styles<'a>(d: &Dom<'a>, sheet: &mut Sheet<'a>, vw: f32) -> Vec<Style> {
         }
         if matches!(up.display, Display::Flex | Display::InlineFlex) {
             s.float = 0;
-            s.display = match s.display {
-                Display::Inline | Display::InlineBlock => Display::Block,
-                Display::InlineTable => Display::Table,
-                x => x,
-            };
+            s.display = alone(s.display);
         }
         s.size = s.size.clamp(0.0, TALLEST);
         if n == 0 {
@@ -2099,7 +2145,7 @@ fn usual(d: &Dom, n: u32, s: &mut Style, up: &Style, own: &mut Own, link: &mut C
     let em = s.size;
     let head = |s: &mut super::style::Style, k: f32, m: f32| {
         (s.size, s.word) = (em * k, 0);
-        s.bold = true;
+        (s.bold, s.thin) = (true, false);
         s.margin[0] = Len::Px(s.size * m);
         s.margin[2] = s.margin[0];
     };
@@ -2119,6 +2165,20 @@ fn usual(d: &Dom, n: u32, s: &mut Style, up: &Style, own: &mut Own, link: &mut C
     };
     if a("hidden").is_some() || beyond::tag(d, n).is_none() {
         s.display = Display::None;
+    }
+    if d.quirks {
+        match t {
+            P | Pre => s.usual = 5,
+            Dl | Ul | Ol | H1 | H2 | H3 | H4 | H5 | H6 | Blockquote => s.usual = 1,
+            Form => s.margin[2] = Len::Px(em),
+            Li => s.inside = !std::iter::successors(Some(n), |n| Some(d.nodes[*n as usize].parent).filter(|up| *up != NONE)).any(|n| matches!(d.nodes[n as usize].tag, Ul | Ol)),
+            Img => match a("align") {
+                Some(side) if side.eq_ignore_ascii_case("left") => s.margin[1] = Len::Px(3.0),
+                Some(side) if side.eq_ignore_ascii_case("right") => s.margin[3] = Len::Px(3.0),
+                _ => {}
+            },
+            _ => {}
+        }
     }
     match t {
         Mark => (s.bg, s.color) = ([255, 255, 0, 255], ROOT.color),
@@ -2157,7 +2217,8 @@ fn usual(d: &Dom, n: u32, s: &mut Style, up: &Style, own: &mut Own, link: &mut C
         H6 => head(s, 0.67, 2.33),
         Blockquote | Figure => s.margin = [Len::Px(em), Len::Px(40.0), Len::Px(em), Len::Px(40.0)],
         Dd => s.margin[3] = Len::Px(40.0),
-        B | Strong => s.bold = true,
+        B | Strong => (s.bold, s.thin) = (!up.thin, false),
+        Caption => (s.align, s.center) = (Align::Center, Some(Align::Center)),
         I | Em | Cite | Var | Dfn | Address => s.italic = true,
         U | Ins => own.on[0] = true,
         S | Strike | Del => own.on[1] = true,
@@ -2251,7 +2312,6 @@ fn usual(d: &Dom, n: u32, s: &mut Style, up: &Style, own: &mut Own, link: &mut C
                 s.bold = false;
                 s.italic = false;
                 s.lh = LineH::Normal;
-                s.color = ROOT.color;
                 s.align = Align::Start;
                 s.white = White::Normal;
             } else if up.center.is_some() {
@@ -2432,7 +2492,7 @@ pub fn complete(d: &mut Dom, s: &mut Vec<Style>) {
     let mut n = 0;
     while n < d.nodes.len() as u32 {
         let own = s[n as usize].display;
-        if own == None || d.nodes[n as usize].first == NONE {
+        if matches!(own, None | Column) || d.nodes[n as usize].first == NONE {
             n += 1;
             continue;
         }
@@ -2440,26 +2500,33 @@ pub fn complete(d: &mut Dom, s: &mut Vec<Style>) {
         let wrap = match own {
             Row => Cell,
             Table | InlineTable | Group => Row,
+            Flex | InlineFlex => Block,
+            Inline => InlineTable,
             _ => Table,
         };
-        let odd = |x: Display| match own {
-            Row => x != Cell,
-            Table | InlineTable => !matches!(x, Row | Group | Caption | Column),
-            Group => x != Row,
-            _ => is_part(x),
+        let odd = |d: &Dom, s: &[Style], n: u32| {
+            let x = s[n as usize].display;
+            match own {
+                Row => x != Cell,
+                Table | InlineTable => !matches!(x, Row | Group | Caption | Column),
+                Group => x != Row,
+                // Words between the elements of a flexible box are an element too.
+                Flex | InlineFlex => d.nodes[n as usize].tag == Tag::Text,
+                _ => is_part(x),
+            }
         };
         let mut c = d.nodes[n as usize].first;
         while c != NONE {
             let next = d.nodes[c as usize].next;
             let st = &s[c as usize];
-            if st.display == None || st.out || !odd(st.display) || blank(d, c) {
+            if st.display == None || st.out || !odd(d, s, c) || blank(d, c) {
                 c = next;
                 continue;
             }
             let id = d.nodes.len() as u32;
             let up = s[n as usize];
             let (mut last, mut e) = (c, next);
-            while e != NONE && (blank(d, e) || s[e as usize].display == None || odd(s[e as usize].display)) {
+            while e != NONE && (blank(d, e) || s[e as usize].display == None || odd(d, s, e)) {
                 if !blank(d, e) {
                     last = e;
                 }

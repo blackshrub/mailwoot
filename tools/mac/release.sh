@@ -4,6 +4,12 @@
 # It publishes nothing. The app is built on the server before this, with tools/mac/build.sh.
 # MAIL_SERVER is the name in ~/.ssh/config of the machine that builds the app. MAC_NOTARY_PROFILE is what `notarytool store-credentials` saved.
 # MAIL_GOOGLE is the file of the Desktop app client from Google's console. It goes into the app and never into the repo.
+
+# Tries it up to six times in about three minutes. What it said last is in the log.
+again() {
+  for wait in 0 5 15 30 60 60; do sleep "$wait"; "$@" >"$log" 2>&1 && return 0; done
+  return 1
+}
 main() {
   server=${MAIL_SERVER:-build-server}; profile=${MAC_NOTARY_PROFILE:-}
   # The folder had another name until 23 December 2026, and install.sh, which moves it, runs after this.
@@ -59,10 +65,10 @@ main() {
     [ -z "$id" ] || xcrun notarytool log "$id" --keychain-profile "$profile"
     return 1
   }
-  for wait in 0 5 15 30; do sleep "$wait"; xcrun stapler staple "$dmg" >"$log" 2>&1 && break; done
-  xcrun stapler validate "$dmg" >"$log" 2>&1 || { cat "$log"; return 1; }
+  # Apple has accepted it by now. What follows only fetches its answer, so a server that does not reply for a moment is asked again.
+  { again xcrun stapler staple "$dmg" && again xcrun stapler validate "$dmg"; } || { cat "$log"; return 1; }
   # Apple's answer covers the app inside too. With it in the app an update starts without asking Apple again.
-  { xcrun stapler staple "$app" && ditto -c -k --keepParent "$app" "$dir/Mailwoot.zip"; } >"$log" 2>&1 || { cat "$log"; return 1; }
+  { again xcrun stapler staple "$app" && ditto -c -k --keepParent "$app" "$dir/Mailwoot.zip" >"$log" 2>&1; } || { cat "$log"; return 1; }
 
   echo "5/5 Opening it the way a download is opened"
   { spctl --assess --type open --context context:primary-signature -v "$dmg" && hdiutil attach -nobrowse -readonly -mountpoint "$dir/look" "$dmg" &&

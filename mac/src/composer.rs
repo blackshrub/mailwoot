@@ -13,7 +13,6 @@ use engine::compose::{self, File, Letter, Origin, person, prefixed};
 use engine::message::Attached;
 use engine::page::layout::Sizes;
 use engine::page::scene::Scene;
-use engine::page::text::Fonts;
 use engine::people::{People, addresses};
 use engine::rich::{self, Line, List, Piece, Side};
 use engine::when;
@@ -32,7 +31,6 @@ use crate::bar::{Bar, Item};
 use crate::button::{Button, Style};
 use crate::draw::{Pen, rect, themed};
 use crate::editor::{Editor, Format, Given, hex};
-use crate::letters::Letters;
 use crate::pages::Page;
 use crate::paper::BASE;
 use crate::{scenes, settings, with_mails, with_window};
@@ -928,7 +926,7 @@ impl Sheet {
         let page = (!html.is_empty()).then(|| {
             let (mail, wide) = (self.quoted.get(), (self.desk.frame().size.width - 2.0 * SIDE).max(100.0) as f32);
             let whole = format!("<!doctype html>{BASE}{html}");
-            let mut fonts = Fonts::new(Box::new(Letters::default()));
+            let mut fonts = crate::letters::fonts();
             let mut scene = Scene::new(&whole, wide, &mut fonts, &Sizes::default());
             if !scene.pictures.is_empty() {
                 let outside = settings::with(|settings| settings.autoload_images);

@@ -128,11 +128,13 @@ pub struct Fonts {
     gaps: Vec<((usize, u32, u32), Gaps)>,
     last: usize,
     shape: Box<dyn Shape>,
+    /// How many dots the screen has for each point: 2 on a Retina display. What is drawn begins and ends on a dot.
+    pub dots: f32,
 }
 
 impl Fonts {
     pub fn new(shape: Box<dyn Shape>) -> Self {
-        Self { faces: vec![], keys: vec![], words: vec![], spaces: vec![], low: HashMap::default(), gaps: vec![], last: 0, shape }
+        Self { faces: vec![], keys: vec![], words: vec![], spaces: vec![], low: HashMap::default(), gaps: vec![], last: 0, shape, dots: 1.0 }
     }
 
     #[inline]

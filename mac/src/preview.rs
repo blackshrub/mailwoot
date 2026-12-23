@@ -4,14 +4,12 @@ use std::sync::Arc;
 
 use engine::page::layout::Sizes;
 use engine::page::scene::Scene;
-use engine::page::text::Fonts;
 use objc2::rc::Retained;
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{NSAccessibility, NSColor, NSFont, NSTextView, NSView};
 use objc2_foundation::{NSRect, NSSize, NSString};
 
 use crate::draw::{Pen, themed};
-use crate::letters::Letters;
 use crate::pages::Page;
 use crate::{scenes, settings, with_window};
 
@@ -70,7 +68,7 @@ impl Preview {
     pub fn show(&self, html: &str) {
         let wide = self.frame().size.width;
         let whole = format!("<!doctype html>{}{html}", crate::paper::BASE);
-        let mut fonts = Fonts::new(Box::new(Letters::default()));
+        let mut fonts = crate::letters::fonts();
         let mut scene = Scene::new(&whole, wide as f32, &mut fonts, &Sizes::default());
         if !scene.pictures.is_empty() {
             let outside = settings::with(|settings| settings.autoload_images);

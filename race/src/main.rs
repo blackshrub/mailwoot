@@ -111,6 +111,7 @@ struct Draw<'x, S: PaintScene> {
     s: &'x mut S,
     letters: &'x Letters,
     pictures: &'x HashMap<String, (f32, f32, C)>,
+    to: Affine,
 }
 fn c(v: C) -> Color {
     Color::from_rgba8(v[0], v[1], v[2], v[3])
@@ -145,7 +146,7 @@ fn tinted(shade: &Shade, color: C) -> ImageBrush {
 }
 impl<S: PaintScene> Draw<'_, S> {
     fn plain(&mut self, color: C, shape: &impl kurbo::Shape) {
-        self.s.fill(Fill::NonZero, Affine::IDENTITY, c(color), None, shape, AntiAliasing::default());
+        self.s.fill(Fill::NonZero, self.to, c(color), None, shape, AntiAliasing::default());
     }
     fn all(&mut self, scene: &Scene, show: f32) {
         for item in &scene.items {
@@ -162,15 +163,15 @@ impl<S: PaintScene> Draw<'_, S> {
                     if let Some(gaps) = gaps {
                         how = how.with_dashes(0.0, gaps.map(f64::from)).with_caps(kurbo::Cap::Butt);
                     }
-                    self.s.stroke(&how, Affine::IDENTITY, c(*color), None, &shape(thick / 2.0), AntiAliasing::default());
+                    self.s.stroke(&how, self.to, c(*color), None, &shape(thick / 2.0), AntiAliasing::default());
                 }
-                What::Shape(color, steps) => self.s.fill(Fill::EvenOdd, Affine::IDENTITY, c(*color), None, &path(steps), AntiAliasing::default()),
+                What::Shape(color, steps) => self.s.fill(Fill::EvenOdd, self.to, c(*color), None, &path(steps), AntiAliasing::default()),
                 What::Dashes(color, step, phase) => {
                     let a = area(&item.area);
                     let level = a.width() >= a.height();
                     let line = if level { kurbo::Line::new((a.x0, a.center().y), (a.x1, a.center().y)) } else { kurbo::Line::new((a.center().x, a.y0), (a.center().x, a.y1)) };
                     let how = kurbo::Stroke::new(if level { a.height() } else { a.width() }).with_dashes(*phase as f64, [*step as f64; 2]).with_caps(kurbo::Cap::Butt);
-                    self.s.stroke(&how, Affine::IDENTITY, c(*color), None, &line, AntiAliasing::default());
+                    self.s.stroke(&how, self.to, c(*color), None, &line, AntiAliasing::default());
                 }
                 What::Stripe(color, how, holes) => stripe(&item.area, *how, holes, 1.0, |one| self.plain(*color, &area(&one))),
                 What::Shade(one) => {
@@ -178,18 +179,18 @@ impl<S: PaintScene> Draw<'_, S> {
                     if !one.inside {
                         clip.extend(area(&item.area).inset(9.0).to_path(0.1));
                     }
-                    self.s.push_clip_layer(Fill::EvenOdd, Affine::IDENTITY, &clip);
+                    self.s.push_clip_layer(Fill::EvenOdd, self.to, &clip);
                     match one.shade.map(|at| &scene.shades[at as usize]) {
                         Some(shade) => {
                             let brush = tinted(shade, one.color);
                             for (from, to) in pieces(shade, &one.on).iter().filter(|(_, to)| to.w > 0.0 && to.h > 0.0) {
                                 let back = Affine::translate((to.x as f64, to.y as f64)) * Affine::scale_non_uniform((to.w / from.w) as f64, (to.h / from.h) as f64) * Affine::translate((-from.x as f64, -from.y as f64));
-                                self.s.fill(Fill::NonZero, Affine::IDENTITY, brush.as_ref(), Some(back), &area(to), AntiAliasing::default());
+                                self.s.fill(Fill::NonZero, self.to, brush.as_ref(), Some(back), &area(to), AntiAliasing::default());
                             }
                             if one.inside {
                                 let mut rest = area(&one.hole).inset(9.0).to_path(0.1);
                                 rest.extend(area(&one.on).inset(shade.out as f64).to_path(0.1));
-                                self.s.fill(Fill::EvenOdd, Affine::IDENTITY, c(one.color), None, &rest, AntiAliasing::default());
+                                self.s.fill(Fill::EvenOdd, self.to, c(one.color), None, &rest, AntiAliasing::default());
                             }
                         }
                         None => {
@@ -197,7 +198,7 @@ impl<S: PaintScene> Draw<'_, S> {
                             if one.inside {
                                 shape.extend(area(&one.hole).inset(9.0).to_path(0.1));
                             }
-                            self.s.fill(Fill::EvenOdd, Affine::IDENTITY, c(one.color), None, &shape, AntiAliasing::default());
+                            self.s.fill(Fill::EvenOdd, self.to, c(one.color), None, &shape, AntiAliasing::default());
                         }
                     }
                     self.s.pop_layer();
@@ -212,12 +213,12 @@ impl<S: PaintScene> Draw<'_, S> {
                         self.letters(scene, *at as usize, *color, alpha / (f32::from(color[3]) / 255.0), (x + far * cos, y + far * sin));
                     }
                 }
-                What::Cut => self.s.push_clip_layer(Fill::NonZero, Affine::IDENTITY, &shape(0.0)),
+                What::Cut => self.s.push_clip_layer(Fill::NonZero, self.to, &shape(0.0)),
                 What::Uncut => self.s.pop_layer(),
                 // The pictures of the race have one colour each.
                 What::Picture(at) => {
                     if let Some((.., color)) = self.pictures.get(&scene.pictures[*at as usize]) {
-                        self.s.fill(Fill::NonZero, Affine::IDENTITY, c(*color), None, &shape(0.0), AntiAliasing::default());
+                        self.s.fill(Fill::NonZero, self.to, c(*color), None, &shape(0.0), AntiAliasing::default());
                     }
                 }
                 What::Behind(at, first, repeat) => {
@@ -226,8 +227,8 @@ impl<S: PaintScene> Draw<'_, S> {
                         let (x0, x1) = if repeat.0 { (a.x, a.x + a.w) } else { ((a.x + b.x).max(a.x), (a.x + b.x + b.w).min(a.x + a.w)) };
                         let (y0, y1) = if repeat.1 { (a.y, a.y + a.h) } else { ((a.y + b.y).max(a.y), (a.y + b.y + b.h).min(a.y + a.h)) };
                         if x1 > x0 && y1 > y0 {
-                            self.s.push_clip_layer(Fill::NonZero, Affine::IDENTITY, &shape(0.0));
-                            self.s.fill(Fill::NonZero, Affine::IDENTITY, c(*color), None, &R::new(x0 as f64, y0 as f64, x1 as f64, y1 as f64), AntiAliasing::default());
+                            self.s.push_clip_layer(Fill::NonZero, self.to, &shape(0.0));
+                            self.s.fill(Fill::NonZero, self.to, c(*color), None, &R::new(x0 as f64, y0 as f64, x1 as f64, y1 as f64), AntiAliasing::default());
                             self.s.pop_layer();
                         }
                     }
@@ -247,7 +248,7 @@ impl<S: PaintScene> Draw<'_, S> {
             more += run.spacing;
         });
         let font = self.letters.0.borrow().faces[i].font.clone();
-        self.s.draw_glyphs(&font, run.size, false, &[], Vec2::ZERO, Fill::NonZero, c(color), alpha, Affine::IDENTITY, None, glyphs.into_iter(), AntiAliasing::default());
+        self.s.draw_glyphs(&font, run.size, false, &[], Vec2::ZERO, Fill::NonZero, c(color), alpha, self.to, None, glyphs.into_iter(), AntiAliasing::default());
     }
 }
 fn whole(src: &str, w: f32, fonts: &mut text::Fonts) -> f32 {
@@ -386,6 +387,9 @@ fn main() {
     let w: u32 = a[2].parse().unwrap();
     let letters = Letters::load(&a[4]);
     let mut fonts = text::Fonts::new(Box::new(letters.clone()));
+    // `DOTS=2` draws as for a Retina display.
+    let dots: f32 = std::env::var("DOTS").ok().and_then(|dots| dots.parse().ok()).unwrap_or(1.0);
+    fonts.dots = dots;
     let mut all: Vec<_> = std::fs::read_dir(&a[1]).unwrap().map(|e| e.unwrap().path()).collect();
     all.sort();
     let mut scenes = 0.0;
@@ -409,20 +413,20 @@ fn main() {
             let scene = Scene::new(&src, w as f32, &mut fonts, &sizes);
             let ready = t.elapsed().as_secs_f64() * 1e3;
             let show = if png { (scene.height.ceil() as u32).clamp(1, 8000) } else { 900 };
-            let mut r = anyrender_vello_cpu::VelloCpuImageRenderer::new(w, show);
-            let mut out = vec![0; (w * show * 4) as usize];
+            let mut r = anyrender_vello_cpu::VelloCpuImageRenderer::new(w * dots as u32, show * dots as u32);
+            let mut out = vec![0; (w * show * 4) as usize * (dots * dots) as usize];
             let t = Instant::now();
             r.render(
                 |s| {
-                    s.fill(Fill::NonZero, Affine::IDENTITY, c([255; 4]), None, &R::new(0.0, 0.0, w as f64, show as f64), AntiAliasing::default());
-                    Draw { s, letters: &letters, pictures: &pictures }.all(&scene, show as f32);
+                    s.fill(Fill::NonZero, Affine::IDENTITY, c([255; 4]), None, &R::new(0.0, 0.0, f64::from(w as f32 * dots), f64::from(show as f32 * dots)), AntiAliasing::default());
+                    Draw { s, letters: &letters, pictures: &pictures, to: Affine::scale(f64::from(dots)) }.all(&scene, show as f32);
                 },
                 &mut out,
             );
             let paint = t.elapsed().as_secs_f64() * 1e3;
             if png {
                 let f = std::fs::File::create(format!("{}/{name}.png", a[3])).unwrap();
-                let mut e = png::Encoder::new(f, w, show);
+                let mut e = png::Encoder::new(f, w * dots as u32, show * dots as u32);
                 e.set_color(png::ColorType::Rgba);
                 e.write_header().unwrap().write_image_data(&out).unwrap();
             }

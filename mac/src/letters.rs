@@ -3,7 +3,9 @@ use std::ffi::c_void;
 use std::ptr::NonNull;
 use std::sync::{Mutex, PoisonError};
 
-use engine::page::text::{FAMILIES, Face, Line, SYSTEM, Shape, Trace};
+use engine::page::text::{FAMILIES, Face, Fonts, Line, SYSTEM, Shape, Trace};
+use objc2::MainThreadMarker;
+use objc2_app_kit::NSScreen;
 use objc2_core_foundation::{CFAttributedString, CFBoolean, CFDictionary, CFLocale, CFNumber, CFRange, CFRetained, CFString, CFType, kCFBooleanTrue};
 use objc2_core_graphics::{CGPath, CGPathElement, CGPathElementType};
 use objc2_core_text::{
@@ -102,6 +104,13 @@ unsafe extern "C-unwind" fn follow(to: *mut c_void, piece: NonNull<CGPathElement
             _ => trace.close(),
         }
     }
+}
+
+/// The letters for pages that stand on a screen. Lines keep half points where every screen of this Mac can show them.
+pub fn fonts() -> Fonts {
+    let mut fonts = Fonts::new(Box::new(Letters::default()));
+    fonts.dots = MainThreadMarker::new().map_or(1.0, |mtm| NSScreen::screens(mtm).to_vec().iter().map(|screen| screen.backingScaleFactor() as f32).reduce(f32::min).unwrap_or(1.0));
+    fonts
 }
 
 /// Measures for one thread.

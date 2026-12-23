@@ -158,6 +158,7 @@ pub fn run(mtm: MainThreadMarker, from: PathBuf, out: PathBuf) -> ! {
     let mut lines = vec![];
     let start = Instant::now();
     let mut fonts = Fonts::new(Box::new(Letters::default()));
+    fonts.dots = 2.0;
     lines.push(format!("fonts ready {:.3}", start.elapsed().as_secs_f64() * 1e3));
     lines.extend(first_calls());
     let pictures = Pictures::new(out.clone());

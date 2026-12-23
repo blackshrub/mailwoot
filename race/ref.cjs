@@ -3,7 +3,7 @@ const { webkit, chromium, firefox } = require(process.env.PLAYWRIGHT || 'playwri
 const fs = require('fs'), which = process.argv[2], mails = process.argv[3] || 'mail2', wide = +(process.argv[4] || 700), out = process.argv[5] || 'g-' + which;
 (async () => {
   const b = which === 'webkit' ? await webkit.launch() : which === 'firefox' ? await firefox.launch({ firefoxUserPrefs: { 'security.sandbox.content.read_path_whitelist': process.env.FONTS || '' } }) : await chromium.launch({ executablePath: '/usr/bin/chromium', args: ['--no-sandbox'] });
-  const p = await (await b.newContext({ viewport: { width: wide, height: 900 }, javaScriptEnabled: true })).newPage();
+  const p = await (await b.newContext({ viewport: { width: wide, height: 900 }, deviceScaleFactor: +(process.env.DOTS || 1), javaScriptEnabled: true })).newPage();
   await p.route('**/*', r => r.request().url().startsWith('http://mail/') ? r.fulfill({ contentType: 'text/html', body: `<!doctype html><body style="margin:0"><iframe id=f style="border:0;width:${wide}px;height:900px"></iframe>` }) : r.abort());
   await p.goto('http://mail/');
   const lines = [];
