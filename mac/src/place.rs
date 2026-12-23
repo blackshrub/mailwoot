@@ -70,7 +70,10 @@ pub fn hold(dir: &Path) {
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    let _ = Command::new("/usr/bin/open").args(["-b", crate::ID]).status();
+    // A trial has the same name for macOS, and the app of the person is not to come up for it.
+    if crate::option("--data").is_none() {
+        let _ = Command::new("/usr/bin/open").args(["-b", crate::ID]).status();
+    }
     std::process::exit(0);
 }
 

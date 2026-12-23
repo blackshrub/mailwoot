@@ -68,8 +68,8 @@ fn fetch(mail: u32, n: usize, want: Want) {
         let files = whole.map(|whole| whole.files().into_iter().filter(|file| file.id.is_empty() && !file.name.is_empty() && !file.kind.eq_ignore_ascii_case("text/calendar")).collect::<Vec<_>>());
         DispatchQueue::main().exec_async(move || {
             let Some(files) = files else { return failed(mail, n, want) };
-            if want == Want::SaveAll {
-                COUNT.set((files.len(), vec![]));
+            if want == Want::SaveAll && !files.is_empty() {
+                COUNT.set((files.len(), vec![], None));
                 files.into_iter().enumerate().for_each(|(n, file)| bytes(mail, n, file, want));
             } else if let Some(file) = files.into_iter().nth(n) {
                 if now(mail, n, want) == Want::Ready && file.size > EARLY {
@@ -85,8 +85,8 @@ fn fetch(mail: u32, n: usize, want: Want) {
 }
 
 thread_local! {
-    /// How many files are still to come, and the ones that were saved.
-    static COUNT: RefCell<(usize, Vec<PathBuf>)> = const { RefCell::new((0, vec![])) };
+    /// How many files are still to come, the ones that were saved, and why one was not.
+    static COUNT: RefCell<(usize, Vec<PathBuf>, Option<(&'static str, String)>)> = const { RefCell::new((0, vec![], None)) };
     /// Files that were fetched to look at them, until the program ends.
     static HERE: RefCell<BTreeMap<(u32, usize), PathBuf>> = const { RefCell::new(BTreeMap::new()) };
     /// The ones on their way, and what the person wants with each by now.
@@ -106,9 +106,37 @@ fn failed(mail: u32, n: usize, want: Want) {
     if want == Want::Ready {
         return;
     }
-    toast::hide();
     let why = if crate::is_offline() { "This Mac is offline. Try again when it is online." } else { "Gmail did not answer. Please try again in a moment." };
-    crate::say("The file could not be fetched", why, None);
+    gone_wrong("The file could not be fetched", why.into(), want);
+}
+
+/// One word about it, also when several files of a mail were asked for.
+fn gone_wrong(what: &'static str, why: String, want: Want) {
+    if want == Want::SaveAll && COUNT.with_borrow(|(left, ..)| *left > 0) {
+        return one_more(Err((what, why)));
+    }
+    toast::hide();
+    crate::say(what, &why, None);
+}
+
+/// Another one of all files of a mail is done. After the last one the person hears how it went.
+fn one_more(how: Result<PathBuf, (&'static str, String)>) {
+    let done = COUNT.with_borrow_mut(|(left, saved, wrong)| {
+        *left = left.saturating_sub(1);
+        match how {
+            Ok(path) => saved.push(path),
+            Err(why) => *wrong = Some(why),
+        }
+        (*left == 0).then(|| (std::mem::take(saved), wrong.take()))
+    });
+    let Some((paths, wrong)) = done else { return };
+    toast::hide();
+    if !paths.is_empty() {
+        saved(paths);
+    }
+    if let Some((what, why)) = wrong {
+        crate::say(what, &why, None);
+    }
 }
 
 fn bytes(mail: u32, n: usize, file: Attached, want: Want) {
@@ -153,10 +181,7 @@ fn free(folder: &Path, name: &str) -> PathBuf {
 
 fn here(mail: u32, n: usize, name: &str, bytes: &[u8], want: Want) {
     let (name, want) = (plain(name), now(mail, n, want));
-    let not_saved = |trouble: std::io::Error| {
-        toast::hide();
-        crate::say("The file could not be saved", &trouble.to_string(), None);
-    };
+    let not_saved = |trouble: std::io::Error| gone_wrong("The file could not be saved", trouble.to_string(), want);
     match want {
         Want::Ready | Want::Look | Want::Open => {
             COMING.with_borrow_mut(|coming| coming.remove(&(mail, n)));
@@ -183,12 +208,7 @@ fn here(mail: u32, n: usize, name: &str, bytes: &[u8], want: Want) {
             if want == Want::Save {
                 return saved(vec![path]);
             }
-            let done = COUNT.with_borrow_mut(|(left, saved)| {
-                *left = left.saturating_sub(1);
-                saved.push(path);
-                (*left == 0).then(|| std::mem::take(saved))
-            });
-            done.into_iter().for_each(saved);
+            one_more(Ok(path));
         }
         Want::SaveAs => {
             toast::hide();

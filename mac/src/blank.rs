@@ -123,6 +123,11 @@ pub fn wrap(font: &Font, text: &str, wide: f64) -> Vec<String> {
     lines
 }
 
+/// Whether the list says why it is empty.
+pub fn is_shown() -> bool {
+    NOW.with_borrow(Option::is_some)
+}
+
 /// Puts this in the place of the rows, or takes it away once there are some.
 pub fn show(list: &List, what: Option<What>) {
     let Some(what) = what else {

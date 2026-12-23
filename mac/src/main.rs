@@ -411,19 +411,12 @@ fn ask_to_sign_in() {
 fn signed_in(address: &str) {
     LOST.with_borrow_mut(|lost| lost.retain(|one| one != address));
     ASKED.set(false);
-    let first = welcome::is_open();
-    let mut there = first;
-    with_window(|w| there |= w.window.isVisible());
-    if first {
-        // Until the engine has counted, nothing is here and all of it is on its way.
-        DOING.set(Doing { listing: true, ..DOING.get() });
-    }
+    let mut there = false;
+    with_window(|w| there = w.window.isVisible());
     // The person comes from the browser.
     if there {
         bring();
     }
-    // After the window with the mail is there, so that one takes the place of the other.
-    welcome::done();
     prefs::renew();
     ask_to_sign_in();
 }
@@ -537,6 +530,16 @@ fn take_answer(wait: Duration) -> bool {
                 w.window.orderOut(None);
             });
             with_window(|w| w.places.fit());
+            // The first account is here: signed in a moment ago, or known from before when its mail has to be fetched again.
+            let mut made = false;
+            with_window(|_| made = true);
+            if !none && (welcome::is_open() || !made && !quiet::on()) {
+                // Until the engine has counted, nothing is here and all of it is on its way.
+                DOING.set(Doing { listing: true, ..DOING.get() });
+                bring();
+                // After that, so that one window takes the place of the other.
+                welcome::done();
+            }
             menu();
             prefs::renew();
         }
@@ -708,9 +711,6 @@ define_class!(
             }
             // Now that the app is active, the window can take the keyboard.
             with_window(|w| w.window.makeKeyAndOrderFront(None));
-            if welcome::is_open() {
-                welcome::open();
-            }
             // Answers that came before the window was there.
             take_answers();
             net::watch(|online| with_mails(|mails| mails.tell(Event::Online(online))));
@@ -718,6 +718,10 @@ define_class!(
             notify::stay_awake();
             deed::tell_blocked();
             with_mails(Mails::go_online);
+            // An account may be known from before although its mail is gone, and that takes a moment to find out.
+            if !has_accounts() && !quiet::on() {
+                later(250, || if !has_accounts() { welcome::open() });
+            }
             files::tidy();
             // Without a window nobody looks, and Gmail is asked less often.
             front();
@@ -1545,8 +1549,6 @@ fn main() {
         measure::log("runs without a window");
     } else if has_accounts() {
         show(mtm);
-    } else {
-        welcome::open();
     }
     // SAFETY: `covered:`, `keyed:` and `recoloured:` exist above and take a notification. The delegate lives as long as the program.
     unsafe {

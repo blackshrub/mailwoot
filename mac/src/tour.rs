@@ -6,6 +6,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use dispatch2::DispatchQueue;
+use engine::place::Folder;
 use objc2::rc::Retained;
 use objc2::{MainThreadMarker, msg_send, sel};
 use objc2_app_kit::{NSApplication, NSEvent, NSEventModifierFlags as Held, NSEventType, NSMenu, NSToolbarItem, NSWindow};
@@ -16,6 +17,7 @@ use crate::composer::{self, Start};
 use crate::deed::Deed;
 use crate::keys::{self, What};
 use crate::prefs::{self, Tab};
+use crate::mails::{Place, START};
 use crate::{measure, reader, settings, with_window};
 
 enum Good {
@@ -149,7 +151,7 @@ fn sent(all: &Value) -> u64 {
 
 type Step = (&'static str, fn(), Good, Of);
 
-const STEPS: [Step; 28] = [
+const STEPS: [Step; 36] = [
     ("start", || (), Here(|| { let mut any = false; with_window(|w| any = w.list.len() > 10); any }), Main),
     ("a click opens a mail", || click(1, Held::empty()), Here(|| { let mut open = false; with_window(|w| open = reader::open_in(&w.window).is_some()); open }), Main),
     ("a flag with its key", || command("s"), Gmail(|before, now| have(now, "STARRED") != have(before, "STARRED")), Nothing),
@@ -176,7 +178,15 @@ const STEPS: [Step; 28] = [
     ("no labels", shut, Here(|| sheet().is_none()), Nothing),
     ("search", || with_window(|w| { w.header.focus(); w.header.search("invoice"); }), Here(|| { let mut any = false; with_window(|w| any = w.header.typed() == "invoice"); any }), Main),
     ("search ends", || with_window(|w| w.header.search("")), Here(|| { let mut any = false; with_window(|w| any = w.list.len() > 10); any }), Nothing),
-    ("narrow", || with_window(|w| { w.window.makeFirstResponder(Some(&w.list)); w.window.setContentSize(NSSize::new(960.0, 620.0)); }), Here(|| true), Main),
+    ("nobody fits", || with_window(|w| w.header.search("zzqqxx")), Here(crate::blank::is_shown), Main),
+    ("search ends again", || with_window(|w| w.header.search("")), Here(|| !crate::blank::is_shown()), Nothing),
+    ("an empty place", || with_window(|w| w.places.choose(Place { account: None, folder: Folder::Snoozed })), Here(crate::blank::is_shown), Main),
+    ("back in the Inbox", || with_window(|w| w.places.choose(START)), Here(|| !crate::blank::is_shown()), Nothing),
+    ("check for mail", || keys::run(What::Refresh), Here(|| { let mut told = false; with_window(|w| told = w.window.subtitle().to_string().contains("Updated")); told }), Main),
+    ("mark all as read", || with_window(|w| crate::read_all(w.place())), Here(|| sheet().is_some()), Front),
+    ("not all as read", shut, Here(|| sheet().is_none()), Nothing),
+    ("the first window", crate::welcome::open, Here(crate::welcome::is_open), Front),
+    ("narrow", || with_window(|w| { crate::welcome::done(); w.window.makeFirstResponder(Some(&w.list)); w.window.setContentSize(NSSize::new(960.0, 620.0)); }), Here(|| true), Main),
     // SAFETY: `toggleSidebar:` takes any sender or none.
     ("no sidebar", || _ = unsafe { app().sendAction_to_from(sel!(toggleSidebar:), None, None) }, Here(|| true), Main),
     // SAFETY: as above.
@@ -235,7 +245,9 @@ pub fn start(folder: String) {
     std::thread::spawn(move || {
         let mut out = vec![];
         let save = |out: &Vec<Value>| _ = std::fs::write(format!("{folder}/tour.json"), format!("{:#}\n", json!(out)));
-        // The first mails have to come in.
+        // The first mails have to come in. Before that there is the shape of them.
+        std::thread::sleep(Duration::from_millis(700));
+        picture(Main, format!("{folder}/00-first-mail-comes.png"));
         std::thread::sleep(Duration::from_secs(6));
         there(|| {
             // SAFETY: the method takes a flag.
@@ -275,6 +287,17 @@ pub fn start(folder: String) {
                 picture(Front, format!("{folder}/{}-settings-{name}.png", if dark { 41 } else { 42 }));
             }
         }
+        there(|| {
+            settings::change(|settings| settings.signatures.push(settings::Text {
+                title: "Written by hand".into(), raw: true, subject: String::new(),
+                html: "<table><tr><td style=\"border-left:3px solid #0a84ff;padding-left:12px\"><b>Ana Reyes</b><br>Studio Norte<br><a href=\"https://studio.example\">studio.example</a></td></tr></table>".into(),
+            }));
+            // Another page first, so that this one is built again.
+            prefs::open(Tab::General, None);
+            prefs::open(Tab::Signatures, None);
+        });
+        std::thread::sleep(Duration::from_millis(500));
+        picture(Front, format!("{folder}/43-signature-as-html.png"));
         // `*`: has a key, `+`: has a symbol.
         out.push(there(|| {
             app().mainMenu().map_or(Value::Null, |menu| json!({ "menus": menus(&menu) }))

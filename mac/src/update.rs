@@ -82,10 +82,15 @@ pub fn bundle() -> Option<PathBuf> {
     program.ancestors().nth(3).filter(|app| app.extension().is_some_and(|end| end == "app")).map(Path::to_path_buf)
 }
 
-/// macOS runs a download from a hidden place, and a disk image cannot be written to.
+/// macOS runs a download from a hidden place, and a disk image cannot be written to. Another disk can, and an app may live there.
 pub fn is_elsewhere(app: &Path) -> bool {
     let path = app.to_string_lossy();
-    path.contains("/AppTranslocation/") || path.starts_with("/Volumes/")
+    path.contains("/AppTranslocation/") || path.starts_with("/Volumes/") && !app.parent().is_some_and(may_change)
+}
+
+fn may_change(folder: &Path) -> bool {
+    // SAFETY: the path lives until the call is over.
+    CString::new(folder.as_os_str().as_bytes()).is_ok_and(|folder| unsafe { libc::access(folder.as_ptr(), libc::W_OK) } == 0)
 }
 
 fn taken(code: i32, object: *mut AnyObject) -> Option<Retained<AnyObject>> {
@@ -145,10 +150,7 @@ pub fn obstacle() -> Option<&'static str> {
         if is_elsewhere(&app) {
             return Some("Move Mailwoot to the Applications folder. From there it can keep itself up to date.");
         }
-        let folder = app.parent().and_then(|folder| CString::new(folder.as_os_str().as_bytes()).ok());
-        // SAFETY: the path lives until the call is over.
-        let free = folder.is_some_and(|folder| unsafe { libc::access(folder.as_ptr(), libc::W_OK) } == 0);
-        (!free).then_some("Mailwoot may not change the folder that it is in. New versions are at mailwoot.com.")
+        (!app.parent().is_some_and(may_change)).then_some("Mailwoot may not change the folder that it is in. New versions are at mailwoot.com.")
     }))
 }
 
