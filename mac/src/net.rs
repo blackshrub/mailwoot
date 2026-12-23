@@ -31,7 +31,6 @@ unsafe extern "C" {
     static kSecValueData: &'static NSString;
     fn SecItemCopyMatching(query: &NSDictionary<NSString, AnyObject>, result: *mut *mut NSData) -> i32;
     fn SecItemAdd(item: &NSDictionary<NSString, AnyObject>, result: *mut *mut AnyObject) -> i32;
-    fn SecItemDelete(query: &NSDictionary<NSString, AnyObject>) -> i32;
     fn SecItemUpdate(query: &NSDictionary<NSString, AnyObject>, change: &NSDictionary<NSString, AnyObject>) -> i32;
 }
 
@@ -107,45 +106,31 @@ pub fn watch(tell: impl Fn(bool) + 'static) {
 }
 
 /// All keys are one entry, so macOS asks for permission at most once.
-fn entry(id: &str) -> (Vec<&'static NSString>, Vec<Retained<AnyObject>>) {
+fn entry() -> (Vec<&'static NSString>, Vec<Retained<AnyObject>>) {
     // SAFETY: the names are there as long as the program runs.
-    unsafe { (vec![kSecClass, kSecAttrService], vec![kSecClassGenericPassword.into(), NSString::from_str(&format!("{id} accounts")).into()]) }
+    unsafe { (vec![kSecClass, kSecAttrService], vec![kSecClassGenericPassword.into(), NSString::from_str(&format!("{} accounts", crate::ID)).into()]) }
 }
 
-fn with(id: &str, name: &'static NSString, value: Retained<AnyObject>) -> Retained<NSDictionary<NSString, AnyObject>> {
-    let (mut names, mut values) = entry(id);
+fn with(name: &'static NSString, value: Retained<AnyObject>) -> Retained<NSDictionary<NSString, AnyObject>> {
+    let (mut names, mut values) = entry();
     names.push(name);
     values.push(value);
     NSDictionary::from_retained_objects(&names, &values)
 }
 
-/// `None` when macOS or the person does not let us read them.
+/// `None` when macOS or the person does not let us read them. The app that made the entry reads it without a question, and so does each later
+/// version, because macOS goes by the signature.
 pub fn keys() -> Option<Keys> {
-    if let Some(keys) = read(crate::ID)? {
-        return Some(keys);
-    }
-    let Some(keys) = read(crate::OLD_ID)? else { return Some(Keys::new()) };
-    // The old entry goes only after the new one is there.
-    if add(&keys) {
-        let (names, values) = entry(crate::OLD_ID);
-        // SAFETY: the entry holds what its names say.
-        unsafe { SecItemDelete(&NSDictionary::from_retained_objects(&names, &values)) };
-    }
-    Some(keys)
-}
-
-/// `Some(None)` when there is no entry.
-fn read(id: &str) -> Option<Option<Keys>> {
     const NOT_THERE: i32 = -25300;
     let mut found = null_mut();
     // SAFETY: the entry holds data, and what comes back belongs to us.
     let (code, data) = unsafe {
-        let code = SecItemCopyMatching(&with(id, kSecReturnData, NSNumber::new_bool(true).into()), &mut found);
+        let code = SecItemCopyMatching(&with(kSecReturnData, NSNumber::new_bool(true).into()), &mut found);
         (code, Retained::from_raw(found))
     };
     match data {
-        Some(data) if code == 0 => serde_json::from_slice(&data.to_vec()).ok().map(Some),
-        _ => (code == NOT_THERE).then_some(None),
+        Some(data) if code == 0 => serde_json::from_slice(&data.to_vec()).ok(),
+        _ => (code == NOT_THERE).then(Keys::new),
     }
 }
 
@@ -154,7 +139,7 @@ pub fn keep(more: &Keys) -> bool {
     // Never over keys that could not be read: every one of them would mean signing in again.
     let Some(mut keys) = keys() else { return false };
     keys.extend(more.clone());
-    let (names, values) = entry(crate::ID);
+    let (names, values) = entry();
     // SAFETY: both hold what their names say.
     unsafe {
         let change = NSDictionary::from_retained_objects(&[kSecValueData], &[packed(&keys).into()]);
@@ -164,7 +149,7 @@ pub fn keep(more: &Keys) -> bool {
 
 fn add(keys: &Keys) -> bool {
     // SAFETY: the entry holds what its names say.
-    unsafe { SecItemAdd(&with(crate::ID, kSecValueData, packed(keys).into()), null_mut()) == 0 }
+    unsafe { SecItemAdd(&with(kSecValueData, packed(keys).into()), null_mut()) == 0 }
 }
 
 fn packed(keys: &Keys) -> Retained<NSData> {

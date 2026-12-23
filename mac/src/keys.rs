@@ -251,7 +251,7 @@ pub fn run(what: What) {
         What::New => composer::open(Start::New),
         What::Search => with_window(|w| w.header.focus()),
         What::Undo => with_mails(|mails| mails.tell(Event::Undo)),
-        What::Refresh => with_mails(|mails| mails.tell(Event::Front(true))),
+        What::Refresh => with_mails(|mails| mails.tell(Event::Check)),
         What::Deed(deed) => deed::run(deed, &deed::chosen()),
         What::Important(on) => {
             let chosen = deed::chosen();

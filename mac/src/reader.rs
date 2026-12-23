@@ -66,6 +66,7 @@ pub fn all() -> Vec<Rc<Reader>> {
 /// The names of all pictures that some window shows.
 fn seen() -> HashSet<String> {
     let mut seen = composer::seen();
+    seen.extend(crate::prefs::seen_pictures());
     for reader in all() {
         for (mail, _) in reader.paper.opened() {
             seen.extend(reader.paper.page(mail).iter().flat_map(|page| page.pictures(mail).iter().cloned()));
@@ -179,6 +180,7 @@ pub fn laid() {
 pub fn pictured() {
     all().iter().for_each(|reader| reader.pictured());
     composer::pictured();
+    crate::prefs::pictured();
 }
 
 impl Reader {

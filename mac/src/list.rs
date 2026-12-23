@@ -105,6 +105,33 @@ define_class!(
         fn update_layer(&self) {
             tiles::show(self, self.bounds(), true, &|pen, _| draw_row(pen, self.ivars(), self.frame().size));
         }
+
+        #[unsafe(method(isAccessibilityElement))]
+        fn is_element(&self) -> bool {
+            !self.isHidden() && self.ivars().n.get() != usize::MAX
+        }
+
+        #[unsafe(method_id(accessibilityRole))]
+        fn role(&self) -> Retained<NSString> {
+            NSString::from_str("AXButton")
+        }
+
+        #[unsafe(method_id(accessibilityLabel))]
+        fn label(&self) -> Option<Retained<NSString>> {
+            Some(NSString::from_str(&words(&self.ivars().line.borrow())))
+        }
+
+        #[unsafe(method(isAccessibilitySelected))]
+        fn is_selected(&self) -> bool {
+            self.ivars().selected.get()
+        }
+
+        #[unsafe(method(accessibilityPerformPress))]
+        fn press(&self) -> bool {
+            let n = self.ivars().n.get();
+            crate::with_window(|w| w.list.choose(n));
+            true
+        }
     }
 );
 
@@ -126,6 +153,16 @@ impl Row {
         }
         self.setNeedsDisplay(true);
     }
+}
+
+/// What VoiceOver says about a row.
+fn words(mail: &Line) -> String {
+    let state = [(mail.unread, "Unread"), (mail.flagged, "Flagged"), (mail.pinned, "Pinned"), (mail.draft, "Draft"), (!mail.files.is_empty(), "Has attachments")];
+    let state = state.into_iter().filter(|(on, _)| *on).map(|(_, word)| word.to_string());
+    let date = when::in_list(mail.date, when::now());
+    let count = mail.count.trim_matches(['(', ')']);
+    let count = (!count.is_empty()).then(|| format!("{count} messages"));
+    state.chain([mail.names.clone(), mail.subject.clone(), date]).chain(count).chain([mail.preview.clone()]).filter(|part| !part.is_empty()).collect::<Vec<_>>().join(", ")
 }
 
 fn draw_row(pen: &mut Pen, state: &RowState, size: NSSize) {
@@ -1003,6 +1040,9 @@ impl List {
             }
         }
         self.join();
+        if objc2_app_kit::NSWorkspace::sharedWorkspace().isVoiceOverEnabled() && let Some(row) = self.ivars().rows.borrow().iter().find(|row| row.ivars().n.get() == n) {
+            crate::toast::speak(self, &words(&row.ivars().line.borrow()));
+        }
         crate::with_window(|w| part("reader", || w.reader.open(mail)));
     }
 

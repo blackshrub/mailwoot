@@ -2,6 +2,7 @@
 use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
 
+use engine::guard;
 use engine::changes::Action;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
@@ -52,6 +53,9 @@ pub enum Press {
     More,
     All,
     Reply(u32),
+    /// To the sender alone, and to everybody.
+    ReplyOne(u32),
+    ReplyAll(u32),
     Forward(u32),
     Menu(u32),
     /// Goes on with a draft.
@@ -303,7 +307,7 @@ define_class!(
             if !state.moved.get() {
                 state.chosen.set(None);
                 if let Some(address) = self.link(at) {
-                    open(&address);
+                    follow(&address, &self.said(at).unwrap_or_default());
                 }
             }
         }
@@ -412,7 +416,15 @@ define_class!(
 /// The menu of a file.
 const FILE_MENU: [(&str, Want); 5] = [("Open", Want::Open), ("Quick Look", Want::Look), ("Save to Downloads", Want::Save), ("Save As\u{2026}", Want::SaveAs), ("Save All to Downloads", Want::SaveAll)];
 
+/// Opens a link whose words are these. When they name another place than the one it leads to, the person decides.
+fn follow(address: &str, words: &str) {
+    let Some((said, real)) = guard::lies(words, address) else { return open(address) };
+    let (text, address) = (format!("The words say {said}, but the link leads to {real}. Mails that want to steal a password often do this."), address.to_string());
+    crate::ask("This link leads somewhere else", &text, &[format!("Open {real}")], move |_| open(&address));
+}
+
 fn open(address: &str) {
+    let address = &*guard::clean(address);
     let small = address.to_ascii_lowercase();
     if small.starts_with("mailto:") {
         return composer::write_to(address);
@@ -664,8 +676,9 @@ impl Paper {
                 if last.letter.draft {
                     press.push((area, Press::Edit(id)));
                 } else {
-                    press.push((area, Press::Reply(id)));
-                    press.push((rect(SIDE + BUTTON.0 + 10.0, y, BUTTON.0, BUTTON.1), Press::Forward(id)));
+                    // With several people both answers have their own button, and what each does is plain.
+                    let deeds = if last.letter.several { vec![Press::ReplyOne(id), Press::ReplyAll(id), Press::Forward(id)] } else { vec![Press::Reply(id), Press::Forward(id)] };
+                    press.extend(deeds.into_iter().enumerate().map(|(n, deed)| (rect(SIDE + n as f64 * (BUTTON.0 + 10.0), y, BUTTON.0, BUTTON.1), deed)));
                 }
                 y += BUTTON.1 + 30.0;
             }
@@ -775,10 +788,20 @@ impl Paper {
         scenes::link(&page, x, y).map(str::to_owned)
     }
 
+    /// The words of the link at this place.
+    fn said(&self, at: NSPoint) -> Option<String> {
+        let (_, page, x, y) = self.under(at)?;
+        scenes::said(&page, x, y)
+    }
+
     /// The pointer is here now: controls light up, links get a hand and text gets its beam.
     fn point(&self, at: NSPoint) {
         let press = self.pressed(at);
         self.ivars().touch.over(self, press);
+        // Whoever points at a file will likely want to see it.
+        if let Some(Press::File(mail, n)) = press.and_then(|n| self.ivars().press.borrow().get(n).map(|(_, press)| *press)) {
+            files::ahead(mail, n);
+        }
         let link = if press.is_none() { self.link(at) } else { None };
         // Where a link leads can be read before it is pressed.
         self.setToolTip(link.as_deref().map(NSString::from_str).as_deref());
@@ -842,6 +865,8 @@ impl Paper {
                 }
             }
             Press::Reply(mail) => reader::of(self, |reader| reader.answer(mail, false)),
+            Press::ReplyOne(mail) => composer::open(Start::Answer(mail, false)),
+            Press::ReplyAll(mail) => composer::open(Start::Answer(mail, true)),
             Press::Forward(mail) => reader::of(self, |reader| reader.answer(mail, true)),
             Press::Menu(mail) => NSMenu::popUpContextMenu_withEvent_forView(&deed::menu(self.mtm(), &[mail], true), event, self),
             Press::Edit(mail) => composer::open(Start::Draft(mail)),
@@ -969,6 +994,12 @@ impl Paper {
         themed(|t| {
             pen.fill(dirty, &t.white);
             if parts.is_empty() {
+                // The list says why there is none.
+                let mut nothing = false;
+                crate::with_window(|w| nothing = w.list.len() == 0);
+                if nothing {
+                    return;
+                }
                 let seen = self.visibleRect();
                 let words = "No Message Selected";
                 pen.text(&t.subject, &t.grey, words, (wide - t.subject.width(words)) / 2.0, seen.origin.y + seen.size.height / 2.0 - 12.0, 24.0, wide);
@@ -1108,7 +1139,8 @@ impl Paper {
                 let area = *area;
                 let (name, icon) = match one {
                     Press::Edit(_) => ("Edit Draft", &t.icons.pencil),
-                    Press::Reply(_) => ("Reply", &t.icons.reply),
+                    Press::Reply(_) | Press::ReplyOne(_) => ("Reply", &t.icons.reply),
+                    Press::ReplyAll(_) => ("Reply All", &t.icons.reply_all),
                     _ => ("Forward", &t.icons.forward),
                 };
                 state.touch.draw(pen, t, n, area, area.size.height / 2.0);

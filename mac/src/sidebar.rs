@@ -7,7 +7,7 @@ use engine::store::Account;
 use engine::worker::Event;
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
-use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, sel};
 use objc2_app_kit::{NSAutoresizingMaskOptions, NSDragOperation, NSDraggingInfo, NSEvent, NSMenu, NSMenuItem, NSScrollView, NSScrollerStyle, NSView};
 use objc2_foundation::{NSArray, NSRect, NSSize, NSString};
 
@@ -84,6 +84,47 @@ define_class!(
         #[unsafe(method_id(menuForEvent:))]
         fn menu_for(&self, event: &NSEvent) -> Option<Retained<NSMenu>> {
             self.menu_at(event)
+        }
+
+        #[unsafe(method(readPlace:))]
+        fn read_place(&self, item: &NSMenuItem) {
+            if let Some((item, _)) = self.rows().into_iter().nth(item.tag() as usize) {
+                crate::read_all(item.place());
+            }
+        }
+
+        #[unsafe(method(openAtGmail:))]
+        fn open_at_gmail(&self, item: &NSMenuItem) {
+            let (Some((account, _)), Some((row, _))) = (named(item), self.rows().into_iter().nth(item.tag() as usize)) else { return };
+            let mut address = String::new();
+            crate::with_mails(|mails| address = mails.accounts.borrow().iter().find(|own| own.id == account).map(|own| own.address.clone()).unwrap_or_default());
+            let folder = if row.place().folder == Folder::Spam { "spam" } else { "trash" };
+            let page = NSString::from_str(&format!("https://mail.google.com/mail/?authuser={address}#{folder}"));
+            if let Some(page) = objc2_foundation::NSURL::URLWithString(&page) {
+                objc2_app_kit::NSWorkspace::sharedWorkspace().openURL(&page);
+            }
+        }
+
+        #[unsafe(method(isAccessibilityElement))]
+        fn is_element(&self) -> bool {
+            true
+        }
+
+        #[unsafe(method_id(accessibilityRole))]
+        fn role(&self) -> Retained<NSString> {
+            NSString::from_str("AXList")
+        }
+
+        #[unsafe(method_id(accessibilityLabel))]
+        fn label(&self) -> Option<Retained<NSString>> {
+            Some(NSString::from_str("Mailboxes"))
+        }
+
+        /// One for each line, because the lines are drawn and are no views.
+        #[unsafe(method_id(accessibilityChildren))]
+        fn children(&self) -> Option<Retained<NSArray>> {
+            let marks: Vec<Retained<objc2::runtime::AnyObject>> = (0..self.rows().len()).map(|n| Mark::new(self, n).into()).collect();
+            Some(NSArray::from_retained_slice(&marks))
         }
 
         #[unsafe(method(newLabel:))]
@@ -200,6 +241,81 @@ impl Item {
     }
 }
 
+/// A line of the sidebar for VoiceOver.
+pub struct MarkState {
+    places: Retained<Places>,
+    n: usize,
+}
+
+define_class!(
+    // SAFETY: NSAccessibilityElement may be subclassed, and only methods meant for it are overridden.
+    #[unsafe(super(objc2_app_kit::NSAccessibilityElement))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "EmailPlaceMark"]
+    #[ivars = MarkState]
+    struct Mark;
+
+    impl Mark {
+        #[unsafe(method_id(accessibilityRole))]
+        fn role(&self) -> Retained<NSString> {
+            NSString::from_str("AXButton")
+        }
+
+        #[unsafe(method_id(accessibilityLabel))]
+        fn label(&self) -> Option<Retained<NSString>> {
+            self.words().as_deref().map(NSString::from_str)
+        }
+
+        #[unsafe(method(isAccessibilitySelected))]
+        fn is_selected(&self) -> bool {
+            let state = self.ivars();
+            state.places.rows().get(state.n).is_some_and(|(item, _)| Some(item.place()) == state.places.ivars().chosen.get())
+        }
+
+        #[unsafe(method(accessibilityFrame))]
+        fn frame(&self) -> NSRect {
+            let state = self.ivars();
+            let y = state.places.rows().get(state.n).map_or(0.0, |(_, y)| *y);
+            let area = state.places.convertRect_toView(rect(0.0, y, state.places.bounds().size.width, ROW), None);
+            state.places.window().map_or(area, |window| window.convertRectToScreen(area))
+        }
+
+        #[unsafe(method_id(accessibilityParent))]
+        fn parent(&self) -> Option<Retained<objc2::runtime::AnyObject>> {
+            Some(self.ivars().places.clone().into())
+        }
+
+        #[unsafe(method(accessibilityPerformPress))]
+        fn press(&self) -> bool {
+            let state = self.ivars();
+            let item = state.places.rows().into_iter().nth(state.n);
+            item.inspect(|(item, _)| state.places.choose(item.place())).is_some()
+        }
+    }
+);
+
+impl Mark {
+    fn words(&self) -> Option<String> {
+        let state = self.ivars();
+        let (item, _) = state.places.rows().into_iter().nth(state.n)?;
+        let mut name = String::new();
+        crate::with_mails(|mails| name = match item {
+            Item::Account(account) => mails.accounts.borrow().iter().find(|own| own.id == account).map(|own| own.name.clone()).unwrap_or_default(),
+            _ => mails.title(item.place()),
+        });
+        Some(match state.places.unread(item.place()) {
+            Some(unread) if unread > 0 => format!("{name}, {unread} unread"),
+            _ => name,
+        })
+    }
+
+    fn new(places: &Places, n: usize) -> Retained<Self> {
+        let this = Self::alloc(places.mtm()).set_ivars(MarkState { places: places.retain(), n });
+        // SAFETY: the usual way to make an object.
+        unsafe { msg_send![super(this), init] }
+    }
+}
+
 impl Places {
     fn at(&self, event: &NSEvent) -> Option<usize> {
         let at = self.convertPoint_fromView(event.locationInWindow(), None);
@@ -225,24 +341,37 @@ impl Places {
     }
 
     fn menu_at(&self, event: &NSEvent) -> Option<Retained<NSMenu>> {
-        let (item, _) = self.rows().into_iter().nth(self.at(event)?)?;
-        let (account, label) = match item {
-            Item::Account(account) | Item::Folder(Some(account), Folder::Inbox) => (account, None),
-            Item::Folder(Some(account), Folder::Label(label)) => (account, Some(label)),
-            _ => return None,
-        };
-        let menu = NSMenu::new(self.mtm());
-        let mut names = vec![("New Label\u{2026}", sel!(newLabel:))];
-        if label.is_some() {
-            names.extend([("Rename Label\u{2026}", sel!(editLabel:)), ("Delete Label\u{2026}", sel!(deleteLabel:))]);
-        } else {
-            names.push(("Account Settings\u{2026}", sel!(showAccount:)));
+        let n = self.at(event)?;
+        let (item, _) = self.rows().into_iter().nth(n)?;
+        let (mut names, label) = (vec![], if let Item::Folder(_, Folder::Label(label)) = item { Some(label) } else { None });
+        let place = item.place();
+        if place.folder != Folder::Drafts {
+            names.push(("Mark All as Read\u{2026}", sel!(readPlace:)));
         }
+        let mut only = None;
+        crate::with_mails(|mails| if let [own] = &**mails.accounts.borrow() { only = Some(own.id) });
+        let account = place.account.or(only);
+        // Gmail lets no app delete mail for good, so that is done on its own page.
+        if matches!(place.folder, Folder::Trash | Folder::Spam) && account.is_some() {
+            names.push(("Empty in Gmail\u{2026}", sel!(openAtGmail:)));
+        }
+        match item {
+            Item::Account(_) | Item::Folder(Some(_), Folder::Inbox) => names.extend([("New Label\u{2026}", sel!(newLabel:)), ("Account Settings\u{2026}", sel!(showAccount:))]),
+            Item::Folder(Some(_), Folder::Label(_)) => {
+                names.extend([("New Label\u{2026}", sel!(newLabel:)), ("Rename Label\u{2026}", sel!(editLabel:)), ("Delete Label\u{2026}", sel!(deleteLabel:))]);
+            }
+            _ => {}
+        }
+        if names.is_empty() {
+            return None;
+        }
+        let (account, menu) = (account.unwrap_or(0), NSMenu::new(self.mtm()));
         for (name, action) in names {
             // SAFETY: the methods exist in this class and take the item, and any object may be kept with one.
             unsafe {
                 let item = NSMenuItem::initWithTitle_action_keyEquivalent(NSMenuItem::alloc(self.mtm()), &NSString::from_str(name), Some(action), &NSString::new());
                 item.setTarget(Some(self));
+                item.setTag(n as isize);
                 item.setRepresentedObject(Some(&NSString::from_str(&format!("{account} {}", label.unwrap_or(0)))));
                 menu.addItem(&item);
             }

@@ -80,7 +80,7 @@ pub fn show(text: &str, back: Option<Back>, seconds: f64) {
     let _ = DispatchQueue::main().after(DispatchTime::try_from(Duration::from_secs_f64(seconds)).unwrap_or(DispatchTime::NOW), move || if TURN.get() == turn { hide() });
 }
 
-fn speak(from: &NSView, text: &str) {
+pub fn speak(from: &NSView, text: &str) {
     use objc2::runtime::AnyObject;
     use objc2_foundation::{NSDictionary, NSNumber};
     let words = NSString::from_str(text);

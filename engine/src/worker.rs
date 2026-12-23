@@ -44,6 +44,8 @@ pub enum Event {
     Known(Token, Reply),
     /// The person looks at the window, or no longer does.
     Front(bool),
+    /// The person wants to know now whether there is new mail.
+    Check,
     Online(bool),
     /// The person does something with these mails.
     Act(Vec<u32>, Action),
@@ -111,10 +113,31 @@ pub enum Tell {
     Late(String),
     /// Google no longer takes the key of this address.
     SignIn(String),
+    /// This address has a good key now, for the first time or again.
+    SignedIn(String),
+    /// Signing in came to nothing. In words for the person.
+    NotSignedIn(String),
+    Doing(Doing),
     /// In words for the person.
     Trouble(String),
     /// The disk failed. What was told before may be wrong.
     Disk(String),
+}
+
+/// What goes on between this Mac and Gmail.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Doing {
+    /// There is no network, or Gmail has not answered for a while.
+    pub offline: bool,
+    /// The person wanted to know whether there is new mail, and the answer is not complete yet.
+    pub checking: bool,
+    /// The search at Gmail is not over.
+    pub searching: bool,
+    /// So many mails are still to come, and so many are here.
+    pub left: u64,
+    pub here: u64,
+    /// Gmail has not named all of them yet, so there will be more.
+    pub listing: bool,
 }
 
 /// What the system around the engine does for it.
@@ -163,6 +186,14 @@ pub struct Worker {
     last: u16,
     /// The number of the latest search. Answers to earlier ones count no more.
     search: u64,
+    /// So many answers to it are still to come.
+    looking: usize,
+    /// When the person wanted to know whether there is new mail. 0 once they do.
+    wondered: i64,
+    /// What was told last, and when the mails were last counted, with the writes until then.
+    doing: Doing,
+    untold: bool,
+    counted: (i64, u64),
     blocked: Vec<(String, u32)>,
 }
 
@@ -224,7 +255,7 @@ fn now() -> i64 {
 impl Worker {
     /// `back` leads to the receiver that `run` gets. Without `google` nothing goes out.
     pub fn new(store: Store, words: Arc<Words>, google: Option<Google>, keys: Keys, around: Around, back: Sender<Event>) -> Result<Self> {
-        let mut this = Self { store, words, fed: 0, google, keys, each: vec![], around, back, online: true, every: FRONT, told: String::new(), undo: None, waiting: BTreeMap::new(), gone: HashSet::new(), search: 0, blocked: vec![], last: 0 };
+        let mut this = Self { store, words, fed: 0, google, keys, each: vec![], around, back, online: true, every: FRONT, told: String::new(), undo: None, waiting: BTreeMap::new(), gone: HashSet::new(), search: 0, looking: 0, wondered: 0, doing: Doing::default(), untold: true, counted: (0, u64::MAX), blocked: vec![], last: 0 };
         if this.words.is_new() {
             this.store.feed_all()?;
         }
@@ -310,8 +341,33 @@ impl Worker {
         }
     }
 
+    /// Says what goes on, if that is something else than before.
+    fn tell_doing(&mut self, now: i64) -> Result<()> {
+        // Counting takes a moment, and nobody reads faster than this.
+        const PAUSE: i64 = 1_000;
+        let mut doing = self.doing;
+        if self.store.writes() != self.counted.1 && now - self.counted.0 >= PAUSE {
+            self.counted = (now, self.store.writes());
+            (doing.left, doing.here, doing.listing) = self.store.progress()?;
+        }
+        let with_key = || self.each.iter().filter(|own| !own.key.is_empty());
+        doing.offline = !self.online || with_key().next().is_some() && with_key().all(|own| own.troubles.max(own.sync.troubles()) > 2);
+        doing.searching = self.looking > 0;
+        doing.checking = self.wondered > 0 && !doing.offline && now - self.wondered < 30_000 && with_key().any(|own| own.sync.checked < self.wondered);
+        if !doing.checking {
+            self.wondered = 0;
+        }
+        if doing != self.doing || self.untold {
+            self.untold = false;
+            self.doing = doing;
+            (self.around.tell)(Tell::Doing(doing));
+        }
+        Ok(())
+    }
+
     /// Sends what is due and says when to come back.
     pub fn round(&mut self, now: i64) -> Result<i64> {
+        self.tell_doing(now)?;
         let mut wake = now + HOUR;
         let (back, next) = self.store.back((now / 1000) as u32)?;
         if !back.is_empty() {
@@ -420,8 +476,9 @@ impl Worker {
                     let back = self.back.clone();
                     (self.around.send)(request, Box::new(move |reply| drop(back.send(Event::Known(token, reply)))));
                 }
-                Reply::Answer(200, _) => self.trouble("Mailwoot needs all the permissions on Google's page. Please add the account again and leave them ticked.".into()),
-                _ => self.trouble("Google did not finish signing in. Please try again.".into()),
+                Reply::Answer(200, _) => self.not_signed_in("Google's page has a box that lets Mailwoot read and send your mail. Please try again and leave it ticked."),
+                Reply::Unsent | Reply::Lost => self.not_signed_in("Google could not be reached. Look at the internet connection of this Mac and try again."),
+                Reply::Answer(..) => self.not_signed_in("Google did not finish signing in. Please try again."),
             },
             Event::Known(token, reply) => {
                 let address = match &reply {
@@ -430,16 +487,19 @@ impl Worker {
                 };
                 if address.is_empty() {
                     let reason = if let Reply::Answer(_, body) = &reply { why(body) } else { "There was no answer.".into() };
-                    self.trouble(format!("The account could not be added. {reason}"));
+                    self.not_signed_in(&reason);
                     return Ok(());
                 }
                 self.keys.insert(address.clone(), token.refresh_token.clone());
                 if !(self.around.keep)(&self.keys) {
-                    self.trouble("macOS did not let Mailwoot save this account in the Keychain. It has to sign in again after the next start.".into());
+                    self.trouble(format!("macOS did not keep the sign-in of {address}. Everything works now, but after the next start Mailwoot asks you to sign in again."));
                 }
                 let own = self.account(&address)?;
                 (own.key, own.token, own.ends, own.next) = (token.refresh_token, token.access_token, now + token.expires_in * 1000, 0);
                 own.sync.poke();
+                // Its mail is still to come, and that is known at once.
+                self.counted = (1, u64::MAX);
+                (self.around.tell)(Tell::SignedIn(address));
             }
             Event::Front(front) => {
                 self.every = if front { FRONT } else { BACK };
@@ -447,6 +507,10 @@ impl Worker {
                 if front {
                     self.poke();
                 }
+            }
+            Event::Check => {
+                self.wondered = now;
+                self.poke();
             }
             Event::Online(online) => {
                 self.online = online;
@@ -573,12 +637,15 @@ impl Worker {
                 (self.around.send)(request, Box::new(move |reply| give(matches!(reply, Reply::Answer(200..300, _)))));
             }
             Event::Search(text, account) => {
-                self.search += 1;
+                (self.search, self.looking) = (self.search + 1, 0);
+                // Told in any case, because whoever asked takes it for going on until then.
+                self.untold = true;
                 self.store.calm()?;
                 if !text.is_empty() {
                     let path = format!("messages?maxResults=100&{}", form(&[("q", &text)]));
-                    let all = self.each.iter().map(|own| own.account.id).filter(|id| account.is_none_or(|one| one == *id));
-                    all.for_each(|id| self.look(id, 0, path.clone()));
+                    let all: Vec<u16> = self.each.iter().map(|own| own.account.id).filter(|id| account.is_none_or(|one| one == *id)).collect();
+                    self.looking = all.len();
+                    all.into_iter().for_each(|id| self.look(id, 0, path.clone()));
                 }
             }
             Event::Found { account, search, before, path, reply } => {
@@ -594,6 +661,8 @@ impl Worker {
                 if let Some(page) = found.next_page_token.filter(|_| before < MOST_FOUND) {
                     let path = path.split("&pageToken").next().unwrap_or_default();
                     self.look(account, before, format!("{path}&pageToken={page}"));
+                } else {
+                    self.looking = self.looking.saturating_sub(1);
                 }
             }
         }
@@ -696,6 +765,10 @@ impl Worker {
             }
             Ok(self.store.feed(&self.words, &mut self.fed, 1000)? > 0)
         })
+    }
+
+    fn not_signed_in(&self, why: &str) {
+        (self.around.tell)(Tell::NotSignedIn(why.into()));
     }
 
     /// The same trouble again is not worth another word.

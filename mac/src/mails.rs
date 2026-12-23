@@ -24,7 +24,7 @@ use engine::query::{Context, marks, search};
 use engine::store::{Account, Store};
 use engine::when;
 use engine::words::Words;
-use engine::worker::{Around, Event, Tell, Worker};
+use engine::worker::{Around, Doing, Event, Tell, Worker};
 use objc2_app_kit::NSWorkspace;
 use objc2_foundation::{NSString, NSURL};
 
@@ -51,6 +51,8 @@ pub enum Ask {
     List { number: u64, place: Place, text: String },
     /// The numbers in the sidebar, with those of the folders of the open account.
     Counts { open: Option<u16> },
+    /// Everything unread in a place was read.
+    Read(Place),
     /// The program is up. Before that nothing may take time from it.
     Gmail,
     /// From the thread that keeps the accounts the same as Gmail.
@@ -84,6 +86,10 @@ pub enum Answer {
     Unsent(String, String),
     /// Google wants the person to sign in to this address again.
     SignIn(String),
+    SignedIn(String),
+    /// With the reason, which is empty when the person said no.
+    NotSignedIn(String),
+    Doing(Doing),
     Trouble(String),
 }
 
@@ -133,6 +139,8 @@ pub struct Letter {
     pub list: bool,
     /// The person has not sent it yet.
     pub draft: bool,
+    /// An answer could go to more people than one.
+    pub several: bool,
 }
 
 /// Stands for the Inbox among the numbers of the labels.
@@ -177,32 +185,43 @@ impl Mails {
         let folder = dir.clone();
         std::thread::Builder::new().name("engine".into())
             // shortcut: a disk that cannot be read ends the program. One that cannot be written to is told and tried again.
-            .spawn(move || work(&folder, &asked, &answer, gmail).expect("the mail on this Mac can be read"))?;
+            .spawn(move || if let Err(trouble) = work(&folder, &asked, &answer, gmail) {
+                eprintln!("The mail cannot be read: {trouble}");
+                let damaged = is_damaged(&trouble.to_string());
+                DispatchQueue::main().exec_async(move || crate::unreadable(damaged));
+            })?;
         Ok(Self { accounts: RefCell::new(accounts), kept_labels: RefCell::default(), dir, store, ask, events, answers, number: Cell::new(0), first: Cell::new(kept), signing_in: Cell::new(None) })
     }
 
-    /// Lets the person sign in with Google in their browser. The account comes by itself after that.
-    pub fn sign_in(&self) -> Result<(), String> {
+    /// Lets the person sign in with Google in their browser, with this address if it is known. The account comes by itself after that.
+    pub fn sign_in(&self, address: Option<&str>) -> Result<(), String> {
         let google = google(&self.dir)
-            .ok_or_else(|| format!("Mailwoot needs the file from Google's console for this. Save it as {}", self.dir.join("google.json").display()))?;
+            .ok_or_else(|| format!("This copy of Mailwoot was built without its registration at Google. The download from mailwoot.com has it. Whoever builds the app puts their own at {}", self.dir.join("google.json").display()))?;
         let mut random = [0; 48];
         // SAFETY: the system fills as many bytes as it is told.
         if unsafe { libc::getentropy(random.as_mut_ptr().cast(), random.len()) } != 0 {
-            return Err("macOS gave no random numbers.".into());
+            return Err("macOS could not make a safe key for this. Please try again.".into());
         }
-        let door = google.door(&random, net::sha256).map_err(|e| e.to_string())?;
-        let page = NSURL::URLWithString(&NSString::from_str(&door.page)).ok_or("The address of Google's page is not valid.")?;
+        let door = google.door(address, &random, net::sha256).map_err(|e| e.to_string())?;
+        let page = NSURL::URLWithString(&NSString::from_str(&door.page)).ok_or("Google's page could not be opened.")?;
         if !crate::demo::browser(&format!("{}&hl=en", door.page)).unwrap_or_else(|| NSWorkspace::sharedWorkspace().openURL(&page)) {
-            return Err("The browser did not open.".into());
+            return Err("Your browser did not open. Choose a default browser in System Settings and try again.".into());
         }
         self.signing_in.set(Some(Instant::now()));
-        let events = self.events.clone();
+        let (events, ask) = (self.events.clone(), self.ask.clone());
         std::thread::spawn(move || {
-            if let Ok(Some(code)) = door.wait() {
-                let _ = events.send(Event::Code(google, code));
+            match door.wait() {
+                Ok(Some(code)) => drop(events.send(Event::Code(google, code))),
+                Ok(None) => drop(ask.send(Ask::Tell(Tell::NotSignedIn(String::new())))),
+                Err(_) => {}
             }
         });
         Ok(())
+    }
+
+    /// Marks everything in a place as read.
+    pub fn read_all(&self, place: Place) {
+        self.send(Ask::Read(place));
     }
 
     /// Starts asking Gmail.
@@ -372,6 +391,13 @@ impl Mails {
                 unread: one.flags & UNREAD != 0,
                 list: self.leave(one.id).is_some(),
                 draft: one.flags & DRAFT != 0,
+                several: {
+                    let is_mine = |address: &str| accounts.iter().any(|own| own.address.eq_ignore_ascii_case(address));
+                    let mut others: Vec<String> = [&head.from, &head.to].into_iter().flat_map(|line| addresses(line)).map(|(_, address)| address.to_lowercase()).filter(|address| !is_mine(address)).collect();
+                    others.sort_unstable();
+                    others.dedup();
+                    others.len() > 1
+                },
                 outside: images && one.flags & SPAM == 0,
             }
         }).collect();
@@ -454,7 +480,12 @@ impl Mails {
 }
 
 /// The file with the top of the first list.
-const FIRST: &str = "first";
+/// Whether this is what SQLite says about a file that can no longer be read.
+pub fn is_damaged(trouble: &str) -> bool {
+    ["malformed", "not a database"].iter().any(|words| trouble.contains(words))
+}
+
+pub const FIRST: &str = "first";
 
 /// While mail streams in, the window gets a new picture at most this often.
 const PAUSE: Duration = Duration::from_millis(500);
@@ -480,6 +511,7 @@ fn work(dir: &Path, asked: &Receiver<Ask>, answer: &Sender<Answer>, gmail: Gmail
     // And the ones among them that stood at the top, because they had been put off.
     let mut risen = HashSet::new();
     let (mut stale, mut refreshed, mut up) = (false, Instant::now(), false);
+    let events = gmail.as_ref().map(|gmail| gmail.events.clone()).ok_or("the engine starts once")?;
     loop {
         let next = if stale { asked.recv_timeout(PAUSE.saturating_sub(refreshed.elapsed())) } else { asked.recv().map_err(|_| RecvTimeoutError::Disconnected) };
         if matches!(next, Err(RecvTimeoutError::Disconnected)) {
@@ -532,12 +564,26 @@ fn work(dir: &Path, asked: &Receiver<Ask>, answer: &Sender<Answer>, gmail: Gmail
                 Ask::Tell(Tell::Sent(marker)) => answer.send(Answer::Sent(marker))?,
                 Ask::Tell(Tell::Late(marker)) => answer.send(Answer::Late(marker))?,
                 Ask::Tell(Tell::SignIn(address)) => answer.send(Answer::SignIn(address))?,
+                Ask::Tell(Tell::SignedIn(address)) => answer.send(Answer::SignedIn(address))?,
+                Ask::Tell(Tell::NotSignedIn(why)) => answer.send(Answer::NotSignedIn(why))?,
+                Ask::Tell(Tell::Doing(doing)) => answer.send(Answer::Doing(doing))?,
+                Ask::Read(place) => {
+                    let threads = index.place(&place.folder.filter(place.account, when::midnight(when::now(), 0)));
+                    let mut unread = vec![];
+                    for row in threads.iter().filter(|row| row.flags & UNREAD != 0) {
+                        unread.extend(store.conversation(row.mail)?.into_iter().map(|(mail, _)| mail).filter(|mail| mail.flags & UNREAD != 0).map(|mail| mail.id));
+                    }
+                    let _ = events.send(Event::Act(unread, Action::Read));
+                }
                 Ask::Tell(Tell::Trouble(trouble)) => answer.send(Answer::Trouble(trouble))?,
                 Ask::Tell(Tell::Disk(trouble)) => {
+                    if is_damaged(&trouble) {
+                        return Err(trouble.into());
+                    }
                     // What came just before may not have been saved.
                     index = store.load()?;
                     stale = true;
-                    answer.send(Answer::Trouble(format!("Mail cannot be saved on this Mac right now. Mailwoot tries again every ten seconds. ({trouble})")))?;
+                    answer.send(Answer::Trouble(format!("Mail cannot be saved on this Mac right now. Look whether its disk is full. Mailwoot tries again every ten seconds. ({trouble})")))?;
                 }
             }
         }
@@ -631,7 +677,7 @@ fn ask_gmail(dir: &Path, words: Arc<Words>, gmail: &Gmail) {
     };
     if keys.is_none() {
         google = None;
-        tell(Tell::Trouble("Mailwoot may not read its accounts from the Keychain, so no new mail comes. Please open Mailwoot again and choose Always Allow.".into()));
+        tell(Tell::Trouble("macOS did not give Mailwoot its saved sign-in, so no new mail comes. Quit Mailwoot and open it again. The mail on this Mac is safe.".into()));
     }
     let around = Around { send: Box::new(net::sender()), tell: Box::new(tell), keep: Box::new(move |keys| trial.is_some() || net::keep(keys)) };
     let store = Store::open(&dir.join("mail.db")).expect("it was open a moment ago");

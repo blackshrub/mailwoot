@@ -83,16 +83,19 @@ impl Google {
         serde_json::from_slice::<File>(&std::fs::read(path).ok()?).ok().map(|file| file.installed)
     }
 
-    /// `random` must be new each time. `sha256` comes from the system.
-    pub fn door(&self, random: &[u8; 48], sha256: impl Fn(&[u8]) -> [u8; 32]) -> io::Result<Door> {
+    /// `random` must be new each time. `sha256` comes from the system. With an address Google does not ask which account it is about.
+    pub fn door(&self, address: Option<&str>, random: &[u8; 48], sha256: impl Fn(&[u8]) -> [u8; 32]) -> io::Result<Door> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
         let door = format!("http://127.0.0.1:{}", listener.local_addr()?.port());
         let (state, verifier) = (BASE64_URL_SAFE_NO_PAD.encode(&random[..16]), BASE64_URL_SAFE_NO_PAD.encode(&random[16..]));
         let challenge = BASE64_URL_SAFE_NO_PAD.encode(sha256(verifier.as_bytes()));
-        let asked = form(&[
+        let mut asked = form(&[
             ("client_id", &self.client_id), ("redirect_uri", &door), ("response_type", "code"), ("scope", MAIL), ("state", &state), ("code_challenge", &challenge),
-            ("code_challenge_method", "S256"), ("access_type", "offline"), ("prompt", "select_account consent"),
+            ("code_challenge_method", "S256"), ("access_type", "offline"), ("prompt", if address.is_some() { "consent" } else { "select_account consent" }),
         ]);
+        if let Some(address) = address {
+            asked = format!("{asked}&{}", form(&[("login_hint", address)]));
+        }
         Ok(Door { listener, state, verifier, page: format!("{}?{asked}", self.auth_uri), door })
     }
 
@@ -129,13 +132,36 @@ impl Door {
             let of = |name: &str| query.split('&').find_map(|pair| pair.strip_prefix(name)?.strip_prefix('=')).map(plain);
             // Browsers also ask for an icon, and anyone on this computer can knock.
             let ours = of("state").as_deref() == Some(&self.state);
-            let text = if ours { "<!DOCTYPE html><title>Mailwoot</title><p style=\"font:16px system-ui;margin:40px\">You can close this tab and go back to Mailwoot." } else { "" };
-            let _ = write!(browser, "HTTP/1.1 {}\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}", if ours { "200 OK" } else { "404 Not Found" }, text.len());
+            let code = of("code");
+            let text = match (ours, &code) {
+                (false, _) => String::new(),
+                (_, Some(_)) => page("You can close this tab", "Mailwoot has the answer from Google and goes on in its own window."),
+                (_, None) => page("The account was not added", "Nothing was changed. To try again, go back to Mailwoot and add the account once more."),
+            };
+            let _ = write!(
+                browser, "HTTP/1.1 {}\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
+                if ours { "200 OK" } else { "404 Not Found" }, text.len(),
+            );
             if ours {
-                return Ok(of("code").map(|code| Code { code, verifier: self.verifier, door: self.door }));
+                return Ok(code.map(|code| Code { code, verifier: self.verifier, door: self.door }));
             }
         }
     }
+}
+
+/// What the browser shows at the end. It asks for nothing from the internet, and its button opens the app, which is known to macOS by that address.
+fn page(title: &str, text: &str) -> String {
+    format!(
+        "<!DOCTYPE html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>{title}</title><link rel=\"icon\" href=\"data:,\">\
+         <style>:root{{color-scheme:light dark;--ground:#f5f5f7;--text:#1d1d1f;--grey:#6e6e73;--blue:#0068d6}}\
+         @media(prefers-color-scheme:dark){{:root{{--ground:#1c1c1e;--text:#f5f5f7;--grey:#a1a1a6;--blue:#0071e3}}}}\
+         body{{margin:0;min-height:100vh;display:grid;place-items:center;background:var(--ground);color:var(--text);font:17px/1.5 system-ui}}\
+         main{{max-width:26em;padding:32px;text-align:center}}svg{{width:88px}}h1{{margin:20px 0 8px;font-size:28px;line-height:1.2}}p{{margin:0 0 28px;color:var(--grey)}}\
+         a{{display:inline-block;padding:10px 22px;border-radius:99px;background:var(--blue);color:#fff;text-decoration:none;font-weight:600}}</style>\
+         <main><svg viewBox=\"0 0 88 64\" fill=\"none\" aria-hidden=\"true\"><rect width=\"88\" height=\"64\" rx=\"13\" fill=\"var(--blue)\"/>\
+         <path d=\"M9 13l29.500 25a8.500 8.500 0 0 0 11 0L79 13\" stroke=\"#fff\" stroke-width=\"5\" stroke-linecap=\"round\"/></svg>\
+         <h1>{title}</h1><p>{text}</p><a href=\"mailwoot:\">Open Mailwoot</a></main></html>"
+    )
 }
 
 pub(crate) fn form(pairs: &[(&str, &str)]) -> String {
@@ -182,7 +208,8 @@ mod tests {
         let file = r#"{"installed":{"client_id":"ours.apps","client_secret":"secret","auth_uri":"https://login.example/a","token_uri":"https://login.example/t","project_id":"x"}}"#;
         let google = serde_json::from_str::<File>(file).unwrap().installed;
         assert_eq!(google.api_uri, "https://gmail.googleapis.com");
-        let door = google.door(&[7; 48], |_| [0; 32]).unwrap();
+        let door = google.door(None, &[7; 48], |_| [0; 32]).unwrap();
+        assert!(google.door(Some("me+a@x.id"), &[7; 48], |_| [0; 32]).unwrap().page.ends_with("&prompt=consent&login_hint=me%2Ba%40x.id"));
         assert!(door.page.contains("&scope=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fgmail.modify&"), "{}", door.page);
         assert!(door.page.starts_with("https://login.example/a?client_id=ours.apps&redirect_uri=http%3A%2F%2F127.0.0.1%3A"), "{}", door.page);
         let (address, state) = (door.door.strip_prefix("http://").unwrap().to_string(), door.state.clone());

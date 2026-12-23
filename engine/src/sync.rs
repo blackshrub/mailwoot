@@ -116,6 +116,8 @@ pub struct Sync {
     pass: Pass,
     compare: Option<Compare>,
     labels_known: bool,
+    /// When Gmail last said what had changed, and nothing was left to read.
+    pub checked: i64,
     pub news: News,
 }
 
@@ -227,12 +229,17 @@ impl Sync {
     pub fn new(account: u16) -> Self {
         Self {
             account, every: 5_000, calls: 0, open: HashMap::new(), busy: HashSet::new(), posting: vec![], single: HashSet::new(), fetching: HashSet::new(), units: UNITS / 2.0,
-            units_at: 0, idle: (0, 0), quiet_until: 0, troubles: 0, pass: Pass::default(), compare: None, labels_known: false, news: News::default(),
+            units_at: 0, idle: (0, 0), quiet_until: 0, troubles: 0, pass: Pass::default(), compare: None, labels_known: false, checked: 0, news: News::default(),
         }
     }
 
     /// Something may have changed: ask Gmail now. Also ends the wait after trouble, for when the Mac wakes up or the network comes back.
     /// The labels are read again.
+    /// So many calls in a row had no answer.
+    pub fn troubles(&self) -> u32 {
+        self.troubles
+    }
+
     pub fn relabel(&mut self) {
         self.labels_known = false;
     }
@@ -508,6 +515,9 @@ impl Sync {
         }
         self.pass.page = changes.next_page_token;
         let last = self.pass.page.is_none();
+        if last {
+            self.checked = now;
+        }
         let (account, news, busy, pass) = (self.account, &mut self.news, &self.busy, &mut self.pass);
         let mut seen = HashSet::new();
         let waiting = store.step(|step| {

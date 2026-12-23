@@ -174,6 +174,7 @@ pub fn sent(marker: &str) {
             sound.play();
         }
         sheet.forget();
+        crate::toast::show("Message sent", None, 2.5);
     }
 }
 
@@ -1228,7 +1229,8 @@ impl Sheet {
         self.window.orderOut(None);
         let marker = self.marker.borrow().clone();
         let undo = marker.clone();
-        let text = after.map_or("Sending message\u{2026}".into(), |when| format!("Leaves {}", when::in_mail((when / 1000) as u32, when::now())));
+        let now = if crate::is_offline() { "Leaves as soon as this Mac is online" } else { "Sending message\u{2026}" };
+        let text = after.map_or(now.into(), |when| format!("Leaves {}", when::in_mail((when / 1000) as u32, when::now())));
         let shown = if after.is_some() { 6 } else { wait };
         if shown > 0 {
             crate::toast::show(&text, Some(("Undo", Box::new(move || take_back(&undo)))), shown as f64);
@@ -1463,12 +1465,12 @@ impl Sheet {
     }
 }
 
-/// Pictures of a mail have come, which may stand in a quote.
 /// The names of the pictures in quoted mails.
 pub fn seen() -> HashSet<String> {
     OPEN.with_borrow(|all| all.iter().flat_map(|sheet| sheet.page.borrow().iter().flat_map(|page| page.pictures(sheet.quoted.get()).to_vec()).collect::<Vec<_>>()).collect())
 }
 
+/// Pictures of a mail have come, which may stand in a quote.
 pub fn pictured() {
     OPEN.with_borrow(|all| all.iter().for_each(|sheet| sheet.desk.setNeedsDisplay(true)));
 }

@@ -281,6 +281,8 @@ mod tests {
                     Tell::Accounts(accounts) => rest.push(format!("{} accounts", accounts.len())),
                     Tell::SignIn(address) => rest.push(format!("sign in {address}")),
                     Tell::Trouble(text) | Tell::Disk(text) => rest.push(text),
+                    Tell::NotSignedIn(why) => rest.push(format!("not signed in: {why}")),
+                    Tell::SignedIn(_) | Tell::Doing(_) => {}
                 }
             }
             (mails, rest)

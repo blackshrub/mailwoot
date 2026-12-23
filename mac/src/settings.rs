@@ -15,6 +15,8 @@ pub struct Text {
     /// Only a template has one.
     pub subject: String,
     pub html: String,
+    /// The person writes the HTML by hand.
+    pub raw: bool,
 }
 
 /// An account that has no colour in the list.
@@ -96,8 +98,10 @@ pub struct Settings {
     pub notification_sound: bool,
     /// `unread`, `total` or `hide`.
     pub count_badge: String,
-    /// The person has heard that macOS keeps the notifications of this app back.
+    /// macOS keeps the notifications of this app back, because the person said so.
     pub knows_silence: bool,
+    /// New versions come by themselves.
+    pub auto_update: bool,
 
     /// `light`, `dark` or `auto`.
     pub theme: String,
@@ -157,6 +161,7 @@ impl Default for Settings {
             notification_sound: true,
             count_badge: "unread".into(),
             knows_silence: false,
+            auto_update: true,
             theme: "light".into(),
             adaptive_color: true,
             sidebar_icons: true,

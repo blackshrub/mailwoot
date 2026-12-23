@@ -90,8 +90,7 @@ define_class!(
         fn pressed(&self, item: &NSToolbarItem) {
             match BUTTONS.get(item.tag() as usize).map(|button| button.1) {
                 Some(Do::Compose) => composer::open(Start::New),
-                // The same as coming back to the window: all accounts are asked now.
-                Some(Do::Refresh) => crate::with_mails(|mails| mails.tell(engine::worker::Event::Front(true))),
+                Some(Do::Refresh) => crate::with_mails(|mails| mails.tell(engine::worker::Event::Check)),
                 Some(Do::Deed(deed)) => deed::run(deed, &self.mails()),
                 _ => {}
             }

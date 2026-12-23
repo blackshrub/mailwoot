@@ -254,3 +254,11 @@ pub fn link(page: &Page, x: f64, y: f64) -> Option<&str> {
     let (_, at) = page.scene.links.iter().rev().find(|(area, _)| (area.x..area.x + area.w).contains(&x) && (area.y..area.y + area.h).contains(&y))?;
     Some(&page.scene.addresses[*at as usize])
 }
+
+/// The words of the link at this place, as far as they stand in one line.
+pub fn said(page: &Page, x: f64, y: f64) -> Option<String> {
+    let (x, y) = (x as f32, y as f32);
+    let (area, _) = page.scene.links.iter().rev().find(|(area, _)| (area.x..area.x + area.w).contains(&x) && (area.y..area.y + area.h).contains(&y))?;
+    let inside = |run: &&engine::page::scene::Run| run.base >= area.y && run.base <= area.y + area.h && run.x >= area.x - 1.0 && run.x + run.w <= area.x + area.w + 1.0;
+    Some(page.scene.runs.iter().filter(inside).map(|run| &page.scene.text[run.text.0 as usize..run.text.1 as usize]).collect())
+}

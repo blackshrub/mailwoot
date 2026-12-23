@@ -47,7 +47,12 @@ pub fn look() {
         }
         let mut busy = false;
         with_mails(|mails| busy = mails.signing_in.get().is_some_and(|since| since.elapsed() < SIGNING_IN));
-        if busy { look() } else { again() }
+        if busy {
+            return look();
+        }
+        // Nobody looks, so this is also the moment for a new version.
+        crate::update::install();
+        start_over(true);
     });
 }
 
@@ -60,11 +65,12 @@ fn alone() -> bool {
     had && !crate::composer::busy() && !app.isActive() && !app.isHidden() && app.windows().to_vec().iter().all(|window| !window.isVisible() && !window.isMiniaturized())
 }
 
-/// Puts a fresh copy of the program in the place of this one. The mail is safe at any moment, so nothing has to be finished first.
-fn again() {
-    measure::log("starts again without a window");
-    let mut words = vec!["--quiet".to_string()];
-    for name in ["--data", "--keys", "--log", "--leave"] {
+/// Puts a fresh copy of the program in the place of this one, with or without a window. The mail is safe at any moment, so nothing has to be
+/// finished first.
+pub fn start_over(quiet: bool) {
+    measure::log(if quiet { "starts again without a window" } else { "starts again" });
+    let mut words: Vec<String> = quiet.then(|| "--quiet".into()).into_iter().collect();
+    for name in ["--data", "--keys", "--log", "--leave", "--updates"] {
         words.extend(option(name).into_iter().flat_map(|value| [name.to_string(), value]));
     }
     let Ok(path) = std::env::current_exe().map(|path| path.into_os_string().into_vec()) else { return };

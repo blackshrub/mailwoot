@@ -165,6 +165,15 @@ impl Store {
         Ok(Self(db))
     }
 
+    /// How many mails of all accounts are still to be fetched, how many are here, and whether Gmail has yet to name more of them. Mails that
+    /// Gmail did not give stay out of it.
+    pub fn progress(&self) -> Result<(u64, u64, bool)> {
+        let left = self.0.prepare_cached("SELECT count(*) FROM unfetched WHERE rank < ?")?.query_row([i64::MAX], |row| row.get::<_, i64>(0))?;
+        let listing = self.0.prepare_cached("SELECT EXISTS (SELECT 1 FROM accounts WHERE listing IS NOT NULL)")?.query_row([], |row| row.get(0))?;
+        let here = if left > 0 || listing { self.0.prepare_cached("SELECT count(*) FROM mails")?.query_row([], |row| row.get::<_, i64>(0))? } else { 0 };
+        Ok((left.cast_unsigned(), here.cast_unsigned(), listing))
+    }
+
     /// How many rows were written so far. The same number again means that nothing changed.
     pub fn writes(&self) -> u64 {
         self.0.total_changes()

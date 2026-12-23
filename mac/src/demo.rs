@@ -161,7 +161,7 @@ pub fn start(folder: String) {
         forward();
         told("start", true);
         pause(2500);
-        there(|| with_window(crate::Window::sign_in));
+        there(|| crate::add_account());
         told("sign in", true);
         let came = wait(400, || account(&only).1 > 0);
         let Some(own) = account(&only).0 else {

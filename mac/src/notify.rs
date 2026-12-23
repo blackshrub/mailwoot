@@ -9,7 +9,8 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Bool};
 use objc2::{class, msg_send};
 use objc2_app_kit::NSWorkspace;
-use objc2_foundation::{NSError, NSObject, NSString, NSURL};
+use engine::changes::Action;
+use objc2_foundation::{NSArray, NSError, NSObject, NSString, NSURL};
 
 use crate::settings;
 
@@ -19,6 +20,8 @@ unsafe extern "C" {}
 thread_local! {
     static WAITING: RefCell<Vec<u32>> = const { RefCell::new(vec![]) };
     static PAUSED: Cell<bool> = const { Cell::new(false) };
+    /// macOS was asked in this run whether we may.
+    static ASKED: Cell<bool> = const { Cell::new(false) };
 }
 
 fn center() -> Retained<NSObject> {
@@ -29,7 +32,8 @@ fn center() -> Retained<NSObject> {
 /// `delegate` hears about clicks, also about the one that started the program. For that it has to be known before the start is over.
 pub fn listen(delegate: &AnyObject) {
     // SAFETY: the delegate lives as long as the program.
-    unsafe { msg_send![&center(), setDelegate: delegate] }
+    let () = unsafe { msg_send![&center(), setDelegate: delegate] };
+    offer_actions();
 }
 
 /// macOS asks the person once and remembers what they say.
@@ -38,7 +42,11 @@ pub fn allow() {
     // The number on the icon needs this permission too, and macOS does not show one that was set before.
     let answered = RcBlock::new(|yes: Bool, _: *mut NSError| {
         let yes = yes.as_bool();
-        DispatchQueue::main().exec_async(move || crate::may_notify(yes));
+        DispatchQueue::main().exec_async(move || {
+            crate::may_notify(yes);
+            ASKED.set(true);
+            if yes { next() } else { WAITING.with_borrow_mut(Vec::clear) }
+        });
     });
     // SAFETY: the types are the ones in Apple's documentation.
     unsafe { msg_send![&center(), requestAuthorizationWithOptions: BADGE_SOUND_ALERT, completionHandler: &*answered] }
@@ -52,10 +60,19 @@ pub fn open_settings() {
     }
 }
 
-/// These mails just came into an Inbox.
+/// These mails just came into an Inbox. macOS asks the person about notifications when the first one comes, because then they see what it is for.
+/// On later days it knows the answer.
 pub fn came(mut mails: Vec<u32>) {
     crate::with_mails(|all| mails.retain(|mail| all.is_told(*mail)));
+    if mails.is_empty() {
+        return;
+    }
     WAITING.with_borrow_mut(|waiting| waiting.extend(mails));
+    if !ASKED.replace(true) {
+        PAUSED.set(true);
+        // The question comes once and only here. What waits is told as soon as it is answered.
+        return allow();
+    }
     if !PAUSED.get() {
         next();
     }
@@ -94,6 +111,9 @@ fn show(id: &str, title: &str, subtitle: &str, body: &str) {
         let () = msg_send![&content, setTitle: &*NSString::from_str(title)];
         let () = msg_send![&content, setSubtitle: &*NSString::from_str(subtitle)];
         let () = msg_send![&content, setBody: &*NSString::from_str(body)];
+        if id.bytes().all(|letter| letter.is_ascii_digit()) {
+            let () = msg_send![&content, setCategoryIdentifier: &*NSString::from_str("mail")];
+        }
         if settings::with(|settings| settings.notification_sound) {
             let () = msg_send![&content, setSound: &*sound];
         }
@@ -101,6 +121,40 @@ fn show(id: &str, title: &str, subtitle: &str, body: &str) {
             class!(UNNotificationRequest), requestWithIdentifier: &*NSString::from_str(id), content: &*content, trigger: None::<&NSObject>
         ];
         let () = msg_send![&center(), addNotificationRequest: &*request, withCompletionHandler: None::<&Block<dyn Fn(*mut NSError)>>];
+    }
+}
+
+/// This account gets no mail until the person signs in again, and there is no window that could say so.
+pub fn lost(address: &str) {
+    show("sign in", "Sign in again", address, "Until then no new mail comes for this account.");
+}
+
+/// What the person can do with a mail without opening the app.
+const ACTIONS: [(&str, &str); 2] = [("read", "Mark as Read"), ("archive", "Archive")];
+
+fn offer_actions() {
+    // SAFETY: the types are the ones in Apple's documentation.
+    unsafe {
+        let actions = ACTIONS.map(|(id, title)| -> Retained<NSObject> {
+            msg_send![class!(UNNotificationAction), actionWithIdentifier: &*NSString::from_str(id), title: &*NSString::from_str(title), options: 0_usize]
+        });
+        let actions = NSArray::from_retained_slice(&actions);
+        let category: Retained<NSObject> = msg_send![
+            class!(UNNotificationCategory), categoryWithIdentifier: &*NSString::from_str("mail"), actions: &*actions, intentIdentifiers: &*NSArray::<NSString>::new(), options: 0_usize
+        ];
+        let all: Retained<NSObject> = msg_send![class!(NSSet), setWithObject: &*category];
+        let () = msg_send![&center(), setNotificationCategories: &*all];
+    }
+}
+
+/// Which of these the person chose. `None` when they clicked the notification itself.
+pub fn chosen(response: &NSObject) -> Option<Action> {
+    // SAFETY: a response always has the name of what was chosen.
+    let id: Retained<NSString> = unsafe { msg_send![response, actionIdentifier] };
+    match &*id.to_string() {
+        "read" => Some(Action::Read),
+        "archive" => Some(Action::Archive),
+        _ => None,
     }
 }
 

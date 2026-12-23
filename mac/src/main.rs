@@ -1,5 +1,6 @@
 //! A mail window for the Mac in one native program.
 mod bar;
+mod blank;
 mod button;
 mod composer;
 mod deed;
@@ -25,7 +26,9 @@ mod pages;
 mod paper;
 mod picker;
 mod pictures;
+mod place;
 mod prefs;
+mod preview;
 mod print;
 mod quiet;
 mod scenes;
@@ -39,6 +42,8 @@ mod tiles;
 mod toast;
 mod touch;
 mod tour;
+mod update;
+mod welcome;
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::path::PathBuf;
@@ -48,7 +53,8 @@ use std::time::Duration;
 use block2::{Block, RcBlock};
 use dispatch2::{DispatchQueue, DispatchTime, MainThreadBound};
 use engine::changes::Action;
-use engine::worker::Event;
+use engine::place::Folder;
+use engine::worker::{Doing, Event};
 use objc2::rc::Retained;
 use objc2::runtime::{ProtocolObject, Sel};
 use objc2::{MainThreadMarker, MainThreadOnly, Message, class, define_class, msg_send, sel};
@@ -57,7 +63,7 @@ use objc2_app_kit::{
     NSMenuItem, NSModalResponse, NSRunningApplication, NSScreen, NSSplitViewController, NSSplitViewItem, NSSystemColorsDidChangeNotification, NSText, NSTextField, NSTitlebarSeparatorStyle, NSView, NSViewController, NSWindow, NSWindowDidBecomeKeyNotification, NSWindowDidResignKeyNotification, NSWindowDidChangeOcclusionStateNotification, NSWindowDidDeminiaturizeNotification,
     NSWindowDidMiniaturizeNotification, NSWindowOcclusionState, NSWindowStyleMask, NSWindowWillCloseNotification,
 };
-use objc2_foundation::{NSArray, NSNotification, NSNotificationCenter, NSObject, NSObjectProtocol, NSSize, NSString, NSUserDefaults, ns_string};
+use objc2_foundation::{NSArray, NSNotification, NSNotificationCenter, NSObject, NSObjectProtocol, NSSize, NSString, NSURL, NSUserDefaults, ns_string};
 
 use crate::draw::rect;
 use crate::header::Header;
@@ -83,6 +89,10 @@ pub struct Window {
     before: Cell<Option<Option<u32>>>,
     /// The person is putting a conversation away, so the next one may open.
     acting: Cell<bool>,
+    /// Gmail is not asked yet about what was typed last.
+    asking: Cell<bool>,
+    /// The list has been read at least once.
+    known: Cell<bool>,
 }
 
 impl Window {
@@ -95,10 +105,84 @@ impl Window {
         [&**self.places as &NSView, &self.list, &self.reader.scroll].into_iter().filter_map(ground).collect()
     }
 
-    /// The small line under the name of the place says how much of it is unread.
+    /// The small line under the name of the place says how much of it is unread and what goes on. In a search it says how far that is.
     fn tell(&self) {
-        let unread = self.places.unread(self.place()).filter(|n| *n > 0 && self.header.typed().trim().is_empty());
-        self.header.tell(&unread.map(|n| format!("{n} unread")).unwrap_or_default());
+        let doing = DOING.get();
+        if !self.header.typed().trim().is_empty() {
+            return self.header.tell(&if doing.offline {
+                "Offline, so only mail on this Mac is searched".into()
+            } else if doing.searching || self.asking.get() {
+                "Searching Gmail\u{2026}".into()
+            } else {
+                match self.list.len() {
+                    1 => "1 result".into(),
+                    n => format!("{} results", grouped(n as u64)),
+                }
+            });
+        }
+        let unread = self.places.unread(self.place()).filter(|n| *n > 0).map(|n| format!("{} unread", grouped(n.into())));
+        let state = if doing.offline {
+            Some("Offline".to_string())
+        } else if is_coming(doing) {
+            Some(match doing.listing {
+                true => format!("Getting your mail, {} so far", grouped(doing.here)),
+                false => format!("Getting your mail, {} of {}", grouped(doing.here), grouped(doing.here + doing.left)),
+            })
+        } else if doing.checking {
+            Some("Checking for mail\u{2026}".into())
+        } else {
+            CHECKED.get().then(|| "Updated just now".into())
+        };
+        self.header.tell(&unread.into_iter().chain(state).collect::<Vec<_>>().join(" \u{b7} "));
+    }
+
+    /// Why the list has nothing in it, when it has nothing.
+    fn empty(&self) -> Option<blank::What> {
+        use blank::What::{Coming, Nothing};
+        if self.list.len() > 0 || !self.known.get() {
+            return None;
+        }
+        let (doing, place, typed) = (DOING.get(), self.place(), self.header.typed());
+        let nothing = |icon, title: &str, text: &str| Some(Nothing(icon, title.into(), text.into()));
+        let typed = typed.trim();
+        if !typed.is_empty() {
+            let short: String = typed.chars().take(40).collect();
+            return if doing.offline {
+                nothing(|i| &i.search, &format!("No Results for \u{201c}{short}\u{201d}"), "This Mac is offline. Older mail that is only at Gmail is searched when it is online again.")
+            } else if doing.searching || self.asking.get() {
+                nothing(|i| &i.search, "Searching Gmail\u{2026}", "Nothing on this Mac fits. Older mail at Gmail is being searched now.")
+            } else {
+                nothing(|i| &i.search, &format!("No Results for \u{201c}{short}\u{201d}"), "Check the spelling, or try a name, an address or a word from the subject.")
+            };
+        }
+        if is_coming(doing) {
+            return if doing.offline {
+                nothing(|i| &i.email, "Waiting for the Internet", "This Mac is offline. Your mail comes as soon as it is online again.")
+            } else if place.folder == Folder::Inbox {
+                Some(Coming)
+            } else {
+                nothing(|i| &i.email, "Nothing Here Yet", "Mailwoot is still getting your mail from Gmail.")
+            };
+        }
+        match place.folder {
+            Folder::Inbox => nothing(|i| &i.inbox, "Your Inbox Is Empty", "New mail shows up here by itself."),
+            Folder::Today => nothing(|i| &i.today, "No Mail Today", "Mail that comes in today shows up here."),
+            Folder::Unread => nothing(|i| &i.read, "No Unread Mail", "You have read everything."),
+            Folder::Flagged => nothing(|i| &i.flag, "No Flagged Mail", "Flag a mail to find it here again."),
+            Folder::Pinned => nothing(|i| &i.pin, "No Pinned Mail", "A pinned mail stays at the top of its Inbox and is listed here."),
+            Folder::Snoozed => nothing(|i| &i.snoozed, "No Snoozed Mail", "A snoozed mail waits here and returns to the Inbox at the time you choose."),
+            Folder::Drafts => nothing(|i| &i.drafts, "No Drafts", "A mail that you start and do not send is kept here."),
+            Folder::Spam => nothing(|i| &i.spam, "No Spam", "Gmail deletes mail in Spam after 30 days."),
+            Folder::Trash => nothing(|i| &i.trash, "Trash Is Empty", "Gmail deletes mail in Trash after 30 days."),
+            Folder::Sent => nothing(|i| &i.sent, "No Sent Mail", "Mail that you send is listed here."),
+            Folder::Label(_) => nothing(|i| &i.email, "No Mail with This Label", "Drag a mail onto the label, or choose Labels in its menu."),
+        }
+    }
+
+    /// Brings the small line and the empty list up to date.
+    fn settle(&self) {
+        self.tell();
+        blank::show(&self.list, self.empty());
     }
 
     pub fn go(&self, place: Place) {
@@ -133,6 +217,7 @@ impl Window {
             let named = named.map_or("", |rest| rest.split(['"', ' ', ')']).next().unwrap_or_default());
             self.header.name(&format!("Searching {}", if named.is_empty() && place.account.is_none() { "All" } else { named }));
         }
+        self.asking.set(!text.trim().is_empty());
         self.tell();
         let text = text.trim().to_string();
         with_mails(|mails| mails.list(place, &text));
@@ -141,19 +226,14 @@ impl Window {
         self.searches.set(number);
         let ask = move || with_window(|w| {
             if w.searches.get() == number {
+                // Until the engine says how far it is, the search counts as going on.
+                if w.asking.replace(false) {
+                    DOING.set(Doing { searching: true, ..DOING.get() });
+                }
                 with_mails(|mails| mails.tell(Event::Search(text.clone(), place.account)));
             }
         });
         let _ = DispatchQueue::main().after(DispatchTime::try_from(Duration::from_millis(300)).expect("a moment fits"), ask);
-    }
-
-    /// Lets the person sign in to one more account, or again to one that they have.
-    fn sign_in(&self) {
-        with_mails(|mails| {
-            if let Err(trouble) = mails.sign_in() {
-                self.alert("The account could not be added", &trouble, None);
-            }
-        });
     }
 
     fn open(&self, n: usize) {
@@ -207,6 +287,7 @@ impl Window {
 
     fn listed(&self, found: Found) {
         let took = found.took;
+        self.known.set(true);
         let next = self.acting.take() && settings::with(|settings| settings.action_after_remove != "return");
         match self.list.show(found) {
             Shown::Same => reader::all().iter().for_each(|reader| reader.relabel()),
@@ -223,6 +304,184 @@ impl Window {
             self.list.reveal(n);
             self.list.choose(n);
         }
+        self.settle();
+    }
+}
+
+thread_local! {
+    /// What the engine said last about its work.
+    static DOING: Cell<Doing> = const { Cell::new(Doing { offline: false, checking: false, searching: false, left: 0, here: 0, listing: false }) };
+    /// The person asked for new mail, and it was all here a moment ago.
+    static CHECKED: Cell<bool> = const { Cell::new(false) };
+    /// Accounts that get no mail until the person signs in again.
+    static LOST: RefCell<Vec<String>> = const { RefCell::new(vec![]) };
+    /// The person is asked about one of them now, or wanted to do it later.
+    static ASKED: Cell<bool> = const { Cell::new(false) };
+    /// The program ends and starts again.
+    static RESTARTS: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether so much is still to come that the person should know. A few mails are here before anybody has read about them.
+fn is_coming(doing: Doing) -> bool {
+    doing.listing || doing.left > 50
+}
+
+/// The number as Americans write it, 52,000.
+fn grouped(n: u64) -> String {
+    let plain = n.to_string();
+    let mut text = String::new();
+    for (at, digit) in plain.chars().enumerate() {
+        if at > 0 && (plain.len() - at) % 3 == 0 {
+            text.push(',');
+        }
+        text.push(digit);
+    }
+    text
+}
+
+fn is_doing(doing: Doing) {
+    let before = DOING.replace(doing);
+    if before.checking && !doing.checking && !doing.offline {
+        CHECKED.set(true);
+        later(4_000, || {
+            CHECKED.set(false);
+            with_window(Window::tell);
+        });
+    }
+    with_window(Window::settle);
+}
+
+/// Does this on the main thread after so many milliseconds.
+fn later(wait: u64, then: impl FnOnce() + Send + 'static) {
+    let _ = DispatchQueue::main().after(DispatchTime::try_from(Duration::from_millis(wait)).unwrap_or(DispatchTime::NOW), then);
+}
+
+pub fn is_offline() -> bool {
+    DOING.get().offline
+}
+
+pub fn has_accounts() -> bool {
+    let mut any = false;
+    with_mails(|mails| any = !mails.accounts.borrow().is_empty());
+    any
+}
+
+/// Lets the person add an account. Without one the first window does it, because it also says what this is.
+pub fn add_account() {
+    if has_accounts() { sign_in(None) } else { welcome::open() }
+}
+
+/// Opens Google's page, for one account more or for one that has to sign in again.
+fn sign_in(address: Option<&str>) {
+    let mut answer = Ok(());
+    with_mails(|mails| answer = mails.sign_in(address));
+    if let Err(trouble) = answer {
+        ASKED.set(false);
+        say("Could not sign in", &trouble, None);
+    }
+}
+
+pub fn sign_in_to(address: &str) {
+    sign_in(Some(address));
+}
+
+pub fn is_lost(address: &str) -> bool {
+    LOST.with_borrow(|lost| lost.iter().any(|one| one == address))
+}
+
+/// Asks the person to sign in again to the first account that needs it. The others follow one by one, and not all at once.
+fn ask_to_sign_in() {
+    let Some(address) = LOST.with_borrow(|lost| lost.first().cloned()) else { return };
+    let mut there = false;
+    with_window(|w| there = w.window.isVisible());
+    if !there || measure::on() || ASKED.replace(true) {
+        return;
+    }
+    let more = match LOST.with_borrow(Vec::len) - 1 {
+        0 => String::new(),
+        1 => " One more account needs this too.".into(),
+        n => format!(" {n} more accounts need this too."),
+    };
+    let text = format!("Google has ended the connection, so no new mail comes for this account. The mail on this Mac stays.{more}");
+    // Whoever chooses Cancel finds the same button in the settings of the account.
+    ask(&format!("Sign in to {address} again"), &text, &["Sign In".into()], move |_| sign_in(Some(&address)));
+}
+
+/// This address has a key again, or for the first time.
+fn signed_in(address: &str) {
+    LOST.with_borrow_mut(|lost| lost.retain(|one| one != address));
+    ASKED.set(false);
+    let first = welcome::is_open();
+    let mut there = first;
+    with_window(|w| there |= w.window.isVisible());
+    if first {
+        // Until the engine has counted, nothing is here and all of it is on its way.
+        DOING.set(Doing { listing: true, ..DOING.get() });
+    }
+    // The person comes from the browser.
+    if there {
+        bring();
+    }
+    // After the window with the mail is there, so that one takes the place of the other.
+    welcome::done();
+    prefs::renew();
+    ask_to_sign_in();
+}
+
+/// The mail cannot be read any more.
+pub fn unreadable(damaged: bool) {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let mut dir = PathBuf::new();
+    with_mails(|mails| dir = mails.dir().into());
+    if damaged { place::mend(mtm, &dir, false) } else { place::stumbled(mtm) }
+    quiet::start_over(false);
+}
+
+/// Ends the program after everything is saved, and starts it again with the new version in its place.
+pub fn restart() {
+    RESTARTS.set(true);
+    if let Some(mtm) = MainThreadMarker::new() {
+        NSApplication::sharedApplication(mtm).terminate(None);
+    }
+}
+
+/// Whether the mail links on web pages open here. `None` when the program runs without its app.
+pub fn is_default() -> Option<bool> {
+    let own = update::bundle()?;
+    let link = NSURL::URLWithString(ns_string!("mailto:someone@example.com"))?;
+    let app = objc2_app_kit::NSWorkspace::sharedWorkspace().URLForApplicationToOpenURL(&link);
+    Some(app.and_then(|app| app.path()).is_some_and(|path| PathBuf::from(path.to_string()) == own))
+}
+
+/// macOS asks the person whether they mean it.
+pub fn make_default() {
+    let Some(own) = update::bundle() else { return };
+    let app = NSURL::fileURLWithPath(&NSString::from_str(&own.to_string_lossy()));
+    let done = RcBlock::new(|_: *mut objc2_foundation::NSError| DispatchQueue::main().exec_async(prefs::updated));
+    // SAFETY: the method is there since macOS 12, and the types are the ones in Apple's documentation.
+    let () = unsafe {
+        msg_send![&objc2_app_kit::NSWorkspace::sharedWorkspace(), setDefaultApplicationAtURL: &*app, toOpenURLsWithScheme: ns_string!("mailto"), completionHandler: &*done]
+    };
+}
+
+/// Marks everything in a place as read, after asking, because that cannot be taken back.
+pub fn read_all(place: Place) {
+    let mut name = String::new();
+    with_mails(|mails| {
+        name = mails.title(place);
+        if let Some(own) = mails.accounts.borrow().iter().find(|own| Some(own.id) == place.account) {
+            name = format!("{name} of {}", own.name);
+        }
+    });
+    ask(&format!("Mark everything in {name} as read?"), "This cannot be undone.", &["Mark All as Read".into()], move |_| with_mails(|mails| mails.read_all(place)));
+}
+
+/// Gives the entry for a new version the name that fits now.
+pub fn name_update(name: &str) {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let Some(menu) = NSApplication::sharedApplication(mtm).mainMenu().and_then(|bar| bar.itemAtIndex(0)).and_then(|item| item.submenu()) else { return };
+    if let Some(item) = menu.itemArray().to_vec().iter().find(|item| item.action() == Some(sel!(newVersion:))) {
+        item.setTitle(&NSString::from_str(name));
     }
 }
 
@@ -262,20 +521,24 @@ fn take_answer(wait: Duration) -> bool {
             badge(counts.unread.iter().sum());
             with_window(|w| {
                 w.places.count(counts);
-                w.tell();
+                w.settle();
             });
         }
+        Some(Answer::Doing(doing)) => is_doing(doing),
         Some(Answer::Accounts(mut accounts)) => {
             prefs::left(&accounts);
             settings::with(|settings| settings.dress(&mut accounts));
+            LOST.with_borrow_mut(|lost| lost.retain(|address| accounts.iter().any(|own| own.address == *address)));
+            let none = accounts.is_empty();
             with_mails(|mails| *mails.accounts.borrow_mut() = accounts);
+            // The last one was removed.
+            with_window(|w| if none && w.window.isVisible() {
+                welcome::open();
+                w.window.orderOut(None);
+            });
             with_window(|w| w.places.fit());
             menu();
             prefs::renew();
-            // The question of macOS would lie over the video.
-            if !demo::on() {
-                notify::allow();
-            }
         }
         Some(Answer::Labels) => {
             with_mails(Mails::forget_labels);
@@ -301,12 +564,35 @@ fn take_answer(wait: Duration) -> bool {
         Some(Answer::Unsent(marker, why)) => {
             if !composer::unsent(&marker, &why) {
                 let why = if why.is_empty() { "Nobody knows whether it went out. Look in Sent before you send it again." } else { &why };
-                say("A mail was not sent", &format!("{why} It is among the drafts."), None);
+                say("Your mail was not sent", &format!("{why} It is in Drafts."), None);
             }
         }
-        // Edison's words.
-        Some(Answer::SignIn(address)) => say(&format!("Cannot authenticate with {address}"), "", Some(("Reconnect", || with_window(Window::sign_in)))),
-        Some(Answer::Trouble(trouble)) => say("Mailwoot needs your attention", &trouble, None),
+        Some(Answer::SignIn(address)) => {
+            if !is_lost(&address) {
+                let mut there = false;
+                with_window(|w| there = w.window.isVisible());
+                if !there {
+                    notify::lost(&address);
+                }
+                LOST.with_borrow_mut(|lost| lost.push(address));
+                prefs::renew();
+            }
+            ask_to_sign_in();
+        }
+        Some(Answer::SignedIn(address)) => signed_in(&address),
+        Some(Answer::NotSignedIn(why)) => {
+            ASKED.set(false);
+            if welcome::is_open() {
+                welcome::ended(&why);
+            } else if !why.is_empty() {
+                say("Could not sign in", &why, None);
+            }
+        }
+        // The first sentence says what is so, and the rest what that means.
+        Some(Answer::Trouble(trouble)) => match trouble.split_once(". ") {
+            Some((title, text)) => say(title, text, None),
+            None => say(trouble.trim_end_matches('.'), "", None),
+        },
         None => return false,
     }
     true
@@ -332,10 +618,8 @@ fn may_notify(yes: bool) {
         let label = tile.badgeLabel();
         tile.setBadgeLabel(None);
         tile.setBadgeLabel(label.as_deref());
-    } else if !settings::with(|settings| settings.knows_silence) {
-        let text = "macOS holds back notifications from Mailwoot, and the unread number on its Dock icon. Choose Mailwoot in System Settings and turn on Allow Notifications.";
-        say("Notifications are off", text, Some(("Open Settings", notify::open_settings)));
     }
+    // Whoever said no a moment ago needs no word about it. The page for notifications in the settings says how to change it.
     if settings::with(|settings| settings.knows_silence) == yes {
         settings::change(|settings| settings.knows_silence = !yes);
     }
@@ -424,6 +708,9 @@ define_class!(
             }
             // Now that the app is active, the window can take the keyboard.
             with_window(|w| w.window.makeKeyAndOrderFront(None));
+            if welcome::is_open() {
+                welcome::open();
+            }
             // Answers that came before the window was there.
             take_answers();
             net::watch(|online| with_mails(|mails| mails.tell(Event::Online(online))));
@@ -434,6 +721,7 @@ define_class!(
             files::tidy();
             // Without a window nobody looks, and Gmail is asked less often.
             front();
+            update::watch();
             measure::log("ready");
             measure::start(mtm);
         }
@@ -462,6 +750,36 @@ define_class!(
             NSApplicationTerminateReply::TerminateLater
         }
 
+        /// A new version takes its place now, because nothing runs that it could disturb.
+        #[unsafe(method(applicationWillTerminate:))]
+        fn ends(&self, _note: &NSNotification) {
+            update::install();
+            if RESTARTS.get() {
+                quiet::start_over(false);
+            }
+        }
+
+        /// Without an account there is no mail to wait for.
+        #[unsafe(method(applicationShouldTerminateAfterLastWindowClosed:))]
+        fn ends_with_window(&self, _app: &NSApplication) -> bool {
+            !has_accounts()
+        }
+
+        /// A mail link was clicked on a web page, or the way back from Google's page.
+        #[unsafe(method(application:openURLs:))]
+        fn open_links(&self, _app: &NSApplication, links: &NSArray<NSURL>) {
+            for link in links.to_vec().iter().filter_map(|link| link.absoluteString()) {
+                let link = link.to_string();
+                DispatchQueue::main().exec_async(move || {
+                    if link.get(..7).is_some_and(|start| start.eq_ignore_ascii_case("mailto:")) && has_accounts() {
+                        composer::write_to(&link);
+                    } else {
+                        bring();
+                    }
+                });
+            }
+        }
+
         /// Closing the window leaves the program running, as in Edison, so that new mail is still told. The Dock icon brings the window back.
         #[unsafe(method(applicationShouldHandleReopen:hasVisibleWindows:))]
         fn reopen(&self, _app: &NSApplication, visible: bool) -> bool {
@@ -482,6 +800,7 @@ define_class!(
             if &*note.name() == unsafe { NSWindowWillCloseNotification } && let Some(window) = note.object().and_then(|window| window.downcast::<NSWindow>().ok()) {
                 reader::closed(&window);
                 prefs::closed(&window);
+                welcome::closed(&window);
             }
             DispatchQueue::main().exec_async(front);
         }
@@ -504,7 +823,9 @@ define_class!(
         #[unsafe(method(addAccount:))]
         fn add_account(&self, _sender: Option<&NSObject>) {
             bring();
-            with_window(Window::sign_in);
+            if has_accounts() {
+                add_account();
+            }
         }
 
         #[unsafe(method(deed:))]
@@ -519,7 +840,9 @@ define_class!(
         fn command(&self, item: &NSMenuItem) {
             if let Some(key) = keys::KEYS.get(item.tag() as usize) {
                 bring();
-                keys::run(key.what);
+                if has_accounts() {
+                    keys::run(key.what);
+                }
             }
         }
 
@@ -539,6 +862,26 @@ define_class!(
         #[unsafe(method(showSettings:))]
         fn show_settings(&self, _sender: Option<&NSObject>) {
             prefs::open(prefs::last(), None);
+        }
+
+        /// Asks for a new version, or starts the one that is ready. The settings show how that goes.
+        #[unsafe(method(newVersion:))]
+        fn new_version(&self, _sender: Option<&NSObject>) {
+            if let update::State::Ready(_) = update::state() {
+                return restart();
+            }
+            prefs::open(prefs::Tab::General, None);
+            update::check();
+        }
+
+        #[unsafe(method(showKeys:))]
+        fn show_keys(&self, _sender: Option<&NSObject>) {
+            prefs::open(prefs::Tab::Shortcuts, None);
+        }
+
+        #[unsafe(method(readAll:))]
+        fn read_all(&self, _sender: Option<&NSObject>) {
+            with_window(|w| if w.window.isVisible() { read_all(w.place()) });
         }
 
         #[unsafe(method(showTemplates:))]
@@ -568,6 +911,10 @@ define_class!(
         #[unsafe(method(userNotificationCenter:didReceiveNotificationResponse:withCompletionHandler:))]
         fn clicked(&self, _center: &NSObject, response: &NSObject, done: &Block<dyn Fn()>) {
             let mail = notify::clicked(response);
+            if let (Some(action), Some(mail)) = (notify::chosen(response), mail) {
+                with_mails(|mails| mails.act(&[mail], action));
+                return done.call(());
+            }
             DispatchQueue::main().exec_async(move || {
                 bring();
                 with_window(|w| w.come_up(mail));
@@ -606,12 +953,16 @@ fn front() {
 fn bring() {
     let Some(mtm) = MainThreadMarker::new() else { return };
     NSApplication::sharedApplication(mtm).activate();
+    if !has_accounts() {
+        return welcome::open();
+    }
     let mut there = false;
     with_window(|_| there = true);
     if !there {
         show(mtm);
     }
     with_window(|w| w.window.makeKeyAndOrderFront(None));
+    ask_to_sign_in();
     measure::log(if there { "window back" } else { "window made" });
 }
 
@@ -749,17 +1100,21 @@ fn show(mtm: MainThreadMarker) {
     // The first picture has mail in it: what was there last time, or on the very first start the real list. A program that ran without a window
     // for hours asks for the list of now.
     let mut kept = None;
-    with_mails(|mails| if quiet::on() { mails.list(START, "") } else { kept = mails.first() });
+    // The same goes for the first account, whose mail is still on its way.
+    let new = DOING.get().listing;
+    with_mails(|mails| if quiet::on() || new { mails.list(START, "") } else { kept = mails.first() });
     if let Some((found, counts)) = kept {
         with_window(|w| {
             w.list.show(found);
+            w.known.set(true);
             w.places.count(counts);
             w.tell();
         });
     } else {
         let (since, mut empty) = (std::time::Instant::now(), true);
-        while empty && let Some(left) = Duration::from_millis(1500).checked_sub(since.elapsed()) && take_answer(left) {
-            with_window(|w| empty = w.list.len() == 0);
+        while empty && let Some(left) = Duration::from_millis(if new { 100 } else { 1500 }).checked_sub(since.elapsed()) && take_answer(left) {
+            // The first list counts also when it is empty, or whoever has an empty Inbox would wait for nothing.
+            with_window(|w| empty = !w.known.get());
         }
         with_mails(|mails| mails.counts(None));
     }
@@ -777,8 +1132,12 @@ fn show(mtm: MainThreadMarker) {
         measure::mark("reader starts");
         with_window(|w| w.reader.close(w.list.mail(0)));
         measure::mark("reader made");
-        with_window(|w| w.header.late());
+        with_window(|w| {
+            w.header.late();
+            w.settle();
+        });
         UNTOLD.take().into_iter().for_each(|word| say(&word.title, &word.text, word.help));
+        ask_to_sign_in();
     });
 }
 
@@ -937,12 +1296,13 @@ fn build(mtm: MainThreadMarker) -> Window {
         split.setAutosaveName(Some(ns_string!("mail")));
         window.setFrameAutosaveName(ns_string!("mail"));
     }
-    Window { window, header, places, list, reader, place: Cell::new(START), wanted: RefCell::default(), back: RefCell::default(), before: Cell::new(None), searches: Cell::new(0), acting: Cell::new(false) }
+    Window { window, header, places, list, reader, place: Cell::new(START), wanted: RefCell::default(), back: RefCell::default(), before: Cell::new(None), searches: Cell::new(0), acting: Cell::new(false), asking: Cell::new(false), known: Cell::new(false) }
 }
 
 /// Pages of this project.
 const PAGES: [(&str, &str); 3] = [
-    ("Help Center", "https://github.com/blackshrub/mailwoot#readme"), ("Report Bug", "https://github.com/blackshrub/mailwoot/issues"),
+    ("Mailwoot Help", "https://github.com/blackshrub/mailwoot#readme"),
+    ("Report a Problem\u{2026}", concat!("https://github.com/blackshrub/mailwoot/issues/new?body=Mailwoot%20", env!("CARGO_PKG_VERSION"), "%0A%0AWhat%20happened%3A%0A%0AWhat%20I%20expected%3A%0A")),
     ("View License", "https://github.com/blackshrub/mailwoot/blob/main/LICENSE"),
 ];
 
@@ -970,7 +1330,6 @@ fn renew_menu(bar: &NSMenu, accounts: impl Fn() -> Vec<Retained<NSMenuItem>>) {
 /// Makes the menu bar, or brings it up to date.
 pub fn menu() {
     use deed::Deed;
-    use engine::place::Folder;
     use keys::What;
     enum Entry {
         Line,
@@ -1011,7 +1370,7 @@ pub fn menu() {
     let menus = [
         ("Mailwoot", vec![
             Do("About Mailwoot", sel!(orderFrontStandardAboutPanel:), "", none), Page(2), Grey(format!("Version {}", env!("CARGO_PKG_VERSION"))), Line,
-            Do("Settings\u{2026}", sel!(showSettings:), ",", cmd), Do("Add Account\u{2026}", sel!(addAccount:), "", none), Line, Services, Line,
+            Do("Check for Updates\u{2026}", sel!(newVersion:), "", none), Line, Do("Settings\u{2026}", sel!(showSettings:), ",", cmd), Do("Add Account\u{2026}", sel!(addAccount:), "", none), Line, Services, Line,
             Do("Hide Mailwoot", sel!(hide:), "h", cmd), Do("Hide Others", sel!(hideOtherApplications:), "h", more(Held::Option)), Do("Show All", sel!(unhideAllApplications:), "", none), Line,
             Do("Quit Mailwoot", sel!(terminate:), "q", cmd),
         ]),
@@ -1028,14 +1387,14 @@ pub fn menu() {
         ]),
         ("Thread", vec![
             Entry::Deed(Deed::Reply), Entry::Deed(Deed::ReplyAll), Entry::Deed(Deed::Forward), Line, Entry::Deed(Deed::Archive), Entry::Deed(Deed::Flag), Entry::Deed(Deed::Trash), Entry::Deed(Deed::Move),
-            Entry::Deed(Deed::Labels), Entry::Deed(Deed::Snooze), Entry::Deed(Deed::Pin), Line, Entry::Deed(Deed::Read), Entry::Deed(Deed::Spam), Entry::Deed(Deed::Block), Entry::Deed(Deed::Leave), Line,
+            Entry::Deed(Deed::Labels), Entry::Deed(Deed::Snooze), Entry::Deed(Deed::Pin), Line, Entry::Deed(Deed::Read), Do("Mark All as Read\u{2026}", sel!(readAll:), "", none), Entry::Deed(Deed::Spam), Entry::Deed(Deed::Block), Entry::Deed(Deed::Leave), Line,
             Entry::Deed(Deed::Popout), Entry::Deed(Deed::CopyLink), Entry::Deed(Deed::Pdf), Entry::Deed(Deed::Original),
         ]),
         ("Window", vec![
             Do("Minimize", sel!(performMiniaturize:), "m", cmd), Do("Zoom", sel!(performZoom:), "m", more(Held::Control | Held::Option)), Line, Do("Message Viewer", sel!(messageViewer:), "0", cmd), Line,
             Accounts, Do("Add Account\u{2026}", sel!(addAccount:), "", none), Line, Do("Bring All to Front", sel!(arrangeInFront:), "", none),
         ]),
-        ("Help", vec![Page(0), Page(1)]),
+        ("Help", vec![Page(0), Do("Keyboard Shortcuts", sel!(showKeys:), "", none), Line, Page(1)]),
     ];
     for (name, entries) in menus {
         let menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str(name));
@@ -1156,11 +1515,22 @@ fn main() {
     if let Some(from) = option("--pages") {
         gallery::run(MainThreadMarker::new().expect("main runs on the main thread"), from.into(), option("--out").unwrap_or_default().into());
     }
-    let dir = option("--data").map_or_else(home, PathBuf::from);
+    let mtm = MainThreadMarker::new().expect("main runs on the main thread");
+    let trial = option("--data");
+    if trial.is_none() && !quiet::on() {
+        place::move_in(mtm);
+    }
+    let dir = trial.map_or_else(home, PathBuf::from);
+    place::hold(&dir);
     settings::open(&dir);
     measure::mark("program");
-    let mtm = MainThreadMarker::new().expect("main runs on the main thread");
-    let mails = Mails::open(dir, START).expect("the mail on this Mac can be opened");
+    let mut opened = Mails::open(dir.clone(), START);
+    if let Err(trouble) = &opened {
+        eprintln!("The mail cannot be opened: {trouble}");
+        place::mend(mtm, &dir, trouble.to_string().contains("out of range"));
+        opened = Mails::open(dir, START);
+    }
+    let mails = opened.expect("a new folder can be opened");
     measure::mark("mail opened");
     MAILS.with(|m| m.set(mails).ok());
 
@@ -1173,8 +1543,10 @@ fn main() {
     dress();
     if quiet::on() {
         measure::log("runs without a window");
-    } else {
+    } else if has_accounts() {
         show(mtm);
+    } else {
+        welcome::open();
     }
     // SAFETY: `covered:`, `keyed:` and `recoloured:` exist above and take a notification. The delegate lives as long as the program.
     unsafe {

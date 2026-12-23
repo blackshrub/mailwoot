@@ -22,6 +22,7 @@ use crate::bar::{Bar, Item};
 use crate::button::{Button, Pick, Style};
 use crate::composer::{FONTS, SIZES};
 use crate::deed::{self, Deed};
+use crate::preview::{Code, Preview};
 use crate::draw::{Pen, rect, rgb, themed};
 use crate::editor::{Editor, Format, Given};
 use crate::forms::{Form, LEFT, Page, STEP, put, right};
@@ -96,6 +97,8 @@ struct Prefs {
     /// The signature or the template that is open.
     text: Cell<usize>,
     editor: RefCell<Option<Retained<Editor>>>,
+    /// How the HTML that is written by hand looks.
+    preview: RefCell<Option<Retained<Preview>>>,
     /// Among the blocked: the ones that fit this, and the ones that are ticked.
     find: RefCell<String>,
     ticked: RefCell<BTreeSet<String>>,
@@ -385,7 +388,7 @@ impl Prefs {
         window.setContentMaxSize(NSSize::new(SIDE + WIDE + 1.0, 4000.0));
         window.standardWindowButton(NSWindowButton::ZoomButton).inspect(|button| button.setEnabled(false));
         let this = Rc::new(Self {
-            window, board, scroll, page, search, _bar: bar, tab: Cell::new(Tab::General), account: RefCell::default(), text: Cell::new(0), editor: RefCell::default(), find: RefCell::default(),
+            window, board, scroll, page, search, _bar: bar, tab: Cell::new(Tab::General), account: RefCell::default(), text: Cell::new(0), editor: RefCell::default(), preview: RefCell::default(), find: RefCell::default(),
             ticked: RefCell::default(), asking: Cell::new(None), words: OnceCell::new(),
         });
         *this.board.ivars().prefs.borrow_mut() = Rc::downgrade(&this);
@@ -506,6 +509,13 @@ impl Prefs {
     }
 
     fn notifications(&self, form: &mut Form, now: &Settings) {
+        if now.knows_silence {
+            form.head("Notifications Are Off");
+            form.row();
+            form.before("macOS holds back notifications from Mailwoot, and the unread number on its Dock icon");
+            press(form, WIDE - LEFT, form.y - 3.0, true, "Open System Settings", crate::notify::open_settings);
+            form.y += STEP;
+        }
         form.head("Email Notifications");
         let top = form.y;
         self.list(form, LEFT);
@@ -584,11 +594,17 @@ impl Prefs {
         let mtm = form.page.mtm();
         form.y = 14.0;
         self.list(form, 14.0);
-        press(form, 26.0, form.y + 10.0, false, "Add Account\u{2026}", || crate::with_window(crate::Window::sign_in));
+        press(form, 26.0, form.y + 10.0, false, "Add Account\u{2026}", crate::add_account);
         let end = form.y + 60.0;
         let Some(own) = self.chosen() else { return };
         let mine = now.accounts.get(&own.address).cloned().unwrap_or_default();
         (form.x, form.y) = (HALF + 20.0, 28.0);
+        if crate::is_lost(&own.address) {
+            let address = own.address.clone();
+            form.say("Google has ended the connection to this account, so no new mail comes.", WIDE - LEFT - form.x);
+            press(form, form.x, form.y - 6.0, false, "Sign In Again", move || crate::sign_in_to(&address));
+            form.y += 36.0;
+        }
         form.small("Gmail Account");
         form.column = 104.0;
         let till = WIDE - LEFT;
@@ -768,6 +784,7 @@ impl Prefs {
         let seen = std::ptr::eq(form.page, &*self.page);
         if seen {
             self.editor.replace(None);
+            self.preview.replace(None);
         }
         let Some(text) = all.get(open) else {
             form.y = end;
@@ -782,6 +799,9 @@ impl Prefs {
             form.field("Subject:", &text.subject, "", till, move |typed| put_in(&|text| text.subject.clone_from(&typed)));
         }
         let bar = form.y + 2.0;
+        if text.raw && !templates {
+            self.by_hand(form, text, (bar, till), seen, put_in);
+        } else {
         let area = rect(form.x, bar, till - form.x, 300.0);
         form.paint(area, |pen, t, area| {
             pen.border(area, 8.0, &t.line);
@@ -842,6 +862,7 @@ impl Prefs {
         if seen {
             self.editor.replace(Some(editor));
         }
+        }
         form.y = bar + 314.0;
         if templates {
             form.add(&Button::new(mtm, rect(form.x, form.y, 170.0, 34.0), None, "Insert First Name", "", Style::Framed, false, || with(|prefs| if let Some(editor) = &*prefs.editor.borrow() {
@@ -851,6 +872,20 @@ impl Prefs {
             form.y += 46.0;
             form.say(&format!("{FIRST_NAME} becomes the first name of the person that the message goes to."), till - form.x);
         } else {
+            let (raw, html) = (text.raw, text.html.clone());
+            press(form, form.x, form.y - 4.0, false, if raw { "Edit without HTML" } else { "Edit as HTML" }, move || {
+                let turn = move || {
+                    set(|settings| if let Some(text) = settings.signatures.get_mut(open) { text.raw = !raw });
+                    again();
+                };
+                let small = html.to_ascii_lowercase();
+                if raw && ["<table", "<style", "<div style", "background"].iter().any(|part| small.contains(part)) {
+                    let text = "The visual editor has text, links, pictures and lists. Tables and other layout are lost once you change something there.";
+                    return crate::ask("Edit this signature without HTML?", text, &["Edit without HTML".into()], move |_| turn());
+                }
+                turn();
+            });
+            form.y += 44.0;
             form.small("Use this signature as the default for:");
             for own in crate::prefs::all() {
                 let on = now.accounts.get(&own.address).is_some_and(|mine| mine.signature == open + 1);
@@ -882,6 +917,40 @@ impl Prefs {
         form.known(&format!("Delete {one}"), rect(form.x, form.y, 170.0, 34.0));
         form.y = (form.y + 50.0).max(end);
         form.x = LEFT;
+    }
+
+    /// A signature as HTML, with what becomes of it under it.
+    fn by_hand(&self, form: &mut Form, text: &Text, (top, till): (f64, f64), seen: bool, put_in: impl Fn(&dyn Fn(&mut Text)) + 'static) {
+        let (mtm, x, wide) = (form.page.mtm(), form.x, till - form.x);
+        let scroll = |y: f64, high: f64, inside: &NSView| {
+            let scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), rect(x + 10.0, y + 8.0, wide - 20.0, high - 16.0));
+            scroll.setHasVerticalScroller(true);
+            scroll.setScrollerStyle(NSScrollerStyle::Overlay);
+            scroll.setDrawsBackground(false);
+            scroll.setDocumentView(Some(inside));
+            scroll
+        };
+        for (y, high) in [(top, 140.0), (top + 170.0, 144.0)] {
+            form.paint(rect(x, y, wide, high), |pen, t, area| {
+                pen.round(area, 8.0, &t.white);
+                pen.border(area, 8.0, &t.line);
+            });
+        }
+        let preview = Preview::new(mtm, rect(0.0, 0.0, wide - 20.0, 128.0));
+        preview.show(&text.html);
+        let code = Code::new(mtm, rect(0.0, 0.0, wide - 20.0, 124.0), &text.html, move |html| {
+            with(|prefs| if let Some(preview) = &*prefs.preview.borrow() { preview.show(&html) });
+            put_in(&|text| text.html.clone_from(&html));
+        });
+        code.setMinSize(NSSize::new(0.0, 124.0));
+        form.add(&scroll(top, 140.0, &code));
+        form.y = top + 146.0;
+        form.known("Preview", rect(x, form.y, 60.0, 18.0));
+        form.small("Preview");
+        form.add(&scroll(top + 170.0, 144.0, &preview));
+        if seen {
+            self.preview.replace(Some(preview));
+        }
     }
 
     fn blocked(&self, form: &mut Form, now: &Settings) {
@@ -968,6 +1037,17 @@ pub fn left(accounts: &[Account]) {
     }
 }
 
+/// Pictures have come that a signature may show.
+pub fn pictured() {
+    with(|prefs| if let Some(preview) = &*prefs.preview.borrow() { preview.renew() });
+}
+
+pub fn seen_pictures() -> Vec<String> {
+    let mut all = vec![];
+    with(|prefs| all = prefs.preview.borrow().as_ref().map(|preview| preview.pictures()).unwrap_or_default());
+    all
+}
+
 /// Stands in a template for the first name of the person that it goes to.
 pub const FIRST_NAME: &str = "{First Name}";
 
@@ -1002,7 +1082,55 @@ fn choose_picture() {
     });
 }
 
+/// Whether new versions come by themselves, and what is known about the next one.
+fn updates(form: &mut Form, now: &Settings) {
+    use crate::update::{self, State, VERSION};
+    form.head("Updates");
+    if let Some(why) = update::obstacle() {
+        form.row();
+        return form.say(&format!("Mailwoot {VERSION}. {why}"), WIDE - 2.0 * LEFT);
+    }
+    form.check("Install updates automatically", now.auto_update, |on| {
+        set(|settings| settings.auto_update = on);
+        if on {
+            update::check();
+        }
+    });
+    let state = update::state();
+    let words = match &state {
+        State::Idle => format!("Mailwoot {VERSION}"),
+        State::Asking => "Looking for a new version\u{2026}".into(),
+        State::Newest => format!("Mailwoot {VERSION} is the newest version"),
+        State::Loading(version) => format!("Getting Mailwoot {version}\u{2026}"),
+        State::Ready(version) => format!("Mailwoot {version} is ready and starts with the next launch"),
+        State::Failed(why) => (*why).into(),
+    };
+    form.row();
+    form.before(&words);
+    match state {
+        State::Ready(_) => _ = press(form, WIDE - LEFT, form.y - 3.0, true, "Restart to Update", crate::restart),
+        State::Asking | State::Loading(_) => {}
+        _ => _ = press(form, WIDE - LEFT, form.y - 3.0, true, "Check Now", update::check),
+    }
+    form.y += STEP;
+}
+
+/// Something about the next version is known now.
+pub fn updated() {
+    with(|prefs| if prefs.tab.get() == Tab::General { again() });
+}
+
 fn general(form: &mut Form, now: &Settings) {
+    updates(form, now);
+    if let Some(is_ours) = crate::is_default() {
+        form.head("Default App");
+        form.row();
+        form.before(if is_ours { "Mailwoot opens the mail links on web pages" } else { "Another app opens the mail links on web pages" });
+        if !is_ours {
+            press(form, WIDE - LEFT, form.y - 3.0, true, "Use Mailwoot", crate::make_default);
+        }
+        form.y += STEP;
+    }
     form.head("Email");
     form.check("Show important markers", now.show_important, |on| set(|settings| settings.show_important = on));
     form.check("Show labels", now.show_labels, |on| set(|settings| settings.show_labels = on));

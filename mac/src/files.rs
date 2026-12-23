@@ -1,5 +1,6 @@
 //! The files that hang on a mail: looking at them, opening them and keeping them. They are fetched from Gmail when somebody wants them.
 use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::CString;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -18,6 +19,8 @@ use crate::{settings, toast, with_mails};
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Want {
+    /// Only fetched, because somebody will likely ask for it in a moment.
+    Ready,
     Look,
     Open,
     Save,
@@ -26,20 +29,56 @@ pub enum Want {
     SaveAll,
 }
 
+/// Larger ones are only fetched when somebody asks for them.
+const EARLY: u32 = 20 << 20;
+
 /// Fetches file `n` of a mail and does with it what the person wants. The files count as the cards do.
 pub fn get(mail: u32, n: usize, want: Want) {
-    toast::show("Fetching\u{2026}", None, 30.0);
+    if matches!(want, Want::Look | Want::Open) {
+        // It was looked at before, or fetched when the pointer came near.
+        if let Some(path) = HERE.with_borrow(|here| here.get(&(mail, n)).cloned()).filter(|path| path.exists()) {
+            return opened(mail, n, path, want);
+        }
+        // It is on its way already.
+        if COMING.with_borrow_mut(|coming| coming.get_mut(&(mail, n)).map(|now| *now = want)).is_some() {
+            return wait();
+        }
+    }
+    wait();
+    fetch(mail, n, want);
+}
+
+/// Fetches a file before anybody asks, so that it opens at once.
+pub fn ahead(mail: u32, n: usize) {
+    if !HERE.with_borrow(|here| here.contains_key(&(mail, n))) && !COMING.with_borrow(|coming| coming.contains_key(&(mail, n))) && !crate::is_offline() {
+        fetch(mail, n, Want::Ready);
+    }
+}
+
+/// It goes when the file is there, however long that takes.
+fn wait() {
+    toast::show("Fetching\u{2026}", None, 900.0);
+}
+
+fn fetch(mail: u32, n: usize, want: Want) {
+    if matches!(want, Want::Ready | Want::Look | Want::Open) {
+        COMING.with_borrow_mut(|coming| coming.insert((mail, n), want));
+    }
     with_mails(|mails| mails.tell(Event::Whole(mail, Box::new(move |whole| {
         let files = whole.map(|whole| whole.files().into_iter().filter(|file| file.id.is_empty() && !file.name.is_empty() && !file.kind.eq_ignore_ascii_case("text/calendar")).collect::<Vec<_>>());
         DispatchQueue::main().exec_async(move || {
-            let Some(files) = files else { return failed() };
+            let Some(files) = files else { return failed(mail, n, want) };
             if want == Want::SaveAll {
                 COUNT.set((files.len(), vec![]));
-                files.into_iter().for_each(|file| bytes(mail, file, want));
+                files.into_iter().enumerate().for_each(|(n, file)| bytes(mail, n, file, want));
             } else if let Some(file) = files.into_iter().nth(n) {
-                bytes(mail, file, want);
+                if now(mail, n, want) == Want::Ready && file.size > EARLY {
+                    COMING.with_borrow_mut(|coming| coming.remove(&(mail, n)));
+                } else {
+                    bytes(mail, n, file, want);
+                }
             } else {
-                failed();
+                failed(mail, n, want);
             }
         });
     }))));
@@ -48,23 +87,38 @@ pub fn get(mail: u32, n: usize, want: Want) {
 thread_local! {
     /// How many files are still to come, and the ones that were saved.
     static COUNT: RefCell<(usize, Vec<PathBuf>)> = const { RefCell::new((0, vec![])) };
-    /// What the panel of Quick Look shows.
-    static SHOWN: RefCell<Option<(PathBuf, Retained<Source>)>> = const { RefCell::new(None) };
+    /// Files that were fetched to look at them, until the program ends.
+    static HERE: RefCell<BTreeMap<(u32, usize), PathBuf>> = const { RefCell::new(BTreeMap::new()) };
+    /// The ones on their way, and what the person wants with each by now.
+    static COMING: RefCell<HashMap<(u32, usize), Want>> = RefCell::default();
+    /// The mail whose files the panel of Quick Look shows.
+    static SHOWN: RefCell<Option<(u32, Retained<Source>)>> = const { RefCell::new(None) };
 }
 
-fn failed() {
+/// What the person wants by now with a file that was asked for.
+fn now(mail: u32, n: usize, want: Want) -> Want {
+    COMING.with_borrow(|coming| coming.get(&(mail, n)).copied()).filter(|_| want == Want::Ready).unwrap_or(want)
+}
+
+fn failed(mail: u32, n: usize, want: Want) {
+    let want = now(mail, n, want);
+    COMING.with_borrow_mut(|coming| coming.remove(&(mail, n)));
+    if want == Want::Ready {
+        return;
+    }
     toast::hide();
-    crate::say("The file could not be fetched", "Gmail did not answer. Please try again when the Mac is online.", None);
+    let why = if crate::is_offline() { "This Mac is offline. Try again when it is online." } else { "Gmail did not answer. Please try again in a moment." };
+    crate::say("The file could not be fetched", why, None);
 }
 
-fn bytes(mail: u32, file: Attached, want: Want) {
+fn bytes(mail: u32, n: usize, file: Attached, want: Want) {
     if file.at.is_empty() {
-        return here(mail, &file.name, &file.here, want);
+        return here(mail, n, &file.name, &file.here, want);
     }
     let Attached { name, at, .. } = file;
     with_mails(|mails| mails.tell(Event::Bytes(mail, at, Box::new(move |bytes| DispatchQueue::main().exec_async(move || match bytes {
-        Some(bytes) => here(mail, &name, &bytes, want),
-        None => failed(),
+        Some(bytes) => here(mail, n, &name, &bytes, want),
+        None => failed(mail, n, want),
     })))));
 }
 
@@ -97,21 +151,28 @@ fn free(folder: &Path, name: &str) -> PathBuf {
     (1..).map(|n| folder.join(if n == 1 { name.to_string() } else { format!("{stem} {n}{end}") })).find(|path| !path.exists()).expect("some number is free")
 }
 
-fn here(mail: u32, name: &str, bytes: &[u8], want: Want) {
-    let name = plain(name);
+fn here(mail: u32, n: usize, name: &str, bytes: &[u8], want: Want) {
+    let (name, want) = (plain(name), now(mail, n, want));
     let not_saved = |trouble: std::io::Error| {
         toast::hide();
         crate::say("The file could not be saved", &trouble.to_string(), None);
     };
     match want {
-        Want::Look | Want::Open => {
-            let folder = std::env::temp_dir().join(format!("mailwoot/{mail}"));
+        Want::Ready | Want::Look | Want::Open => {
+            COMING.with_borrow_mut(|coming| coming.remove(&(mail, n)));
+            let folder = std::env::temp_dir().join(format!("mailwoot/{mail}/{n}"));
             let path = folder.join(&name);
             if let Err(trouble) = std::fs::create_dir_all(&folder).and_then(|()| write(&path, bytes)) {
-                return not_saved(trouble);
+                if want != Want::Ready {
+                    not_saved(trouble);
+                }
+                return;
             }
-            toast::hide();
-            if want == Want::Look { look(path) } else { _ = NSWorkspace::sharedWorkspace().openURL(&url(&path)) }
+            HERE.with_borrow_mut(|here| here.insert((mail, n), path.clone()));
+            if want != Want::Ready {
+                toast::hide();
+                opened(mail, n, path, want);
+            }
         }
         Want::Save | Want::SaveAll => {
             let folder = downloads();
@@ -147,6 +208,15 @@ fn here(mail: u32, name: &str, bytes: &[u8], want: Want) {
     }
 }
 
+fn opened(mail: u32, n: usize, path: PathBuf, want: Want) {
+    if want == Want::Look { look(mail, n) } else { _ = NSWorkspace::sharedWorkspace().openURL(&url(&path)) }
+}
+
+/// The files of a mail that are on this Mac, in the order of their cards.
+fn beside(mail: u32) -> Vec<(usize, PathBuf)> {
+    HERE.with_borrow(|here| here.range((mail, 0)..=(mail, usize::MAX)).map(|((_, n), path)| (*n, path.clone())).collect())
+}
+
 fn saved(paths: Vec<PathBuf>) {
     let words = if let [path] = &paths[..] { format!("Saved {}", path.file_name().unwrap_or_default().to_string_lossy()) } else { format!("Saved {} files", paths.len()) };
     let show = move || {
@@ -179,22 +249,23 @@ define_class!(
     impl Source {
         #[unsafe(method(numberOfPreviewItemsInPreviewPanel:))]
         fn count(&self, _panel: *mut AnyObject) -> isize {
-            1
+            SHOWN.with_borrow(|shown| shown.as_ref().map_or(0, |(mail, _)| beside(*mail).len() as isize))
         }
 
         #[unsafe(method_id(previewPanel:previewItemAtIndex:))]
-        fn item(&self, _panel: *mut AnyObject, _n: isize) -> Option<Retained<NSURL>> {
-            SHOWN.with_borrow(|shown| shown.as_ref().map(|(path, _)| url(path)))
+        fn item(&self, _panel: *mut AnyObject, n: isize) -> Option<Retained<NSURL>> {
+            SHOWN.with_borrow(|shown| shown.as_ref().and_then(|(mail, _)| beside(*mail).get(n as usize).map(|(_, path)| url(path))))
         }
     }
 );
 
-/// Opens the panel of Quick Look. It asks the view that has the keyboard who fills it, and that one calls `fill`.
-fn look(path: PathBuf) {
+/// Opens the panel of Quick Look with this file. The arrow keys go to the other files of the mail that are here. The panel asks the view that has the keyboard who fills it, and that one calls `fill`.
+fn look(mail: u32, n: usize) {
     let Some(mtm) = MainThreadMarker::new() else { return };
     // SAFETY: the usual way to make an object.
     let source: Retained<Source> = unsafe { msg_send![Source::alloc(mtm), init] };
-    SHOWN.set(Some((path, source)));
+    SHOWN.set(Some((mail, source)));
+    let at = beside(mail).iter().position(|(one, _)| *one == n).unwrap_or(0) as isize;
     crate::reader::with_front(|reader| {
         if let Some(window) = reader.paper.window() {
             window.makeFirstResponder(Some(&reader.paper));
@@ -206,6 +277,7 @@ fn look(path: PathBuf) {
         if let Some(panel) = panel {
             let () = msg_send![&panel, makeKeyAndOrderFront: None::<&AnyObject>];
             let () = msg_send![&panel, reloadData];
+            let () = msg_send![&panel, setCurrentPreviewItemIndex: at];
         }
     }
 }

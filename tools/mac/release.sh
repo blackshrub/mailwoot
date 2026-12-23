@@ -1,5 +1,6 @@
 #!/bin/sh
-# Runs on a Mac with a "Developer ID Application" certificate: makes Mailwoot.dmg, which macOS opens without a warning, and sends it to the server.
+# Runs on a Mac with a "Developer ID Application" certificate: makes Mailwoot.dmg, which macOS opens without a warning,
+# and Mailwoot.zip, which the app fetches to update itself, and sends both to the server.
 # It publishes nothing. The app is built on the server before this, with tools/mac/build.sh.
 # MAIL_SERVER is the name in ~/.ssh/config of the machine that builds the app. MAC_NOTARY_PROFILE is what `notarytool store-credentials` saved.
 # MAIL_GOOGLE is the file of the Desktop app client from Google's console. It goes into the app and never into the repo.
@@ -40,11 +41,15 @@ main() {
   }
   for wait in 0 5 15 30; do sleep "$wait"; xcrun stapler staple "$dmg" >"$log" 2>&1 && break; done
   xcrun stapler validate "$dmg" >"$log" 2>&1 || { cat "$log"; return 1; }
+  # Apple's answer covers the app inside too. With it in the app an update starts without asking Apple again.
+  { xcrun stapler staple "$app" && ditto -c -k --keepParent "$app" "$dir/Mailwoot.zip"; } >"$log" 2>&1 || { cat "$log"; return 1; }
 
   echo "5/5 Opening it the way a download is opened"
   { spctl --assess --type open --context context:primary-signature -v "$dmg" && hdiutil attach -nobrowse -readonly -mountpoint "$dir/look" "$dmg" &&
     spctl --assess --type execute -v "$dir/look/Mailwoot.app"; } >"$log" 2>&1 || { cat "$log"; return 1; }
-  ssh -T "$server" "cat >/scratch/work/mail_app-out/Mailwoot.dmg.new && mv /scratch/work/mail_app-out/Mailwoot.dmg.new /scratch/work/mail_app-out/Mailwoot.dmg" <"$dmg" || { echo "The disk image could not be sent."; return 1; }
+  for file in Mailwoot.dmg Mailwoot.zip; do
+    ssh -T "$server" "cat >/scratch/work/mail_app-out/$file.new && mv /scratch/work/mail_app-out/$file.new /scratch/work/mail_app-out/$file" <"$dir/$file" || { echo "$file could not be sent."; return 1; }
+  done
   echo "Done: Mailwoot.dmg is signed, accepted by Apple and on the server. $(($(stat -f %z "$dmg") / 1000)) KB, SHA-256 $(shasum -a 256 "$dmg" | cut -c1-64)"
 }
 main
