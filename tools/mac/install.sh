@@ -12,8 +12,16 @@ main() {
     echo "Another app called Mailwoot is already at $app. Nothing was changed."; return 1
   fi
   new=$(mktemp -d) || return 1
-  ssh -T "${MAIL_SERVER:-build-server}" "cat $from" </dev/null | tar -xzf - -C "$new" && [ -x "$new/Mailwoot.app/Contents/MacOS/email" ] || { echo "The app could not be fetched from the server."; return 1; }
-  codesign --force -s - "$new/Mailwoot.app" 2>/dev/null || { echo "macOS refused to sign the app."; return 1; }
+  # A zip is what tools/mac/release.sh has signed, and stays as it is. An app right from the build is signed here, for this Mac only.
+  case $from in
+    *.zip) ssh -T "${MAIL_SERVER:-build-server}" "cat $from" </dev/null >"$new.zip" && ditto -x -k "$new.zip" "$new"; rm -f "$new.zip" ;;
+    *) ssh -T "${MAIL_SERVER:-build-server}" "cat $from" </dev/null | tar -xzf - -C "$new" ;;
+  esac
+  [ -x "$new/Mailwoot.app/Contents/MacOS/email" ] || { echo "The app could not be fetched from the server."; return 1; }
+  case $from in
+    *.zip) codesign --verify --strict "$new/Mailwoot.app" 2>/dev/null ;;
+    *) codesign --force -s - "$new/Mailwoot.app" 2>/dev/null ;;
+  esac || { echo "The app has no good signature. Nothing was changed."; return 1; }
   for name in Mailwoot "Pulse Mail" Email; do pkill -f "$HOME/Applications/$name.app/Contents/MacOS/email" 2>/dev/null; done
   sleep 1
   # The mail and the choices of the earlier name move over, so that nobody has to sign in again.
