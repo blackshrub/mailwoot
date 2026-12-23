@@ -55,6 +55,17 @@ define_class!(
             crate::with_mails(|mails| tiles::show(self, self.bounds(), true, &[], &|pen, dirty| self.draw(pen, dirty, &mails.accounts.borrow())));
         }
 
+        /// The rows reach from edge to edge, so they are drawn again when somebody drags the column wider or narrower.
+        #[unsafe(method(setFrameSize:))]
+        fn set_size(&self, size: NSSize) {
+            let was = self.frame().size.width;
+            // SAFETY: the method of the class above takes the same size.
+            let () = unsafe { msg_send![super(self), setFrameSize: size] };
+            if was != size.width {
+                self.setNeedsDisplay(true);
+            }
+        }
+
         #[unsafe(method(mouseMoved:))]
         fn mouse_moved(&self, event: &NSEvent) {
             self.ivars().touch.over(self, self.at(event));
@@ -513,10 +524,15 @@ impl Places {
             if !accounts.is_empty() {
                 pen.text(&t.tag, &t.grey, "Accounts", 20.0, HEADING, 14.0, wide - 40.0);
             }
-            let count = |n: Option<&u32>, y: f64| {
+            // The name takes all the room that its count leaves.
+            let named = |font, name: &str, left: f64, n: Option<&u32>, y: f64| {
+                let mut end = wide - 20.0;
                 if let Some(n) = n.filter(|n| **n > 0) {
-                    pen.text_right(&t.count, &t.grey, &n.to_string(), wide - 20.0, y + 9.0, 14.0);
+                    let n = n.to_string();
+                    pen.text_right(&t.count, &t.grey, &n, end, y + 9.0, 14.0);
+                    end -= t.count.width(&n) + 8.0;
                 }
+                pen.text(font, &t.text, name, left, y + 7.5, 17.0, end - left);
             };
             let chosen = self.ivars().chosen.get();
             // An open account shows its Inbox as a line of its own, and that one is marked.
@@ -536,15 +552,13 @@ impl Places {
                 match item {
                     Item::All => {
                         pen.icon(&t.icons.inboxes, 20.0, y + 7.0, 18.0, &t.accent);
-                        pen.text(font, &t.text, "All Inboxes", 46.0, y + 7.5, 17.0, wide - 100.0);
-                        count(Some(&counts.unread.iter().sum()), y);
+                        named(font, "All Inboxes", 46.0, Some(&counts.unread.iter().sum()), y);
                     }
                     Item::Account(id) => {
                         let Some(account) = accounts.iter().find(|a| a.id == id) else { continue };
                         let own = if account.color == settings::NO_COLOR { t.accent.clone() } else { crate::draw::account(account.color, t.dark) };
                         pen.icon(&t.icons.person, 20.0, y + 7.0, 18.0, &own);
-                        pen.text(font, &t.text, &account.name, 46.0, y + 7.5, 17.0, wide - 100.0);
-                        count(counts.unread.get(usize::from(id)), y);
+                        named(font, &account.name, 46.0, counts.unread.get(usize::from(id)), y);
                     }
                     Item::Folder(account, folder) => {
                         let i = &t.icons;
@@ -571,11 +585,8 @@ impl Places {
                             left += 26.0;
                         }
                         let name = if let (Folder::Label(number), Some(account)) = (folder, account) { label(account, number).map(|label| label.1).unwrap_or_default() } else { folder.name().into() };
-                        pen.text(font, &t.text, &name, left, y + 7.5, 17.0, wide - 54.0 - left);
-                        if !all_counts && folder != Folder::Inbox {
-                            continue;
-                        }
-                        count(listed.iter().position(|f| *f == folder).and_then(|n| numbers.get(n)), y);
+                        let n = listed.iter().position(|f| *f == folder).and_then(|n| numbers.get(n)).filter(|_| all_counts || folder == Folder::Inbox);
+                        named(font, &name, left, n, y);
                     }
                 }
             }

@@ -411,6 +411,29 @@ mod tests {
         (World { worker, server, sent, told, events, now: START, new: Cell::new(0), lose: 0 }, store, back, dir)
     }
 
+    /// Whoever opens many mails in one minute still hears at once whether there is new mail.
+    #[test]
+    fn new_mail_is_asked_for_in_a_busy_minute() {
+        let (mut world, store, back, dir) = world("busy", Server::shown(3, 60, START), 3);
+        world.pass(10_000);
+        let mails: Vec<u32> = (1..300).filter(|id| store.mail(*id).is_ok_and(|mail| mail.account == 1)).take(16).collect();
+        let mut late = vec![];
+        for opened in 0..16 {
+            back.send(Event::Whole(mails[opened], Box::new(|_| ()))).unwrap();
+            world.pass(200);
+            world.told.take();
+            back.send(Event::Check).unwrap();
+            world.pass(500);
+            let checking = world.told.take().iter().filter_map(|tell| if let Tell::Doing(doing) = tell { Some(doing.checking) } else { None }).next_back();
+            if checking != Some(false) {
+                late.push(opened);
+            }
+        }
+        assert!(late.is_empty(), "{late:?}");
+        drop(store);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// Files, originals and drafts make the whole way: written by the engine, kept by Gmail, and read by the engine again.
     #[test]
     fn what_is_written_comes_back_the_same() {

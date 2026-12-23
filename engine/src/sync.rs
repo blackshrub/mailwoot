@@ -121,6 +121,10 @@ const UNITS: f64 = 5_900.0;
 const MINUTE: i64 = 61_000;
 /// Fetching in the background stops at this rest, so that the person never waits for it.
 const SPARE: f64 = 1_000.0;
+/// What the dearest call costs. With less than this left nothing is sent or fetched. Only the question whether there is new mail still goes out, because
+/// it costs two units, and it may use a part of what is kept below the limit of Gmail.
+const DEAREST: f64 = 100.0;
+const LEAST: f64 = -50.0;
 /// Answers with whole mails on their way at the same time, and so many of them with a whole conversation, because those can be large.
 const FETCHES: usize = 8;
 const TALKS: usize = 2;
@@ -341,16 +345,19 @@ impl Sync {
             self.units += units;
         }
         self.rested(now);
-        if now < self.quiet_until || self.units < 100.0 || now < self.idle.0 && store.writes() == self.idle.1 {
+        if now < self.quiet_until || self.units < LEAST || now < self.idle.0 && store.writes() == self.idle.1 {
             return Ok(None);
         }
         let (history, mut listing, checked): (i64, Option<String>, i64) =
             store.0.prepare_cached("SELECT history, listing, checked FROM accounts WHERE id = ?")?.query_row([self.account], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
-        if let Some(call) = self.next_post(store, now)? {
-            return Ok(Some(call));
-        }
-        if let Some(call) = self.next_change(store, now)? {
-            return Ok(Some(call));
+        let short = self.units < DEAREST;
+        if !short {
+            if let Some(call) = self.next_post(store, now)? {
+                return Ok(Some(call));
+            }
+            if let Some(call) = self.next_change(store, now)? {
+                return Ok(Some(call));
+            }
         }
         if history == 0 {
             let first = !self.open.values().any(|job| matches!(job, Job::Profile));
@@ -363,6 +370,9 @@ impl Sync {
             self.pass.underway = true;
             let page = self.pass.page.as_ref().map_or(String::new(), |page| format!("&pageToken={page}"));
             return Ok(Some(self.call(Job::Pass, 2.0, Method::Get, format!("history?startHistoryId={history}&maxResults=500{page}"), None)));
+        }
+        if short {
+            return Ok(None);
         }
         if !self.labels_known {
             self.labels_known = true;

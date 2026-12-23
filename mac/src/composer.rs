@@ -986,7 +986,9 @@ impl Sheet {
         }
         b.cc.setHidden(shown[CC]);
         b.bcc.setHidden(shown[BCC]);
-        self.from.setFrame(rect(TEXT - 8.0, y + 9.0, self.from.frame().size.width.min(wide - TEXT - 70.0), 26.0));
+        // Asked each time, so that an address that was cut in a narrow window is whole again in a wide one.
+        let needs = self.from.cell().map_or(180.0, |cell| cell.cellSize().width);
+        self.from.setFrame(rect(TEXT - 8.0, y + 9.0, needs.min(wide - TEXT - 70.0), 26.0));
         b.signature.setFrameOrigin(NSPoint::new(wide - 56.0, y + 7.0));
         lines.push(("From:", y, y + ROW));
         y += ROW;

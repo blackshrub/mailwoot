@@ -300,6 +300,12 @@ pub fn drop_all(view: &NSView) {
     view.layer().inspect(|layer| bands(layer).iter().for_each(|(_, one)| one.removeFromSuperlayer()));
 }
 
+/// How far to the right the pictures of a view reach.
+pub fn reach(view: &NSView) -> f64 {
+    let all = view.layer().map(|layer| bands(&layer)).unwrap_or_default();
+    all.iter().map(|(_, one)| one.frame()).map(|area| area.origin.x + area.size.width).fold(0.0, f64::max)
+}
+
 fn bands(layer: &CALayer) -> Vec<(usize, Retained<CALayer>)> {
     // SAFETY: the list is copied before anything in it changes.
     let all = unsafe { layer.sublayers() }.map(|all| all.to_vec()).unwrap_or_default();

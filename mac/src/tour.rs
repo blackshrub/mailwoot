@@ -9,7 +9,7 @@ use dispatch2::DispatchQueue;
 use engine::place::Folder;
 use objc2::rc::Retained;
 use objc2::{MainThreadMarker, msg_send, sel};
-use objc2_app_kit::{NSAccessibility, NSApplication, NSEvent, NSEventModifierFlags as Held, NSEventType, NSMenu, NSToolbarItem, NSView, NSWindow};
+use objc2_app_kit::{NSAccessibility, NSApplication, NSEvent, NSEventModifierFlags as Held, NSEventType, NSMenu, NSSplitViewController, NSToolbarItem, NSView, NSWindow};
 use objc2_foundation::{NSPoint, NSObjectProtocol, NSSize, NSString};
 use serde_json::{Value, json};
 
@@ -312,7 +312,7 @@ fn sent(all: &Value) -> u64 {
 
 type Step = (&'static str, fn(), Good, Of);
 
-const STEPS: [Step; 102] = [
+const STEPS: [Step; 105] = [
     ("start", || (), Here(|| { let mut any = false; with_window(|w| any = w.list.len() > 10); any }), Main),
     ("each row says how its mail begins", || (), Here(|| { let mut all = false; with_window(|w| { let rows = w.list.beginnings(); all = rows.len() > 3 && rows.iter().all(|row| !row.is_empty()); }); all }), Main),
     ("a click opens a mail in a window behind", || { _ = std::process::Command::new("open").args(["-a", "Finder"]).status(); once(|| !app().isActive(), 1); }, Late(|| !app().isActive() && { let mut open = false; with_window(|w| open = reader::open_in(&w.window).is_some() && w.list.mail(1).is_some_and(|mail| mails() == [mail])); open }), Main),
@@ -375,6 +375,9 @@ const STEPS: [Step; 102] = [
     ("honest mail again", || with_window(|w| w.header.search("")), Here(|| !crate::blank::is_shown()), Nothing),
     ("an empty place", || with_window(|w| w.places.choose(Place { account: None, folder: Folder::Snoozed })), Here(crate::blank::is_shown), Main),
     ("back in the Inbox", || with_window(|w| w.places.choose(START)), Here(|| !crate::blank::is_shown()), Nothing),
+    ("a wider sidebar", || drag(330.0), Here(|| is_drawn(330.0)), Main),
+    ("the narrowest sidebar", || drag(200.0), Here(|| is_drawn(200.0)), Main),
+    ("the sidebar as it was", || drag(crate::sidebar::WIDTH), Here(|| is_drawn(crate::sidebar::WIDTH)), Nothing),
     ("check for mail", || keys::run(What::Refresh), Here(|| { let mut told = false; with_window(|w| told = w.header.told().contains("Updated")); told }), Main),
     ("search with its key", || command("k"), Here(|| { let mut typing = false; with_window(|w| typing = w.window.firstResponder().is_some_and(|one| one.downcast_ref::<objc2_app_kit::NSText>().is_some())); typing }), Main),
     ("words typed into the search", || typed("invoice"), Here(|| { let mut some = false; with_window(|w| some = (1..200).contains(&w.list.len()) && w.header.told().contains("result")); some }), Main),
@@ -430,6 +433,25 @@ const STEPS: [Step; 102] = [
     ("the sidebar again", || { _ = unsafe { app().sendAction_to_from(sel!(toggleSidebar:), None, None) }; with_window(|w| w.window.setContentSize(NSSize::new(1440.0, 860.0))); }, Here(|| true), Nothing),
     ("dark", || { theme("dark"); click(5, Held::empty()); }, Here(|| crate::draw::themed(|t| t.dark)), Main),
 ];
+
+/// Puts the line beside the sidebar somewhere else, as a hand drags it.
+fn drag(to: f64) {
+    with_window(|w| {
+        if let Some(panes) = w.window.contentViewController().and_then(|panes| panes.downcast::<NSSplitViewController>().ok()) {
+            panes.splitView().setPosition_ofDividerAtIndex(to, 0);
+        }
+    });
+}
+
+/// Whether the sidebar is as wide as that, and drawn up to its right edge. The chosen row ends 10 points before it, and pictures are a little wider than what is in them.
+fn is_drawn(wide: f64) -> bool {
+    let mut is = false;
+    with_window(|w| {
+        let own = w.places.frame().size.width;
+        is = (own - wide).abs() < 2.0 && (own - 10.5..own + 0.5).contains(&crate::tiles::reach(&w.places));
+    });
+    is
+}
 
 /// What the invented Gmail has now.
 fn told(from: &str) -> Option<Value> {
