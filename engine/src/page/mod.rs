@@ -23,6 +23,36 @@ pub fn open<T>(html: &str, width: f32, fonts: &mut Fonts, sizes: &Sizes, then: i
     then(&mut page, height, &sheet)
 }
 
+/// A mail for a browser, without the elements that fetch something other than a picture or that change what an address means. The rules that
+/// go in front of it (Content-Security-Policy) forbid the same, but a browser may still look up or greet a server that a `<link>` names.
+pub fn tame(html: &str) -> String {
+    const NEVER: [&str; 16] = ["link", "base", "meta", "script", "iframe", "frame", "frameset", "object", "embed", "applet", "audio", "video", "source", "track", "portal", "model"];
+    let (mut tame, mut rest) = (String::with_capacity(html.len()), html);
+    while let Some(at) = rest.find('<') {
+        let (before, tag) = rest.split_at(at);
+        tame.push_str(before);
+        let name = tag[1..].trim_start_matches('/');
+        let name = &name[..name.bytes().position(|c| !c.is_ascii_alphanumeric()).unwrap_or(name.len())];
+        if !NEVER.iter().any(|never| name.eq_ignore_ascii_case(never)) {
+            tame.push('<');
+            rest = &tag[1..];
+            continue;
+        }
+        let mut quote = 0;
+        let end = tag.bytes().position(|c| {
+            match c {
+                b'"' | b'\'' if quote == 0 => quote = c,
+                _ if c == quote => quote = 0,
+                _ => (),
+            }
+            c == b'>' && quote == 0
+        });
+        rest = end.or_else(|| tag.find('>')).map_or("", |end| &tag[end + 1..]);
+    }
+    tame.push_str(rest);
+    tame
+}
+
 /// The bytes of a picture that a mail holds in its own address, as `data:image/png;base64,…`.
 pub fn inside(address: &str) -> Option<Vec<u8>> {
     let (about, code) = address.strip_prefix("data:")?.split_once(',')?;
@@ -68,6 +98,23 @@ mod tests {
         let high = |html: String| boxes(&html, 300.0, Tag::Img).0;
         assert_eq!(high(format!("{NEW}{OLD}<table cellpadding=0 cellspacing=0><tr><td>{picture}</table>")), high(format!("{NEW}<table cellpadding=0 cellspacing=0><tr><td>{picture}</table>")));
         assert_ne!(high(format!("{OLD}<table cellpadding=0 cellspacing=0><tr><td>{picture}</table>")), high(format!("{NEW}<table cellpadding=0 cellspacing=0><tr><td>{picture}</table>")));
+    }
+
+    #[test]
+    fn a_browser_gets_nothing_that_fetches() {
+        let mail = "<p>a &lt;b</p><LINK rel=preconnect href='//x.example/>'><base href=//x.example><b>c</b></script><img src=a.png><link <i>d</i>";
+        assert_eq!(tame(mail), "<p>a &lt;b</p><b>c</b><img src=a.png>d</i>");
+        assert_eq!(tame("1 < 2 <"), "1 < 2 <");
+    }
+
+    #[test]
+    fn no_mail_is_endless() {
+        for style in ["height:1e39px", "height:99999999999999999999999px", "line-height:inf", "font-size:1e30em", "width:calc(9e30% + 1px)", "margin:-1e38px", "padding:nan 9e37in"] {
+            let nested = format!("<div style='{style}'>a").repeat(40);
+            let mut fonts = Fonts::new(Box::new(Plain));
+            let scene = scene::Scene::new(&format!("{NEW}{nested}"), 300.0, &mut fonts, &Sizes::default());
+            assert!((0.0..=style::MOST).contains(&scene.height), "{style}: {}", scene.height);
+        }
     }
 
     #[test]

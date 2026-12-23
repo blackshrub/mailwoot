@@ -232,7 +232,13 @@ impl Shown {
         names.dedup();
         for label in &names {
             let on = labels.contains(label);
-            let Some(row) = change(step, self.mail.id, label)?.filter(|row| row.at > 0 && row.at < due && !row.lost && !row.done && row.want != on) else {
+            let row = change(step, self.mail.id, label)?;
+            // So soon after the last of several calls this can still be how it was before them. That it looks like the wish proves nothing, and
+            // a later look decides.
+            if row.as_ref().is_some_and(|row| row.loose && row.at > 0 && row.at >= due && !row.done && row.want == on) {
+                continue;
+            }
+            let Some(row) = row.filter(|row| row.at > 0 && row.at < due && !row.lost && !row.done && row.want != on) else {
                 self.server(step, label, on)?;
                 continue;
             };

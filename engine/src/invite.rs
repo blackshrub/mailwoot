@@ -200,10 +200,10 @@ fn zones(lines: &[Line]) -> Vec<(String, Vec<Half>)> {
                         "TZOFFSETTO" => half.shift = shift(line.value).unwrap_or(0),
                         "RRULE" => for rule in line.value.split(';').filter_map(|rule| rule.split_once('=')) {
                             match rule {
-                                ("BYMONTH", month) => half.month = month.parse().unwrap_or(0),
+                                ("BYMONTH", month) => half.month = month.parse().ok().filter(|month| (1..=12).contains(month)).unwrap_or(0),
                                 ("BYDAY", day) if day.len() > 2 && day.is_ascii() => {
                                     let (nth, name) = day.split_at(day.len() - 2);
-                                    half.day = nth.parse().ok().zip(WEEK.iter().position(|one| *one == name).map(|n| n as i64));
+                                    half.day = nth.parse().ok().filter(|nth: &i64| *nth != 0 && nth.abs() <= 5).zip(WEEK.iter().position(|one| *one == name).map(|n| n as i64));
                                 }
                                 _ => {}
                             }

@@ -1,6 +1,7 @@
 //! usage: tools/trial.sh <runs> [first seed]   or   trial trace <seed>
 //! Each run is a person who sorts and sends mail while the connection breaks and the program is killed. At the end the mails on this side, the
 //! mails at Gmail and what the person did must agree, and every mail must have gone out exactly once.
+mod fuzz;
 mod gmail;
 mod mime;
 mod serve;
@@ -255,7 +256,8 @@ fn run(seed: u64, dir: &Path, trace: bool) -> Report {
             if phone {
                 expect = seen.iter().map(|(id, (_, labels))| (*id, labels.clone())).collect();
             }
-            let ids: Vec<u64> = seen.keys().copied().filter(|id| !seen[id].1.contains("DRAFT")).collect();
+            // A draft that was replaced can still be in an old answer of Gmail. It is a draft for the person, whatever the store says until it is gone.
+            let ids: Vec<u64> = seen.keys().copied().filter(|id| !seen[id].1.contains("DRAFT") && !expect[id].contains("DRAFT")).collect();
             match r.below(10) {
                 0 => {
                     let marker = format!("mail-{}@mail.example", posts.len());
@@ -335,7 +337,8 @@ fn run(seed: u64, dir: &Path, trace: bool) -> Report {
                     // The list shows the click at once.
                     let shown = kept(&path);
                     if !phone && chosen.iter().any(|id| shown[id].1.iter().filter(|l| !l.starts_with("Label_")).ne(expect[id].iter().filter(|l| !l.starts_with("Label_")))) {
-                        report.bad.push(format!("a click does not show: {action:?}"));
+                        let off: Vec<_> = chosen.iter().map(|id| format!("{id:x} is {:?}, was {:?}, not {:?}", shown[id].1, seen[id].1, expect[id])).collect();
+                        report.bad.push(format!("a click does not show at {:.1}: {action:?} {}", (now - 1_800_000_000_000) as f64 / 1000.0, off.join("; ")));
                     }
                 }
                 _ => {}
@@ -440,6 +443,19 @@ fn main() {
     if args.first().is_some_and(|a| a == "serve") {
         let number = |n: usize| args[n].parse::<u32>().expect("usage: trial serve <port> <accounts> <mails in each> [shown]");
         return serve::run(number(1) as u16, number(2).into(), number(3), args.get(4).is_some_and(|a| a == "shown"));
+    }
+    if args.first().is_some_and(|a| a == "fuzz") {
+        let number = |n: usize| args.get(n).and_then(|a| a.parse().ok()).unwrap_or(1);
+        return fuzz::run(number(1), number(2), args.get(3));
+    }
+    if args.first().is_some_and(|a| a == "door") {
+        return fuzz::door(&args[1..]);
+    }
+    if args.first().is_some_and(|a| a == "tame") {
+        return fuzz::tame(&args[1]);
+    }
+    if args.first().is_some_and(|a| a == "leaks") {
+        return fuzz::leaks(&args[1..]);
     }
     let dir: PathBuf = std::env::temp_dir().join(format!("trial-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();

@@ -166,7 +166,7 @@ impl Ground {
     fn run(&mut self, value: &str) -> Option<()> {
         let inside = value.strip_prefix("linear-gradient(")?.strip_suffix(')')?;
         let mut stops = parts(inside, b',');
-        let degrees = |text: &str| text.strip_suffix("deg")?.trim().parse::<f32>().ok();
+        let degrees = |text: &str| text.strip_suffix("deg")?.trim().parse::<f32>().ok().filter(|value| value.is_finite());
         let first = *stops.first()?;
         let mut way = 180.0;
         if let Some(turned) = degrees(first) {
@@ -191,7 +191,7 @@ impl Ground {
         for stop in stops {
             let words = parts(stop, b' ');
             let paint = color(words.first()?)?;
-            let at = words.get(1).map(|at| at.strip_suffix('%').and_then(|at| at.parse::<f32>().ok()).map(|at| at / 100.0));
+            let at = words.get(1).map(|at| at.strip_suffix('%').and_then(|at| at.parse::<f32>().ok().filter(|value| value.is_finite())).map(|at| at / 100.0));
             // A place in pixels depends on the size of the box.
             colors.push((match at { None => None, Some(at) => Some(at?) }, paint));
         }

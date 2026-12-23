@@ -74,7 +74,7 @@ const HIDDEN: f32 = 3.0;
 impl Scene {
     pub fn new(html: &str, width: f32, fonts: &mut Fonts, sizes: &Sizes) -> Self {
         super::open(html, width, fonts, sizes, |page, height, sheet| {
-            let mut walk = Walk { scene: Scene { width, height, unsure: sheet.unsure, ..Scene::default() }, sheet, sizes };
+            let mut walk = Walk { scene: Scene { width, height: height.clamp(0.0, super::style::MOST), unsure: sheet.unsure, ..Scene::default() }, sheet, sizes };
             walk.node(page, 0, (0.0, 0.0), NONE, 1.0);
             let mut scene = walk.scene;
             scene.text = std::mem::take(&mut page.buf);

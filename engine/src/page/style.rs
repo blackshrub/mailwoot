@@ -5,6 +5,20 @@ use super::text::family;
 use foldhash::fast::FixedState;
 use hashbrown::HashMap;
 
+/// No length is larger, as in a browser. A mail that asks for more would otherwise end up endlessly high, and no window can hold that.
+pub const MOST: f32 = 33_554_432.0;
+/// The same for letters.
+const TALLEST: f32 = 10_000.0;
+
+fn most(value: f32) -> f32 {
+    value.clamp(-MOST, MOST)
+}
+
+/// A number as a mail may write it. `inf` and `nan` are words there.
+pub(super) fn number(text: &str) -> Option<f32> {
+    text.parse::<f32>().ok().filter(|value| value.is_finite()).map(most)
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Len {
     Auto,
@@ -16,7 +30,7 @@ impl Len {
         match self {
             Len::Auto => None,
             Len::Px(v) => Some(v),
-            Len::Mix(p, v) => Some(p * of + v),
+            Len::Mix(p, v) => Some(most(p * of + v)),
         }
     }
     pub fn or0(self, of: f32) -> f32 {
@@ -333,7 +347,7 @@ fn media(q: &str, w: f32) -> bool {
                     let p = p.trim_matches(['(', ')', ' ']);
                     let (n, v) = p.split_once(':').unwrap_or((p, ""));
                     let v = v.trim();
-                    let px = v.trim_end_matches("px").trim_end_matches("em").trim().parse::<f32>().unwrap_or(0.0) * if v.ends_with("em") { 16.0 } else { 1.0 };
+                    let px = number(v.trim_end_matches("px").trim_end_matches("em").trim()).unwrap_or(0.0) * if v.ends_with("em") { 16.0 } else { 1.0 };
                     match n.trim() {
                         "max-width" | "max-device-width" => w <= px,
                         "min-width" | "min-device-width" => w >= px,
@@ -760,9 +774,9 @@ fn len(v: &str, em: f32, vw: f32) -> Option<Len> {
         return Some(Len::Auto);
     }
     let end = v.bytes().position(|c| !(c.is_ascii_digit() || matches!(c, b'.' | b'-' | b'+'))).unwrap_or(v.len());
-    let n: f32 = match v[..end].parse() {
-        Ok(n) => n,
-        Err(_) => {
+    let n = match number(&v[..end]) {
+        Some(n) => n,
+        None => {
             let inner = v.strip_prefix("calc(")?.strip_suffix(')')?;
             let (mut p, mut x) = (0.0, 0.0);
             let mut sign = 1.0;
@@ -780,7 +794,7 @@ fn len(v: &str, em: f32, vw: f32) -> Option<Len> {
                     },
                 }
             }
-            return Some(Len::Mix(p, x));
+            return Some(Len::Mix(most(p), most(x)));
         }
     };
     Some(match v[end..].trim() {
@@ -793,7 +807,7 @@ fn len(v: &str, em: f32, vw: f32) -> Option<Len> {
         }
         "%" => Len::Mix(n / 100.0, 0.0),
         u => Len::Px(
-            n * match u.to_ascii_lowercase().as_str() {
+            most(n * match u.to_ascii_lowercase().as_str() {
                 "px" => 1.0,
                 "em" => em,
                 "rem" => 16.0,
@@ -806,7 +820,7 @@ fn len(v: &str, em: f32, vw: f32) -> Option<Len> {
                 "mm" => 3.78,
                 "pc" => 16.0,
                 _ => return None,
-            },
+            }),
         ),
     })
 }
@@ -925,7 +939,7 @@ fn apply(s: &mut Style, up: &Style, d: &Decl, vw: f32, unsure: &mut bool, ground
         }
         "visibility" => set!(unseen, Some(!eq(v, "visible"))),
         "opacity" => {
-            if let Ok(o) = v.parse() {
+            if let Some(o) = number(v) {
                 s.opacity = o
             }
         }
@@ -992,7 +1006,7 @@ fn apply(s: &mut Style, up: &Style, d: &Decl, vw: f32, unsure: &mut bool, ground
             lh,
             if eq(v, "normal") {
                 Some(LineH::Normal)
-            } else if let Ok(x) = v.parse::<f32>() {
+            } else if let Some(x) = number(v) {
                 Some(LineH::Num(x))
             } else {
                 match len(v, em, vw) {
@@ -1128,8 +1142,8 @@ fn apply(s: &mut Style, up: &Style, d: &Decl, vw: f32, unsure: &mut bool, ground
             s.dir_col = v.contains("column");
             s.wrap = v.contains("wrap") && !v.contains("nowrap");
         }
-        "flex-grow" => s.grow = v.parse().unwrap_or(0.0),
-        "flex-shrink" => s.shrink = v.parse().unwrap_or(1.0),
+        "flex-grow" => s.grow = number(v).unwrap_or(0.0),
+        "flex-shrink" => s.shrink = number(v).unwrap_or(1.0),
         "flex-basis" => s.basis = len(v, em, vw).unwrap_or(Len::Auto),
         "order" => s.order = v.parse().unwrap_or(0),
         "flex" => {
@@ -1138,7 +1152,7 @@ fn apply(s: &mut Style, up: &Style, d: &Decl, vw: f32, unsure: &mut bool, ground
                 ["none"] => (s.grow, s.shrink, s.basis) = (0.0, 0.0, Len::Auto),
                 ["auto"] => (s.grow, s.shrink, s.basis) = (1.0, 1.0, Len::Auto),
                 _ => {
-                    let nums: Vec<f32> = t.iter().filter_map(|x| x.parse().ok()).collect();
+                    let nums: Vec<f32> = t.iter().filter_map(|x| number(x)).collect();
                     s.grow = *nums.first().unwrap_or(&1.0);
                     s.shrink = *nums.get(1).unwrap_or(&1.0);
                     s.basis = t.iter().find_map(|x| if x.parse::<f32>().is_ok() { None } else { len(x, em, vw) }).unwrap_or(Len::Px(0.0));
@@ -1265,7 +1279,7 @@ fn border(s: &mut Style, i: usize, v: &str, width: &dyn Fn(&str) -> Option<f32>,
 fn attr_len(v: &str) -> Option<Len> {
     let v = v.trim();
     let end = v.bytes().position(|c| !c.is_ascii_digit() && c != b'.').unwrap_or(v.len());
-    let n: f32 = v[..end].parse().ok()?;
+    let n = number(&v[..end])?;
     Some(if v[end..].starts_with('%') { Len::Mix(n / 100.0, 0.0) } else { Len::Px(n) })
 }
 
@@ -1408,6 +1422,7 @@ pub fn styles<'a>(d: &Dom<'a>, sheet: &mut Sheet<'a>, vw: f32) -> Vec<Style> {
                 x => x,
             };
         }
+        s.size = s.size.clamp(0.0, TALLEST);
         out.push(s);
     }
     sheet.unsure |= unsure;
@@ -1571,7 +1586,7 @@ fn usual(d: &Dom, n: u32, s: &mut Look, up: &Look, out: &[Look]) {
                 && b.trim() != "0"
             {
                 s.solid = [true; 4];
-                s.border = [b.trim().parse().unwrap_or(1.0); 4];
+                s.border = [number(b.trim()).unwrap_or(1.0); 4];
                 s.border_c = [Some([128, 128, 128, 255]); 4];
             }
         }
@@ -1608,7 +1623,7 @@ fn usual(d: &Dom, n: u32, s: &mut Look, up: &Look, out: &[Look]) {
         }
         Img => {
             s.border = [0.0; 4];
-            if let Some(b) = a("border").and_then(|b| b.trim().parse::<f32>().ok()).filter(|b| *b > 0.0) {
+            if let Some(b) = a("border").and_then(|b| number(b.trim())).filter(|b| *b > 0.0) {
                 s.solid = [true; 4];
                 s.border = [b; 4];
             }
