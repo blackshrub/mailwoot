@@ -94,8 +94,10 @@ const TABLES: &str = "
     -- The person's own labels and Gmail's categories. What has a bit in `flags` is not in here.
     CREATE TABLE labels (id INTEGER PRIMARY KEY, account INTEGER NOT NULL, gmail TEXT NOT NULL, name TEXT NOT NULL, UNIQUE (account, gmail));
     -- Mails at Gmail that are not here yet, or have to be looked at again. The lowest rank comes first.
-    CREATE TABLE unfetched (account INTEGER NOT NULL, gmail INTEGER NOT NULL, rank INTEGER NOT NULL, PRIMARY KEY (account, gmail)) WITHOUT ROWID;
+    -- `thread` is the conversation, 0 when it is not known or the mail has to be fetched without the others.
+    CREATE TABLE unfetched (account INTEGER NOT NULL, gmail INTEGER NOT NULL, rank INTEGER NOT NULL, thread INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (account, gmail)) WITHOUT ROWID;
     CREATE INDEX next_fetch ON unfetched (account, rank);
+    CREATE INDEX talks ON unfetched (account, thread);
     -- What the person changed and Gmail has not confirmed. `mails` already shows it, `server` is what Gmail had, NULL when that is unsure.
     CREATE TABLE changes (
         mail INTEGER NOT NULL REFERENCES mails (id) ON DELETE CASCADE,
@@ -150,7 +152,7 @@ const TABLES: &str = "
     CREATE TABLE unproven (mail INTEGER PRIMARY KEY REFERENCES mails (id) ON DELETE CASCADE);
     -- Mails whose words are not safely in the word index yet.
     CREATE TABLE unread_words (mail INTEGER PRIMARY KEY REFERENCES mails (id) ON DELETE CASCADE);
-    PRAGMA user_version = 7;";
+    PRAGMA user_version = 8;";
 
 /// From the first version to the second: mails that are still being written.
 const DRAFTS: &str = "ALTER TABLE outbox ADD COLUMN wish INTEGER NOT NULL DEFAULT 0;
@@ -181,6 +183,12 @@ const EVENTS: &str = "CREATE TABLE events (mail INTEGER PRIMARY KEY REFERENCES m
     CREATE INDEX absent ON events (mail) WHERE calendar = '';
     INSERT INTO events SELECT mail, '', '', 0 FROM heads WHERE files LIKE '%.ics%';
     PRAGMA user_version = 7;";
+
+/// To the eighth: whole conversations at once. The list of what is still to come is read again, because it names the conversations.
+const TALKS: &str = "ALTER TABLE unfetched ADD COLUMN thread INTEGER NOT NULL DEFAULT 0;
+    CREATE INDEX talks ON unfetched (account, thread);
+    UPDATE accounts SET listing = '' WHERE ifnull(listing, '') != 'compare' AND id IN (SELECT account FROM unfetched);
+    PRAGMA user_version = 8;";
 
 /// As a number in the store.
 const SAID: [Said; 4] = [Said::Nothing, Said::Yes, Said::Maybe, Said::No];
@@ -219,12 +227,12 @@ impl Store {
         db.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON; PRAGMA mmap_size = 268435456;")?;
         match db.pragma_query_value(None, "user_version", |row| row.get(0))? {
             0 => db.execute_batch(&format!("BEGIN; {TABLES} {TABLE} COMMIT;"))?,
-            1 => db.execute_batch(&format!("BEGIN; {DRAFTS} {LATER} {UNPROVEN} {LISTS} {WAITING} {EVENTS} {TABLE} COMMIT;"))?,
-            2 => db.execute_batch(&format!("BEGIN; {LATER} {UNPROVEN} {LISTS} {WAITING} {EVENTS} {TABLE} COMMIT;"))?,
-            3 => db.execute_batch(&format!("BEGIN; {UNPROVEN} {LISTS} {WAITING} {EVENTS} {TABLE} COMMIT;"))?,
-            4 => db.execute_batch(&format!("BEGIN; {LISTS} {WAITING} {EVENTS} {TABLE} COMMIT;"))?,
-            5 => db.execute_batch(&format!("BEGIN; {WAITING} {EVENTS} {TABLE} COMMIT;"))?,
-            6 => db.execute_batch(&format!("BEGIN; {EVENTS} {TABLE} COMMIT;"))?,
+            1 => db.execute_batch(&format!("BEGIN; {DRAFTS} {LATER} {UNPROVEN} {LISTS} {WAITING} {EVENTS} {TALKS} {TABLE} COMMIT;"))?,
+            2 => db.execute_batch(&format!("BEGIN; {LATER} {UNPROVEN} {LISTS} {WAITING} {EVENTS} {TALKS} {TABLE} COMMIT;"))?,
+            3 => db.execute_batch(&format!("BEGIN; {UNPROVEN} {LISTS} {WAITING} {EVENTS} {TALKS} {TABLE} COMMIT;"))?,
+            4 => db.execute_batch(&format!("BEGIN; {LISTS} {WAITING} {EVENTS} {TALKS} {TABLE} COMMIT;"))?,
+            5 => db.execute_batch(&format!("BEGIN; {WAITING} {EVENTS} {TALKS} {TABLE} COMMIT;"))?,
+            6 => db.execute_batch(&format!("BEGIN; {EVENTS} {TALKS} {TABLE} COMMIT;"))?,
             7 => db.execute_batch(&format!("BEGIN; {TABLE} COMMIT;"))?,
             8 => {}
             newer => return Err(rusqlite::Error::IntegralValueOutOfRange(0, newer)),
@@ -440,7 +448,7 @@ impl Store {
             for (n, gmail) in found.iter().enumerate() {
                 new += step
                     .prepare_cached(
-                        "INSERT INTO unfetched SELECT ?1, ?2, ?3 WHERE NOT EXISTS (SELECT 1 FROM mails WHERE account = ?1 AND gmail = ?2)
+                        "INSERT INTO unfetched SELECT ?1, ?2, ?3, 0 WHERE NOT EXISTS (SELECT 1 FROM mails WHERE account = ?1 AND gmail = ?2)
                          ON CONFLICT DO UPDATE SET rank = min(rank, excluded.rank)",
                     )?
                     .execute(params![account, gmail.cast_signed(), (after + n) as i64 - WANTED])?;
@@ -702,10 +710,14 @@ mod tests {
         let store = Store::open(&path).unwrap();
         store.0.execute_batch("ALTER TABLE outbox DROP COLUMN wish; ALTER TABLE outbox DROP COLUMN version; ALTER TABLE outbox DROP COLUMN known; ALTER TABLE outbox DROP COLUMN remind; PRAGMA user_version = 1;
             DROP TABLE later; DROP TABLE leave; DROP TABLE unproven; DROP TABLE wait; DROP TABLE events; DROP TABLE bring;
+            DROP INDEX talks; ALTER TABLE unfetched DROP COLUMN thread;
+            INSERT INTO accounts (id, name, address, color) VALUES (1, 'a', 'a@mail.example', 0); INSERT INTO unfetched VALUES (1, 7, 7);
             INSERT INTO outbox (account, after, marker, raw, thread) VALUES (1, 0, 'old@mail.example', x'41', '');").unwrap();
         drop(store);
         let mut store = Store::open(&path).unwrap();
         let written = |marker| crate::outbox::Written { account: 1, raw: b"B", marker, thread: None, old: false, remind: 0 };
+        // What is still to come is listed again, now with its conversations.
+        assert_eq!(store.0.query_row("SELECT listing, thread FROM accounts JOIN unfetched ON account = id", [], |row| Ok((row.get(0)?, row.get(1)?))), Ok((String::new(), 0)));
         // The mail that waited is still to be sent, and a draft has room beside it.
         assert_eq!(store.0.query_row("SELECT wish FROM outbox", [], |row| row.get(0)), Ok(0));
         assert_eq!(store.write(&written("new@mail.example"), None).unwrap(), Some(2));

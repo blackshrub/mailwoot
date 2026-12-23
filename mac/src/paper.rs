@@ -17,7 +17,7 @@ use crate::composer::{self, Start};
 use crate::deed::{self, Deed};
 use crate::draw::{Color, Font, Pen, Theme, rect, themed};
 use crate::files::{self, Want};
-use crate::mails::{INBOX_TAG, Letter, Meeting, Tags, Talk, Warning};
+use crate::mails::{INBOX_TAG, Leaving, Letter, Meeting, Tags, Talk, Warning};
 use crate::pages::Page;
 use crate::reader;
 use crate::scenes::{self, Spot};
@@ -130,6 +130,14 @@ fn copy(code: &str) -> String {
     format!("Copy {code}")
 }
 
+fn leaving(how: Leaving) -> &'static str {
+    match how {
+        Leaving::No => "Unsubscribe",
+        Leaving::Now => "Unsubscribing\u{2026}",
+        Leaving::Done => "Unsubscribed",
+    }
+}
+
 fn reminder(when: &str) -> String {
     format!("Reminder: {when}  \u{d7}")
 }
@@ -145,7 +153,10 @@ fn corner(t: &Theme, part: &Part, wide: f64, y: f64) -> Corner {
     let code = part.letter.code.as_ref().map(|code| pill(&copy(code)));
     let waits = part.letter.waits.as_ref().map(|when| pill(&reminder(when)));
     let images = part.hides().then(|| pill("Load Images"));
-    let (block, leave) = if part.letter.list && wide > ROOMY { (Some(pill("Block")), Some(pill("Unsubscribe"))) } else { (None, None) };
+    let (block, leave) = match part.letter.list {
+        Some(how) if wide > ROOMY => (Some(pill("Block")), Some(pill(leaving(how)))),
+        _ => (None, None),
+    };
     Corner { more, code, waits, images, block, leave, reply: rect(x - 44.0, y + 1.0, 28.0, 28.0) }
 }
 
@@ -228,6 +239,8 @@ pub struct State {
     /// Chosen text: which part, where the choosing began and where it is now.
     chosen: Cell<Option<(usize, Spot, Spot)>>,
     held: Cell<bool>,
+    /// Where the button went down, and whether the hand has clearly moved since.
+    from: Cell<NSPoint>,
     moved: Cell<bool>,
     web: OnceCell<Retained<Web>>,
     /// The mail whose first picture on the screen has not been told yet.
@@ -325,6 +338,7 @@ define_class!(
                 return state.touch.down(self, Some(press));
             }
             let had = state.chosen.take().is_some();
+            state.from.set(at);
             state.moved.set(false);
             state.held.set(true);
             if let Some((part, spot, on)) = self.text(at) {
@@ -349,8 +363,13 @@ define_class!(
         fn mouse_dragged(&self, event: &NSEvent) {
             let state = self.ivars();
             let Some((part, from, last)) = state.chosen.get().filter(|_| state.held.get()) else { return };
-            self.autoscroll(event);
             let at = self.at(event);
+            // A finger is never quite still. Until it has clearly moved this is a click, and a link opens.
+            let (start, far) = (state.from.get(), |a: f64, b: f64| (a - b).abs() > 4.0);
+            if !state.moved.get() && !far(at.x, start.x) && !far(at.y, start.y) {
+                return;
+            }
+            self.autoscroll(event);
             let spot = {
                 let parts = state.parts.borrow();
                 parts[part].page.as_ref().and_then(|page| scenes::nearest(page, at.x - SIDE, at.y - parts[part].text_top()))
@@ -484,16 +503,21 @@ define_class!(
 const FILE_MENU: [(&str, Want); 5] = [("Open", Want::Open), ("Quick Look", Want::Look), ("Save to Downloads", Want::Save), ("Save As\u{2026}", Want::SaveAs), ("Save All to Downloads", Want::SaveAll)];
 
 fn open(address: &str) {
-    let address = &*guard::clean(address);
-    let small = address.to_ascii_lowercase();
-    if small.starts_with("mailto:") {
+    let address = &*guard::whole(&guard::clean(address));
+    if address.get(..7).is_some_and(|kind| kind.eq_ignore_ascii_case("mailto:")) {
         return composer::write_to(address);
     }
-    if ["http:", "https:"].iter().any(|kind| small.starts_with(kind))
-        && let Some(url) = NSURL::URLWithString(&NSString::from_str(address))
-    {
-        NSWorkspace::sharedWorkspace().openURL(&url);
+    if !open_page(address) {
+        // Silence would look as if the click was lost.
+        crate::toast::show("This link does not lead anywhere", None, 5.0);
     }
+}
+
+/// Opens an address outside the app, if it is of a kind that a mail may open.
+pub fn open_page(address: &str) -> bool {
+    let kind = address.split(':').next().unwrap_or_default().to_ascii_lowercase();
+    ["http", "https", "tel", "sms", "facetime", "webcal"].contains(&&*kind)
+        && NSURL::URLWithString(&NSString::from_str(address)).or_else(|| NSURL::URLWithString(&NSString::from_str(&guard::escaped(address)))).is_some_and(|url| NSWorkspace::sharedWorkspace().openURL(&url))
 }
 
 pub fn keep(text: &str) {
@@ -553,6 +577,11 @@ impl Paper {
         let press = self.ivars().press.borrow();
         let (area, _) = press.iter().find(|(_, press)| is(press))?;
         Some(self.convertPoint_toView(NSPoint::new(area.origin.x + area.size.width / 2.0, area.origin.y + area.size.height / 2.0), None))
+    }
+
+    /// Whether a mail says that its list was left.
+    pub fn has_left(&self) -> bool {
+        self.ivars().parts.borrow().iter().any(|part| part.letter.list == Some(Leaving::Done))
     }
 
     /// The same for a link in the mail that the web view shows.
@@ -651,6 +680,17 @@ impl Paper {
     /// The answer to an invitation shows at once, before it is kept or sent.
     pub fn say(&self, mail: u32, said: Said) {
         self.ivars().parts.borrow_mut().iter_mut().filter(|part| part.letter.id == mail).for_each(|part| if let Some(meeting) = &mut part.letter.meeting { meeting.said = said });
+        self.setNeedsDisplay(true);
+    }
+
+    /// The person leaves a list, or has left it: the mails of that sender say so.
+    pub fn leaves(&self) {
+        crate::with_mails(|mails| {
+            for part in self.ivars().parts.borrow_mut().iter_mut().filter(|part| part.letter.list.is_some()) {
+                part.letter.list = Some(mails.left(part.letter.id));
+            }
+        });
+        self.place(false);
         self.setNeedsDisplay(true);
     }
 
@@ -791,7 +831,8 @@ impl Paper {
                     press.extend(corner.waits.map(|area| (area, Press::Unremind(id))));
                     press.extend(corner.images.map(|area| (area, Press::Images(id))));
                     press.extend(corner.block.map(|area| (area, Press::Block(id))));
-                    press.extend(corner.leave.map(|area| (area, Press::Leave(id))));
+                    // While it goes on, and once it is done, the words are no button.
+                    press.extend(corner.leave.filter(|_| part.letter.list == Some(Leaving::No)).map(|area| (area, Press::Leave(id))));
                     let room = room_for_names(t, part, wide);
                     let long = t.note.width(&part.letter.to);
                     part.head = HEAD;
@@ -1276,6 +1317,9 @@ impl Paper {
                         state.touch.draw(pen, t, n, area, 14.0);
                         pen.text(&t.label, &t.accent, words, area.origin.x + 13.0, area.origin.y, area.size.height, area.size.width);
                     }
+                }
+                if let (Some(area), Some(how)) = (corner.leave, letter.list.filter(|how| *how != Leaving::No)) {
+                    pen.text(&t.label, &t.faint, leaving(how), area.origin.x + 13.0, area.origin.y, area.size.height, area.size.width);
                 }
                 if let Some(warning) = &letter.warning {
                     let top = y + part.head - part.card - part.warn;

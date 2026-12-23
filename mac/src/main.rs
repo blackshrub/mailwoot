@@ -129,11 +129,9 @@ impl Window {
             Some("Offline".to_string())
         } else if doing.bringing > 0 {
             Some(format!("Importing mail, {} of {}", grouped(doing.brought), grouped(doing.bringing)))
-        } else if is_coming(doing) {
-            Some(match doing.listing {
-                true => format!("Getting your mail, {} so far", grouped(doing.here)),
-                false => format!("Getting your mail, {} of {}", grouped(doing.here), grouped(doing.here + doing.left)),
-            })
+        } else if is_coming(doing) && self.list.len() == 0 {
+            // Older mail comes in for hours, and nobody has to watch that. Settings tells how far it is.
+            Some("Getting your mail".into())
         } else if doing.checking {
             Some("Checking for mail\u{2026}".into())
         } else {
@@ -332,6 +330,16 @@ thread_local! {
 /// Whether so much is still to come that the person should know. A few mails are here before anybody has read about them.
 fn is_coming(doing: Doing) -> bool {
     doing.listing || doing.left > 50
+}
+
+/// How much of the mail is here, as long as older mail still comes in.
+fn still_coming() -> Option<String> {
+    let doing = DOING.get();
+    let here = grouped(doing.here);
+    is_coming(doing).then(|| {
+        let far = if doing.listing { format!("{here} messages are on this Mac so far.") } else { format!("{here} of {} messages are on this Mac.", grouped(doing.here + doing.left)) };
+        format!("{far} The rest comes in the background, newest first. Search finds all of it now.")
+    })
 }
 
 /// The number as Americans write it, 52,000.

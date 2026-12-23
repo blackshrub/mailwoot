@@ -3,7 +3,7 @@
 //! Nothing here touches the network or a clock. `next` gives the next call to make, `answer` takes what came back, and everything that must
 //! survive is on disk before a call goes out. The program may end at any point and goes on from there. That also makes it possible to try it
 //! thousands of times against an invented Gmail that loses answers.
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use rusqlite::{OptionalExtension, Result, Transaction, params};
 use serde::Deserialize;
@@ -80,6 +80,8 @@ enum Job {
     Compare,
     Pass,
     Get(u64),
+    /// These mails of one conversation, all in one answer.
+    Together(Vec<u64>),
     Look(u32),
     Change(Send),
     Post(Box<Out>, Ask),
@@ -93,8 +95,11 @@ enum Job {
 const UNITS: f64 = 6000.0;
 /// Fetching old mail stops at this rest, so that the person never waits for it.
 const SPARE: f64 = 1500.0;
-/// Mails on their way at the same time.
+/// Answers with whole mails on their way at the same time, and so many of them with a whole conversation, because those can be large.
 const FETCHES: usize = 8;
+const TALKS: usize = 2;
+/// One mail costs 60 units and a whole conversation 120, so from three mails on the conversation is the cheaper one.
+const MANY: i64 = 3;
 /// The same for mails from other programs, and so many bytes of them. A larger one goes alone.
 const UPS: usize = 4;
 const LOAD: u64 = 8 << 20;
@@ -155,7 +160,8 @@ struct Compare {
     /// 0 for the list of all mails, then one for each label.
     step: usize,
     page: Option<String>,
-    all: BTreeSet<u64>,
+    /// Each with its conversation.
+    all: BTreeMap<u64, u64>,
     has: HashMap<u64, Vec<String>>,
 }
 
@@ -218,10 +224,15 @@ fn read<'a, T: Default + Deserialize<'a>>(body: &'a [u8]) -> Option<T> {
     serde_json::from_slice(body).ok()
 }
 
-/// Puts a mail on the list of what to fetch. A lower rank comes first.
-fn fetch(step: &Transaction, account: u16, gmail: u64, rank: i64) -> Result<()> {
-    step.prepare_cached("INSERT INTO unfetched VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET rank = min(rank, excluded.rank)")?
-        .execute(params![account, gmail.cast_signed(), rank]).map(|_| ())
+/// Puts a mail on the list of what to fetch. A lower rank comes first. `thread` is its conversation, or 0 when that is not known.
+fn fetch(step: &Transaction, account: u16, gmail: u64, rank: i64, thread: u64) -> Result<()> {
+    step.prepare_cached("INSERT INTO unfetched VALUES (?, ?, ?, ?) ON CONFLICT DO UPDATE SET rank = min(rank, excluded.rank), thread = max(thread, excluded.thread)")?
+        .execute(params![account, gmail.cast_signed(), rank, thread.cast_signed()]).map(|_| ())
+}
+
+/// From now on this mail is fetched without the others of its conversation.
+fn alone(step: &Transaction, account: u16, gmail: u64) -> Result<()> {
+    step.prepare_cached("UPDATE unfetched SET thread = 0 WHERE account = ? AND gmail = ?")?.execute(params![account, gmail.cast_signed()]).map(|_| ())
 }
 
 fn fetched(step: &Transaction, account: u16, gmail: u64) -> Result<()> {
@@ -322,11 +333,13 @@ impl Sync {
         if let Some(call) = self.next_bring(store, now)? {
             return Ok(Some(call));
         }
-        if self.fetching.len() >= FETCHES {
+        let underway = self.open.values().filter(|job| matches!(job, Job::Get(_) | Job::Together(_))).count();
+        if underway >= FETCHES {
             return Ok(None);
         }
-        let mut waiting = store.0.prepare_cached("SELECT gmail, rank FROM unfetched WHERE account = ? ORDER BY rank LIMIT 20")?;
-        let waiting = waiting.query_map([self.account], |row| Ok((row.get::<_, i64>(0)?.cast_unsigned(), row.get::<_, i64>(1)?)))?.collect::<Result<Vec<_>>>()?;
+        // One more than are on their way, so that there is one that is not, if there is any.
+        let mut waiting = store.0.prepare_cached("SELECT gmail, rank, thread FROM unfetched WHERE account = ? ORDER BY rank LIMIT ?")?;
+        let waiting = waiting.query_map(params![self.account, self.fetching.len() as i64 + 1], |row| Ok((row.get::<_, i64>(0)?.cast_unsigned(), row.get::<_, i64>(1)?, row.get::<_, i64>(2)?)))?.collect::<Result<Vec<_>>>()?;
         if waiting.is_empty() && self.open.is_empty() {
             let until = self.pass.due.min(checked);
             let busy = format!("SELECT EXISTS (SELECT 1 FROM changes) OR EXISTS (SELECT 1 FROM outbox WHERE {}) OR EXISTS (SELECT 1 FROM bring WHERE step <= {})", outbox::WAITING, bring::GOING);
@@ -334,11 +347,22 @@ impl Sync {
                 self.idle = (until, store.writes());
             }
         }
-        let next = waiting.into_iter().find(|(gmail, rank)| !self.fetching.contains(gmail) && (*rank < 0 || self.units > SPARE));
-        Ok(next.map(|(gmail, _)| {
-            self.fetching.insert(gmail);
-            self.call(Job::Get(gmail), 60.0, Method::Get, format!("messages/{gmail:x}?format=full"), None)
-        }))
+        let Some((gmail, rank, thread)) = waiting.into_iter().find(|(gmail, rank, _)| !self.fetching.contains(gmail) && (*rank < 0 || self.units > SPARE)) else { return Ok(None) };
+        // Whoever waits for a mail gets it alone, which is the smaller answer.
+        if rank >= 0 && thread != 0 {
+            let mut others = store.0.prepare_cached("SELECT gmail FROM unfetched WHERE account = ? AND thread = ? AND rank < ?")?;
+            let mut others = others.query_map(params![self.account, thread, i64::MAX], |row| Ok(row.get::<_, i64>(0)?.cast_unsigned()))?.collect::<Result<Vec<_>>>()?;
+            others.retain(|gmail| !self.fetching.contains(gmail));
+            if others.len() as i64 >= MANY {
+                if self.open.values().filter(|job| matches!(job, Job::Together(_))).count() >= TALKS {
+                    return Ok(None);
+                }
+                self.fetching.extend(&others);
+                return Ok(Some(self.call(Job::Together(others), 120.0, Method::Get, format!("threads/{thread:x}?format=full"), None)));
+            }
+        }
+        self.fetching.insert(gmail);
+        Ok(Some(self.call(Job::Get(gmail), 60.0, Method::Get, format!("messages/{gmail:x}?format=full"), None)))
     }
 
     /// What Gmail said yes to before this time must show by now: it had time to, and all changes were read since.
@@ -447,7 +471,7 @@ impl Sync {
             let mut known = store.0.prepare_cached("SELECT gmail FROM labels WHERE account = ?")?;
             let mut labels = known.query_map([self.account], |row| row.get(0))?.collect::<Result<Vec<String>>>()?;
             labels.extend(changes::FLAGS.map(|(name, _)| name.into()));
-            self.compare = Some(Compare { began: now, from: history, labels, step: 0, page: None, all: BTreeSet::new(), has: HashMap::new() });
+            self.compare = Some(Compare { began: now, from: history, labels, step: 0, page: None, all: BTreeMap::new(), has: HashMap::new() });
         }
         let Some(compare) = &self.compare else { return Ok(None) };
         let label = if compare.step == 0 { String::new() } else { format!("&labelIds={}", compare.labels[compare.step - 1]) };
@@ -537,7 +561,31 @@ impl Sync {
             Job::Compare => self.compared(store, reply, now),
             Job::Get(gmail) => {
                 self.fetching.remove(&gmail);
-                self.got(store, gmail, reply, now)
+                let message = match reply {
+                    Reply::Answer(200, body) => read::<Message>(body),
+                    Reply::Answer(404, _) => return store.step(|step| gone(step, self.account, gmail, &mut self.news)),
+                    reply if reply.is_lost() || reply.is_refused_for_now() => return Ok(()),
+                    _ => None,
+                };
+                self.got(store, gmail, message, now)
+            }
+            Job::Together(asked) => {
+                self.fetching.retain(|gmail| !asked.contains(gmail));
+                if reply.is_refused_for_now() {
+                    return Ok(());
+                }
+                let mut found: HashMap<u64, Message> = match reply {
+                    Reply::Answer(200, body) => read::<Page>(body).unwrap_or_default().messages.into_iter().filter_map(|message| Some((crate::message::number(&message.id)?, message))).collect(),
+                    _ => HashMap::new(),
+                };
+                for gmail in asked {
+                    match found.remove(&gmail) {
+                        Some(message) => self.got(store, gmail, Some(message), now)?,
+                        // Only an answer about this very mail tells what is the matter with it, and one that is too long to come may come in parts.
+                        None => store.step(|step| alone(step, self.account, gmail))?,
+                    }
+                }
+                Ok(())
             }
             Job::Look(mail) => {
                 self.busy.remove(&mail);
@@ -645,7 +693,7 @@ impl Sync {
                         && by_gmail(step, account, gmail)?.is_none()
                     {
                         // The newest first, before all old mail.
-                        fetch(step, account, gmail, -now)?;
+                        fetch(step, account, gmail, -now, 0)?;
                     }
                 }
                 let mut mails: Vec<Shown> = vec![];
@@ -660,7 +708,7 @@ impl Sync {
                                     mails.len() - 1
                                 }
                                 None => {
-                                    fetch(step, account, gmail, -now)?;
+                                    fetch(step, account, gmail, -now, 0)?;
                                     continue;
                                 }
                             },
@@ -719,9 +767,9 @@ impl Sync {
             _ => return Ok(()),
         };
         store.step(|step| {
-            for (n, gmail) in page.iter().filter_map(|message| number(&message.id)).enumerate() {
+            for (n, (gmail, thread)) in page.iter().filter_map(|message| Some((number(&message.id)?, number(&message.thread_id).unwrap_or(0)))).enumerate() {
                 if by_gmail(step, self.account, gmail)?.is_none() {
-                    fetch(step, self.account, gmail, now * 1000 + n as i64)?;
+                    fetch(step, self.account, gmail, now * 1000 + n as i64, thread)?;
                 }
             }
             step.execute("UPDATE accounts SET listing = ? WHERE id = ?", params![next, self.account]).map(|_| ())
@@ -738,9 +786,9 @@ impl Sync {
             _ => None,
         };
         let (Some(page), Some(compare)) = (page, &mut self.compare) else { return Ok(()) };
-        for gmail in page.messages.iter().filter_map(|message| number(&message.id)) {
+        for (gmail, thread) in page.messages.iter().filter_map(|message| Some((number(&message.id)?, number(&message.thread_id).unwrap_or(0)))) {
             if compare.step == 0 {
-                compare.all.insert(gmail);
+                compare.all.insert(gmail, thread);
             } else {
                 compare.has.entry(gmail).or_default().push(compare.labels[compare.step - 1].clone());
             }
@@ -761,8 +809,8 @@ impl Sync {
                 let Some(mut mail) = by_gmail(step, account, *gmail)? else { continue };
                 let open: Option<bool> = step.prepare_cached("SELECT 1 FROM changes WHERE mail = ? LIMIT 1")?.query_row([mail.mail.id], |_| Ok(true)).optional()?;
                 // When it is not on the list, only an answer about this very mail counts as proof that it is gone.
-                if !compare.all.contains(gmail) || open.is_some() || mail.history > compare.from {
-                    fetch(step, account, *gmail, -now)?;
+                if !compare.all.contains_key(gmail) || open.is_some() || mail.history > compare.from {
+                    fetch(step, account, *gmail, -now, 0)?;
                     continue;
                 }
                 let has = compare.has.get(gmail).map_or(&[][..], |has| has);
@@ -776,8 +824,8 @@ impl Sync {
                     news.changed.push(mail.mail);
                 }
             }
-            for (n, gmail) in compare.all.iter().rev().filter(|gmail| !known.contains(gmail)).enumerate() {
-                fetch(step, account, *gmail, now * 1000 + n as i64)?;
+            for (n, gmail) in compare.all.iter().rev().filter(|(gmail, _)| !known.contains(gmail)).enumerate() {
+                fetch(step, account, *gmail.0, now * 1000 + n as i64, *gmail.1)?;
             }
             // Gmail can show a mail that came just before all this a little later. So the first check after the start is soon.
             step.execute("UPDATE accounts SET listing = NULL, checked = iif(checked > ?1, checked, ?1 + ?2) WHERE id = ?3", params![compare.began, CHECK, account]).map(|_| ())
@@ -786,15 +834,9 @@ impl Sync {
         Ok(())
     }
 
-    /// The whole mail.
-    fn got(&mut self, store: &mut Store, gmail: u64, reply: &Reply, now: i64) -> Result<()> {
+    /// The whole mail, or none when it cannot be read.
+    fn got(&mut self, store: &mut Store, gmail: u64, message: Option<Message>, now: i64) -> Result<()> {
         let (account, due, news) = (self.account, self.due(now), &mut self.news);
-        let message = match reply {
-            Reply::Answer(200, body) => read::<Message>(body),
-            Reply::Answer(404, _) => return store.step(|step| gone(step, account, gmail, news)),
-            reply if reply.is_lost() || reply.is_refused_for_now() => return Ok(()),
-            _ => None,
-        };
         let new_label = store.step(|step| {
             let before: i64 = step.prepare_cached("SELECT count(*) FROM labels WHERE account = ? AND name = ''")?.query_row([account], |row| row.get(0))?;
             let mut new = None;

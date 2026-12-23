@@ -26,7 +26,7 @@ use engine::invite::{self, Guest, Invite, Said, Wants};
 use engine::people::{People, addresses};
 use engine::place::{Folder, first as put_first};
 use engine::query::{self, Context, marks, search};
-use engine::store::{Account, Head, Store};
+use engine::store::{Account, Head, PATIENCE, Store};
 use engine::{Haste, haste, text, when};
 use engine::words::Words;
 use engine::bring::Brought;
@@ -153,8 +153,8 @@ pub struct Letter {
     pub unread: bool,
     /// Its pictures may be fetched from the internet.
     pub outside: bool,
-    /// It came from a list that says how to leave it.
-    pub list: bool,
+    /// It came from a list that says how to leave it, and how far that is.
+    pub list: Option<Leaving>,
     /// The person has not sent it yet.
     pub draft: bool,
     /// It lets the person in somewhere.
@@ -165,6 +165,14 @@ pub struct Letter {
     pub several: bool,
     pub warning: Option<Warning>,
     pub meeting: Option<Meeting>,
+}
+
+/// What became of the wish to leave a list.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Leaving {
+    No,
+    Now,
+    Done,
 }
 
 /// A meeting that a mail is about, as its card shows it.
@@ -398,9 +406,25 @@ impl Mails {
         mails.iter().flat_map(|mail| self.together(*mail)).flat_map(|mail| self.store.labels_of(mail.id).unwrap_or_default()).collect()
     }
 
-    /// How to leave the list that a mail came from.
-    pub fn leave(&self, mail: u32) -> Option<Leave> {
-        leave::best(&self.store.leave(mail).ok()?)
+    /// How to leave the list that a mail came from, the best way first.
+    pub fn leave(&self, mail: u32) -> Vec<Leave> {
+        self.store.leave(mail).map(|kept| leave::ways(&kept)).unwrap_or_default()
+    }
+
+    /// How far leaving is with whoever wrote this mail, for the address that it came to. A sender who still writes long after that can be told again.
+    fn leaving(&self, address: &str, account: u16, date: u32) -> Leaving {
+        let who = address.to_lowercase();
+        if crate::deed::is_leaving(&who, Some(account)) {
+            return Leaving::Now;
+        }
+        let own = self.accounts.borrow().iter().find(|own| own.id == account).map(|own| own.address.clone()).unwrap_or_default();
+        if settings::with(|settings| settings.left.iter().any(|(one, to, when)| *one == who && *to == own && date <= when.saturating_add(PATIENCE))) { Leaving::Done } else { Leaving::No }
+    }
+
+    /// The same for a mail that is open.
+    pub fn left(&self, mail: u32) -> Leaving {
+        let Ok(one) = self.store.mail(mail) else { return Leaving::No };
+        self.sender(mail).map_or(Leaving::No, |(_, address)| self.leaving(&address, one.account, one.date))
     }
 
     /// Who wrote a mail: name and address.
@@ -647,7 +671,7 @@ impl Mails {
                 preview: head.preview.clone(),
                 files: head.files.lines().map(str::to_owned).collect(),
                 unread: one.flags & UNREAD != 0,
-                list: self.leave(one.id).is_some(),
+                list: (!self.leave(one.id).is_empty()).then(|| self.leaving(&address, one.account, one.date)),
                 draft: one.flags & DRAFT != 0,
                 code: self.code_in(one, head, now),
                 waits: self.store.waits(one.id).map(|until| when::in_mail(until, now)),

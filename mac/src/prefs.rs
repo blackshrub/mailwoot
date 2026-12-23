@@ -611,6 +611,9 @@ impl Prefs {
             press(form, form.x, form.y - 6.0, false, "Sign In Again", move || crate::sign_in_to(&address));
             form.y += 36.0;
         }
+        if let Some(far) = crate::still_coming() {
+            form.say(&far, WIDE - LEFT - form.x);
+        }
         form.small("Gmail Account");
         form.column = 104.0;
         let till = WIDE - LEFT;

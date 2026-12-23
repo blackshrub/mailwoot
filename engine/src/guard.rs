@@ -35,6 +35,32 @@ pub fn clean(link: &str) -> String {
     whole
 }
 
+/// A link as people mean it: `www.shop.example/out` is a page, though it does not say so.
+pub fn whole(link: &str) -> String {
+    let link = link.trim();
+    let front = link.split(['/', '?', '#']).next().unwrap_or_default();
+    let (is_bare, names) = (!front.contains(':') || front.rsplit(':').next().is_some_and(|port| !port.is_empty() && port.bytes().all(|c| c.is_ascii_digit())), front.contains('.'));
+    match link.strip_prefix("//") {
+        Some(rest) => format!("https://{rest}"),
+        None if is_bare && names && host(link).is_some() => format!("http://{link}"),
+        None => link.into(),
+    }
+}
+
+/// The link with the signs that may not stand in one written as numbers.
+pub fn escaped(link: &str) -> String {
+    use std::fmt::Write;
+    let mut safe = String::with_capacity(link.len());
+    for c in link.chars() {
+        if c.is_ascii_graphic() && !"\"<>\\^`{|}".contains(c) {
+            safe.push(c);
+        } else {
+            c.encode_utf8(&mut [0; 4]).bytes().for_each(|byte| _ = write!(safe, "%{byte:02X}"));
+        }
+    }
+    safe
+}
+
 /// The name of the computer in a link, or in words that look like one.
 pub fn host(text: &str) -> Option<String> {
     let text = text.trim();
@@ -81,6 +107,17 @@ mod tests {
         for same in ["https://a.com", "https://a.com/x?id=5&&b", "https://a.com/#a?utm_source=1", "mailto:a@b.com?subject=utm"] {
             assert_eq!(clean(same), same);
         }
+    }
+
+    #[test]
+    fn a_link_without_a_kind_is_a_page() {
+        for (link, page) in [("www.shop.example/out?a=1", "http://www.shop.example/out?a=1"), ("//shop.example/a", "https://shop.example/a"), (" shop.example:8080/a", "http://shop.example:8080/a")] {
+            assert_eq!(whole(link), page);
+        }
+        for same in ["https://a.com/x", "mailto:a@b.com", "tel:+62", "#top", "*|UNSUB|*", "", "javascript:alert(1.5)"] {
+            assert_eq!(whole(same), same);
+        }
+        assert_eq!(escaped("https://a.com/{id}/a b|\u{e9}?x=%20"), "https://a.com/%7Bid%7D/a%20b%7C%C3%A9?x=%20");
     }
 
     #[test]

@@ -13,7 +13,7 @@ use engine::worker::{Event, Paper};
 use objc2::rc::Retained;
 use objc2::{MainThreadMarker, sel};
 use objc2_app_kit::{NSMenu, NSMenuItem};
-use objc2_foundation::{NSString, NSURL};
+use objc2_foundation::NSString;
 
 use crate::button::Pick;
 use crate::composer::{self, Start};
@@ -186,7 +186,7 @@ impl Deed {
             Move => account.is_some(),
             Leave => {
                 let mut list = false;
-                with_mails(|all| list = all.leave(mails[0]).is_some());
+                with_mails(|all| list = !all.leave(mails[0]).is_empty());
                 list
             }
             _ => true,
@@ -472,6 +472,25 @@ fn has_left(mail: u32, said: &str, name: &str) {
 thread_local! {
     /// The answer to an invitation that has not left yet: the invitation, the account, the mail, and when it leaves.
     static ANSWERED: RefCell<Option<(u32, u16, String, Instant)>> = const { RefCell::new(None) };
+    /// The senders that are being told that the person leaves, with the account that leaves, and have not answered yet.
+    static LEAVING: RefCell<Vec<(String, u16)>> = const { RefCell::new(vec![]) };
+}
+
+/// Whether this account is leaving this sender, or any account is.
+pub fn is_leaving(address: &str, account: Option<u16>) -> bool {
+    LEAVING.with_borrow(|all| all.iter().any(|(one, own)| one == address && account.is_none_or(|account| account == *own)))
+}
+
+/// The buttons say how far it is, where the person has just pressed.
+fn show_leaving(who: &(String, u16), on: bool) {
+    LEAVING.with_borrow_mut(|all| {
+        all.retain(|one| one != who);
+        if on {
+            all.push(who.clone());
+        }
+    });
+    reader::all().iter().for_each(|reader| reader.paper.leaves());
+    crate::subs::renew();
 }
 
 /// Shows and keeps what the person says to an invitation.
@@ -508,28 +527,44 @@ fn take_answer_back(mail: u32) {
 
 /// Tells the sender in the way that their mail asks for, so the mail stops for every program and not only for this one.
 pub fn leave(mail: u32) {
-    let (mut way, mut name) = (None, String::new());
+    let (mut ways, mut name, mut address, mut account) = (vec![], String::new(), String::new(), 0);
     with_mails(|mails| {
-        way = mails.leave(mail);
-        name = mails.sender(mail).map(|(name, address)| if name.is_empty() { address } else { name }).unwrap_or_default();
+        ways = mails.leave(mail);
+        (name, address) = mails.sender(mail).unwrap_or_default();
+        account = mails.about(mail).map(|(account, ..)| account).unwrap_or_default();
     });
-    match way {
-        None => {}
-        Some(Leave::Call(url)) => {
+    let who = (address.to_lowercase(), account);
+    if is_leaving(&who.0, Some(account)) {
+        return;
+    }
+    leave_by(ways, mail, if name.is_empty() { address } else { name }, who);
+}
+
+/// The first of these ways. When the sender does not take it, the next one follows by itself.
+fn leave_by(mut ways: Vec<Leave>, mail: u32, name: String, who: (String, u16)) {
+    if ways.is_empty() {
+        show_leaving(&who, false);
+        let text = if crate::is_offline() { "This Mac is offline. Try again when it is online.".into() } else { format!("{name} did not accept the wish to unsubscribe. Try again later, or block the sender.") };
+        return crate::say("You are still subscribed", &text, None);
+    }
+    match ways.remove(0) {
+        Leave::Call(url) => {
+            show_leaving(&who, true);
             toast::show(&format!("Unsubscribing from {name}\u{2026}"), None, 10.0);
             let done = move |took: bool| {
                 dispatch2::DispatchQueue::main().exec_async(move || {
                     if took {
                         has_left(mail, &format!("Unsubscribed from {name}"), &name);
+                        show_leaving(&who, false);
                     } else {
                         toast::hide();
-                        crate::say("The sender did not take it", &format!("{name} did not accept the wish to unsubscribe. Try again later, or block the sender."), None);
+                        leave_by(ways, mail, name, who);
                     }
                 });
             };
             with_mails(|mails| mails.tell(Event::Leave(url, Box::new(done))));
         }
-        Some(Leave::Mail { to, subject, text }) => {
+        Leave::Mail { to, subject, text } => {
             let mut asked = false;
             with_mails(|mails| {
                 let Some((account, ..)) = mails.about(mail) else { return };
@@ -540,14 +575,18 @@ pub fn leave(mail: u32) {
                 mails.tell(Event::Write(Paper { account, marker, raw, thread: None, old: false, remind: 0 }, Some(i64::from(when::now()) * 1000)));
                 asked = true;
             });
-            if asked {
-                has_left(mail, &format!("Asked {name} by mail to take you off the list"), &name);
+            if !asked {
+                return leave_by(ways, mail, name, who);
             }
+            has_left(mail, &format!("Asked {name} by mail to take you off the list"), &name);
+            show_leaving(&who, false);
         }
-        Some(Leave::Page(url)) => {
-            if let Some(url) = NSURL::URLWithString(&NSString::from_str(&url)) {
-                objc2_app_kit::NSWorkspace::sharedWorkspace().openURL(&url);
+        Leave::Page(url) => {
+            show_leaving(&who, false);
+            if !crate::is_offline() && crate::paper::open_page(&url) {
                 toast::show("Finish on the page that opened in your browser", None, 5.0);
+            } else {
+                leave_by(ways, mail, name, who);
             }
         }
     }

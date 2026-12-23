@@ -282,7 +282,7 @@ impl Gmail {
                 let found: Vec<u64> = self.mails.keys().rev().copied().filter(|id| *id < below && fits(id)).take(self.habits.page + 1).collect();
                 let page = &found[..found.len().min(self.habits.page)];
                 let more = (found.len() > page.len()).then(|| format!("{:x}", page[page.len() - 1]));
-                ok(json!({ "messages": page.iter().map(|id| json!({ "id": format!("{id:x}") })).collect::<Vec<_>>(), "nextPageToken": more }))
+                ok(json!({ "messages": page.iter().map(|id| json!({ "id": format!("{id:x}"), "threadId": format!("{:x}", self.mails[id].thread) })).collect::<Vec<_>>(), "nextPageToken": more }))
             }
             // A mail of another program, which nobody sends.
             (Method::Post, ["messages"]) => {

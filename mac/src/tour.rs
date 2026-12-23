@@ -120,6 +120,24 @@ fn first_of(words: &'static str) {
     });
 }
 
+/// The button of the open mail that leaves its list.
+fn leaves() -> Option<NSPoint> {
+    let mut at = None;
+    reader::with_front(|reader| at = reader.paper.spot(|press| matches!(press, crate::paper::Press::Leave(_))));
+    at
+}
+
+/// Opens one mail after the other until there is one whose list can be left.
+fn first_list() {
+    with_window(|w| { w.header.search(""); w.places.choose(START); });
+    std::thread::spawn(|| {
+        for row in 0..12 {
+            std::thread::sleep(Duration::from_millis(400));
+            DispatchQueue::main().exec_async(move || if leaves().is_none() { click(row, Held::empty()) });
+        }
+    });
+}
+
 /// The button that accepts the invitation in the open mail.
 fn coming() -> Option<NSPoint> {
     let mut at = None;
@@ -212,7 +230,7 @@ fn sent(all: &Value) -> u64 {
 
 type Step = (&'static str, fn(), Good, Of);
 
-const STEPS: [Step; 67] = [
+const STEPS: [Step; 71] = [
     ("start", || (), Here(|| { let mut any = false; with_window(|w| any = w.list.len() > 10); any }), Main),
     ("a click opens a mail", || click(1, Held::empty()), Here(|| { let mut open = false; with_window(|w| open = reader::open_in(&w.window).is_some()); open }), Main),
     ("a flag with its key", || command("s"), Gmail(|before, now| have(now, "STARRED") != have(before, "STARRED")), Nothing),
@@ -266,6 +284,10 @@ const STEPS: [Step; 67] = [
     ("auto-read", || tap_all(crate::subs::unread()), Gmail(|before, now| have(now, "UNREAD") < have(before, "UNREAD") && have(now, "INBOX") == have(before, "INBOX")), Main),
     ("one of the senders", || choose(""), Here(|| crate::subs::find("Archive").is_some()), Main),
     ("unsubscribe", || choose("Unsubscribe"), Gmail(|before, now| sent(now) > sent(before)), Main),
+    ("the mail of a sender that can be left", first_list, Here(|| leaves().is_some()), Main),
+    ("unsubscribe in the mail", || tap_all(leaves()), Gmail(|before, now| { let mut left = false; reader::with_front(|reader| left = reader.paper.has_left()); left && sent(now) > sent(before) }), Main),
+    ("subscriptions again", || with_window(|w| { w.header.search(""); w.places.choose(Place { account: None, folder: Folder::Subscriptions }); }), Here(|| crate::subs::find("Unsubscribe").is_some()), Nothing),
+    ("another sender", || choose(""), Here(|| crate::subs::find("Archive").is_some()), Nothing),
     ("clear away", || choose("Archive"), Gmail(|before, now| have(now, "INBOX") < have(before, "INBOX") && have(now, "TRASH") == have(before, "TRASH")), Main),
     ("the Inbox again", || with_window(|w| { w.header.search(""); w.places.choose(START); }), Here(|| crate::subs::find("").is_none()), Nothing),
     ("a rule for this sender", || { click(6, Held::empty()); crate::deed::run(Deed::Rule, &mails()); }, Here(|| other() && rule(|rule| !rule.from.is_empty() && !rule.on)), Front),

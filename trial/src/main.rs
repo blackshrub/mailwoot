@@ -128,7 +128,9 @@ fn run(seed: u64, dir: &Path, trace: bool) -> Report {
     for _ in 0..r.below(12) {
         let place = *r.of(&["INBOX", "INBOX", "SENT", "TRASH", "SPAM", "Label_1"]);
         let labels = if r.chance(30) { vec![place, "UNREAD"] } else { vec![place] };
-        let id = gmail.arrive(&labels, "", None);
+        // Some of them are long conversations, which come in one answer.
+        let talk = if r.chance(60) { gmail.all().last().map(|(_, thread, _)| *thread) } else { None };
+        let id = gmail.arrive(&labels, "", talk);
         if phone && r.chance(5) {
             gmail.habits.fixed = id;
         }
@@ -474,4 +476,52 @@ fn main() {
     }
     println!("{} runs are bad", bad.len());
     std::process::exit(i32::from(!bad.is_empty()));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// How long an account takes until every mail is here, in milliseconds, and the calls that it took.
+    fn fetch(mails: u32, long: u32) -> (i64, Vec<String>) {
+        let path = std::env::temp_dir().join(format!("talks-{}-{long}.db", std::process::id()));
+        let clean = || ["", "-wal", "-shm"].iter().for_each(|end| _ = std::fs::remove_file(format!("{}{end}", path.display())));
+        clean();
+        let mut now = 1_800_000_000_000;
+        let mut gmail = Gmail::honest(Random(7), now, "a@mail.example");
+        let mut talk = 0;
+        for n in 0..mails {
+            let id = gmail.arrive(&["INBOX"], "", (n % long != 0).then_some(talk));
+            if n % long == 0 {
+                talk = id;
+            }
+        }
+        let mut store = Store::open(&path).unwrap();
+        store.add_account(&Account { id: 1, name: "a".into(), address: "a@mail.example".into(), color: 0 }).unwrap();
+        let (mut sync, start, mut calls) = (Sync::new(1), now, vec![]);
+        let here = |store: &Store| store.progress().unwrap();
+        while calls.is_empty() || here(&store) != (0, 0, false) {
+            while let Some(call) = sync.next(&mut store, now).unwrap() {
+                calls.push(call.path.clone());
+                gmail.now = now;
+                let reply = gmail.call(&call, None);
+                sync.answer(&mut store, call.number, &reply, now).unwrap();
+            }
+            now += 200;
+            assert!(now - start < 86_400_000, "{:?} of {mails}", here(&store));
+        }
+        drop(store);
+        clean();
+        (now - start, calls)
+    }
+
+    #[test]
+    fn a_long_conversation_comes_in_one_answer() {
+        let ((apart, _), (two, calls), (ten, long)) = (fetch(600, 1), fetch(600, 2), fetch(600, 10));
+        println!("600 mails take {} s one by one, {} s in pairs and {} s in conversations of ten", apart / 1000, two / 1000, ten / 1000);
+        assert!(!calls.iter().any(|path| path.starts_with("threads/")), "two mails cost the same alone");
+        assert_eq!(long.iter().filter(|path| path.starts_with("threads/")).count(), 60);
+        assert!(!long.iter().any(|path| path.starts_with("messages/")));
+        assert!(ten * 4 < apart, "{ten} and {apart} ms");
+    }
 }

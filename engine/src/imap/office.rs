@@ -702,6 +702,8 @@ impl Clerk {
                 }
             }
             (Method::Get, ["messages", id, "attachments", at]) => self.attachment(hex(id), at)?,
+            // Nothing is saved by that here. The mails are asked for one by one.
+            (Method::Get, ["threads", _]) if asked.get("format").is_some_and(|format| format == "full") => no(404, "Not found"),
             (Method::Get, ["threads", id]) => {
                 self.fresh()?;
                 let mut mails = vec![];

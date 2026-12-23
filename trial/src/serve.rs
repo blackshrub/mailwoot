@@ -176,6 +176,9 @@ impl Server {
         if let Some(id) = path.strip_prefix("messages/").and_then(|rest| rest.strip_suffix("?format=full")) {
             self.fetched.push((id.into(), account.gmail.now));
         }
+        if let Some(talk) = path.strip_prefix("threads/").and_then(|rest| rest.strip_suffix("?format=full")).and_then(|talk| u64::from_str_radix(talk, 16).ok()) {
+            self.fetched.extend(account.gmail.all().into_iter().filter(|(_, thread, _)| *thread == talk).map(|(id, ..)| (format!("{id:x}"), account.gmail.now)));
+        }
         match account.gmail.call(&Call { number: 0, method, path, body, raw }, None) {
             Reply::Answer(code, body) => (code, body),
             _ => (503, vec![]),

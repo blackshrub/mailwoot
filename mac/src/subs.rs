@@ -286,7 +286,7 @@ fn buttons(one: &Sender, chosen: bool) -> (Vec<(Press, String)>, Vec<(Press, Str
         if one.still > 0 { first.extend(block) } else { more.extend(block) }
         more.push((Press::Again, "Unsubscribe Again".into()));
     } else {
-        first.extend([(Press::Quiet, "Auto-Read".to_string()), (Press::Leave, "Unsubscribe".to_string())]);
+        first.extend([(Press::Quiet, "Auto-Read".to_string()), (Press::Leave, if deed::is_leaving(&one.address, None) { "Unsubscribing\u{2026}" } else { "Unsubscribe" }.to_string())]);
         more.extend(clean);
         more.extend(block);
     }
