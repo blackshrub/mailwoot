@@ -326,8 +326,29 @@ fn sent(all: &Value) -> u64 {
 
 type Step = (&'static str, fn(), Good, Of);
 
-const STEPS: [Step; 111] = [
+/// Logos of the shops in the invented mail. Nobody has them on the internet.
+fn logos() {
+    const ALL: [(&str, &str, &str); 6] = [
+        ("harbor.goods", "harborgoods", r##"<rect width="64" height="64" fill="#0b4f6c"/><path d="M32 12v34M22 22h20M14 36c2 12 10 16 18 16s16-4 18-16" fill="none" stroke="#fff" stroke-width="5" stroke-linecap="round"/>"##),
+        ("fern.and.pine", "fernandpine", r##"<path d="M32 6l14 20h-8l12 17H36v13h-8V43H14l12-17h-8z" fill="#2f7d4f"/>"##),
+        ("old.mill.events", "oldmill", r##"<rect width="64" height="64" fill="#f3b23c"/><path d="M32 32L12 20l6-6zM32 32l12-20 6 6zM32 32l20 12-6 6zM32 32L20 52l-6-6z" fill="#5a2d0c"/>"##),
+        ("northlane.print", "northlane", r##"<rect width="64" height="64" fill="#e5484d"/><path d="M20 46V18l24 28V18" fill="none" stroke="#fff" stroke-width="7" stroke-linejoin="round" stroke-linecap="round"/>"##),
+        ("the.sunday.table", "", r##"<circle cx="32" cy="32" r="20" fill="#ff7a59"/><path d="M12 32h40" stroke="#fff" stroke-width="5"/>"##),
+        ("paper.and.ink", "", r##"<path d="M32 8c12 16 16 22 16 30a16 16 0 0 1-32 0c0-8 4-14 16-30z" fill="#1d2a6d"/>"##),
+    ];
+    for (name, place, shape) in ALL {
+        let svg = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">{shape}</svg>"#);
+        let own = (!place.is_empty()).then(|| format!("{place}.example"));
+        for whose in ["mail", "post", "office"].map(|end| format!("{name}@{end}.example")).into_iter().chain(own) {
+            crate::faces::invent(&whose, svg.as_bytes());
+        }
+    }
+    crate::faced(&|_| true);
+}
+
+const STEPS: [Step; 112] = [
     ("start", || (), Here(|| { let mut any = false; with_window(|w| any = w.list.len() > 10); any }), Main),
+    ("logos beside those who have one", logos, Here(|| crate::faces::face("harbor.goods@post.example", true).is_some() && crate::faces::face("harbor.goods@post.example", false).is_none()), Main),
     ("each row says how its mail begins", || (), Here(|| { let mut all = false; with_window(|w| { let rows = w.list.beginnings(); all = rows.len() > 3 && rows.iter().all(|row| !row.is_empty()); }); all }), Main),
     ("a click opens a mail in a window behind", || { _ = std::process::Command::new("open").args(["-a", "Finder"]).status(); once(|| !app().isActive(), 1); }, Late(|| !app().isActive() && { let mut open = false; with_window(|w| open = reader::open_in(&w.window).is_some() && w.list.mail(1).is_some_and(|mail| mails() == [mail])); open }), Main),
     ("a click opens a mail", || click(1, Held::empty()), Here(|| { let mut open = false; with_window(|w| open = reader::open_in(&w.window).is_some()); open }), Main),

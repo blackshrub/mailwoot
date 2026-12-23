@@ -100,6 +100,8 @@ pub enum Answer {
     /// Google wants the person to sign in to this address again.
     SignIn(String),
     SignedIn(String),
+    /// Where the photo of the person with this address is.
+    Face(String, String),
     /// With the reason, which is empty when the person said no.
     NotSignedIn(String),
     Doing(Doing),
@@ -144,6 +146,8 @@ pub struct Letter {
     pub short: String,
     pub letter: String,
     pub disc: (u32, u32),
+    /// The address of the sender, and whether nothing is odd about it, so that their logo may stand beside it.
+    pub who: (String, bool),
     pub preview: String,
     pub files: Vec<String>,
     pub unread: bool,
@@ -513,6 +517,8 @@ impl Mails {
     pub fn line(&self, row: Row) -> Line {
         let mails = self.store.conversation(row.mail).unwrap_or_default();
         let mut line = line(row, &mails, &self.accounts.borrow());
+        // A logo beside a false sender would help the lie.
+        line.trusted = line.flags & SPAM == 0 && self.known().doubt(&line.who.0, &line.who.1, self.store.is_unproven(line.said_by)).is_none();
         if settings::with(|settings| settings.show_important) && let Some(label) = self.important_label(line.account) {
             line.important = mails.iter().any(|(mail, _)| self.store.labels_of(mail.id).is_ok_and(|labels| labels.contains(&label)));
         }
@@ -683,6 +689,7 @@ impl Mails {
                 short: when::in_list(one.date, now),
                 letter,
                 disc,
+                who: (address.clone(), one.flags & SPAM == 0 && warning.is_none()),
                 preview: head.preview.clone(),
                 files: head.files.lines().map(str::to_owned).collect(),
                 unread: one.flags & UNREAD != 0,
@@ -907,6 +914,7 @@ fn work(dir: &Path, asked: &Receiver<Ask>, answer: &Sender<Answer>, gmail: Gmail
                 Ask::Tell(Tell::Sent(marker)) => answer.send(Answer::Sent(marker))?,
                 Ask::Tell(Tell::Late(marker)) => answer.send(Answer::Late(marker))?,
                 Ask::Tell(Tell::SignIn(address)) => answer.send(Answer::SignIn(address))?,
+                Ask::Tell(Tell::Face(address, at)) => answer.send(Answer::Face(address, at))?,
                 Ask::Tell(Tell::SignedIn(address)) => answer.send(Answer::SignedIn(address))?,
                 Ask::Tell(Tell::NotSignedIn(why)) => answer.send(Answer::NotSignedIn(why))?,
                 Ask::Tell(Tell::Doing(doing)) => answer.send(Answer::Doing(doing))?,

@@ -246,15 +246,14 @@ fn sent(mail: u32, called: String, name: String) {
     crate::with_mails(|mails| mails.tell(Event::Whole(mail, give)));
 }
 
-/// A photo in at most so many dots a side, for the card of its file.
-pub fn small(bytes: &[u8], most: i64) -> Option<CFRetained<CGImage>> {
+/// A photo in at most so many dots a side, for the card of its file or the disc of a person.
+pub fn small(source: &CGImageSource, n: usize, most: i64) -> Option<CFRetained<CGImage>> {
     // SAFETY: the options go with the types that ImageIO asks for.
     unsafe {
-        let source = CGImageSource::with_data(&CFData::from_bytes(bytes), None)?;
         let (yes, most) = (CFBoolean::new(true), CFNumber::new_i64(most));
         let keys: [&CFString; 4] = [kCGImageSourceShouldCacheImmediately, kCGImageSourceCreateThumbnailFromImageAlways, kCGImageSourceCreateThumbnailWithTransform, kCGImageSourceThumbnailMaxPixelSize];
         let values: [&CFType; 4] = [yes.as_ref(), yes.as_ref(), yes.as_ref(), most.as_ref()];
-        source.thumbnail_at_index(0, Some(CFDictionary::from_slices(&keys, &values).as_opaque()))
+        source.thumbnail_at_index(n, Some(CFDictionary::from_slices(&keys, &values).as_opaque()))
     }
 }
 

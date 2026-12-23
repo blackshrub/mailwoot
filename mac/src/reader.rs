@@ -200,6 +200,7 @@ fn fetch(mail: u32) {
 
 impl Reader {
     pub fn new(mtm: MainThreadMarker, area: NSRect, data: PathBuf) -> Self {
+        crate::faces::open(&data);
         Self::beside(mtm, area, Rc::new(Pictures::new(data)), Rc::new(Pages::new()), None)
     }
 

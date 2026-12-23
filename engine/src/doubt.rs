@@ -72,7 +72,7 @@ const OFFICIAL: [&str; 68] = [
 ];
 
 /// Everybody can have an address there, so the place says nothing about the person.
-const FREE: [&str; 21] = [
+pub(crate) const FREE: [&str; 21] = [
     "gmail.com", "googlemail.com", "outlook.com", "hotmail.com", "live.com", "msn.com", "yahoo.com", "ymail.com", "rocketmail.com", "icloud.com", "me.com", "aol.com", "gmx.com", "gmx.net", "gmx.de",
     "mail.com", "mail.ru", "yandex.com", "yandex.ru", "proton.me", "protonmail.com",
 ];

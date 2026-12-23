@@ -14,9 +14,9 @@ use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_cl
 use objc2_app_kit::{
     NSAccessibility, NSAutoresizingMaskOptions as Fit, NSBackingStoreType, NSColor, NSColorPanel, NSControlStateValueOff, NSControlTextEditingDelegate, NSDatePicker, NSDatePickerElementFlags, NSDatePickerStyle, NSEvent,
     NSFont, NSImage, NSModalResponseOK, NSOpenPanel, NSScrollView, NSScrollerStyle, NSSearchField, NSSearchFieldDelegate, NSSplitViewController, NSSplitViewItem, NSSwitch, NSTextField, NSTextFieldDelegate, NSView, NSWindow,
-    NSWindowButton, NSWindowCollectionBehavior, NSWindowStyleMask,
+    NSWindowButton, NSWindowCollectionBehavior, NSWindowStyleMask, NSWorkspace,
 };
-use objc2_foundation::{NSData, NSDate, NSLocale, NSNotification, NSObjectProtocol, NSRect, NSSize, NSString, NSUserDefaults, ns_string};
+use objc2_foundation::{NSData, NSDate, NSLocale, NSNotification, NSObjectProtocol, NSRect, NSSize, NSString, NSURL, NSUserDefaults, ns_string};
 
 use crate::bar::{Bar, Item};
 use crate::button::{Button, Pick, Style};
@@ -25,6 +25,7 @@ use crate::deed::{self, Deed};
 use crate::preview::{Code, Preview};
 use crate::draw::{Pen, rect, rgb, themed};
 use crate::editor::{Editor, Format, Given};
+use crate::faces;
 use crate::forms::{Form, LEFT, Page, STEP, put, right};
 use crate::keys::{self, KEYS};
 use crate::settings::{self, Own, Rule, Settings, Text};
@@ -500,8 +501,12 @@ impl Prefs {
                 if mine {
                     pen.round(area, 8.0, &t.selected);
                 }
-                pen.gradient(rect(x + 12.0, y + 12.0, 40.0, 40.0), colors.0, (colors.1, 1.0), true, false, 1.0);
-                pen.text(&t.initial, &t.on_accent, &letter, x + 32.0 - t.initial.width(&letter) / 2.0, y + 13.0, 38.0, 40.0);
+                if let Some(face) = faces::face(&address, true) {
+                    pen.face(&face, rect(x + 12.0, y + 12.0, 40.0, 40.0), &t.line);
+                } else {
+                    pen.gradient(rect(x + 12.0, y + 12.0, 40.0, 40.0), colors.0, (colors.1, 1.0), true, false, 1.0);
+                    pen.text(&t.initial, &t.on_accent, &letter, x + 32.0 - t.initial.width(&letter) / 2.0, y + 13.0, 38.0, 40.0);
+                }
                 let max = area.size.width - 74.0;
                 if name == address {
                     pen.text(&t.label, &t.text, &name, x + 66.0, y, 64.0, max);
@@ -678,6 +683,7 @@ impl Prefs {
             let text = "Its mail is taken off this Mac, with its color, names and other settings here. At Gmail everything stays as it is, and you can add the account again.";
             crate::ask(&format!("Remove {address}?"), text, &["Remove Account".into()], move |_| {
                 with_mails(|mails| mails.tell(Event::Forget(id)));
+                faces::forget(&gone);
                 let gone = gone.clone();
                 crate::with_window(|w| if w.place().account == Some(id) { w.places.choose(crate::mails::START) });
                 REMOVED.with_borrow_mut(|all| all.push(gone));
@@ -1254,6 +1260,11 @@ pub fn pictured() {
     with(|prefs| if let Some(preview) = &*prefs.preview.borrow() { preview.renew() });
 }
 
+/// The photo of an account came.
+pub fn faced() {
+    with(|prefs| prefs.page.setNeedsDisplay(true));
+}
+
 pub fn seen_pictures() -> Vec<String> {
     let mut all = vec![];
     with(|prefs| all = prefs.preview.borrow().as_ref().map(|preview| preview.pictures()).unwrap_or_default());
@@ -1441,6 +1452,23 @@ fn appearance(form: &mut Form, now: &Settings) {
         pen.fill(rect(x + left, y + 38.0, 110.0, 14.0), color);
         pen.fill(rect(x + left, y + 60.0, 220.0 - left - 28.0, 14.0), color);
     }, |settings, value| settings.profile_pictures = value == "yes");
+    if now.profile_pictures {
+        form.check("Use photos from Contacts", now.contact_photos, |on| {
+            set(|settings| settings.contact_photos = on);
+            if on {
+                faces::ask(|yes| if yes { crate::settle() } else {
+                    set(|settings| settings.contact_photos = false);
+                    again();
+                    crate::ask("Mailwoot may not see your contacts", "To allow it, open System Settings, choose Privacy & Security, then Contacts, and turn on Mailwoot.", &["Open System Settings".into()], |_| {
+                        if let Some(page) = NSURL::URLWithString(&NSString::from_str("x-apple.systempreferences:com.apple.preference.security?Privacy_Contacts")) {
+                            NSWorkspace::sharedWorkspace().openURL(&page);
+                        }
+                    });
+                });
+            }
+        });
+        form.say("Companies show the logo from their own website. Photos of people come from Contacts, and stay on this Mac.", 560.0);
+    }
     form.head("Theme");
     cards(form, 176.0, 112.0, &[("light", "Light Mode"), ("dark", "Dark Mode"), ("auto", "Use System Settings")], &now.theme, |pen, t, x, y, value, _| {
         let colors = match value { "light" => [0xe0e3e6, 0xffffff, 0x0e90ff], "dark" => [0x7a7d80, 0x101010, 0x0e90ff], _ => [0xffffff, 0x101010, 0x0e90ff] };

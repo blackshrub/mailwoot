@@ -20,6 +20,7 @@
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>NSAppTransportSecurity</key>
   <dict><key>NSAllowsArbitraryLoadsInWebContent</key><true/></dict>
+  <key>NSContactsUsageDescription</key><string>Mailwoot shows the photos of your contacts beside their mail. They stay on this Mac.</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSPrincipalClass</key><string>NSApplication</string>
 </dict>

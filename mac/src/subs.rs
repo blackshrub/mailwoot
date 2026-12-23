@@ -689,9 +689,15 @@ impl Subs {
                     all.iter().filter(|(_, spot)| spot.press == Press::Pick).for_each(|(n, _)| state.touch.draw(pen, t, *n, ring, 9.0));
                     pen.border(ring, 9.0, &t.grey);
                 }
-                let (letter, colors) = engine::names::picture(&one.name, &one.address);
-                pen.gradient(rect(DISC, y + 14.0, 40.0, 40.0), colors.0, (colors.1, 1.0), true, false, 1.0);
-                pen.text(&t.initial, &t.on_accent, &letter, DISC + 20.0 - t.initial.width(&letter) / 2.0, y + 14.0, 40.0, 40.0);
+                let mut trusted = false;
+                crate::with_mails(|mails| trusted = mails.known().doubt(&one.name, &one.address, false).is_none());
+                if let Some(face) = crate::faces::face(&one.address, trusted) {
+                    pen.face(&face, rect(DISC, y + 14.0, 40.0, 40.0), &t.line);
+                } else {
+                    let (letter, colors) = engine::names::picture(&one.name, &one.address);
+                    pen.gradient(rect(DISC, y + 14.0, 40.0, 40.0), colors.0, (colors.1, 1.0), true, false, 1.0);
+                    pen.text(&t.initial, &t.on_accent, &letter, DISC + 20.0 - t.initial.width(&letter) / 2.0, y + 14.0, 40.0, 40.0);
+                }
                 // The first button beside the words ends them.
                 let is_button = |spot: &Spot| !matches!(spot.press, Press::Row | Press::Pick);
                 let beside = all.iter().filter(|(_, spot)| is_button(spot) && spot.area.origin.y < y + ROW - BUTTON).map(|(_, spot)| spot.area.origin.x);
@@ -1032,6 +1038,11 @@ pub fn settle() {
     if !hidden && *page.ivars().chosen.borrow() != chosen() {
         page.place();
     }
+}
+
+/// Pictures of some senders came.
+pub fn faced() {
+    with_page(|page| page.setNeedsDisplay(true));
 }
 
 /// For trials: where the first button with these words is in the window, or the first sender without any, while the page is on the screen.

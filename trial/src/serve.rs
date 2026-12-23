@@ -180,11 +180,14 @@ impl Server {
             let of = |name: &str| text.split('&').find_map(|pair| pair.strip_prefix(name)?.strip_prefix('=')?.rsplit('-').next()?.parse::<usize>().ok());
             let Some(n) = of("refresh_token").or(of("code")).filter(|n| !self.accounts[*n].revoked) else { return (400, br#"{"error":"invalid_grant"}"#.to_vec()) };
             self.accounts[n].token += 1;
-            let mut answer = json!({ "access_token": format!("access-{n}-{}", self.accounts[n].token), "expires_in": 3599, "scope": "https://www.googleapis.com/auth/gmail.modify", "token_type": "Bearer" });
+            let mut answer = json!({ "access_token": format!("access-{n}-{}", self.accounts[n].token), "expires_in": 3599, "scope": "https://www.googleapis.com/auth/gmail.modify https://www.googleapis.com/auth/userinfo.profile", "token_type": "Bearer" });
             if of("code").is_some() {
                 answer["refresh_token"] = format!("key-{n}").into();
             }
             return (200, answer.to_string().into_bytes());
+        }
+        if path.starts_with("/oauth2/v2/userinfo") {
+            return (200, br#"{"picture":"https://photos.example/a"}"#.to_vec());
         }
         let mark = kind.split_once("boundary=").map(|(_, mark)| format!("--{mark}")).unwrap_or_default();
         if let Some(path) = path.strip_prefix("/upload").and_then(|path| path.strip_suffix("uploadType=multipart")).map(|path| path.trim_end_matches(|c| c == '?' || c == '&')) {
@@ -383,7 +386,7 @@ mod tests {
                     Tell::SignIn(address) => rest.push(format!("sign in {address}")),
                     Tell::Trouble(text) | Tell::Disk(text) => rest.push(text),
                     Tell::NotSignedIn(why) => rest.push(format!("not signed in: {why}")),
-                    Tell::SignedIn(_) | Tell::Doing(_) => {}
+                    Tell::SignedIn(_) | Tell::Doing(_) | Tell::Face(..) => {}
                 }
             }
             (mails, rest)

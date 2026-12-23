@@ -554,7 +554,11 @@ impl Places {
                     Item::Account(id) => {
                         let Some(account) = accounts.iter().find(|a| a.id == id) else { continue };
                         let own = if account.color == settings::NO_COLOR { t.accent.clone() } else { crate::draw::account(account.color, t.dark) };
-                        pen.icon(&t.icons.person, 20.0, y + 7.0, 18.0, &own);
+                        // The ring keeps the colour that tells the accounts apart.
+                        match crate::faces::face(&account.address, true) {
+                            Some(face) => pen.face(&face, rect(18.0, y + 5.0, 22.0, 22.0), &own),
+                            None => pen.icon(&t.icons.person, 20.0, y + 7.0, 18.0, &own),
+                        }
                         named(font, &account.name, 46.0, None, y);
                     }
                     Item::Folder(account, folder) => {

@@ -168,6 +168,8 @@ pub struct Settings {
     pub preview_lines: u8,
     pub account_colors: bool,
     pub profile_pictures: bool,
+    /// The photos of people come from the Contacts of this Mac too.
+    pub contact_photos: bool,
     /// `dmy`, `mdy` or `ymd`.
     pub date_format: String,
     pub hours_24: bool,
@@ -227,6 +229,7 @@ impl Default for Settings {
             preview_lines: 3,
             account_colors: true,
             profile_pictures: true,
+            contact_photos: false,
             date_format: "dmy".into(),
             hours_24: true,
             quick_actions: true,

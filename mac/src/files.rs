@@ -13,8 +13,9 @@ use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{MainThreadMarker, MainThreadOnly, class, define_class, msg_send, sel};
 use objc2_app_kit::{NSMenu, NSMenuItem, NSModalResponse, NSModalResponseOK, NSSavePanel, NSView, NSWorkspace};
-use objc2_core_foundation::CFRetained;
+use objc2_core_foundation::{CFData, CFRetained};
 use objc2_core_graphics::CGImage;
+use objc2_image_io::CGImageSource;
 use objc2_foundation::{NSArray, NSObject, NSObjectProtocol, NSString, NSURL};
 
 use crate::{settings, toast, with_mails};
@@ -130,7 +131,11 @@ fn show_small(mail: u32, n: usize, path: PathBuf) {
         return;
     }
     DispatchQueue::global_queue(GlobalQueueIdentifier::QualityOfService(DispatchQoS::Utility)).exec_async(move || {
-        let Some(small) = std::fs::read(path).ok().and_then(|bytes| crate::pictures::small(&bytes, 96)) else { return };
+        let Some(small) = std::fs::read(path).ok().and_then(|bytes| {
+            // SAFETY: the source keeps the data.
+            let source = unsafe { CGImageSource::with_data(&CFData::from_bytes(&bytes), None) }?;
+            crate::pictures::small(&source, 0, 96)
+        }) else { return };
         DispatchQueue::main().exec_async(move || {
             PHOTOS.with_borrow_mut(|photos| {
                 // Each takes about 36 KB. After so many of them the oldest mails are long out of sight.

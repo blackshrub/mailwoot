@@ -407,6 +407,12 @@ impl Pen {
         CGContext::restore_g_state(Some(&self.0));
     }
 
+    /// The picture of a sender in its disc. The ring holds a white logo together on a white ground.
+    pub fn face(&self, face: &CGImage, area: CGRect, ring: &CGColor) {
+        self.photo(face, area, area.size.width / 2.0);
+        self.border(area, area.size.width / 2.0, ring);
+    }
+
     pub fn border(&self, area: CGRect, radius: f64, color: &CGColor) {
         CGContext::set_stroke_color_with_color(Some(&self.0), Some(color));
         CGContext::set_line_width(Some(&self.0), 1.0);

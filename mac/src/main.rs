@@ -8,6 +8,7 @@ mod deed;
 mod demo;
 mod draw;
 mod editor;
+mod faces;
 mod files;
 mod find;
 mod forms;
@@ -379,6 +380,17 @@ pub fn later(wait: u64, then: impl FnOnce() + Send + 'static) {
     let _ = DispatchQueue::main().after(DispatchTime::try_from(Duration::from_millis(wait)).unwrap_or(DispatchTime::NOW), then);
 }
 
+/// Pictures of senders came. `is` tells whether an address is one of them.
+pub fn faced(is: &dyn Fn(&str) -> bool) {
+    with_window(|w| {
+        w.list.faced(is);
+        w.places.setNeedsDisplay(true);
+    });
+    reader::all().iter().for_each(|reader| reader.paper.faced(is));
+    subs::faced();
+    prefs::faced();
+}
+
 pub fn is_offline() -> bool {
     DOING.get().offline
 }
@@ -612,6 +624,7 @@ fn take_answer(wait: Duration) -> bool {
             }
             ask_to_sign_in();
         }
+        Some(Answer::Face(address, at)) => faces::own(&address, at),
         Some(Answer::SignedIn(address)) => signed_in(&address),
         Some(Answer::NotSignedIn(why)) => {
             ASKED.set(false);
@@ -1581,6 +1594,9 @@ pub fn option(name: &str) -> Option<String> {
 }
 
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some(engine::face::PAINTER) {
+        return engine::face::be_painter();
+    }
     // Trial only: fills a folder with invented mail and stops.
     if let Some(dir) = option("--sample") {
         let count = option("--count").and_then(|n| n.parse().ok()).unwrap_or(230_000);

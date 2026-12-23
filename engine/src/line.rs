@@ -16,6 +16,11 @@ pub struct Line {
     pub account: u16,
     pub letter: String,
     pub colors: (u32, u32),
+    /// Whose picture stands beside it, and the mail that says so.
+    pub who: (String, String),
+    pub said_by: u32,
+    /// Nothing is odd about them, so that their logo may stand there. Told by whoever knows the senders.
+    pub trusted: bool,
     pub files: Vec<Card>,
     /// How many files there are, also the ones without a card.
     pub filed: usize,
@@ -53,7 +58,8 @@ pub fn line(row: Row, mails: &[(Mail, Head)], mine: &[Account]) -> Line {
     let text = shown.iter().rev().map(|(_, head)| &head.preview).find(|text| !text.is_empty()).cloned().unwrap_or_default();
     // It came back because nobody wrote. Without a word the person would wonder what their own mail does up here.
     let waited = shown.last().is_some_and(|(mail, _)| mail.flags & (BACK | SENT) == BACK | SENT);
-    let (letter, colors) = avatar(&shown, newest.account, mine);
+    let (who, said_by) = avatar(&shown, newest.account, mine);
+    let (letter, colors) = picture(&who.0, &who.1);
     Line {
         names: names(&shown, newest.account, mine),
         count: if row.count > 1 { format!("({})", row.count) } else { String::new() },
@@ -63,6 +69,9 @@ pub fn line(row: Row, mails: &[(Mail, Head)], mine: &[Account]) -> Line {
         account: newest.account,
         letter,
         colors,
+        who,
+        said_by,
+        trusted: false,
         files: shown.iter().rev().flat_map(|(mail, head)| head.files.lines().enumerate().map(|(n, name)| Card { name: name.into(), mail: mail.id, n })).take(10).collect(),
         filed: shown.iter().map(|(_, head)| head.files.lines().count()).sum(),
         unread: row.flags & UNREAD != 0,
@@ -113,12 +122,13 @@ fn names(mails: &[&(Mail, Head)], account: u16, mine: &[Account]) -> String {
 }
 
 /// The newest person in the conversation who is not the owner of the account: a sender if there is one, else a recipient.
-fn avatar(mails: &[&(Mail, Head)], account: u16, mine: &[Account]) -> (String, (u32, u32)) {
+fn avatar(mails: &[&(Mail, Head)], account: u16, mine: &[Account]) -> (Contact, u32) {
     let own = mine.iter().find(|own| own.id == account).map(|own| own.address.as_str());
-    let last = |part: fn(&Head) -> &str| mails.iter().rev().find_map(|(_, head)| addresses(part(head)).into_iter().rfind(|(_, address)| Some(address.as_str()) != own));
-    let newest = || mails.last().and_then(|(_, head)| addresses(&head.from).into_iter().next());
-    let (name, address) = last(|head| &head.from).or_else(|| last(|head| &head.to)).or_else(newest).unwrap_or_default();
-    picture(&name, &address)
+    let last = |part: fn(&Head) -> &str| {
+        mails.iter().rev().find_map(|(mail, head)| addresses(part(head)).into_iter().rfind(|(_, address)| Some(address.as_str()) != own).map(|who| (who, mail.id)))
+    };
+    let newest = || mails.last().and_then(|(mail, head)| addresses(&head.from).into_iter().next().map(|who| (who, mail.id)));
+    last(|head| &head.from).or_else(|| last(|head| &head.to)).or_else(newest).unwrap_or_default()
 }
 
 /// The name of a file in at most so many letters. The end stays, because it tells the kind and often the number: "Quotation for the harbor 0231.pdf"

@@ -47,6 +47,8 @@ pub enum Event {
     Code(Google, Code),
     Exchanged(Reply),
     Known(Token, Reply),
+    /// Where Google has the photo of this address.
+    Face(String, Reply),
     /// The person looks at the window, or no longer does.
     Front(bool),
     /// The person wants to know now whether there is new mail.
@@ -135,6 +137,8 @@ pub enum Tell {
     Unsent(String, String),
     /// It is on its way already, so it can be neither changed nor held back.
     Late(String),
+    /// Where the photo of the person with this address is.
+    Face(String, String),
     /// Google no longer takes the key of this address.
     SignIn(String),
     /// This address has a good key now, for the first time or again.
@@ -188,6 +192,8 @@ struct Own {
     /// When this account began to run. Older mail is no news.
     since: i64,
     troubles: u32,
+    /// Google was asked for the photo of the person since the start.
+    faced: bool,
 }
 
 pub struct Worker {
@@ -264,6 +270,12 @@ pub const COLORS: [u32; 21] = [
 ];
 
 #[derive(Default, Deserialize)]
+#[serde(default)]
+struct Pictured {
+    picture: String,
+}
+
+#[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 struct Profile {
     email_address: String,
@@ -329,8 +341,16 @@ impl Worker {
         let key = self.keys.get(&account.address).cloned().unwrap_or_default();
         let mut sync = Sync::new(account.id);
         sync.every = self.every;
-        self.each.push(Own { account, sync, key, token: String::new(), ends: 0, asking: false, next: 0, since: 0, troubles: 0 });
+        self.each.push(Own { account, sync, key, token: String::new(), ends: 0, asking: false, next: 0, since: 0, troubles: 0, faced: false });
         self.each.last_mut().expect("just added")
+    }
+
+    /// Asks Google for the photo of the person who has this account.
+    fn face(&self, account: u16) {
+        if let (Some(google), Some(own)) = (&self.google, self.each.iter().find(|own| own.account.id == account)) {
+            let (address, back) = (own.account.address.clone(), self.back.clone());
+            (self.around.send)(google.face(&own.token), Box::new(move |reply| drop(back.send(Event::Face(address, reply)))));
+        }
     }
 
     /// The account of an address, which is a new one if need be.
@@ -540,7 +560,11 @@ impl Worker {
                 own.asking = false;
                 match &reply {
                     Reply::Answer(200, body) if let Ok(token) = serde_json::from_slice::<Token>(body) => {
+                        let has_face = token.has_face() && !std::mem::replace(&mut own.faced, true);
                         (own.token, own.ends, own.next, own.troubles) = (token.access_token, now + token.expires_in * 1000, 0, 0);
+                        if has_face {
+                            self.face(id);
+                        }
                     }
                     Reply::Answer(400 | 401, body) if String::from_utf8_lossy(body).contains("invalid_grant") => {
                         own.key.clear();
@@ -582,12 +606,23 @@ impl Worker {
                 if !(self.around.keep)(&self.keys) {
                     self.trouble(format!("macOS did not keep the sign-in of {address}. Everything works now, but after the next start Mailwoot asks you to sign in again."));
                 }
+                let has_face = token.has_face();
                 let own = self.account(&address)?;
+                own.faced = has_face;
+                let id = own.account.id;
                 (own.key, own.token, own.ends, own.next) = (token.refresh_token, token.access_token, now + token.expires_in * 1000, 0);
                 own.sync.poke();
                 // Its mail is still to come, and that is known at once.
                 self.counted = (1, u64::MAX);
+                if has_face {
+                    self.face(id);
+                }
                 (self.around.tell)(Tell::SignedIn(address));
+            }
+            Event::Face(address, reply) => {
+                if let Reply::Answer(200, body) = &reply && let Ok(Pictured { picture }) = serde_json::from_slice(body) && !picture.is_empty() {
+                    (self.around.tell)(Tell::Face(address, picture));
+                }
             }
             Event::Front(front) => {
                 self.every = if front { FRONT } else { BACK };

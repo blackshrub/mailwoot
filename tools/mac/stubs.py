@@ -53,7 +53,7 @@ SYMBOLS = {
         _IOSurfaceCreate _IOSurfaceGetBaseAddress _IOSurfaceGetBytesPerRow _IOSurfaceLock _IOSurfaceSetValue _IOSurfaceUnlock
         _kIOSurfaceBytesPerElement _kIOSurfaceColorSpace _kIOSurfaceHeight _kIOSurfacePixelFormat _kIOSurfaceWidth''',
     'ImageIO': '''
-        _CGImageSourceCreateImageAtIndex _CGImageSourceCreateThumbnailAtIndex _CGImageSourceCreateWithData
+        _CGImageSourceCreateImageAtIndex _CGImageSourceCreateThumbnailAtIndex _CGImageSourceCreateWithData _CGImageSourceGetCount
         _kCGImageSourceCreateThumbnailFromImageAlways _kCGImageSourceCreateThumbnailWithTransform _kCGImageSourceShouldCacheImmediately
         _kCGImageSourceThumbnailMaxPixelSize''',
     'Network': '''
@@ -65,7 +65,7 @@ SYMBOLS = {
         _kSecAttrService _kSecClass _kSecClassGenericPassword _kSecKeyAlgorithmECDSASignatureMessageX962SHA256 _kSecReturnData
         _kSecValueData''',
     'libSystem': '''
-        _CCRandomGenerateBytes _CC_SHA256 __Block_copy __Block_release __NSConcreteStackBlock __NSGetArgc __NSGetArgv __NSGetEnviron
+        _CCRandomGenerateBytes _CC_SHA256 _DNSServiceProcessResult _DNSServiceQueryRecord _DNSServiceRefDeallocate _DNSServiceRefSockFD __Block_copy __Block_release __NSConcreteStackBlock __NSGetArgc __NSGetArgv __NSGetEnviron
         __NSGetExecutablePath __Unwind_Backtrace __Unwind_GetDataRelBase __Unwind_GetIP __Unwind_GetIPInfo
         __Unwind_GetLanguageSpecificData __Unwind_GetRegionStart __Unwind_GetTextRelBase __Unwind_Resume __Unwind_SetGR __Unwind_SetIP
         ___error ___sincos_stret ___sincosf_stret __dispatch_main_q __dyld_get_image_header __dyld_get_image_name __dyld_get_image_vmaddr_slide

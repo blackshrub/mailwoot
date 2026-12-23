@@ -37,7 +37,10 @@ main() {
   cp "$google" "$app/Contents/Resources/google.json" && chmod 644 "$app/Contents/Resources/google.json" && xattr -cr "$app" || return 1
 
   echo "2/5 Signing"
-  { codesign --force --options runtime --timestamp --sign "$name" "$app" && codesign --verify --strict "$app"; } >"$log" 2>&1 || { cat "$log"; return 1; }
+  # Without this macOS does not even ask the person whether the photos in Contacts may be used.
+  printf '%s\n' '<?xml version="1.0" encoding="UTF-8"?>' '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">' \
+    '<plist version="1.0"><dict><key>com.apple.security.personal-information.addressbook</key><true/></dict></plist>' >"$dir/rights.plist"
+  { codesign --force --options runtime --entitlements "$dir/rights.plist" --timestamp --sign "$name" "$app" && codesign --verify --strict "$app"; } >"$log" 2>&1 || { cat "$log"; return 1; }
   # The signed app has to start under the stricter rules of a download. It gets an empty folder and its own file for keys, so it touches no mail and no Keychain.
   "$app/Contents/MacOS/email" --data "$dir/data" --keys "$dir/keys" >"$log" 2>&1 & run=$!
   sleep 4

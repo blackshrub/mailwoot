@@ -16,6 +16,7 @@ use objc2_foundation::{NSPoint, NSRect, NSSize, NSString, NSURL, NSNotification,
 use crate::composer::{self, Start};
 use crate::deed::{self, Deed};
 use crate::draw::{Color, Font, Pen, Theme, rect, rgb, themed};
+use crate::faces;
 use crate::files::{self, Stage, Want};
 use crate::icons::of_file;
 use crate::mails::{INBOX_TAG, Leaving, Letter, Meeting, Missing, Tags, Talk, Warning};
@@ -1154,6 +1155,13 @@ impl Paper {
         }
     }
 
+    /// Pictures of some senders came.
+    pub fn faced(&self, is: &dyn Fn(&str) -> bool) {
+        if self.ivars().parts.borrow().iter().any(|part| part.letter.who.1 && is(&part.letter.who.0)) {
+            self.setNeedsDisplay(true);
+        }
+    }
+
     /// The card of this file says something else now.
     pub fn file_changed(&self, mail: u32, n: usize) {
         let areas: Vec<_> = self.ivars().press.borrow().iter().filter(|(_, press)| *press == Press::File(mail, n)).map(|(area, _)| *area).collect();
@@ -1469,9 +1477,13 @@ impl Paper {
                 if let Some(n) = place(Press::Toggle(at)) {
                     state.touch.draw(pen, t, n, press[n].0, 8.0);
                 }
-                pen.gradient(rect(SIDE, y, 40.0, 40.0), letter.disc.0, (letter.disc.1, 1.0), true, false, 1.0);
-                let w = t.initial.width(&letter.letter);
-                pen.text(&t.initial, &t.on_accent, &letter.letter, SIDE + 20.0 - w / 2.0, y, 40.0, 40.0);
+                if let Some(face) = faces::face(&letter.who.0, letter.who.1) {
+                    pen.face(&face, rect(SIDE, y, 40.0, 40.0), &t.line);
+                } else {
+                    pen.gradient(rect(SIDE, y, 40.0, 40.0), letter.disc.0, (letter.disc.1, 1.0), true, false, 1.0);
+                    let w = t.initial.width(&letter.letter);
+                    pen.text(&t.initial, &t.on_accent, &letter.letter, SIDE + 20.0 - w / 2.0, y, 40.0, 40.0);
+                }
                 let (left, right) = (SIDE + 56.0, wide - SIDE);
                 if !part.open {
                     let date = pen.text_right(&t.note, &t.faint, &letter.short, right, y + 2.0, 18.0);

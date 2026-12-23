@@ -7,6 +7,7 @@ pub mod changes;
 pub mod code;
 pub mod compose;
 pub mod doubt;
+pub mod face;
 pub mod first;
 pub mod google;
 mod hash;

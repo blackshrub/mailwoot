@@ -16,6 +16,8 @@ use crate::worker::Request;
 /// To read, sort, write and send, and nothing else: every call that the engine makes is allowed by this one. Google refuses programs that ask
 /// for more than they use.
 const MAIL: &str = "https://www.googleapis.com/auth/gmail.modify";
+/// The person's own photo, for the disc of their account. Mail works without it.
+const FACE: &str = "https://www.googleapis.com/auth/userinfo.profile";
 /// What earlier versions asked for. It holds all of the above.
 const ALL: &str = "https://mail.google.com/";
 
@@ -58,6 +60,11 @@ impl Token {
     pub fn is_enough(&self) -> bool {
         self.scope.split(' ').any(|scope| scope == MAIL || scope == ALL) && !self.refresh_token.is_empty()
     }
+
+    /// Accounts that were added before Mailwoot asked for the photo do not have this.
+    pub fn has_face(&self) -> bool {
+        self.scope.split(' ').any(|scope| scope == FACE)
+    }
 }
 
 /// What the browser brought back.
@@ -90,7 +97,7 @@ impl Google {
         let (state, verifier) = (BASE64_URL_SAFE_NO_PAD.encode(&random[..16]), BASE64_URL_SAFE_NO_PAD.encode(&random[16..]));
         let challenge = BASE64_URL_SAFE_NO_PAD.encode(sha256(verifier.as_bytes()));
         let mut asked = form(&[
-            ("client_id", &self.client_id), ("redirect_uri", &door), ("response_type", "code"), ("scope", MAIL), ("state", &state), ("code_challenge", &challenge),
+            ("client_id", &self.client_id), ("redirect_uri", &door), ("response_type", "code"), ("scope", &format!("{MAIL} {FACE}")), ("state", &state), ("code_challenge", &challenge),
             ("code_challenge_method", "S256"), ("access_type", "offline"), ("prompt", if address.is_some() { "consent" } else { "select_account consent" }),
         ]);
         if let Some(address) = address {
@@ -106,6 +113,12 @@ impl Google {
     /// A new access token, which is good for an hour.
     pub fn refresh(&self, key: &str) -> Request {
         self.token(&[("grant_type", "refresh_token"), ("refresh_token", key)])
+    }
+
+    /// Asks where the photo of the person is.
+    pub fn face(&self, token: &str) -> Request {
+        let api = if self.api_uri == gmail() { "https://www.googleapis.com" } else { &self.api_uri };
+        Request { method: Method::Get, url: format!("{api}/oauth2/v2/userinfo?fields=picture"), token: token.into(), kind: "", body: None }
     }
 
     fn token(&self, asked: &[(&str, &str)]) -> Request {
@@ -210,7 +223,7 @@ mod tests {
         assert_eq!(google.api_uri, "https://gmail.googleapis.com");
         let door = google.door(None, &[7; 48], |_| [0; 32]).unwrap();
         assert!(google.door(Some("me+a@x.id"), &[7; 48], |_| [0; 32]).unwrap().page.ends_with("&prompt=consent&login_hint=me%2Ba%40x.id"));
-        assert!(door.page.contains("&scope=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fgmail.modify&"), "{}", door.page);
+        assert!(door.page.contains("&scope=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fgmail.modify%20https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fuserinfo.profile&"), "{}", door.page);
         assert!(door.page.starts_with("https://login.example/a?client_id=ours.apps&redirect_uri=http%3A%2F%2F127.0.0.1%3A"), "{}", door.page);
         let (address, state) = (door.door.strip_prefix("http://").unwrap().to_string(), door.state.clone());
         let knock = move |path: String| {

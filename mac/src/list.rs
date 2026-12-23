@@ -25,6 +25,7 @@ use objc2_foundation::{NSArray, NSNotification, NSNotificationCenter, NSObjectPr
 
 use crate::deed::{self, Deed};
 use crate::draw::{Pen, Theme, Worn, rect, rgb, rgba, themed};
+use crate::faces::{self, Face};
 use crate::files::{self, Stage, Want};
 use crate::icons::of_file;
 use crate::mails::Found;
@@ -213,6 +214,7 @@ struct Look {
     lines: u8,
     cards: bool,
     pictures: bool,
+    face: Option<Face>,
     size: NSSize,
     scale: f64,
 }
@@ -224,8 +226,10 @@ impl Row {
         let quick = if state.over.get().is_some() { quick(line.flags, size.width) } else { vec![] };
         let (lines, bars, cards, pictures) = settings::with(|settings| (settings.preview_lines, settings.account_colors, settings.attachment_cards, settings.profile_pictures));
         let stages = if cards { line.files.iter().map(|card| files::stage(card.mail, card.n).0).collect() } else { vec![] };
+        let face = faces::face(&line.who.1, line.trusted);
         Look {
             line,
+            face,
             stages,
             theme: Worn::now(),
             marks: state.marks.borrow().clone(),
@@ -327,8 +331,12 @@ impl Look {
         }
         if self.pictures {
             let disc = rect(22.0, 12.0, 38.0, 38.0);
-            pen.gradient(disc, mail.colors.0, (mail.colors.1, 1.0), true, false, 1.0);
-            pen.text(&t.initial, &t.on_accent, &mail.letter, 41.0 - t.initial.width(&mail.letter) / 2.0, 12.0, 38.0, 38.0);
+            if let Some(face) = &self.face {
+                pen.face(face, disc, &t.line);
+            } else {
+                pen.gradient(disc, mail.colors.0, (mail.colors.1, 1.0), true, false, 1.0);
+                pen.text(&t.initial, &t.on_accent, &mail.letter, 41.0 - t.initial.width(&mail.letter) / 2.0, 12.0, 38.0, 38.0);
+            }
         }
         if over.is_some() || self.picked {
             let ring = rect(if self.pictures { 32.0 } else { 10.0 }, if self.pictures && height >= 80.0 { 58.0 } else if self.pictures { 52.0 } else { 36.0 }, 18.0, 18.0);
@@ -757,6 +765,12 @@ impl List {
     fn pointed(&self) -> Option<Card> {
         let n = self.ivars().over.get()?;
         self.card(n, self.row(n)?.ivars().over.get()?)
+    }
+
+    /// Pictures of some senders came.
+    pub fn faced(&self, is: &dyn Fn(&str) -> bool) {
+        let rows = self.ivars().rows.borrow();
+        rows.iter().filter(|row| row.ivars().line.borrow().trusted && is(&row.ivars().line.borrow().who.1)).for_each(|row| row.setNeedsDisplay(true));
     }
 
     /// The card of a file of this mail says something else now.
