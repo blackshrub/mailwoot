@@ -3,7 +3,7 @@ Pulse Mail, a native mail app for the Mac
 This program is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License,
 version 3, as published by the Free Software Foundation. It comes without any warranty. The full text is in LICENSE.
 
-The interface is a port of the desktop app Edison Mail 1.24.886, whose package declares the licence GPL-3.0. Edison Mail is
+The interface began as a port of the desktop app Edison Mail 1.24.886, whose package declares the licence GPL-3.0. Edison Mail is
 itself a changed version of Mailspring (Copyright Foundry 376, LLC), also GPL-3.0, which grew out of Nylas Mail.
 
 Taken from Edison Mail 1.24.886:
@@ -11,7 +11,7 @@ Taken from Edison Mail 1.24.886:
 - colours, sizes and spacing from its style sheets
 - how names, pictures and conversations are shown in the list, rewritten in Rust in engine/src/names.rs and engine/src/line.rs
 
-Changed on 22 December 2026: everything else is written anew in Rust for AppKit. Nothing from Edison's mail engine, name, logo,
+Changed on 22 and 23 December 2026: the layout, the colours and the controls now follow the design of macOS 27, and everything else is written anew in Rust for AppKit. Nothing from Edison's mail engine, name, logo,
 app icon, servers or keys is in this program, and it has no connection with the makers of Edison Mail, Mailspring or Nylas Mail.
 
 In the pictures of the documents:

@@ -3,11 +3,13 @@
     <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/images/hero-narrow-dark.webp">
     <source media="(max-width: 600px)" srcset="docs/images/hero-narrow-light.webp">
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/hero-dark.webp">
-    <img src="docs/images/hero-light.webp" width="896" alt="Pulse Mail. Your mail is already open. The app window slides out of a blue envelope whose fold is a heartbeat.">
+    <img src="docs/images/hero-light.webp" width="896" alt="Pulse Mail. The Fastest &amp; Most Resource-Efficient macOS Mail Client Ever Made. Below it the window of the app: the accounts, the list, and a conversation of six mails.">
   </picture>
 </p>
 
 <h3 align="center">A Gmail app for the Mac that brings its own engines</h3>
+
+<p align="center"><a href="#what-stands-behind-the-line-at-the-top">What stands behind that line, and what we still have to race</a></p>
 
 <p align="center">
   <a href="#the-engine-in-your-mail-app">Benchmarks</a> &nbsp;·&nbsp; <a href="#a-closer-look">A closer look</a> &nbsp;·&nbsp; <a href="#what-works-today">What works today</a> &nbsp;·&nbsp; <a href="CONTRIBUTING.md">Contribute</a>
@@ -29,7 +31,7 @@
 
 Eight of the ten mail apps [below](#what-other-mail-apps-are-built-on) show your mail in a web browser engine. Pulse Mail is a real Mac app, written in Rust on AppKit. It draws your mail, finds it and lists it with engines we wrote for mail and nothing else. We raced each of them against the ones other apps use, on the same mails and the same machine. They came first in every chart on this page.
 
-It is young. It reads, sorts and searches your mail today. Writing mail is being built, and there is no download yet.
+It is young. It reads, writes, sorts and searches your mail today. There is no download yet, but you can [build it and try it with invented mail](CONTRIBUTING.md).
 
 ## A closer look
 
@@ -56,15 +58,17 @@ It is young. It reads, sorts and searches your mail today. Writing mail is being
 
 | MacBook Pro with M4 Pro, 60,000 mails in 21 accounts | |
 | --- | --- |
-| **Memory with the window open**, after reading 60 mails | **59 MB** |
-| **Memory with the window closed**, once you work in another app for two minutes | **20 MB** |
-| From a click to the next mail on the screen | 14.6 ms |
-| From a click to a mail far down the list | 20.8 ms |
-| From a key in the search field to the new list | 2.9 ms |
-| Pictures missed in 1,800 while scrolling at 120 Hz | 0 to 5 |
-| From the start to the first picture | 0.23 s |
+| **Memory with the window open**, after reading 60 mails | **67 MB** |
+| **Memory with the window closed**, once you work in another app for two minutes | **22 MB** |
+| From a click to the next mail on the screen | 14.4 ms |
+| From a click to a mail far down the list | 19.4 ms |
+| From a key in the search field to the new list | 3.7 ms |
+| Pictures missed in 1,800 while scrolling at 120 Hz | 2 |
+| From the start to the first picture | 0.28 s |
 
 How it gets there: on this screen macOS keeps eight bytes for each pixel that an app draws the usual way. We draw into surfaces of our own, where plain white takes nothing, black on white takes one byte and colour takes four. When you close the window, the app starts itself again without one, in a twentieth of a second, and stays the same app to macOS.
+
+These are the figures of 23 December 2026, with the new look of macOS 27, in a window of 1440 x 860 points. The plain window of the day before took 59 MB, although it was larger, and started in 0.23 s. We are working to get both back.
 
 The app measured itself, with invented mail and no connection to Gmail. The times are middle values. [How they were taken](docs/benchmarks.md#on-a-mac)
 
@@ -159,16 +163,32 @@ A list needs a date, an account, a folder and a few marks. We keep just those si
 
 They do things we do not: more kinds of accounts, other systems than the Mac, calendars.
 
-**Not raced yet:** whole apps on one Mac. The figures under [On a Mac](#on-a-mac) are ours alone, and say nothing about the memory or the speed of another app. [The benchmarks](docs/benchmarks.md) say how each figure was measured.
+## What stands behind the line at the top
+
+| Part | Raced against | Result |
+| --- | --- | --- |
+| Laying out a mail | Blitz, PlutoBook, Chromium, WebKit, Gecko, litehtml | first |
+| Looking like WebKit | Blitz, Chromium, Gecko, litehtml | first |
+| Searching while you type | SQLite FTS5, Tantivy, Xapian | first |
+| Listing an inbox, counting unread mail | SQLite | first |
+| **Whole apps on one Mac, memory included** | Apple Mail, Mimestream, Edison Mail, Flectar Mail, Hyperbox | **not raced yet** |
+
+So the line rests on our engines so far. The figures under [On a Mac](#on-a-mac) are ours alone, and say nothing about the memory or the speed of another app. If one of them beats us in that last race, you will read it here. [The benchmarks](docs/benchmarks.md) say how each figure was measured.
 
 ## What works today
 
 - All your Gmail accounts in one list, with Unread, Spam, Trash and Sent across all of them
 - Whole conversations, with the pictures of the mail
+- Writing, answering and forwarding, with suggestions for recipients, files, pictures, signatures and templates
+- Drafts that are saved while you type, sending later, and a moment to take a sent mail back
+- Labels, pinning, and putting a mail off until later
+- Unsubscribe in one click that tells the sender, and blocking by sender or by domain
 - Swipe to archive, flag, mark as read or throw away, and undo
 - Search on your Mac and in the old mail that is still only at Gmail
+- Keyboard shortcuts that you can change, notifications of macOS, a dark theme and a Settings window
+- The look of macOS 27: its toolbar, sidebar, glass and accent colour
 
-Next come writing and answering mail, labels, keyboard shortcuts and the Preferences window.
+Next come the race against whole apps, a smaller start, and the first download.
 
 ## Take a number and make it smaller
 
@@ -177,8 +197,8 @@ Every change here is judged by a figure, so it is easy to see whether yours is a
 | Number | Now | Where | A way in |
 | --- | --- | --- | --- |
 | Building the word index | 13.3 s for 230,000 mails | [`words.rs`](engine/src/words.rs) | Join its files on several cores |
-| Memory of the window's pictures | 27 MB | [`runs.rs`](engine/src/runs.rs) | Lines of the list have blue-gray text and take four bytes a pixel. One byte and a colour would do |
-| Going to another folder | 8.8 ms | [`sidebar.rs`](mac/src/sidebar.rs) | Draw only the lines that changed |
+| Memory of the program with its window open | 67 MB | [`header.rs`](mac/src/header.rs) | Small pieces of memory grew by 17 MB when the toolbar, sidebar and glass of macOS 27 came in. Find out which of them it is, and load it later |
+| Going to another folder | 8.1 ms | [`sidebar.rs`](mac/src/sidebar.rs) | Draw only the lines that changed |
 | Memory of the list index | 6.6 MB for 100,000 mails | [`index.rs`](engine/src/index.rs) | Read it straight from the file |
 | Mails we hand to WebKit | right-to-left text | [`page`](engine/src/page) | Order the words of a line in both directions |
 
@@ -186,4 +206,4 @@ You need no Mac for most of this. The engine, its tests and all races run on Lin
 
 ## Licence
 
-GPL-3.0. The look is ported from Edison Mail, itself a changed version of Mailspring. [NOTICE](NOTICE) lists what was taken and what is new. Pulse Mail has no connection with the makers of either.
+GPL-3.0. The interface began as a port of Edison Mail, itself a changed version of Mailspring, and now follows the design of macOS 27. [NOTICE](NOTICE) lists what was taken and what is new. Pulse Mail has no connection with the makers of either.

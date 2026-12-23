@@ -75,26 +75,30 @@ The same 230,000 mails in 21 accounts. SQLite had an index that covers the whole
 
 ## On a Mac
 
-MacBook Pro with M4 Pro, macOS 27.2, 120 Hz, a window of 1728 x 1084 points, 60,000 invented mails in 21 accounts, 22 December 2026. The app opens, types and scrolls by itself, and takes the time until the new picture is handed to macOS. Memory is what the `footprint` tool of macOS says. The invented accounts have no connection to Gmail, so what 21 open connections add is not in these figures.
+MacBook Pro with M4 Pro, macOS 27.2, 120 Hz, a window of 1440 x 860 points, 60,000 invented mails in 21 accounts, 23 December 2026, with the look of macOS 27. The app opens, types and scrolls by itself, and takes the time until the new picture is handed to macOS. Memory is what the `footprint` tool of macOS says. The invented accounts have no connection to Gmail, so what 21 open connections add is not in these figures.
 
 | | Middle | Slowest 5 % | Worst |
 | --- | --- | --- | --- |
-| Click to the next mail, 29 times | 14.6 ms | 18.2 ms | 19.3 ms |
-| Click to a mail far away, 30 times | 20.8 ms | 25.0 ms | 33.2 ms |
-| A key in the search field to the new list | 2.9 ms | 4.2 ms | 6.4 ms |
-| Another folder or account | 8.8 ms | 10.5 ms | 10.5 ms |
-| Start to the first picture, 11 times | 230 ms | | 284 ms |
+| Click to the next mail, 29 times | 14.4 ms | 19.2 ms | 20.0 ms |
+| Click to a mail far away, 30 times | 19.4 ms | 24.2 ms | 35.4 ms |
+| A key in the search field to the new list | 3.7 ms | 4.7 ms | 20.4 ms |
+| Another folder or account | 8.1 ms | 13.5 ms | 21.0 ms |
+| Start to the first picture, once | 278 ms | | |
 
-The start leaves out the very first one after the app was installed, which took 468 ms.
+The day before, with the plain window that we had then, the start took 230 ms in the middle of 11 and 284 ms at worst. The very first one after the app was installed took 468 ms and is left out.
 
 | Memory | |
 | --- | --- |
-| After 60 mails were read | 59 MB |
-| The window covered or hidden | 60 MB |
-| Started again without a window, 3 seconds later | 20 MB |
-| The window made again after that | 45 MB |
+| After 60 mails were read | 67 MB |
+| The window covered or hidden | 67 MB |
+| Started again without a window, 3 seconds later | 22 MB |
+| The window made again after that | 49 MB |
 
-Scrolling through the list at four speeds and through a mail takes 1,800 pictures. Three runs that day missed 5, 4 and none. The click, search and memory figures are from the last of the three, which has the newest build. In the trial the app starts itself again 2 seconds after the window was closed instead of 120.
+Scrolling through the list at four speeds and through a mail takes 1,800 pictures. This run missed 2. Three runs the day before missed 5, 4 and none. In the trial the app starts itself again 2 seconds after the window was closed instead of 120.
+
+**What the new look costs.** The plain window of the day before took 59 MB after 60 mails, 20 MB without a window and 45 MB when it was made again, and a key in the search field took 2.9 ms. That window was larger, 1728 x 1084 points, so the two days are no fair race: a larger window needs more memory for its pictures. What we can say is that small pieces of memory went from 24 to 41 MB, with the toolbar, sidebar and glass of macOS 27 in the window. The next run has the larger window again.
+
+**What the invented mail leaves out.** The pictures of the invented newsletters did not show in these runs, because they are SVG, which macOS does not read here. The next runs have pictures that show, and will take more memory.
 
 To repeat it: [tools/mac/memory.sh](../tools/mac/memory.sh).
 
