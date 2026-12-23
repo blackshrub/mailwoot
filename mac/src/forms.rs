@@ -359,7 +359,7 @@ impl<'a> Form<'a> {
     }
 
     /// The switch of a line, at its end.
-    pub fn switch(&self, words: &str, on: bool, then: impl Fn(bool) + 'static) {
+    pub fn switch(&self, words: &str, on: bool, then: impl Fn(bool) + 'static) -> Retained<NSSwitch> {
         let button = NSSwitch::new(self.mtm());
         button.setControlSize(NSControlSize::Mini);
         button.sizeToFit();
@@ -370,6 +370,7 @@ impl<'a> Form<'a> {
         button.setAccessibilityLabel(Some(&NSString::from_str(words)));
         self.hear(&button, move |from| then(from.downcast::<NSSwitch>().is_ok_and(|button| button.state() == NSControlStateValueOn)));
         self.add(&button);
+        button
     }
 
     /// One of several, of which only one is on. They belong together because they stand on the same page and tell the same ear.

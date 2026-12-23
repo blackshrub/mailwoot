@@ -1,7 +1,7 @@
 //! Reads what a person types into the search field, with the words Edison knows: `from:` `to:` `subject:` `in:` `is:` `has:` `before:`
 //! `since:` (or `after:`), AND, OR, brackets and quotes. As there, OR binds more tightly than AND, and a word also finds longer ones.
 use crate::bits::Bits;
-use crate::index::{FILES, FLAGGED, Filter, GONE, Index, Row, UNREAD};
+use crate::index::{DRAFT, FILES, FLAGGED, Filter, GONE, Index, Row, SENT, SPAM, UNREAD};
 use crate::words::{self, Words};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -215,10 +215,18 @@ fn words(text: &str, parts: u8, whole: bool) -> Option<Query> {
 }
 
 fn find(query: &Query, index: &Index, words: &Words, context: &Context) -> Bits {
-    let filter = |filter: Filter| index.select(&filter);
+    look(query, words, index.len(), &|filter| index.select(&filter), context.place)
+}
+
+/// The mails below `len` that have these words. Whatever else the query asks for finds nothing.
+pub fn in_words(query: &Query, words: &Words, len: usize) -> Bits {
+    look(query, words, len, &|_| Bits::new(len), &|_| None)
+}
+
+fn look(query: &Query, words: &Words, len: usize, filter: &dyn Fn(Filter) -> Bits, place: &dyn Fn(&str) -> Option<Filter>) -> Bits {
     match query {
         Query::All(parts) | Query::Any(parts) => {
-            let mut found = parts.iter().map(|part| find(part, index, words, context));
+            let mut found = parts.iter().map(|part| look(part, words, len, filter, place));
             let first = found.next().unwrap_or_default();
             let and = matches!(query, Query::All(_));
             found.fold(first, |mut all, one| {
@@ -227,13 +235,13 @@ fn find(query: &Query, index: &Index, words: &Words, context: &Context) -> Bits 
             })
         }
         Query::Word { word, whole, parts } => {
-            let mut found = Bits::new(index.len());
+            let mut found = Bits::new(len);
             words.find(word, *whole, *parts, &mut found);
             found
         }
         Query::Flag { flag, set: true } => filter(Filter { all: *flag, none: GONE, ..Filter::default() }),
         Query::Flag { flag, set: false } => filter(Filter { none: GONE | *flag, ..Filter::default() }),
-        Query::In(name) => (context.place)(name).map_or_else(|| Bits::new(index.len()), filter),
+        Query::In(name) => place(name).map_or_else(|| Bits::new(len), filter),
         Query::Since(since) => filter(Filter { since: *since, none: GONE, ..Filter::default() }),
         Query::Before(before) => filter(Filter { before: *before, none: GONE, ..Filter::default() }),
     }
@@ -271,6 +279,14 @@ pub fn search(text: &str, index: &mut Index, words: &Words, context: &Context) -
     let mut found = find(&query, index, words, context);
     found.and(&shown);
     Some(index.rows(&found, &shown))
+}
+
+/// The single mails from others that fit, the ones in Trash too. For a rule, which has to do with mails and not with conversations.
+pub fn mails(text: &str, index: &Index, words: &Words, context: &Context) -> Vec<u32> {
+    let Some(query) = parse(text, context) else { return vec![] };
+    let mut found = find(&query, index, words, context);
+    found.and(&index.select(&Filter { none: GONE | SPAM | SENT | DRAFT, account: context.account, ..Filter::default() }));
+    (0..index.len() as u32).filter(|mail| found.has(*mail)).collect()
 }
 
 #[cfg(test)]

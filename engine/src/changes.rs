@@ -385,6 +385,15 @@ fn wait(step: &Transaction, mail: u32, until: u32) -> Result<()> {
     step.prepare_cached("INSERT INTO later VALUES (?1, ?2) ON CONFLICT DO UPDATE SET until = ?2")?.execute(params![mail, until]).map(|_| ())
 }
 
+impl Undo {
+    /// Takes back what was done later, and then this.
+    pub fn after(mut self, later: Self) -> Self {
+        let first = std::mem::replace(&mut self.0, later.0);
+        self.0.extend(first);
+        self
+    }
+}
+
 impl Store {
     /// Does it for the person. Gives back the mails as they are now, and what takes it back.
     pub fn act(&mut self, mails: &[u32], action: Action) -> Result<(Vec<Mail>, Undo)> {

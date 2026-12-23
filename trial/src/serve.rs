@@ -259,6 +259,7 @@ mod tests {
     use engine::changes::Action;
     use engine::index::{BACK, FILES, SNOOZED, WAITS};
     use engine::invite::{Said, Wants};
+    use engine::rule::Rule;
     use engine::store::Store;
     use engine::words::{ANYWHERE, Words};
     use engine::worker::{Around, Done, Event, Keys, Paper, Request, Tell, Worker};
@@ -588,6 +589,28 @@ mod tests {
         assert_eq!((labels(&world, listed), labels(&world, single)), (vec!["INBOX".to_string()], vec!["INBOX".to_string(), "UNREAD".into()]));
         assert_eq!((world.told().1, world.new.get()), (vec![], 1));
         back.send(Event::Quiet(vec![])).unwrap();
+        world.told();
+
+        // A rule of the person: what fits gets a label and is read and archived, here and at Gmail, and nobody is told. Whatever came before
+        // the rule stays as it is until the person asks for it, and that can be taken back in one go.
+        let text = engine::rule::text("@shop.example", "", "", "code");
+        let rule = |since| Rule { text: text.clone(), account: String::new(), since, actions: vec![Action::Read, Action::Archive], label: "LABEL_1".into() };
+        back.send(Event::Rules(vec![rule((world.now / 1000) as u32)])).unwrap();
+        world.pass(1_000);
+        let ruled = world.server.accounts[7].gmail.arrive(&["INBOX", "UNREAD"], &format!("{}Content-Type: text/plain\r\n\r\nYour code is 5678", from(3)), None);
+        let other = world.server.accounts[7].gmail.arrive(&["INBOX", "UNREAD"], &format!("{}Content-Type: text/plain\r\n\r\nNothing to see", from(4)), None);
+        world.pass(20_000);
+        assert_eq!((labels(&world, ruled), labels(&world, other)), (vec!["Label_1".to_string()], vec!["INBOX".to_string(), "UNREAD".into()]));
+        assert_eq!((labels(&world, single), world.told().1, world.new.get()), (vec!["INBOX".to_string(), "UNREAD".into()], vec![], 1));
+        let seven = store.accounts().unwrap().iter().find(|account| account.address == "user7@mail.example").unwrap().id;
+        let older = (1..5000).find(|id| store.mail(*id).is_ok_and(|mail| mail.account == seven && mail.flags & UNREAD != 0) && store.gmail(*id).is_ok_and(|mail| mail.1 == single)).unwrap();
+        back.send(Event::Rule(vec![older], rule(0))).unwrap();
+        world.pass(20_000);
+        assert_eq!(labels(&world, single), ["Label_1"]);
+        back.send(Event::Undo).unwrap();
+        world.pass(20_000);
+        assert_eq!(labels(&world, single), ["INBOX", "UNREAD"]);
+        back.send(Event::Rules(vec![])).unwrap();
         world.told();
 
         // A mail that is written: a draft that follows every change, a send that is taken back in time, and one that is not.

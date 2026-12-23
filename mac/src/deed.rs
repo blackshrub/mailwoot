@@ -49,19 +49,20 @@ pub enum Deed {
     Accept,
     Maybe,
     Decline,
+    Rule,
 }
 
 use Deed::*;
 
 /// A menu item keeps its place in here as its tag.
-pub const ALL: [Deed; 24] =
-    [Reply, ReplyAll, Forward, Archive, Trash, Spam, Read, Flag, Pin, Snooze, Move, Labels, Block, Leave, Print, Pdf, Original, Find, Popout, CopyLink, Remind, Accept, Maybe, Decline];
+pub const ALL: [Deed; 25] =
+    [Reply, ReplyAll, Forward, Archive, Trash, Spam, Read, Flag, Pin, Snooze, Move, Labels, Block, Leave, Print, Pdf, Original, Find, Popout, CopyLink, Remind, Accept, Maybe, Decline, Rule];
 
 /// The menu of a conversation. `None` is a line between two groups.
-const MENU: [Option<Deed>; 24] = [
+const MENU: [Option<Deed>; 25] = [
     Some(Accept), Some(Maybe), Some(Decline), None,
     Some(Reply), Some(ReplyAll), Some(Forward), None, Some(Archive), Some(Trash), Some(Spam), None, Some(Read), Some(Flag), Some(Pin), Some(Snooze), Some(Remind), None, Some(Move),
-    Some(Labels), None, Some(Block), Some(Leave), Some(Popout),
+    Some(Labels), None, Some(Rule), Some(Block), Some(Leave), Some(Popout),
 ];
 /// What the reader adds to it.
 const READER: [Option<Deed>; 6] = [None, Some(Find), Some(Print), Some(Pdf), Some(Original), Some(CopyLink)];
@@ -109,6 +110,7 @@ impl Deed {
             Accept => "Accept Invitation",
             Maybe => "Answer with Maybe",
             Decline => "Decline Invitation",
+            Rule => "Make a Rule\u{2026}",
         }
     }
 
@@ -139,6 +141,7 @@ impl Deed {
             Accept => |i| &i.check,
             Maybe => |i| &i.today,
             Decline => |i| &i.close,
+            Rule => |i| &i.rules,
         }
     }
 
@@ -324,6 +327,7 @@ pub fn run(deed: Deed, mails: &[u32]) {
             }
         }
         Block => block(first),
+        Rule => rule_from(first),
         Leave => leave(first),
         Print => crate::print::paper(first),
         Pdf => crate::print::pdf(first),
@@ -378,6 +382,28 @@ pub fn unblock(who: &[String]) {
 pub fn tell_rules() {
     tell_blocked();
     with_mails(|mails| mails.tell(Event::Quiet(settings::with(|settings| settings.quiet.clone()))));
+    tell_own_rules();
+}
+
+/// The person changed their own rules. Those that are off or say too little do nothing.
+pub fn tell_own_rules() {
+    let rules = settings::with(|settings| settings.rules.iter().filter(|rule| rule.on && rule.lacks().is_none()).map(settings::Rule::does).collect());
+    with_mails(|mails| mails.tell(Event::Rules(rules)));
+}
+
+/// Does what a rule says with mails that are here already.
+pub fn rule_now(rule: &settings::Rule, mails: Vec<u32>) {
+    let count = many(mails.len());
+    with_mails(|all| all.tell(Event::Rule(mails, rule.does())));
+    toast::show(&format!("Did it with {count}"), Some(("Undo", Box::new(|| with_mails(|mails| mails.tell(Event::Undo))))), 8.0);
+}
+
+/// Begins a rule for mail like this one. It does nothing until the person turns it on.
+fn rule_from(mail: u32) {
+    let mut from = None;
+    with_mails(|mails| from = mails.sender(mail));
+    let Some((name, address)) = from else { return };
+    crate::prefs::new_rule(settings::Rule { title: if name.is_empty() { address.clone() } else { name }, from: address, ..settings::Rule::default() });
 }
 
 fn tell_blocked() {

@@ -12,10 +12,11 @@ use serde::Deserialize;
 use crate::changes::{Action, Undo};
 use crate::google::{Code, Google, Token, form};
 use crate::invite::Said;
-use crate::index::{INBOX, LIST, Mail, SENT, UNREAD};
+use crate::index::{DRAFT, GONE, INBOX, LIST, Mail, SENT, SPAM, TRASH, UNREAD};
 use crate::message::{Message, attached, number};
 use crate::outbox::{Post, Written};
 use crate::people::addresses;
+use crate::rule::Rule;
 use crate::store::{Account, Store};
 use crate::sync::{Call, Method, News, Reply, Sync};
 use crate::when;
@@ -81,6 +82,10 @@ pub enum Event {
     /// Whose mail comes in as read, as far as it came through a list. It lies in the Inbox like any other and adds nothing to what is unread.
     /// Older mail that is still on its way to this Mac is treated the same.
     Quiet(Vec<String>),
+    /// What happens with some of the mail that comes in, as the person wants it.
+    Rules(Vec<Rule>),
+    /// The same with mails that are here already.
+    Rule(Vec<u32>, Rule),
     /// The person no longer wants this account here. At Gmail everything stays as it is.
     Forget(u16),
     /// Leaves a list with one call. Says whether the sender took it.
@@ -196,6 +201,7 @@ pub struct Worker {
     gone: HashSet<(u16, String)>,
     /// Mails whose calendar was asked for.
     inviting: HashSet<u32>,
+    rules: Vec<Rule>,
     /// The highest number that an account had which is gone.
     last: u16,
     /// The number of the latest search. Answers to earlier ones count no more.
@@ -270,7 +276,7 @@ fn now() -> i64 {
 impl Worker {
     /// `back` leads to the receiver that `run` gets. Without `google` nothing goes out.
     pub fn new(store: Store, words: Arc<Words>, google: Option<Google>, keys: Keys, around: Around, back: Sender<Event>) -> Result<Self> {
-        let mut this = Self { store, words, fed: 0, google, keys, each: vec![], around, back, online: true, every: FRONT, told: String::new(), undo: None, waiting: BTreeMap::new(), gone: HashSet::new(), inviting: HashSet::new(), search: 0, looking: 0, wondered: 0, doing: Doing::default(), untold: true, counted: (0, u64::MAX), blocked: vec![], quiet: vec![], last: 0 };
+        let mut this = Self { store, words, fed: 0, google, keys, each: vec![], around, back, online: true, every: FRONT, told: String::new(), undo: None, waiting: BTreeMap::new(), gone: HashSet::new(), inviting: HashSet::new(), rules: vec![], search: 0, looking: 0, wondered: 0, doing: Doing::default(), untold: true, counted: (0, u64::MAX), blocked: vec![], quiet: vec![], last: 0 };
         if this.words.is_new() {
             this.store.feed_all()?;
         }
@@ -652,6 +658,14 @@ impl Worker {
             }
             Event::Blocked(all) => self.blocked = all,
             Event::Quiet(all) => self.quiet = all.into_iter().map(|who| (who, 0)).collect(),
+            Event::Rules(all) => self.rules = all,
+            Event::Rule(mails, rule) => {
+                let (changed, undo) = self.carry_out(&mails, &rule)?;
+                if !changed.is_empty() {
+                    self.undo = Some(undo);
+                    self.acted(changed, false);
+                }
+            }
             Event::Forget(id) => {
                 let Some(n) = self.each.iter().position(|own| own.account.id == id) else { return Ok(()) };
                 let address = self.each[n].account.address.clone();
@@ -798,6 +812,21 @@ impl Worker {
                 }
             }
         }
+        let address = self.each.iter().find(|own| own.account.id == id).map(|own| own.account.address.clone()).unwrap_or_default();
+        // The clocks of this Mac and of Gmail may differ by some minutes. Mail that was here before is never among these.
+        let ours = |rule: &Rule, mail: &Mail| mail.date.saturating_add(300) >= rule.since && mail.flags & (SENT | DRAFT | SPAM | TRASH | GONE) == 0 && news.new.contains(&mail.id);
+        let rules: Vec<(Rule, Vec<u32>)> = self.rules.iter().filter(|rule| rule.account.is_empty() || rule.account.eq_ignore_ascii_case(&address))
+            .map(|rule| (rule.clone(), news.changed.iter().filter(|mail| ours(rule, mail)).map(|mail| mail.id).collect())).filter(|(_, mails): &(_, Vec<u32>)| !mails.is_empty()).collect();
+        if !rules.is_empty() {
+            self.feed()?;
+        }
+        for (rule, mails) in rules {
+            let fits = rule.fits(&self.words, &mails);
+            for mail in self.carry_out(&fits, &rule)?.0 {
+                news.changed.retain(|one| one.id != mail.id);
+                news.changed.push(mail);
+            }
+        }
         let came: Vec<Mail> = news.changed.iter().filter(|mail| news.new.contains(&mail.id)).cloned().collect();
         for mail in self.store.answered(&came)? {
             news.changed.retain(|one| one.id != mail.id);
@@ -835,6 +864,28 @@ impl Worker {
         let from = self.store.head(mail.id).map(|head| head.from).unwrap_or_default();
         let Some((_, address)) = addresses(&from).into_iter().next() else { return false };
         whose.iter().any(|(who, since)| mail.date >= *since && fits(who, &address))
+    }
+
+    /// Does with these mails what a rule says. The last state of each stands last.
+    fn carry_out(&mut self, mails: &[u32], rule: &Rule) -> Result<(Vec<Mail>, Undo)> {
+        let (mut changed, mut undo) = (vec![], Undo::default());
+        for action in &rule.actions {
+            let (more, back) = self.store.act(mails, *action)?;
+            changed.extend(more);
+            undo = undo.after(back);
+        }
+        if !rule.label.is_empty() {
+            for own in &self.each {
+                let label = self.store.labels(own.account.id)?.into_iter().find(|label| label.2.eq_ignore_ascii_case(&rule.label));
+                let theirs: Vec<u32> = mails.iter().copied().filter(|mail| self.store.mail(*mail).is_ok_and(|mail| mail.account == own.account.id)).collect();
+                if let Some((label, ..)) = label.filter(|_| !theirs.is_empty()) {
+                    let (more, back) = self.store.act(&theirs, Action::Label(label))?;
+                    changed.extend(more);
+                    undo = undo.after(back);
+                }
+            }
+        }
+        Ok((changed, undo))
     }
 
     /// Hands the words of new mails to the search.

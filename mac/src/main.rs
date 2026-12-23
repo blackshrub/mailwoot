@@ -1179,6 +1179,15 @@ pub fn with_front_window(f: impl FnOnce(&NSWindow)) {
     }
 }
 
+/// Shows in the window with the mail what fits this search, from every account.
+pub fn seek(text: &str) {
+    with_window(|w| {
+        w.window.makeKeyAndOrderFront(None);
+        w.places.choose(START);
+        w.header.search(text);
+    });
+}
+
 /// Asks with these buttons, the first one being the usual one, and one to cancel. `then` gets the number of the button.
 pub fn ask(title: &str, text: &str, buttons: &[String], then: impl Fn(usize) + 'static) {
     let Some(mtm) = MainThreadMarker::new() else { return };
@@ -1408,7 +1417,7 @@ pub fn menu() {
         ]),
         ("Thread", vec![
             Entry::Deed(Deed::Reply), Entry::Deed(Deed::ReplyAll), Entry::Deed(Deed::Forward), Line, Entry::Deed(Deed::Accept), Entry::Deed(Deed::Maybe), Entry::Deed(Deed::Decline), Line, Entry::Deed(Deed::Archive), Entry::Deed(Deed::Flag), Entry::Deed(Deed::Trash), Entry::Deed(Deed::Move),
-            Entry::Deed(Deed::Labels), Entry::Deed(Deed::Snooze), Entry::Deed(Deed::Remind), Entry::Deed(Deed::Pin), Line, Entry::Deed(Deed::Read), Do("Mark All as Read\u{2026}", sel!(readAll:), "", none), Entry::Deed(Deed::Spam), Entry::Deed(Deed::Block), Entry::Deed(Deed::Leave), Line,
+            Entry::Deed(Deed::Labels), Entry::Deed(Deed::Snooze), Entry::Deed(Deed::Remind), Entry::Deed(Deed::Pin), Line, Entry::Deed(Deed::Read), Do("Mark All as Read\u{2026}", sel!(readAll:), "", none), Entry::Deed(Deed::Spam), Entry::Deed(Deed::Rule), Entry::Deed(Deed::Block), Entry::Deed(Deed::Leave), Line,
             Entry::Deed(Deed::Popout), Entry::Deed(Deed::CopyLink), Entry::Deed(Deed::Pdf), Entry::Deed(Deed::Original),
         ]),
         ("Window", vec![

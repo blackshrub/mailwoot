@@ -25,7 +25,7 @@ use engine::compose::{self, Origin};
 use engine::invite::{self, Guest, Invite, Said, Wants};
 use engine::people::{People, addresses};
 use engine::place::{Folder, first as put_first};
-use engine::query::{Context, marks, search};
+use engine::query::{self, Context, marks, search};
 use engine::store::{Account, Head, Store};
 use engine::{text, when};
 use engine::words::Words;
@@ -58,6 +58,8 @@ pub enum Ask {
     Counts { open: Option<u16> },
     /// From now on it matters who writes through a list, until nothing comes with this. It names who was asked to stop, by which account and when.
     Senders(Option<Vec<(String, u16, u32)>>),
+    /// The single mails that fit this search in one account or in all, for whoever wants to know it.
+    Fits(String, Option<u16>, Box<dyn FnOnce(Vec<u32>) + Send>),
     /// Everything unread in a place was read.
     Read(Place),
     /// The program is up. Before that nothing may take time from it.
@@ -434,6 +436,12 @@ impl Mails {
         self.send(Ask::Senders(on.then(|| settings::with(|settings| settings.left.iter().filter_map(left).collect()))));
     }
 
+    /// The mails that a rule would find among those that are here.
+    pub fn fits(&self, rule: &settings::Rule, give: impl FnOnce(Vec<u32>) + Send + 'static) {
+        let account = self.accounts.borrow().iter().find(|own| own.address == rule.account).map(|own| own.id);
+        self.send(Ask::Fits(rule.text(), account, Box::new(give)));
+    }
+
     pub fn counts(&self, open: Option<u16>) {
         self.send(Ask::Counts { open });
     }
@@ -784,6 +792,10 @@ fn work(dir: &Path, asked: &Receiver<Ask>, answer: &Sender<Answer>, gmail: Gmail
                 }
                 Ask::Counts { open: account } => (counts, open) = (true, account),
                 Ask::Senders(left) => (senders, watched) = (true, left.map(|left| count_senders(dir, left, answer.clone()))),
+                Ask::Fits(text, account, give) => {
+                    let now = when::now();
+                    give(query::mails(&text, &index, open_words(&mut words, dir)?, &Context { now, offset: when::offset(now), account, place: &|_| None }));
+                }
                 Ask::Gmail => up = true,
                 Ask::Tell(Tell::News(news)) => {
                     news.changed.iter().for_each(|mail| index.put(mail));

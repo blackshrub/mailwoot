@@ -37,9 +37,9 @@ enum Of {
 }
 use Of::{Front, Main, Nothing};
 
-const PAGES: [(&str, Tab); 12] = [
+const PAGES: [(&str, Tab); 13] = [
     ("general", Tab::General), ("notifications", Tab::Notifications), ("labels", Tab::Labels), ("accounts", Tab::Accounts), ("appearance", Tab::Appearance), ("actions", Tab::Actions),
-    ("shortcuts", Tab::Shortcuts), ("signatures", Tab::Signatures), ("templates", Tab::Templates), ("snooze", Tab::Snooze), ("schedule", Tab::Schedule), ("blocked", Tab::Blocked),
+    ("shortcuts", Tab::Shortcuts), ("signatures", Tab::Signatures), ("templates", Tab::Templates), ("snooze", Tab::Snooze), ("schedule", Tab::Schedule), ("blocked", Tab::Blocked), ("rules", Tab::Rules),
 ];
 
 fn app() -> Retained<NSApplication> {
@@ -122,6 +122,11 @@ fn coming() -> Option<NSPoint> {
     at
 }
 
+/// Whether there is one rule, and it is like this.
+fn rule(is: fn(&settings::Rule) -> bool) -> bool {
+    settings::with(|settings| matches!(&settings.rules[..], [one] if is(one)))
+}
+
 /// The button that ends the wait for an answer to the open mail.
 fn reminder() -> Option<NSPoint> {
     let mut at = None;
@@ -198,7 +203,7 @@ fn sent(all: &Value) -> u64 {
 
 type Step = (&'static str, fn(), Good, Of);
 
-const STEPS: [Step; 59] = [
+const STEPS: [Step; 65] = [
     ("start", || (), Here(|| { let mut any = false; with_window(|w| any = w.list.len() > 10); any }), Main),
     ("a click opens a mail", || click(1, Held::empty()), Here(|| { let mut open = false; with_window(|w| open = reader::open_in(&w.window).is_some()); open }), Main),
     ("a flag with its key", || command("s"), Gmail(|before, now| have(now, "STARRED") != have(before, "STARRED")), Nothing),
@@ -254,6 +259,13 @@ const STEPS: [Step; 59] = [
     ("unsubscribe", || choose("Unsubscribe"), Gmail(|before, now| sent(now) > sent(before)), Main),
     ("clear away", || choose("Archive"), Gmail(|before, now| have(now, "INBOX") < have(before, "INBOX") && have(now, "TRASH") == have(before, "TRASH")), Main),
     ("the Inbox again", || with_window(|w| { w.header.search(""); w.places.choose(START); }), Here(|| crate::subs::find("").is_none()), Nothing),
+    ("a rule for this sender", || { click(6, Held::empty()); crate::deed::run(Deed::Rule, &mails()); }, Here(|| other() && rule(|rule| !rule.from.is_empty() && !rule.on)), Front),
+    ("what the rule does", || { prefs::press_on_page("Mark it as read"); prefs::press_on_page("Flag it"); }, Here(|| rule(|rule| rule.read && rule.flag)), Nothing),
+    ("the rule works", || prefs::press_on_page("Use this rule"), Here(|| rule(|rule| rule.on)), Front),
+    ("the rule and older mail", || prefs::press_on_page("Do It with These Now\u{2026}"), Here(|| front().is_some_and(|window| window.sheetParent().is_some())), Front),
+    // SAFETY: a click by hand comes with nobody too.
+    ("the rule did it", || _ = front().and_then(|sheet| sheet.defaultButtonCell()).inspect(|button| unsafe { button.performClick(None) }), Gmail(|before, now| have(now, "STARRED") > have(before, "STARRED")), Main),
+    ("the rule taken back", || { shut(); keys::run(What::Undo); settings::change(|settings| settings.rules.clear()); crate::deed::tell_own_rules(); }, Gmail(|before, now| have(now, "STARRED") < have(before, "STARRED")), Nothing),
     ("mark all as read", || with_window(|w| crate::read_all(w.place())), Here(|| sheet().is_some()), Front),
     ("not all as read", shut, Here(|| sheet().is_none()), Nothing),
     ("the first window", crate::welcome::open, Here(crate::welcome::is_open), Front),

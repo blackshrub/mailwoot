@@ -12,8 +12,8 @@ use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
-    NSAccessibility, NSAutoresizingMaskOptions as Fit, NSBackingStoreType, NSColorPanel, NSControlTextEditingDelegate, NSDatePicker, NSDatePickerElementFlags, NSDatePickerStyle, NSEvent,
-    NSImage, NSModalResponseOK, NSOpenPanel, NSScrollView, NSScrollerStyle, NSSearchField, NSSearchFieldDelegate, NSSplitViewController, NSSplitViewItem, NSTextField, NSTextFieldDelegate, NSView, NSWindow,
+    NSAccessibility, NSAutoresizingMaskOptions as Fit, NSBackingStoreType, NSColor, NSColorPanel, NSControlStateValueOff, NSControlTextEditingDelegate, NSDatePicker, NSDatePickerElementFlags, NSDatePickerStyle, NSEvent,
+    NSFont, NSImage, NSModalResponseOK, NSOpenPanel, NSScrollView, NSScrollerStyle, NSSearchField, NSSearchFieldDelegate, NSSplitViewController, NSSplitViewItem, NSSwitch, NSTextField, NSTextFieldDelegate, NSView, NSWindow,
     NSWindowButton, NSWindowCollectionBehavior, NSWindowStyleMask,
 };
 use objc2_foundation::{NSData, NSDate, NSLocale, NSNotification, NSObjectProtocol, NSRect, NSSize, NSString, NSUserDefaults, ns_string};
@@ -27,7 +27,7 @@ use crate::draw::{Pen, rect, rgb, themed};
 use crate::editor::{Editor, Format, Given};
 use crate::forms::{Form, LEFT, Page, STEP, put, right};
 use crate::keys::{self, KEYS};
-use crate::settings::{self, Own, Settings, Text};
+use crate::settings::{self, Own, Rule, Settings, Text};
 use crate::sidebar::{delete_label, make_label, rename_label};
 use crate::touch::{Touch, fade};
 use crate::with_mails;
@@ -46,9 +46,10 @@ pub enum Tab {
     Snooze,
     Schedule,
     Blocked,
+    Rules,
 }
 
-const TABS: [(Tab, &str, Pick); 12] = [
+const TABS: [(Tab, &str, Pick); 13] = [
     (Tab::General, "General", |i| &i.general),
     (Tab::Notifications, "Notifications", |i| &i.notifications),
     (Tab::Labels, "Labels", |i| &i.labels),
@@ -61,6 +62,7 @@ const TABS: [(Tab, &str, Pick); 12] = [
     (Tab::Snooze, "Snooze Options", |i| &i.snooze),
     (Tab::Schedule, "Schedule Options", |i| &i.schedule),
     (Tab::Blocked, "Blocked Senders", |i| &i.blocked),
+    (Tab::Rules, "Rules", |i| &i.rules),
 ];
 
 /// A page, and beside it the names of all pages under the search.
@@ -99,6 +101,9 @@ struct Prefs {
     editor: RefCell<Option<Retained<Editor>>>,
     /// How the HTML that is written by hand looks.
     preview: RefCell<Option<Retained<Preview>>>,
+    /// The switch of the rule that is open, what stands under it, and how many mails fit.
+    rule: RefCell<Option<(Retained<NSSwitch>, Retained<NSTextField>)>>,
+    fit: RefCell<Vec<u32>>,
     /// Among the blocked: the ones that fit this, and the ones that are ticked.
     find: RefCell<String>,
     ticked: RefCell<BTreeSet<String>>,
@@ -388,7 +393,7 @@ impl Prefs {
         window.setContentMaxSize(NSSize::new(SIDE + WIDE + 1.0, 4000.0));
         window.standardWindowButton(NSWindowButton::ZoomButton).inspect(|button| button.setEnabled(false));
         let this = Rc::new(Self {
-            window, board, scroll, page, search, _bar: bar, tab: Cell::new(Tab::General), account: RefCell::default(), text: Cell::new(0), editor: RefCell::default(), preview: RefCell::default(), find: RefCell::default(),
+            window, board, scroll, page, search, _bar: bar, tab: Cell::new(Tab::General), account: RefCell::default(), text: Cell::new(0), rule: RefCell::default(), fit: RefCell::default(), editor: RefCell::default(), preview: RefCell::default(), find: RefCell::default(),
             ticked: RefCell::default(), asking: Cell::new(None), words: OnceCell::new(),
         });
         *this.board.ivars().prefs.borrow_mut() = Rc::downgrade(&this);
@@ -466,6 +471,7 @@ impl Prefs {
             Tab::Snooze => times(&mut form, (now.snooze, now.snooze_day), |settings| (&mut settings.snooze, &mut settings.snooze_day)),
             Tab::Schedule => times(&mut form, (now.later, now.later_day), |settings| (&mut settings.later, &mut settings.later_day)),
             Tab::Blocked => self.blocked(&mut form, &now),
+            Tab::Rules => self.rules(&mut form, &now),
         }
         form.done();
     }
@@ -1016,6 +1022,209 @@ impl Prefs {
             let words = who.strip_prefix('@').map_or_else(|| who.clone(), |domain| format!("Everybody at {domain}"));
             ring(form, WIDE - 2.0 * LEFT, self.ticked.borrow().contains(who), vec![who.clone()], words);
             form.y += STEP;
+        }
+    }
+}
+
+/// Begins a rule on its page.
+pub fn new_rule(rule: Rule) {
+    set_text(|settings| settings.rules.push(rule));
+    open(Tab::Rules, None);
+    with(|prefs| prefs.text.set(usize::MAX));
+    again();
+}
+
+/// For trials: presses the button or the switch with these words on the page.
+pub fn press_on_page(words: &str) {
+    let views = OPEN.with_borrow(|prefs| prefs.as_ref().map(|prefs| prefs.page.subviews().to_vec())).unwrap_or_default();
+    for view in views.iter().filter(|view| view.accessibilityLabel().is_some_and(|label| label.to_string() == words)) {
+        if let Some(switch) = view.downcast_ref::<NSSwitch>() {
+            // SAFETY: a click by hand comes with nobody too.
+            unsafe { switch.performClick(None) };
+        } else {
+            view.accessibilityPerformPress();
+        }
+    }
+}
+
+/// Changes the rule that is open. Another condition or another deed turns it off until the person says that it is right.
+fn change_rule(n: usize, change: impl FnOnce(&mut Rule)) {
+    let mut stopped = false;
+    settings::change(|settings| if let Some(rule) = settings.rules.get_mut(n) {
+        let before = rule.does();
+        change(rule);
+        if rule.does() != before {
+            stopped = std::mem::take(&mut rule.on);
+        }
+    });
+    if stopped {
+        deed::tell_own_rules();
+        with(|prefs| {
+            if let Some((switch, _)) = &*prefs.rule.borrow() {
+                switch.setState(NSControlStateValueOff);
+            }
+            // The list at the left says it too.
+            prefs.page.setNeedsDisplay(true);
+        });
+    }
+    count_fits(n);
+}
+
+/// Asks how many mails fit the rule that is open, and says it under its switch.
+fn count_fits(n: usize) {
+    let Some(rule) = settings::with(|settings| settings.rules.get(n).cloned()) else { return };
+    let (lacks, on) = (rule.lacks(), rule.on);
+    let words = move |all: usize| match (lacks, on, all) {
+        (Some(lacks), ..) => lacks.to_string(),
+        (_, true, 0) => "Every new mail that fits is handled as it comes in.".into(),
+        (_, true, _) => format!("Every new mail that fits is handled as it comes in. {} already here.", fitting(all)),
+        (_, false, 0) => "No mail on this Mac fits. Check the words, or turn the rule on for mail to come.".into(),
+        (_, false, _) => format!("{} on this Mac. Look at what it finds, then turn the rule on.", fitting(all)),
+    };
+    let text = rule.text();
+    with_mails(|mails| mails.fits(&rule, move |fit| DispatchQueue::main().exec_async(move || with(|prefs| {
+        // The person may have written on, or opened another one.
+        if prefs.tab.get() == Tab::Rules && settings::with(|settings| settings.rules.get(n).is_some_and(|rule| rule.text() == text)) {
+            if let Some((_, label)) = &*prefs.rule.borrow() {
+                label.setStringValue(&NSString::from_str(&words(fit.len())));
+            }
+            prefs.fit.replace(fit);
+        }
+    }))));
+}
+
+fn fitting(count: usize) -> String {
+    if count == 1 { "One mail that fits is".into() } else { format!("{count} mails that fit are") }
+}
+
+impl Prefs {
+    /// The rules at the left, and the one that is open beside them, as signatures and templates are.
+    fn rules(&self, form: &mut Form, now: &Settings) {
+        let mtm = form.page.mtm();
+        form.say("A rule does with new mail what you would do by hand, on every account or on one. You see which mail it finds before you turn it on, and nothing happens without a rule that you made.", 640.0);
+        form.part();
+        let add = || {
+            set_text(|settings| settings.rules.push(Rule::default()));
+            with(|prefs| prefs.text.set(usize::MAX));
+            again();
+        };
+        if now.rules.is_empty() {
+            press(form, WIDE - LEFT, form.y - 3.0, true, "New Rule", add);
+            return nothing(form, "No rules yet.");
+        }
+        form.y += 4.0;
+        let top = form.y;
+        let open = self.text.get().min(now.rules.len() - 1);
+        for (n, rule) in now.rules.iter().enumerate() {
+            let area = rect(LEFT - 8.0, form.y, HALF - LEFT - 14.0, 54.0);
+            form.known(&rule.name(), rect(LEFT + 8.0, form.y + 8.0, 180.0, 18.0));
+            form.hit(area, 8.0, move || {
+                with(|prefs| prefs.text.set(n));
+                again();
+            });
+            // As it is now, because the fields beside it change it.
+            form.paint(area, move |pen, t, area| {
+                let Some((title, on, since)) = settings::with(|settings| settings.rules.get(n).map(|rule| (rule.name(), rule.on, rule.since))) else { return };
+                let state = if on { format!("On since {}", when::in_mail(since, when::now())) } else { "Off".into() };
+                if n == open {
+                    pen.round(area, 8.0, &t.selected);
+                }
+                pen.text(&t.label, &t.text, &title, area.origin.x + 16.0, area.origin.y + 8.0, 18.0, area.size.width - 32.0);
+                pen.text(&t.time, if on { &t.accent } else { &t.grey }, &state, area.origin.x + 16.0, area.origin.y + 28.0, 18.0, area.size.width - 32.0);
+            });
+            form.y += 56.0;
+        }
+        press(form, LEFT, form.y + 10.0, false, "New Rule", add);
+        let end = form.y + 60.0;
+        // The search builds this page too, out of sight.
+        let seen = std::ptr::eq(form.page, &*self.page);
+        let rule = &now.rules[open];
+        (form.x, form.y) = (HALF - 4.0, top);
+        form.paint(rect(HALF - 14.0, top, 1.0, 560.0), |pen, t, area| pen.fill(area, &t.line));
+        let till = WIDE - LEFT;
+        form.column = 110.0;
+        form.before("Use this rule");
+        let switch = form.switch("Use this rule", rule.on, move |on| {
+            let lacks = settings::with(|settings| settings.rules.get(open).and_then(Rule::lacks));
+            settings::change(|settings| if let Some(rule) = settings.rules.get_mut(open) {
+                (rule.on, rule.since) = (on && lacks.is_none(), when::now());
+            });
+            deed::tell_own_rules();
+            again();
+        });
+        form.y += 30.0;
+        let label = NSTextField::wrappingLabelWithString(&NSString::from_str(" "), mtm);
+        label.setFrame(rect(form.x, form.y, till - form.x, 36.0));
+        label.setTextColor(Some(&NSColor::secondaryLabelColor()));
+        label.setFont(Some(&NSFont::systemFontOfSize(12.0)));
+        form.add(&label);
+        form.y += 44.0;
+        form.field("Name:", &rule.title, "What it is for", till, move |typed| {
+            change_rule(open, |rule| rule.title = typed);
+            with(|prefs| prefs.page.setNeedsDisplay(true));
+        });
+        form.y += 6.0;
+        form.small("When a new mail has");
+        form.field("From:", &rule.from, "Names, addresses or @domains, with commas between", till, move |typed| change_rule(open, |rule| rule.from = typed));
+        form.field("To:", &rule.to, "One of your addresses, for example", till, move |typed| change_rule(open, |rule| rule.to = typed));
+        form.field("Subject:", &rule.subject, "Words in the subject", till, move |typed| change_rule(open, |rule| rule.subject = typed));
+        form.field("Text:", &rule.words, "Words anywhere in the mail", till, move |typed| change_rule(open, |rule| rule.words = typed));
+        let own = all();
+        let addresses: Vec<String> = std::iter::once(String::new()).chain(own.iter().map(|own| own.address.clone())).collect();
+        let shown: Vec<String> = std::iter::once("All accounts".into()).chain(own.iter().map(|own| own.name.clone())).collect();
+        form.choice("Account:", &shown, among(&addresses, &rule.account), move |n| {
+            change_rule(open, |rule| rule.account.clone_from(&addresses[n]));
+            // Another account has other labels.
+            again();
+        });
+        form.y += 6.0;
+        form.small("Then");
+        form.check("Mark it as read", rule.read, move |on| change_rule(open, |rule| rule.read = on));
+        form.check("Flag it", rule.flag, move |on| change_rule(open, |rule| rule.flag = on));
+        let mut labels = vec![];
+        with_mails(|mails| labels = own.iter().filter(|own| rule.account.is_empty() || own.address == rule.account).flat_map(|own| mails.labels(own.id)).map(|label| label.2).collect());
+        labels.push(rule.label.clone());
+        labels.sort_by_key(|label| label.to_lowercase());
+        labels.dedup();
+        labels.retain(|label| !label.is_empty());
+        labels.insert(0, String::new());
+        let shown: Vec<String> = labels.iter().map(|label| if label.is_empty() { "None".into() } else { label.clone() }).collect();
+        form.choice("Label:", &shown, among(&labels, &rule.label), move |n| change_rule(open, |rule| rule.label.clone_from(&labels[n])));
+        const PLACES: [&str; 3] = ["", "archive", "trash"];
+        form.choice("Then:", &names(&["Leave it in the Inbox", "Archive it", "Move it to Trash"]), among(&PLACES, &rule.place.as_str()), move |n| change_rule(open, |rule| rule.place = PLACES[n].into()));
+        form.y += 10.0;
+        press(form, form.x, form.y, false, "Show These Mails", move || {
+            let rule = settings::with(|settings| settings.rules.get(open).cloned()).unwrap_or_default();
+            if !rule.text().is_empty() {
+                // What it moved to Trash is only found there.
+                crate::seek(&if rule.on && rule.place == "trash" { format!("{} in:trash", rule.text()) } else { rule.text() });
+            }
+        });
+        press(form, till, form.y, true, "Do It with These Now\u{2026}", move || {
+            let Some(rule) = settings::with(|settings| settings.rules.get(open).cloned()) else { return };
+            let fit = OPEN.with_borrow(|prefs| prefs.as_ref().map(|prefs| prefs.fit.borrow().clone())).unwrap_or_default();
+            if let Some(lacks) = rule.lacks() {
+                return crate::say("This rule is not finished", lacks, None);
+            }
+            match fit.len() {
+                0 => crate::say("No mail fits", "Nothing on this Mac fits this rule yet. New mail that does is handled once the rule is on.", None),
+                n => crate::ask(&format!("Do this with {} now?", if n == 1 { "one mail".into() } else { format!("{n} mails") }), "You can take it back right after.", &["Do It".into()], move |_| deed::rule_now(&rule, fit.clone())),
+            }
+        });
+        form.y += 50.0;
+        press(form, form.x, form.y, false, "Delete Rule", move || {
+            let title = settings::with(|settings| settings.rules.get(open).map(Rule::name)).unwrap_or_default();
+            crate::ask(&format!("Delete \"{title}\"?"), "Mail that it has handled stays as it is.", &["Delete".into()], move |_| {
+                settings::change(|settings| if open < settings.rules.len() { _ = settings.rules.remove(open) });
+                deed::tell_own_rules();
+                again();
+            });
+        });
+        form.y = (form.y + 50.0).max(end);
+        (form.x, form.column) = (LEFT, 0.0);
+        if seen {
+            self.rule.replace(Some((switch, label)));
+            count_fits(open);
         }
     }
 }

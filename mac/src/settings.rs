@@ -8,6 +8,57 @@ use engine::people::addresses;
 use engine::store::Account;
 use serde::{Deserialize, Serialize};
 
+/// What happens with some of the mail that comes in. The fields say which mail, and a comma in one means that either will do.
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Rule {
+    pub title: String,
+    /// It works. Whoever writes on it turns it off, so that half a word never moves a mail.
+    pub on: bool,
+    /// When it was turned on. Older mail stays as it is.
+    pub since: u32,
+    pub account: String,
+    pub from: String,
+    pub to: String,
+    pub subject: String,
+    pub words: String,
+    pub read: bool,
+    pub flag: bool,
+    /// The name of a label.
+    pub label: String,
+    /// `archive`, `trash`, or nothing for the Inbox.
+    pub place: String,
+}
+
+impl Rule {
+    pub fn name(&self) -> String {
+        if self.title.trim().is_empty() { "Untitled Rule".into() } else { self.title.clone() }
+    }
+
+    /// What the search finds for it.
+    pub fn text(&self) -> String {
+        engine::rule::text(&self.from, &self.to, &self.subject, &self.words)
+    }
+
+    pub fn does(&self) -> engine::rule::Rule {
+        use engine::changes::Action;
+        let actions = [(self.read, Action::Read), (self.flag, Action::Flag), (self.place == "archive", Action::Archive), (self.place == "trash", Action::Trash)];
+        engine::rule::Rule { text: self.text(), account: self.account.clone(), since: self.since, actions: actions.into_iter().filter(|one| one.0).map(|one| one.1).collect(), label: self.label.clone() }
+    }
+
+    /// Why it cannot work yet.
+    pub fn lacks(&self) -> Option<&'static str> {
+        let does = self.does();
+        if does.text.is_empty() {
+            Some("Say which mail this rule is for.")
+        } else if does.actions.is_empty() && does.label.is_empty() {
+            Some("Choose what happens with this mail.")
+        } else {
+            None
+        }
+    }
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Text {
@@ -54,6 +105,7 @@ pub struct Settings {
     pub blocked: Vec<(String, u32)>,
     /// Addresses whose mail from a list comes in as read.
     pub quiet: Vec<String>,
+    pub rules: Vec<Rule>,
     /// Who was asked to take the person off their list: their address, the own address that got their mail, and when.
     pub left: Vec<(String, String, u32)>,
     /// Addresses that look like somebody else's, and that the person knows to be right.
@@ -141,6 +193,7 @@ impl Default for Settings {
             templates: vec![],
             blocked: vec![],
             quiet: vec![],
+            rules: vec![],
             left: vec![],
             trusted: vec![],
             keys: BTreeMap::new(),

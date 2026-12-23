@@ -24,6 +24,7 @@ pub mod people;
 pub mod place;
 pub mod query;
 pub mod rich;
+pub mod rule;
 pub mod runs;
 pub mod store;
 pub mod sync;
