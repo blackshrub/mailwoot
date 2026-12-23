@@ -792,10 +792,10 @@ impl Sheet {
             self.waiting.set(self.waiting.get() - 1);
             match start {
                 Start::Draft(_) => {
-                    self.tell("This draft cannot be opened now", "Pulse Mail could not get it from Gmail. The draft is unchanged. Please try again when the Mac is online.");
+                    self.tell("This draft cannot be opened now", "Mailwoot could not get it from Gmail. The draft is unchanged. Please try again when the Mac is online.");
                     self.forget();
                 }
-                Start::Forward(_) => self.tell("The files of this mail are missing", "Pulse Mail could not get them from Gmail. What you see is sent without them."),
+                Start::Forward(_) => self.tell("The files of this mail are missing", "Mailwoot could not get them from Gmail. What you see is sent without them."),
                 _ => {}
             }
             return self.ready();
@@ -894,7 +894,7 @@ impl Sheet {
     /// Puts one of the signatures under the text, or none.
     fn sign(&self, which: Option<usize>) {
         let html = settings::with(|settings| which.and_then(|n| settings.signatures.get(n)).map(|one| one.html.clone())).unwrap_or_default();
-        *self.signed.borrow_mut() = if html.is_empty() { String::new() } else { format!("<div class=\"pulse_quote\"><br>{html}</div>") };
+        *self.signed.borrow_mut() = if html.is_empty() { String::new() } else { format!("<div class=\"mailwoot_quote\"><br>{html}</div>") };
     }
 
     /// Lays out what stands under the text.
@@ -1062,7 +1062,7 @@ impl Sheet {
 
     fn paper(&self) -> Paper {
         let (account, name, address) = self.account();
-        let (html, mut pictures) = compose::unpacked(&self.html(), || format!("{}@pulse", random()));
+        let (html, mut pictures) = compose::unpacked(&self.html(), || format!("{}@mailwoot", random()));
         // A picture that was taken out of the text again stays here.
         let mut files: Vec<File> = self.files.borrow().iter().filter(|file| file.id.is_empty() || html.contains(&format!("cid:{}", file.id))).cloned().collect();
         files.append(&mut pictures);
@@ -1279,7 +1279,7 @@ impl Sheet {
 
     /// Puts a picture into the text where the cursor is.
     fn picture(&self, name: &str, bytes: Vec<u8>) {
-        let id = format!("{}@pulse", random());
+        let id = format!("{}@mailwoot", random());
         let count = self.files.borrow().len();
         self.add(File { name: name.into(), kind: compose::kind_of(name).into(), id: id.clone(), bytes }, true);
         if self.files.borrow().len() > count {
@@ -1385,7 +1385,7 @@ impl Sheet {
                 let first = addresses(&line(&self.fields[TO])).first().and_then(|(name, _)| name.split_whitespace().next().map(str::to_owned));
                 // Without a name it stays, so that the person sees what is missing.
                 let html = first.map_or_else(|| one.html.clone(), |first| one.html.replace(crate::prefs::FIRST_NAME, &first.replace(['<', '>', '&'], "")));
-                let (html, mut pictures) = compose::unpacked(&html, || format!("{}@pulse", random()));
+                let (html, mut pictures) = compose::unpacked(&html, || format!("{}@mailwoot", random()));
                 self.files.borrow_mut().append(&mut pictures);
                 self.text.insert(&rich::from_html(&html), &self.source());
             }

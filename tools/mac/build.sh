@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds the Mac app on this Linux server: no Mac and no Apple files needed. Third-party build scripts run in the box, without network.
-# usage: tools/mac/build.sh [check|build|clippy]   result: Pulse Mail.app and PulseMail.tgz in /scratch/work/mail_app-out
+# usage: tools/mac/build.sh [check|build|clippy]   result: Mailwoot.app and Mailwoot.tgz in /scratch/work/mail_app-out
 set -e
 root=$(cd "$(dirname "$0")/../.." && pwd)
 kit=${MAC_KIT:-/scratch/work/mail_app-macbuild}
@@ -14,12 +14,12 @@ BOX_WORK=$root BOX_TARGET=$kit/target BOX_DIR=$root BOX_JOBS=24 BOX_ARGS="--ro-b
  --setenv CARGO_ENCODED_RUSTFLAGS $(printf -- '-Clinker-flavor=ld64.lld\037-Clink-arg=-undefined\037-Clink-arg=dynamic_lookup\037-Clink-arg=-S\037-Clink-arg=-platform_version\037-Clink-arg=macos\037-Clink-arg=14.0\037-Clink-arg=27.0')" \
  /scratch/work/mail_app-tools/box.sh cargo "$what" --release --target aarch64-apple-darwin -p email-mac
 [ "$what" = build ] || exit 0
-app="$out/Pulse Mail.app"
+app="$out/Mailwoot.app"
 rm -rf "$app"; mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$kit/target/aarch64-apple-darwin/release/email" "$app/Contents/MacOS/email"
 cp "$root/mac/Info.plist" "$app/Contents/Info.plist"
-# Assets.car is the layered icon, which only Apple's actool can make: tools/mac/tour.sh does so from PulseMail.icon.
-cp "$root/mac/PulseMail.icns" "$root/mac/Assets.car" "$app/Contents/Resources/"
-rm -rf "$out/PulseMail.icon"; cp -R "$root/mac/PulseMail.icon" "$out/"
-tar -C "$out" -czf "$out/PulseMail.tgz" "Pulse Mail.app"
-ls -la "$out/PulseMail.tgz"
+# Assets.car is the layered icon, which only Apple's actool can make: tools/mac/tour.sh does so from Mailwoot.icon.
+cp "$root/mac/Mailwoot.icns" "$root/mac/Assets.car" "$app/Contents/Resources/"
+rm -rf "$out/Mailwoot.icon"; cp -R "$root/mac/Mailwoot.icon" "$out/"
+tar -C "$out" -czf "$out/Mailwoot.tgz" "Mailwoot.app"
+ls -la "$out/Mailwoot.tgz"

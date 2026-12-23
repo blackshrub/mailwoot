@@ -1,4 +1,4 @@
-//! Races the word index and the list index of Pulse Mail against FTS5, Tantivy and SQLite. usage: search <own|fts5|tantivy|lists|mails> <mails> <folder>
+//! Races the word index and the list index of Mailwoot against FTS5, Tantivy and SQLite. usage: search <own|fts5|tantivy|lists|mails> <mails> <folder>
 use sample::corpus;
 use engine::bits::Bits;
 use engine::index::{Filter, INBOX, Index, Mail, UNREAD};
@@ -63,7 +63,7 @@ fn own_index(mails: &[corpus::Mail], queries: &[String], dir: &str) {
     index.fill(|_| Ok::<_, std::io::Error>(left.by_ref().take(1000).map(|(n, m)| index.add(n as u32, &[(1, &m.from), (2, &m.to), (4, &m.subject), (8, &m.body)])).count() > 0)).unwrap();
     index.flush().unwrap();
     let build = ms(t);
-    report("Pulse Mail", queries, build, disk(path.to_str().unwrap()), |q| {
+    report("Mailwoot", queries, build, disk(path.to_str().unwrap()), |q| {
         let mut all: Option<Bits> = None;
         split(q, |w| { let mut b = Bits::new(mails.len()); index.find(w, false, 15, &mut b); match &mut all { Some(a) => a.and(&b), None => all = Some(b) } });
         all.map_or(0, |b| b.count())
@@ -100,13 +100,13 @@ fn lists(count: usize, dir: &str) {
     let mut ask = db.prepare("select id, max(date) as newest, count(*), max(unread) from mail indexed by threads group by thread having max(inbox) = 1 order by newest desc").unwrap();
     let theirs = middle(&mut || { let mut rows = ask.query([]).unwrap(); let mut n = 0; while let Some(r) = rows.next().unwrap() { std::hint::black_box(r.get::<_, i64>(0).unwrap()); n += 1; } n });
     assert_eq!(ours.0, theirs.0);
-    println!("inbox of {count} mails, {} conversations: Pulse Mail {:.2} ms, SQLite {:.2} ms", ours.0, ours.1, theirs.1);
+    println!("inbox of {count} mails, {} conversations: Mailwoot {:.2} ms, SQLite {:.2} ms", ours.0, ours.1, theirs.1);
 
     let ours = middle(&mut || index.unread().iter().sum::<u32>() as usize);
     let mut ask = db.prepare("select sum(n) from (select account, count(*) as n from (select account from mail indexed by threads group by thread having max(inbox) = 1 and max(unread) = 1) group by account)").unwrap();
     let theirs = middle(&mut || ask.query_row([], |r| r.get::<_, i64>(0)).unwrap() as usize);
     assert_eq!(ours.0, theirs.0);
-    println!("unread conversations of 21 accounts, {}: Pulse Mail {:.2} ms, SQLite {:.2} ms", ours.0, ours.1, theirs.1);
+    println!("unread conversations of 21 accounts, {}: Mailwoot {:.2} ms, SQLite {:.2} ms", ours.0, ours.1, theirs.1);
 }
 
 fn fts5(name: &str, detail: &str, prefix: &str, mails: &[corpus::Mail], queries: &[String], dir: &str) {

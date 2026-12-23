@@ -3,7 +3,7 @@
     <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/images/hero-narrow-dark.webp">
     <source media="(max-width: 600px)" srcset="docs/images/hero-narrow-light.webp">
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/hero-dark.webp">
-    <img src="docs/images/hero-light.webp" width="896" alt="Pulse Mail. The Fastest &amp; Most Resource-Efficient macOS Mail Client Ever Made. Below it the window of the app: the accounts, the list, and an invoice with pictures.">
+    <img src="docs/images/hero-light.webp" width="896" alt="Mailwoot. The Fastest &amp; Most Resource-Efficient macOS Mail Client Ever Made. Below it the window of the app: the accounts, the list, and an invoice with pictures.">
   </picture>
 </p>
 
@@ -26,10 +26,10 @@
   <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/images/numbers-narrow-dark.webp">
   <source media="(max-width: 600px)" srcset="docs/images/numbers-narrow-light.webp">
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/numbers-dark.webp">
-  <img src="docs/images/numbers-light.webp" width="896" alt="Pulse Mail is 9 times as fast as Chromium at laying out a mail, 500 times as fast as SQLite full-text search for each key, 15 times as fast as SQLite at listing an inbox, and 125 of 125 test mails look as they do in WebKit.">
+  <img src="docs/images/numbers-light.webp" width="896" alt="Mailwoot is 9 times as fast as Chromium at laying out a mail, 500 times as fast as SQLite full-text search for each key, 15 times as fast as SQLite at listing an inbox, and 125 of 125 test mails look as they do in WebKit.">
 </picture>
 
-Eight of the ten mail apps [below](#what-other-mail-apps-are-built-on) show your mail in a web browser engine. Pulse Mail is a real Mac app, written in Rust on AppKit. It draws your mail, finds it and lists it with engines we wrote for mail and nothing else. We raced each of them against the ones other apps use, on the same mails and the same machine. They came first in every chart on this page.
+Eight of the ten mail apps [below](#what-other-mail-apps-are-built-on) show your mail in a web browser engine. Mailwoot is a real Mac app, written in Rust on AppKit. It draws your mail, finds it and lists it with engines we wrote for mail and nothing else. We raced each of them against the ones other apps use, on the same mails and the same machine. They came first in every chart on this page.
 
 It is young. It reads, writes, sorts and searches your mail today. There is no download yet, but you can [build it and try it with invented mail](CONTRIBUTING.md).
 
@@ -39,10 +39,10 @@ It is young. It reads, writes, sorts and searches your mail today. There is no d
   <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/images/closer-narrow-dark.webp">
   <source media="(max-width: 600px)" srcset="docs/images/closer-narrow-light.webp">
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/closer-dark.webp">
-  <img src="docs/images/closer-light.webp" width="896" alt="The list of Pulse Mail with four marks: every account in one list with a coloured edge, files on the card, unread mail of all accounts at once, and six mails of one conversation on one card.">
+  <img src="docs/images/closer-light.webp" width="896" alt="The list of Mailwoot with four marks: every account in one list with a coloured edge, files on the card, unread mail of all accounts at once, and six mails of one conversation on one card.">
 </picture>
 
-## Why Pulse Mail
+## Why Mailwoot
 
 | You get | Because |
 | --- | --- |
@@ -80,12 +80,12 @@ One mail, eight engines, slowed down 1,000 times:
   <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/images/race-narrow-dark.svg">
   <source media="(max-width: 600px)" srcset="docs/images/race-narrow-light.svg">
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/race-dark.svg">
-  <img src="docs/images/race-light.svg" width="896" alt="A race from HTML to finished layout. Pulse Mail 0.37 ms, PlutoBook 1.74, Blitz 2.4, Blitz in Flectar 2.94, Chromium 3.42, WebKit 3.67, Gecko 4.33, litehtml 9.65.">
+  <img src="docs/images/race-light.svg" width="896" alt="A race from HTML to finished layout. Mailwoot 0.37 ms, PlutoBook 1.74, Blitz 2.4, Blitz in Flectar 2.94, Chromium 3.42, WebKit 3.67, Gecko 4.33, litehtml 9.65.">
 </picture>
 
 | Engine | Found in | One mail | Next to ours | Looks like WebKit |
 | --- | --- | ---: | ---: | ---: |
-| **Pulse Mail** | | **0.37 ms** | | **125 of 125** |
+| **Mailwoot** | | **0.37 ms** | | **125 of 125** |
 | Blitz in Flectar | Flectar Mail | 2.94 ms | 7.9 × as long | 27 |
 | Chromium | Mailspring, KMail | 3.42 ms | 9.2 × as long | 121 |
 | WebKit | Apple Mail, Evolution, Geary | 3.67 ms | 9.9 × as long | the measure |
@@ -100,7 +100,7 @@ From the HTML of a mail to its finished layout, the median of 125 public newslet
   <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/images/likeness-narrow-dark.webp">
   <source media="(max-width: 600px)" srcset="docs/images/likeness-narrow-light.webp">
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/likeness-dark.webp">
-  <img src="docs/images/likeness-light.webp" width="896" alt="The same newsletter four times. WebKit and Pulse Mail draw it the same way. litehtml moves the pictures to the left, and Blitz breaks a row of four products into two rows.">
+  <img src="docs/images/likeness-light.webp" width="896" alt="The same newsletter four times. WebKit and Mailwoot draw it the same way. litehtml moves the pictures to the left, and Blitz breaks a row of four products into two rows.">
 </picture>
 
 WebKit is the engine behind Apple Mail, so it is our measure. The mail above is one of the 125, chosen because it shows what goes wrong elsewhere. The grey boxes stand in for its photos.
@@ -109,7 +109,7 @@ WebKit is the engine behind Apple Mail, so it is our measure. The mail above is 
   <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/images/wall-narrow-dark.webp">
   <source media="(max-width: 600px)" srcset="docs/images/wall-narrow-light.webp">
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/wall-dark.webp">
-  <img src="docs/images/wall-light.webp" width="896" alt="Forty newsletters and receipts in rows, all drawn by the layout engine of Pulse Mail.">
+  <img src="docs/images/wall-light.webp" width="896" alt="Forty newsletters and receipts in rows, all drawn by the layout engine of Mailwoot.">
 </picture>
 
 Forty of the 125, drawn by our engine.
@@ -120,7 +120,7 @@ Forty of the 125, drawn by our engine.
   <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/images/keys-narrow-dark.svg">
   <source media="(max-width: 600px)" srcset="docs/images/keys-narrow-light.svg">
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/keys-dark.svg">
-  <img src="docs/images/keys-light.svg" width="896" alt="Every key of the search race as a dot on a scale from 0.01 to 1,000 ms. Within one frame of a 120 Hz screen: Pulse Mail 76 of 76 keys, FTS5 for the newest 50 mails 51, FTS5 with prefix lists 26, Tantivy 25, Xapian 21, FTS5 21.">
+  <img src="docs/images/keys-light.svg" width="896" alt="Every key of the search race as a dot on a scale from 0.01 to 1,000 ms. Within one frame of a 120 Hz screen: Mailwoot 76 of 76 keys, FTS5 for the newest 50 mails 51, FTS5 with prefix lists 26, Tantivy 25, Xapian 21, FTS5 21.">
 </picture>
 
 Each dot is one key, typed into 230,000 mails. A fast screen shows a new picture every 8.3 ms. **All 76 of our keys are done before the next one. The runner-up manages 51**, and only by stopping after 50 mails.
@@ -142,7 +142,7 @@ SQLite's FTS5 is what Mailspring, Geary, Godwit, Nimbra, Flectar Mail and Hyperb
   <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/images/race-lists-narrow-dark.svg">
   <source media="(max-width: 600px)" srcset="docs/images/race-lists-narrow-light.svg">
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/race-lists-dark.svg">
-  <img src="docs/images/race-lists-light.svg" width="896" alt="Listing 63,251 conversations: Pulse Mail 5.97 ms, SQLite 90.58 ms. Counting unread mail in 21 accounts: 2.74 ms against 53.93 ms">
+  <img src="docs/images/race-lists-light.svg" width="896" alt="Listing 63,251 conversations: Mailwoot 5.97 ms, SQLite 90.58 ms. Counting unread mail in 21 accounts: 2.74 ms against 53.93 ms">
 </picture>
 
 A list needs a date, an account, a folder and a few marks. We keep just those side by side in one file. Accounts, drafts and labels stay in SQLite, where they are safe.
@@ -151,7 +151,7 @@ A list needs a date, an account, a folder and a few marks. We keep just those si
 
 | App | Shows a mail with | Window | Searches words with |
 | --- | --- | --- | --- |
-| **Pulse Mail** | **own layout engine** | **AppKit** | **own index** |
+| **Mailwoot** | **own layout engine** | **AppKit** | **own index** |
 | Thunderbird | Gecko | Gecko | SQLite FTS3 |
 | Mailspring | Chromium | Electron | SQLite FTS5 |
 | KMail | Qt WebEngine (Chromium) | Qt Widgets | Xapian |
@@ -206,4 +206,4 @@ You need no Mac for most of this. The engine, its tests and all races run on Lin
 
 ## Licence
 
-GPL-3.0. The interface began as a port of Edison Mail, itself a changed version of Mailspring, and now follows the design of macOS 27. [NOTICE](NOTICE) lists what was taken and what is new. Pulse Mail has no connection with the makers of either.
+GPL-3.0. The interface began as a port of Edison Mail, itself a changed version of Mailspring, and now follows the design of macOS 27. [NOTICE](NOTICE) lists what was taken and what is new. Mailwoot has no connection with the makers of either.

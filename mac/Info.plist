@@ -2,11 +2,11 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleName</key><string>Pulse Mail</string>
-  <key>CFBundleDisplayName</key><string>Pulse Mail</string>
+  <key>CFBundleName</key><string>Mailwoot</string>
+  <key>CFBundleDisplayName</key><string>Mailwoot</string>
   <key>CFBundleIdentifier</key><string>local.email</string>
   <key>CFBundleExecutable</key><string>email</string>
-  <key>CFBundleIconFile</key><string>PulseMail</string>
+  <key>CFBundleIconFile</key><string>Mailwoot</string>
   <key>CFBundleIconName</key><string>PulseMail</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>0.1.0</string>

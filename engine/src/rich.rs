@@ -342,7 +342,7 @@ pub fn from_html(html: &str) -> Vec<Line> {
 pub fn apart(html: &str) -> (&str, &str, &str) {
     let find = |name: &str| html.find(&format!("class=\"{name}")).and_then(|at| html[..at].rfind('<')).unwrap_or(html.len());
     let quote = find("gmail_quote");
-    let signature = find("pulse_quote").min(quote);
+    let signature = find("mailwoot_quote").min(quote);
     (&html[..signature], &html[signature..quote], &html[quote..])
 }
 
@@ -424,8 +424,8 @@ mod tests {
             assert!(quote.contains("Ana &lt;a@mail.example&gt;") && quote.contains("<style>p{color:red}</style><p>Old</p><header>h</header>") && !quote.contains("<body"), "{quote}");
             let whole = format!("<div>New</div>{quote}");
             assert_eq!(apart(&whole), ("<div>New</div>", "", &*quote));
-            let whole = format!("<div>New</div><div class=\"pulse_quote\">Me</div>{quote}");
-            assert_eq!(apart(&whole), ("<div>New</div>", "<div class=\"pulse_quote\">Me</div>", &*quote));
+            let whole = format!("<div>New</div><div class=\"mailwoot_quote\">Me</div>{quote}");
+            assert_eq!(apart(&whole), ("<div>New</div>", "<div class=\"mailwoot_quote\">Me</div>", &*quote));
         }
         assert_eq!(apart("<p>a</p>"), ("<p>a</p>", "", ""));
     }

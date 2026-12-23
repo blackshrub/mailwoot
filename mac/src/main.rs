@@ -302,7 +302,7 @@ fn take_answer(wait: Duration) -> bool {
         }
         // Edison's words.
         Some(Answer::SignIn(address)) => say(&format!("Cannot authenticate with {address}"), "", Some(("Reconnect", || with_window(Window::sign_in)))),
-        Some(Answer::Trouble(trouble)) => say("Pulse Mail needs your attention", &trouble, None),
+        Some(Answer::Trouble(trouble)) => say("Mailwoot needs your attention", &trouble, None),
         None => return false,
     }
     true
@@ -329,7 +329,7 @@ fn may_notify(yes: bool) {
         tile.setBadgeLabel(None);
         tile.setBadgeLabel(label.as_deref());
     } else if !settings::with(|settings| settings.knows_silence) {
-        let text = "macOS holds back notifications from Pulse Mail, and the unread number on its Dock icon. Choose Pulse Mail in System Settings and turn on Allow Notifications.";
+        let text = "macOS holds back notifications from Mailwoot, and the unread number on its Dock icon. Choose Mailwoot in System Settings and turn on Allow Notifications.";
         say("Notifications are off", text, Some(("Open Settings", notify::open_settings)));
     }
     if settings::with(|settings| settings.knows_silence) == yes {
@@ -938,8 +938,8 @@ fn build(mtm: MainThreadMarker) -> Window {
 
 /// Pages of this project.
 const PAGES: [(&str, &str); 3] = [
-    ("Help Center", "https://github.com/blackshrub/pulse-mail#readme"), ("Report Bug", "https://github.com/blackshrub/pulse-mail/issues"),
-    ("View License", "https://github.com/blackshrub/pulse-mail/blob/main/LICENSE"),
+    ("Help Center", "https://github.com/blackshrub/mailwoot#readme"), ("Report Bug", "https://github.com/blackshrub/mailwoot/issues"),
+    ("View License", "https://github.com/blackshrub/mailwoot/blob/main/LICENSE"),
 ];
 
 /// The menu bar after a change of the accounts or the keys. macOS puts entries of its own into it, and would do so once more in a new one.
@@ -1005,11 +1005,11 @@ pub fn menu() {
     }
     let bar = NSMenu::new(mtm);
     let menus = [
-        ("Pulse Mail", vec![
-            Do("About Pulse Mail", sel!(orderFrontStandardAboutPanel:), "", none), Page(2), Grey(format!("Version {}", env!("CARGO_PKG_VERSION"))), Line,
+        ("Mailwoot", vec![
+            Do("About Mailwoot", sel!(orderFrontStandardAboutPanel:), "", none), Page(2), Grey(format!("Version {}", env!("CARGO_PKG_VERSION"))), Line,
             Do("Settings\u{2026}", sel!(showSettings:), ",", cmd), Do("Add Account\u{2026}", sel!(addAccount:), "", none), Line, Services, Line,
-            Do("Hide Pulse Mail", sel!(hide:), "h", cmd), Do("Hide Others", sel!(hideOtherApplications:), "h", more(Held::Option)), Do("Show All", sel!(unhideAllApplications:), "", none), Line,
-            Do("Quit Pulse Mail", sel!(terminate:), "q", cmd),
+            Do("Hide Mailwoot", sel!(hide:), "h", cmd), Do("Hide Others", sel!(hideOtherApplications:), "h", more(Held::Option)), Do("Show All", sel!(unhideAllApplications:), "", none), Line,
+            Do("Quit Mailwoot", sel!(terminate:), "q", cmd),
         ]),
         ("File", vec![Key("New Email", What::New), Key("Check for Mail", What::Refresh), Line, Do("Close Window", sel!(performClose:), "w", cmd), Entry::Deed(Deed::Print)]),
         ("Edit", vec![

@@ -1,9 +1,9 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 404 856" role="img" aria-label="Per key typed, median: Pulse Mail 0.04 ms, FTS5, newest 50 1.07 ms, Tantivy 14.16 ms, FTS5 + prefixes 23.04 ms, Xapian 40.3 ms, FTS5 52.91 ms. The slowest 5 % of keys take at least: Pulse Mail 1.06 ms, FTS5, newest 50 47.09 ms, FTS5 + prefixes 62.39 ms, Tantivy 131.36 ms, FTS5 493.19 ms, Xapian 1481.36 ms. Index on disk: Pulse Mail 59.1 MB, FTS5 68.6 MB, Tantivy 78.7 MB, FTS5 + prefixes 113.8 MB, Xapian 271.5 MB. Building the index: Pulse Mail 13.3 s, Tantivy 16.6 s, FTS5 29.7 s, FTS5 + prefixes 48.2 s, Xapian 114.6 s" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 404 856" role="img" aria-label="Per key typed, median: Mailwoot 0.04 ms, FTS5, newest 50 1.07 ms, Tantivy 14.16 ms, FTS5 + prefixes 23.04 ms, Xapian 40.3 ms, FTS5 52.91 ms. The slowest 5 % of keys take at least: Mailwoot 1.06 ms, FTS5, newest 50 47.09 ms, FTS5 + prefixes 62.39 ms, Tantivy 131.36 ms, FTS5 493.19 ms, Xapian 1481.36 ms. Index on disk: Mailwoot 59.1 MB, FTS5 68.6 MB, Tantivy 78.7 MB, FTS5 + prefixes 113.8 MB, Xapian 271.5 MB. Building the index: Mailwoot 13.3 s, Tantivy 16.6 s, FTS5 29.7 s, FTS5 + prefixes 48.2 s, Xapian 114.6 s" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif">
 <rect width="100%" height="100%" fill="#0d1117"/>
 <text x="2" y="28" fill="#f0f6fc" font-size="14" font-weight="600">Per key typed, median</text>
 <text x="2" y="46" fill="#9198a1" font-size="12">ms, less is better</text>
-<text x="122" y="75" text-anchor="end" fill="#f0f6fc" font-size="13" font-weight="600">Pulse Mail</text>
-<path d="M130 65h1.0q1.0 0 1.0 1.0v10.0q0 1.0 -1.0 1.0h-1.0z" fill="#3ba4ff"><title>Pulse Mail: 0.04 ms</title></path>
+<text x="122" y="75" text-anchor="end" fill="#f0f6fc" font-size="13" font-weight="600">Mailwoot</text>
+<path d="M130 65h1.0q1.0 0 1.0 1.0v10.0q0 1.0 -1.0 1.0h-1.0z" fill="#3ba4ff"><title>Mailwoot: 0.04 ms</title></path>
 <text x="139.0" y="75" fill="#f0f6fc" font-size="13" font-weight="600">0.04</text>
 <text x="122" y="101" text-anchor="end" fill="#f0f6fc" font-size="13">FTS5, newest 50</text>
 <path d="M130 91h2.1q2.1 0 2.1 2.1v7.7q0 2.1 -2.1 2.1h-2.1z" fill="#59626d"><title>FTS5, newest 50: 1.07 ms</title></path>
@@ -22,8 +22,8 @@
 <text x="349.0" y="205" fill="#f0f6fc" font-size="13">52.91</text>
 <text x="2" y="254" fill="#f0f6fc" font-size="14" font-weight="600">The slowest 5 % of keys take at least</text>
 <text x="2" y="272" fill="#9198a1" font-size="12">ms, less is better</text>
-<text x="122" y="301" text-anchor="end" fill="#f0f6fc" font-size="13" font-weight="600">Pulse Mail</text>
-<path d="M130 291h1.0q1.0 0 1.0 1.0v10.0q0 1.0 -1.0 1.0h-1.0z" fill="#3ba4ff"><title>Pulse Mail: 1.06 ms</title></path>
+<text x="122" y="301" text-anchor="end" fill="#f0f6fc" font-size="13" font-weight="600">Mailwoot</text>
+<path d="M130 291h1.0q1.0 0 1.0 1.0v10.0q0 1.0 -1.0 1.0h-1.0z" fill="#3ba4ff"><title>Mailwoot: 1.06 ms</title></path>
 <text x="139.0" y="301" fill="#f0f6fc" font-size="13" font-weight="600">1.06</text>
 <text x="122" y="327" text-anchor="end" fill="#f0f6fc" font-size="13">FTS5, newest 50</text>
 <path d="M130 317h3.4q3.4 0 3.4 3.4v5.3q0 3.4 -3.4 3.4h-3.4z" fill="#59626d"><title>FTS5, newest 50: 47.09 ms</title></path>
@@ -42,8 +42,8 @@
 <text x="349.0" y="431" fill="#f0f6fc" font-size="13">1,481</text>
 <text x="2" y="480" fill="#f0f6fc" font-size="14" font-weight="600">Index on disk</text>
 <text x="2" y="498" fill="#9198a1" font-size="12">MB, less is better</text>
-<text x="122" y="527" text-anchor="end" fill="#f0f6fc" font-size="13" font-weight="600">Pulse Mail</text>
-<path d="M130 517h42.1q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-42.1z" fill="#3ba4ff"><title>Pulse Mail: 59.1 MB</title></path>
+<text x="122" y="527" text-anchor="end" fill="#f0f6fc" font-size="13" font-weight="600">Mailwoot</text>
+<path d="M130 517h42.1q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-42.1z" fill="#3ba4ff"><title>Mailwoot: 59.1 MB</title></path>
 <text x="183.1" y="527" fill="#f0f6fc" font-size="13" font-weight="600">59.1</text>
 <text x="122" y="553" text-anchor="end" fill="#f0f6fc" font-size="13">FTS5</text>
 <path d="M130 543h49.6q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-49.6z" fill="#59626d"><title>FTS5: 68.6 MB</title></path>
@@ -59,8 +59,8 @@
 <text x="349.0" y="631" fill="#f0f6fc" font-size="13">271.5</text>
 <text x="2" y="680" fill="#f0f6fc" font-size="14" font-weight="600">Building the index</text>
 <text x="2" y="698" fill="#9198a1" font-size="12">s, less is better</text>
-<text x="122" y="727" text-anchor="end" fill="#f0f6fc" font-size="13" font-weight="600">Pulse Mail</text>
-<path d="M130 717h20.6q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-20.6z" fill="#3ba4ff"><title>Pulse Mail: 13.3 s</title></path>
+<text x="122" y="727" text-anchor="end" fill="#f0f6fc" font-size="13" font-weight="600">Mailwoot</text>
+<path d="M130 717h20.6q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-20.6z" fill="#3ba4ff"><title>Mailwoot: 13.3 s</title></path>
 <text x="161.6" y="727" fill="#f0f6fc" font-size="13" font-weight="600">13.3</text>
 <text x="122" y="753" text-anchor="end" fill="#f0f6fc" font-size="13">Tantivy</text>
 <path d="M130 743h26.7q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-26.7z" fill="#59626d"><title>Tantivy: 16.6 s</title></path>

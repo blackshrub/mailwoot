@@ -375,9 +375,9 @@ mod tests {
     fn pictures_in_a_signature_go_beside_the_text() {
         let picture = packed("image/png", b"bytes");
         let html = format!("<p>a</p><img src=\"{picture}\"><img src=\"cid:x\"><img src=\"data:image/png;base64,***\">");
-        let (out, files) = unpacked(&html, || "n@pulse".into());
-        assert_eq!(out, "<p>a</p><img src=\"cid:n@pulse\"><img src=\"cid:x\"><img src=\"data:image/png;base64,***\">");
-        assert_eq!((files.len(), &*files[0].name, &*files[0].kind, &*files[0].id, &files[0].bytes[..]), (1, "picture.png", "image/png", "n@pulse", &b"bytes"[..]));
+        let (out, files) = unpacked(&html, || "n@mailwoot".into());
+        assert_eq!(out, "<p>a</p><img src=\"cid:n@mailwoot\"><img src=\"cid:x\"><img src=\"data:image/png;base64,***\">");
+        assert_eq!((files.len(), &*files[0].name, &*files[0].kind, &*files[0].id, &files[0].bytes[..]), (1, "picture.png", "image/png", "n@mailwoot", &b"bytes"[..]));
     }
 
     #[test]

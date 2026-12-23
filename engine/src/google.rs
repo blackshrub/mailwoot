@@ -129,7 +129,7 @@ impl Door {
             let of = |name: &str| query.split('&').find_map(|pair| pair.strip_prefix(name)?.strip_prefix('=')).map(plain);
             // Browsers also ask for an icon, and anyone on this computer can knock.
             let ours = of("state").as_deref() == Some(&self.state);
-            let text = if ours { "<!DOCTYPE html><title>Pulse Mail</title><p style=\"font:16px system-ui;margin:40px\">You can close this tab and go back to Pulse Mail." } else { "" };
+            let text = if ours { "<!DOCTYPE html><title>Mailwoot</title><p style=\"font:16px system-ui;margin:40px\">You can close this tab and go back to Mailwoot." } else { "" };
             let _ = write!(browser, "HTTP/1.1 {}\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}", if ours { "200 OK" } else { "404 Not Found" }, text.len());
             if ours {
                 return Ok(of("code").map(|code| Code { code, verifier: self.verifier, door: self.door }));

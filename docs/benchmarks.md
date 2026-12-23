@@ -1,8 +1,8 @@
 # Benchmarks
 
-What each part of Pulse Mail is built on, what other mail apps use for the same part, and how the two compare on the same mails.
+What each part of Mailwoot is built on, what other mail apps use for the same part, and how the two compare on the same mails.
 
-The races below are between parts, not finished apps. A race of whole apps on one Mac has not been run yet. The section [On a Mac](#on-a-mac) has figures of Pulse Mail alone.
+The races below are between parts, not finished apps. A race of whole apps on one Mac has not been run yet. The section [On a Mac](#on-a-mac) has figures of Mailwoot alone.
 
 All races ran on 22 December 2026 on one server (Xeon Gold 6138, 2.0 GHz, Linux), one engine after the other. The numbers are in [benchmarks.json](benchmarks.json), and `python3 race/charts.py` draws the charts from it.
 
@@ -10,7 +10,7 @@ All races ran on 22 December 2026 on one server (Xeon Gold 6138, 2.0 GHz, Linux)
 
 | App | Shows a mail with | Window | Searches words with |
 | --- | --- | --- | --- |
-| **Pulse Mail** | own layout engine, Core Text | AppKit, from Rust | own index |
+| **Mailwoot** | own layout engine, Core Text | AppKit, from Rust | own index |
 | Thunderbird | Gecko | Gecko | SQLite FTS3, own tokenizer |
 | Evolution | WebKitGTK | GTK | own index files |
 | KMail | Qt WebEngine (Chromium) | Qt Widgets | Xapian |

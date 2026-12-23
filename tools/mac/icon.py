@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Draws the icon of the app: the whole icon is an envelope, its folds are sheets that lie over each other. usage: icon.py <PulseMail.icns> <icon.png> [preview.png]"""
+"""Draws the icon of the app: the whole icon is an envelope, its folds are sheets that lie over each other. usage: icon.py <Mailwoot.icns> <icon.png> [preview.png]"""
 import subprocess
 import sys
 import tempfile

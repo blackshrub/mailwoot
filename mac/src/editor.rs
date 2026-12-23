@@ -22,7 +22,7 @@ use crate::settings;
 const USUAL: u16 = 14;
 const CODE: &str = "Menlo";
 /// What a picture is called after `cid:`, kept with its place in the text.
-const NAME: &str = "PulsePicture";
+const NAME: &str = "MailwootPicture";
 const STEP: f64 = 36.0;
 
 /// What a person drops or pastes.

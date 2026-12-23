@@ -78,7 +78,7 @@ fn plain(name: &str) -> String {
 /// Writes a file as one that came from outside, so that macOS asks before it runs anything in it.
 fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     std::fs::write(path, bytes)?;
-    let mark = format!("0083;{:x};Pulse Mail;", engine::when::now());
+    let mark = format!("0083;{:x};Mailwoot;", engine::when::now());
     if let Ok(path) = CString::new(path.as_os_str().as_bytes()) {
         // SAFETY: the strings end with a zero and live for the call, and the length is the one of the mark.
         unsafe { libc::setxattr(path.as_ptr(), c"com.apple.quarantine".as_ptr(), mark.as_ptr().cast(), mark.len(), 0, 0) };
@@ -105,7 +105,7 @@ fn here(mail: u32, name: &str, bytes: &[u8], want: Want) {
     };
     match want {
         Want::Look | Want::Open => {
-            let folder = std::env::temp_dir().join(format!("pulse-mail/{mail}"));
+            let folder = std::env::temp_dir().join(format!("mailwoot/{mail}"));
             let path = folder.join(&name);
             if let Err(trouble) = std::fs::create_dir_all(&folder).and_then(|()| write(&path, bytes)) {
                 return not_saved(trouble);
@@ -219,7 +219,7 @@ pub fn fill(panel: &AnyObject) {
 
 /// What was only opened to look at it goes when the program starts again.
 pub fn tidy() {
-    let _ = std::fs::remove_dir_all(std::env::temp_dir().join("pulse-mail"));
+    let _ = std::fs::remove_dir_all(std::env::temp_dir().join("mailwoot"));
 }
 
 

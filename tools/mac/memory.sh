@@ -4,7 +4,7 @@
 # without a window, what happens when it starts itself again without one, and how fast it opens mail and scrolls.
 # With SHORT=1 only the pictures, the memory with a window, the start without one and the speed, in about two minutes.
 # Invented mail only, in a cache folder of its own. No other app is touched, except that the Finder comes to the front once.
-email() { "$dir/Pulse Mail.app/Contents/MacOS/email" "$@"; }
+email() { "$dir/Mailwoot.app/Contents/MacOS/email" "$@"; }
 until_there() { n=0; while [ ! -f "$1" ] && [ $n -lt $(($2 * 4)) ]; do sleep 0.25; n=$((n + 1)); done; }
 look() {
   footprint "$1" >"$dir/results/$2.txt" 2>&1
@@ -13,7 +13,7 @@ look() {
 # One look at the memory. The app ends by itself.
 pass() {
   name=$1; data=$2; shift 2
-  "$dir/Pulse Mail.app/Contents/MacOS/email" --data "$data" --memory "$dir/results/$name.json" --log "$dir/results/$name.log" "$@" 2>"$dir/results/$name.txt" &
+  "$dir/Mailwoot.app/Contents/MacOS/email" --data "$data" --memory "$dir/results/$name.json" --log "$dir/results/$name.log" "$@" 2>"$dir/results/$name.txt" &
   app=$!
   until_there "$dir/results/$name.json.ready" 40; look $app "$name-open"
   [ $name != memory ] || heap -s $app 2>&1 | head -60 >"$dir/results/heap.txt"
@@ -24,35 +24,35 @@ pass() {
 # The window is closed, the Finder comes to the front, and the program starts itself again. Does macOS keep it as the same app all the time?
 again() {
   log="$dir/results/again.log"
-  open -n "$dir/Pulse Mail.app" --args --data "$dir/data" --log "$log" --leave 2
+  open -n "$dir/Mailwoot.app" --args --data "$dir/data" --log "$log" --leave 2
   until_there "$log" 10; sleep 3
   while [ ! -f "$dir/seen" ]; do echo "$(perl -MTime::HiRes=time -e 'printf "%d", time*1000') $(lsappinfo find bundleid=local.email.trial | tr '\n' ' ')"; done >"$dir/results/again-apps.txt" &
   open -a Finder
   n=0; while ! grep -q "runs without a window" "$log" && [ $n -lt 40 ]; do sleep 0.25; n=$((n + 1)); done
   sleep 3; touch "$dir/seen"
-  app=$(pgrep -f "$dir/Pulse Mail.app/Contents/MacOS/email" | head -1)
+  app=$(pgrep -f "$dir/Mailwoot.app/Contents/MacOS/email" | head -1)
   lsappinfo info -app local.email.trial >"$dir/results/again-info.txt" 2>&1
   look "$app" again-quiet
-  open "$dir/Pulse Mail.app"; sleep 3
+  open "$dir/Mailwoot.app"; sleep 3
   look "$app" again-back
   kill "$app" 2>/dev/null
 }
 main() {
   dir="$HOME/Library/Caches/local.email.trial/memory"
   rm -rf "$dir" && mkdir -p "$dir/results/shots" || return 1
-  ssh -T "${MAIL_SERVER:-build-server}" "cat /scratch/work/mail_app-out/PulseMail.tgz" </dev/null | tar -xzf - -C "$dir" || { echo "The test app could not be fetched from the server."; return 1; }
-  plutil -replace CFBundleIdentifier -string local.email.trial "$dir/Pulse Mail.app/Contents/Info.plist"
-  codesign --force -s - "$dir/Pulse Mail.app" 2>/dev/null
+  ssh -T "${MAIL_SERVER:-build-server}" "cat /scratch/work/mail_app-out/Mailwoot.tgz" </dev/null | tar -xzf - -C "$dir" || { echo "The test app could not be fetched from the server."; return 1; }
+  plutil -replace CFBundleIdentifier -string local.email.trial "$dir/Mailwoot.app/Contents/Info.plist"
+  codesign --force -s - "$dir/Mailwoot.app" 2>/dev/null
   echo "Filling in invented mail. Then a test window opens, moves and closes by itself. About 2 minutes. Please leave the Mac alone until it says Done."
   start=$(date +%s)
   email --sample "$dir/data" --count 60000 2>"$dir/results/fill.txt" || return 1
   cp -Rc "$dir/data" "$dir/data2"
   echo "$(($(date +%s) - start)) seconds for 60000 mails" >>"$dir/results/fill.txt"
   [ -n "$SHORT" ] || for i in 1 2 3 4 5 6; do
-    open -n "$dir/Pulse Mail.app" --args --data "$dir/data" --measure "$dir/results/start-$i.json" --start-only
+    open -n "$dir/Mailwoot.app" --args --data "$dir/data" --measure "$dir/results/start-$i.json" --start-only
     until_there "$dir/results/start-$i.json" 10; sleep 0.5
   done
-  open -n "$dir/Pulse Mail.app" --args --data "$dir/data" --shots "$dir/results/shots"
+  open -n "$dir/Mailwoot.app" --args --data "$dir/data" --shots "$dir/results/shots"
   until_there "$dir/results/shots/search.png" 15; sleep 0.5
   if [ -z "$SHORT" ]; then
     # The one without a window takes no notice of the other, so both run at once.
@@ -65,13 +65,13 @@ main() {
   for i in 1 2 3 4; do
     for part in nothing toolbar empty plain simple early sized late; do
       how=--with; [ $part != toolbar ] || how=--without
-      open -n "$dir/Pulse Mail.app" --args --data "$dir/data" --measure "$dir/results/parts-$part-$i.json" --start-only $how $part
+      open -n "$dir/Mailwoot.app" --args --data "$dir/data" --measure "$dir/results/parts-$part-$i.json" --start-only $how $part
       until_there "$dir/results/parts-$part-$i.json" 8; sleep 0.2
     done
   done
-  open -n "$dir/Pulse Mail.app" --args --data "$dir/data" --measure "$dir/results/speed.json" --short
+  open -n "$dir/Mailwoot.app" --args --data "$dir/data" --measure "$dir/results/speed.json" --short
   until_there "$dir/results/speed.json" 60
-  pkill -f "$dir/Pulse Mail.app/Contents/MacOS/email"
+  pkill -f "$dir/Mailwoot.app/Contents/MacOS/email"
   crash=$(find "$HOME/Library/Logs/DiagnosticReports" -name 'email-*.ips' -mmin -5 2>/dev/null | tail -1)
   [ -z "$crash" ] || cp "$crash" "$dir/results/stopped.ips"
   COPYFILE_DISABLE=1 tar -czf - -C "$dir" results | ssh -T "${MAIL_SERVER:-build-server}" "cat >/scratch/work/mail_app-results/incoming && mv /scratch/work/mail_app-results/incoming /scratch/work/mail_app-results/memory-\$(date +%H%M%S).tgz" || { echo "The results could not be sent."; return 1; }

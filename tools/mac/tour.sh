@@ -4,9 +4,9 @@
 # windows. No real mail and no other app is touched. After that Apple's own tool makes the layered icon, if Xcode is there.
 main() {
   server=${MAIL_SERVER:-build-server}; kit=/scratch/work/mail_app-macbuild
-  dir="$HOME/Library/Caches/local.email.trial/tour"; app="$dir/Pulse Mail.app"; at=http://127.0.0.1:48123
+  dir="$HOME/Library/Caches/local.email.trial/tour"; app="$dir/Mailwoot.app"; at=http://127.0.0.1:48123
   rm -rf "$dir" && mkdir -p "$dir/data" "$dir/results/icon" || return 1
-  ssh -T "$server" "cat /scratch/work/mail_app-out/PulseMail.tgz" </dev/null | tar -xzf - -C "$dir" || { echo "The test app could not be fetched from the server."; return 1; }
+  ssh -T "$server" "cat /scratch/work/mail_app-out/Mailwoot.tgz" </dev/null | tar -xzf - -C "$dir" || { echo "The test app could not be fetched from the server."; return 1; }
   # The invented Gmail has no certificate, and this copy gets an identity of its own.
   plutil -insert NSAppTransportSecurity -json '{"NSAllowsLocalNetworking":true}' "$app/Contents/Info.plist"
   plutil -replace CFBundleIdentifier -string local.email.trial "$app/Contents/Info.plist"
@@ -26,8 +26,8 @@ main() {
   crash=$(find "$HOME/Library/Logs/DiagnosticReports" -name 'email-*.ips' -mmin -4 2>/dev/null | tail -1)
   [ -z "$crash" ] || cp "$crash" "$dir/results/stopped.ips"
   if xcrun --find actool >/dev/null 2>&1; then
-    ssh -T "$server" "tar -C /scratch/work/mail_app-out -czf - PulseMail.icon" </dev/null | tar -xzf - -C "$dir"
-    xcrun actool "$dir/PulseMail.icon" --compile "$dir/results/icon" --app-icon PulseMail --platform macosx --minimum-deployment-target 14.0 \
+    ssh -T "$server" "tar -C /scratch/work/mail_app-out -czf - Mailwoot.icon" </dev/null | tar -xzf - -C "$dir"
+    xcrun actool "$dir/Mailwoot.icon" --compile "$dir/results/icon" --app-icon Mailwoot --platform macosx --minimum-deployment-target 14.0 \
       --output-partial-info-plist "$dir/results/icon/part.plist" >"$dir/results/icon/notes.txt" 2>&1
   fi
   sw_vers >"$dir/results/mac.txt" 2>&1
