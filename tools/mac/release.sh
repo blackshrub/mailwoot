@@ -5,7 +5,7 @@
 # MAIL_GOOGLE is the file of the Desktop app client from Google's console. It goes into the app and never into the repo.
 main() {
   server=${MAIL_SERVER:-build-server}; profile=${MAC_NOTARY_PROFILE:-}
-  google=${MAIL_GOOGLE:-$HOME/Library/Application Support/local.email/google.json}
+  google=${MAIL_GOOGLE:-$HOME/Library/Application Support/com.mailwoot.app/google.json}
   [ -n "$profile" ] || { echo "Set MAC_NOTARY_PROFILE to the name of a saved notarytool profile."; return 1; }
   grep -q '"installed"' "$google" 2>/dev/null || { echo "There is no Google file for a desktop app at $google"; return 1; }
   name=$(security find-identity -v -p codesigning | sed -n 's/.*"\(Developer ID Application: .*\)".*/\1/p' | sort -u)

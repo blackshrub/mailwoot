@@ -54,7 +54,7 @@ use objc2::runtime::{ProtocolObject, Sel};
 use objc2::{MainThreadMarker, MainThreadOnly, Message, class, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSApplicationTerminateReply, NSApplicationDidHideNotification, NSApplicationDidUnhideNotification, NSAutoresizingMaskOptions as Fit, NSBackingStoreType, NSEventModifierFlags as Held, NSLayoutConstraint, NSMenu,
-    NSMenuItem, NSModalResponse, NSScreen, NSSplitViewController, NSSplitViewItem, NSSystemColorsDidChangeNotification, NSText, NSTextField, NSTitlebarSeparatorStyle, NSView, NSViewController, NSWindow, NSWindowDidBecomeKeyNotification, NSWindowDidResignKeyNotification, NSWindowDidChangeOcclusionStateNotification, NSWindowDidDeminiaturizeNotification,
+    NSMenuItem, NSModalResponse, NSRunningApplication, NSScreen, NSSplitViewController, NSSplitViewItem, NSSystemColorsDidChangeNotification, NSText, NSTextField, NSTitlebarSeparatorStyle, NSView, NSViewController, NSWindow, NSWindowDidBecomeKeyNotification, NSWindowDidResignKeyNotification, NSWindowDidChangeOcclusionStateNotification, NSWindowDidDeminiaturizeNotification,
     NSWindowDidMiniaturizeNotification, NSWindowOcclusionState, NSWindowStyleMask, NSWindowWillCloseNotification,
 };
 use objc2_foundation::{NSArray, NSNotification, NSNotificationCenter, NSObject, NSObjectProtocol, NSSize, NSString, NSUserDefaults, ns_string};
@@ -1107,6 +1107,37 @@ pub fn menu() {
     app.setMainMenu(Some(&bar));
 }
 
+/// Who the app is for macOS. The same as in `Info.plist`.
+pub const ID: &str = "com.mailwoot.app";
+/// Who it was until 23 December 2026. What was kept under this name moves over once.
+pub const OLD_ID: &str = "local.email";
+
+/// Where the mail is.
+fn home() -> PathBuf {
+    let all = PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join("Library/Application Support");
+    let (own, old) = (all.join(ID), all.join(OLD_ID));
+    if own.exists() || !old.exists() {
+        return own;
+    }
+    // Two programs never work on the same mail. The old one can be stopped at any moment.
+    for app in NSRunningApplication::runningApplicationsWithBundleIdentifier(&NSString::from_str(OLD_ID)).to_vec() {
+        // SAFETY: a program has a number, and `kill` takes numbers only.
+        let gone = unsafe {
+            let id: libc::pid_t = msg_send![&app, processIdentifier];
+            libc::kill(id, libc::SIGTERM);
+            (0..100).any(|_| {
+                std::thread::sleep(Duration::from_millis(50));
+                libc::kill(id, 0) != 0
+            })
+        };
+        if !gone {
+            return old;
+        }
+    }
+    // The mail stays where it is when it cannot be moved.
+    if std::fs::rename(&old, &own).is_ok() { own } else { old }
+}
+
 /// What follows `name` on the command line.
 pub fn option(name: &str) -> Option<String> {
     std::env::args().skip_while(|a| a != name).nth(1)
@@ -1125,7 +1156,7 @@ fn main() {
     if let Some(from) = option("--pages") {
         gallery::run(MainThreadMarker::new().expect("main runs on the main thread"), from.into(), option("--out").unwrap_or_default().into());
     }
-    let dir = option("--data").map_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join("Library/Application Support/local.email"), PathBuf::from);
+    let dir = option("--data").map_or_else(home, PathBuf::from);
     settings::open(&dir);
     measure::mark("program");
     let mtm = MainThreadMarker::new().expect("main runs on the main thread");

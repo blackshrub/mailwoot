@@ -46,7 +46,7 @@ pub fn allow() {
 
 /// The page of System Settings about this app.
 pub fn open_settings() {
-    let page = NSURL::URLWithString(&NSString::from_str("x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=local.email"));
+    let page = NSURL::URLWithString(&NSString::from_str(&format!("x-apple.systempreferences:com.apple.Notifications-Settings.extension?id={}", crate::ID)));
     if let Some(page) = page {
         NSWorkspace::sharedWorkspace().openURL(&page);
     }

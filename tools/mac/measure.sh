@@ -24,14 +24,14 @@ live() {
   kill $server
 }
 main() {
-  dir="$HOME/Library/Caches/local.email.trial"
+  dir="$HOME/Library/Caches/com.mailwoot.trial"
   pkill -f "$dir/Mailwoot.app/Contents/MacOS/email" 2>/dev/null
   rm -rf "$dir" && mkdir -p "$dir" || return 1
   ssh -T "${MAIL_SERVER:-build-server}" "cat $from" </dev/null | tar -xzf - -C "$dir" || { echo "The test app could not be fetched from the server."; return 1; }
   # For the invented Gmail below, which has no certificate. Only in this copy.
   plutil -insert NSAppTransportSecurity -json '{"NSAllowsLocalNetworking":true}' "$dir/Mailwoot.app/Contents/Info.plist"
   # Its own identity, so that nothing it does is remembered for the real app.
-  plutil -replace CFBundleIdentifier -string local.email.trial "$dir/Mailwoot.app/Contents/Info.plist"
+  plutil -replace CFBundleIdentifier -string com.mailwoot.trial "$dir/Mailwoot.app/Contents/Info.plist"
   codesign --force -s - "$dir/Mailwoot.app" 2>>"$dir/notes.txt"
   echo "Making 230,000 invented mails (about 400 MB). The Mac can still be used."
   start=$(date +%s)

@@ -4,7 +4,7 @@
 <dict>
   <key>CFBundleName</key><string>Mailwoot</string>
   <key>CFBundleDisplayName</key><string>Mailwoot</string>
-  <key>CFBundleIdentifier</key><string>local.email</string>
+  <key>CFBundleIdentifier</key><string>com.mailwoot.app</string>
   <key>CFBundleExecutable</key><string>email</string>
   <key>CFBundleIconFile</key><string>Mailwoot</string>
   <key>CFBundleIconName</key><string>Mailwoot</string>

@@ -134,7 +134,7 @@ fn fetched(number: u64, found: Option<(String, Vec<u8>)>) {
                 task.didReceiveData(&NSData::with_bytes(&bytes));
                 task.didFinish();
             }
-            _ => task.didFailWithError(&NSError::new(-1, &NSString::from_str("local.email"))),
+            _ => task.didFailWithError(&NSError::new(-1, &NSString::from_str(crate::ID))),
         }
     }
 }

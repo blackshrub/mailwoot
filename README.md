@@ -31,7 +31,7 @@
 
 Eight of the ten mail apps [below](#what-other-mail-apps-are-built-on) show your mail in a web browser engine. Mailwoot is a real Mac app, written in Rust on AppKit. It draws your mail, finds it and lists it with engines we wrote for mail and nothing else. We raced each of them against the ones other apps use, on the same mails and the same machine. They came first in every chart on this page.
 
-It is young. It reads, writes, sorts and searches your mail today. There is no download yet, but you can [build it and try it with invented mail](CONTRIBUTING.md).
+It is young. It reads, writes, sorts and searches your mail today. There is no download yet. The first one will be for Macs with Apple silicon and macOS 14 or newer. Until then you can [build it and try it with invented mail](CONTRIBUTING.md).
 
 ## A closer look
 

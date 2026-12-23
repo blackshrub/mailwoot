@@ -5,14 +5,14 @@
 # the buttons on Google's pages. A plain ground covers everything else on the screen.
 main() {
   server=${MAIL_SERVER:-build-server}; account=${MAIL_ACCOUNT:-}
-  dir="$HOME/Library/Caches/local.email.trial/demo"; app="$dir/Mailwoot.app"; web="$dir/browser"; video="$dir/results/screen.mov"
+  dir="$HOME/Library/Caches/com.mailwoot.trial/demo"; app="$dir/Mailwoot.app"; web="$dir/browser"; video="$dir/results/screen.mov"
   [ -n "$account" ] || { echo "Say with MAIL_ACCOUNT which Gmail account the demo may use."; return 1; }
   [ -d "/Applications/Google Chrome.app" ] || { echo "The demo needs Google Chrome in the Applications folder."; return 1; }
   key=
   for file in $(ls -t "$HOME/Downloads" | grep '^client_secret_.*\.json$' | tr ' ' '?'); do
     for one in "$HOME/Downloads"/$file; do [ -n "$key" ] || ! grep -q '"installed"' "$one" || key=$one; done
   done
-  [ -n "$key" ] || key="$HOME/Library/Application Support/local.email/google.json"
+  [ -n "$key" ] || key="$HOME/Library/Application Support/com.mailwoot.app/google.json"
   if ! grep -q '"installed"' "$key" 2>/dev/null; then
     echo "There is no Google file yet. In Google Cloud, under Clients, make one of the type Desktop app, download its JSON file, then run this command again."; return 1
   fi
@@ -24,7 +24,7 @@ main() {
   rm -rf "$dir" && mkdir -p "$dir/data" "$dir/results" && chmod 700 "$dir" || return 1
   ssh -T "$server" "cat /scratch/work/mail_app-out/Mailwoot.tgz" </dev/null | tar -xzf - -C "$dir" || { echo "The app could not be fetched from the server."; return 1; }
   # This copy gets an identity of its own, and keeps its key to the account in memory only.
-  plutil -replace CFBundleIdentifier -string local.email.trial "$app/Contents/Info.plist"
+  plutil -replace CFBundleIdentifier -string com.mailwoot.trial "$app/Contents/Info.plist"
   codesign --force -s - "$app" 2>/dev/null
   cp "$key" "$dir/data/google.json"; echo '{}' >"$dir/keys.json"
   record "$dir/try.mov"; sleep 2; finish

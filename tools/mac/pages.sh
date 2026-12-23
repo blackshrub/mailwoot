@@ -3,11 +3,11 @@
 # Runs on the test Mac: our engine and WebKit draw the same public templates without a window, and the results go back to the server.
 # It works only in its own cache folder. No mail account, no setting and no other app is touched.
 main() {
-  dir="$HOME/Library/Caches/local.email.trial/pages"
+  dir="$HOME/Library/Caches/com.mailwoot.trial/pages"
   rm -rf "$dir" && mkdir -p "$dir/results" || return 1
   ssh -T "${MAIL_SERVER:-build-server}" "cat ${MAIL_FROM:-/scratch/work/mail_app-out/Mailwoot.tgz}" </dev/null | tar -xzf - -C "$dir" || { echo "The test app could not be fetched from the server."; return 1; }
   ssh -T "${MAIL_SERVER:-build-server}" "tar -C /scratch/work/mail_app-race -chzf - mail4" </dev/null | tar -xzf - -C "$dir" || { echo "The templates could not be fetched."; return 1; }
-  plutil -replace CFBundleIdentifier -string local.email.trial "$dir/Mailwoot.app/Contents/Info.plist"
+  plutil -replace CFBundleIdentifier -string com.mailwoot.trial "$dir/Mailwoot.app/Contents/Info.plist"
   codesign --force -s - "$dir/Mailwoot.app" 2>"$dir/results/notes.txt"
   echo "Drawing 71 templates, about 20 seconds. No window opens."
   "$dir/Mailwoot.app/Contents/MacOS/email" --pages "$dir/mail4" --out "$dir/results" 2>>"$dir/results/notes.txt" &

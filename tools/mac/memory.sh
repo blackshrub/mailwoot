@@ -26,22 +26,22 @@ again() {
   log="$dir/results/again.log"
   open -n "$dir/Mailwoot.app" --args --data "$dir/data" --log "$log" --leave 2
   until_there "$log" 10; sleep 3
-  while [ ! -f "$dir/seen" ]; do echo "$(perl -MTime::HiRes=time -e 'printf "%d", time*1000') $(lsappinfo find bundleid=local.email.trial | tr '\n' ' ')"; done >"$dir/results/again-apps.txt" &
+  while [ ! -f "$dir/seen" ]; do echo "$(perl -MTime::HiRes=time -e 'printf "%d", time*1000') $(lsappinfo find bundleid=com.mailwoot.trial | tr '\n' ' ')"; done >"$dir/results/again-apps.txt" &
   open -a Finder
   n=0; while ! grep -q "runs without a window" "$log" && [ $n -lt 40 ]; do sleep 0.25; n=$((n + 1)); done
   sleep 3; touch "$dir/seen"
   app=$(pgrep -f "$dir/Mailwoot.app/Contents/MacOS/email" | head -1)
-  lsappinfo info -app local.email.trial >"$dir/results/again-info.txt" 2>&1
+  lsappinfo info -app com.mailwoot.trial >"$dir/results/again-info.txt" 2>&1
   look "$app" again-quiet
   open "$dir/Mailwoot.app"; sleep 3
   look "$app" again-back
   kill "$app" 2>/dev/null
 }
 main() {
-  dir="$HOME/Library/Caches/local.email.trial/memory"
+  dir="$HOME/Library/Caches/com.mailwoot.trial/memory"
   rm -rf "$dir" && mkdir -p "$dir/results/shots" || return 1
   ssh -T "${MAIL_SERVER:-build-server}" "cat /scratch/work/mail_app-out/Mailwoot.tgz" </dev/null | tar -xzf - -C "$dir" || { echo "The test app could not be fetched from the server."; return 1; }
-  plutil -replace CFBundleIdentifier -string local.email.trial "$dir/Mailwoot.app/Contents/Info.plist"
+  plutil -replace CFBundleIdentifier -string com.mailwoot.trial "$dir/Mailwoot.app/Contents/Info.plist"
   codesign --force -s - "$dir/Mailwoot.app" 2>/dev/null
   echo "Filling in invented mail. Then a test window opens, moves and closes by itself. About 2 minutes. Please leave the Mac alone until it says Done."
   start=$(date +%s)

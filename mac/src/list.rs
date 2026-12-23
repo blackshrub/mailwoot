@@ -63,7 +63,7 @@ const QUICK: [f64; 4] = [144.0, 109.0, 74.0, 39.0];
 const EDGE: f64 = 8.0;
 const TEXT: f64 = 70.0;
 /// What a row carries while it is dragged.
-pub const DRAG: &str = "local.email.conversations";
+pub const DRAG: &str = "com.mailwoot.app.conversations";
 
 thread_local! {
     /// The keys go to the list, so that its chosen row stands out more than when they go elsewhere.

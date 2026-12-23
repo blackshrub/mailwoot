@@ -5,19 +5,27 @@
 from=${MAIL_FROM:-/scratch/work/mail_app-out/Mailwoot.tgz}
 main() {
   app="$HOME/Applications/Mailwoot.app"
-  data="$HOME/Library/Application Support/local.email"
-  if [ -e "$app" ] && ! grep -q '<string>local.email</string>' "$app/Contents/Info.plist" 2>/dev/null; then
+  data="$HOME/Library/Application Support/com.mailwoot.app"; before="$HOME/Library/Application Support/local.email"
+  # Both names of the app: local.email is what it was called for macOS until 23 December 2026.
+  ours='<string>(local\.email|com\.mailwoot\.app)</string>'
+  if [ -e "$app" ] && ! grep -Eq "$ours" "$app/Contents/Info.plist" 2>/dev/null; then
     echo "Another app called Mailwoot is already at $app. Nothing was changed."; return 1
   fi
   new=$(mktemp -d) || return 1
   ssh -T "${MAIL_SERVER:-build-server}" "cat $from" </dev/null | tar -xzf - -C "$new" && [ -x "$new/Mailwoot.app/Contents/MacOS/email" ] || { echo "The app could not be fetched from the server."; return 1; }
   codesign --force -s - "$new/Mailwoot.app" 2>/dev/null || { echo "macOS refused to sign the app."; return 1; }
-  pkill -f "$app/Contents/MacOS/email" 2>/dev/null && sleep 1
+  for name in Mailwoot "Pulse Mail" Email; do pkill -f "$HOME/Applications/$name.app/Contents/MacOS/email" 2>/dev/null; done
+  sleep 1
+  # The mail and the choices of the earlier name move over, so that nobody has to sign in again.
+  if [ -d "$before" ] && [ ! -d "$data" ]; then
+    mv "$before" "$data" || { echo "The mail could not be moved. Nothing was changed."; return 1; }
+    defaults export local.email - 2>/dev/null | defaults import com.mailwoot.app - 2>/dev/null
+  fi
   mkdir -p "$HOME/Applications" "$data" && chmod 700 "$data" && rm -rf "$app" && mv "$new/Mailwoot.app" "$app" || { echo "The app could not be installed."; return 1; }
   rmdir "$new"
   # The same app under its earlier names.
   for old in "$HOME/Applications/Email.app" "$HOME/Applications/Pulse Mail.app"; do
-    if grep -q '<string>local.email</string>' "$old/Contents/Info.plist" 2>/dev/null; then
+    if grep -Eq "$ours" "$old/Contents/Info.plist" 2>/dev/null; then
       pkill -f "$old/Contents/MacOS/email" 2>/dev/null; rm -rf "$old"
     fi
   done
