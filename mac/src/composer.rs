@@ -1077,7 +1077,9 @@ impl Sheet {
     }
 
     fn html(&self) -> String {
-        format!("{}{}{}", rich::to_html(&self.text.read()), self.signed.borrow(), self.quote.borrow())
+        let (signed, quote) = (self.signed.borrow(), self.quote.borrow());
+        let gap = if quote.is_empty() { "" } else { rich::GAP };
+        format!("{}{signed}{gap}{quote}", rich::to_html(&self.text.read()))
     }
 
     fn paper(&self) -> Paper {

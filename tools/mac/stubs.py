@@ -82,7 +82,7 @@ SYMBOLS = {
         _pthread_mutexattr_destroy _pthread_mutexattr_init _pthread_mutexattr_settype _pthread_self _pthread_set_qos_class_self_np
         _pthread_setname_np _pthread_threadid_np _read _readdir _realloc _recv _rename _renamex_np _sched_yield _send _setgid _setgroups
         _setpgid _setsid _setsockopt _setuid _setxattr _sigaction _sigaddset _sigaltstack _sigemptyset _signal _sinf _socket _stat
-        _strerror_r _strlen _sysconf _tan _unlink _unlinkat _waitpid _write _writev''',
+        _strerror_r _strlen _sysconf _sysctlbyname _tan _unlink _unlinkat _waitpid _write _writev''',
     'libobjc': '''
         _class_addIvar _class_addMethod _class_addProtocol _class_getInstanceVariable _class_getName _class_isMetaClass _ivar_getOffset
         _objc_alloc _objc_allocateClassPair _objc_autoreleaseReturnValue _objc_copyWeak _objc_destroyWeak _objc_getClass _objc_getProtocol

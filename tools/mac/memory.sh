@@ -61,13 +61,10 @@ main() {
   pass memory "$dir/data" --unseen 3 --again "$dir/results/seen-again.png"
   wait
   again
-  # Nothing else runs while the speed is measured. Our toolbar and the one of macOS take turns, and so does a start without
-  # the letters got ready beside it, so that all meet the same Mac.
-  for i in 1 2 3 4; do
-    for part in ours native cold; do
-      open -n "$dir/Mailwoot.app" --args --data "$dir/data" --measure "$dir/results/parts-$part-$i.json" --start-only --with $part
-      until_there "$dir/results/parts-$part-$i.json" 8; sleep 0.2
-    done
+  # Nothing else runs while the speed is measured.
+  for i in 1 2 3 4 5 6; do
+    open -n "$dir/Mailwoot.app" --args --data "$dir/data" --measure "$dir/results/begin-$i.json" --start-only
+    until_there "$dir/results/begin-$i.json" 8; sleep 0.2
   done
   open -n "$dir/Mailwoot.app" --args --data "$dir/data" --measure "$dir/results/speed.json" --short
   until_there "$dir/results/speed.json" 60

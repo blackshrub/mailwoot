@@ -64,6 +64,8 @@ struct Run {
     far: Vec<f64>,
     /// What each of those clicks was made of.
     parts: [Vec<Vec<(&'static str, f64)>>; 2],
+    /// The same for each way of scrolling, all pictures together.
+    rolled: Vec<Vec<(&'static str, f64)>>,
     frames: Vec<Vec<f64>>,
     last: f64,
     period: f64,
@@ -117,11 +119,6 @@ pub fn mark(step: &'static str) {
     if crate::option("--measure").is_some() {
         STEPS.with_borrow_mut(|steps| steps.push((step, since_start_ms().round())));
     }
-}
-
-/// Trial only: `--with <part>` tries another way to do something, to see what each of them costs.
-pub fn with(part: &str) -> bool {
-    crate::option("--with").is_some_and(|tried| tried == part)
 }
 
 /// How long a part of the work takes. While nothing is measured this only does the work.
@@ -272,7 +269,7 @@ pub fn start(mtm: MainThreadMarker) {
     acts.push(Act::Picture(4));
     acts.push(Act::Go(START));
     let run = Run {
-        acts, lists: vec![], step: Step::Start(0), near: vec![], far: vec![], parts: [vec![], vec![]], frames: vec![vec![]; SPEEDS.len()], last: 0.0, period: 0.0, start: 0.0, memory: Value::Null, idle: vec![],
+        acts, lists: vec![], step: Step::Start(0), near: vec![], far: vec![], parts: [vec![], vec![]], rolled: vec![], frames: vec![vec![]; SPEEDS.len()], last: 0.0, period: 0.0, start: 0.0, memory: Value::Null, idle: vec![],
     };
     let this = Ticker::alloc(mtm).set_ivars(Meter { out, run: RefCell::new(run), link: OnceCell::new() });
     // SAFETY: the usual way to make an object.
@@ -402,6 +399,11 @@ impl Ticker {
                 Step::Scroll { speed, frame } => {
                     if frame > 0 {
                         run.frames[speed].push((now - before) * 1000.0);
+                    } else {
+                        PARTS.take();
+                    }
+                    if frame == FRAMES {
+                        run.rolled.push(PARTS.take());
                     }
                     scroll = Some((speed, frame));
                     if frame < FRAMES {
@@ -485,9 +487,9 @@ impl Ticker {
 
     fn report(&self, run: &Run) {
         crate::with_window(|w| shoot(&w.window, &format!("{}.2.png", self.ivars().out)));
-        let scrolling: Vec<Value> = SPEEDS.iter().zip(&run.frames).map(|((name, _), gaps)| {
+        let scrolling: Vec<Value> = SPEEDS.iter().zip(&run.frames).zip(&run.rolled).map(|(((name, _), gaps), parts)| {
             let missed: f64 = gaps.iter().map(|g| (g / (run.period * 1000.0)).round() - 1.0).sum();
-            json!({ "kind": name, "frame_gap_ms": spread(gaps), "frames_missed": missed, "of": gaps.len() })
+            json!({ "kind": name, "frame_gap_ms": spread(gaps), "frames_missed": missed, "of": gaps.len(), "work_ms": parts.iter().map(|(name, ms)| (name.to_string(), json!((ms / FRAMES as f64 * 100.0).round() / 100.0))).collect::<serde_json::Map<_, _>>() })
         }).collect();
         let lists = |typed: bool, part: fn(&(Act, f64, f64)) -> f64| {
             spread(&run.lists.iter().filter(|(act, ..)| matches!(act, Act::Type(_)) == typed).map(part).collect::<Vec<_>>())
@@ -523,10 +525,21 @@ pub fn shoot(window: &NSWindow, path: &str) {
         }
         let call: Call = std::mem::transmute(call);
         let Some(image) = NonNull::new(call(all, ONLY_THIS_WINDOW, window.windowNumber() as u32, WITHOUT_SHADOW_AND_SHARP)) else {
-            return eprintln!("the picture of the window is empty");
+            // macOS keeps some of its sheets to itself. They can still draw themselves.
+            let view = window.contentView();
+            let bitmap = view.as_ref().and_then(|view| view.bitmapImageRepForCachingDisplayInRect(view.bounds()));
+            let (Some(view), Some(bitmap)) = (view, bitmap) else { return eprintln!("the picture of the window is empty") };
+            view.cacheDisplayInRect_toBitmapImageRep(view.bounds(), &bitmap);
+            return save(&bitmap, path);
         };
         let image = CFRetained::from_raw(image);
-        let bitmap = NSBitmapImageRep::initWithCGImage(NSBitmapImageRep::alloc(), &image);
+        save(&NSBitmapImageRep::initWithCGImage(NSBitmapImageRep::alloc(), &image), path);
+    }
+}
+
+fn save(bitmap: &NSBitmapImageRep, path: &str) {
+    // SAFETY: no properties are given that could be of a wrong type.
+    unsafe {
         if let Some(png) = bitmap.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new()) {
             std::fs::write(path, png.to_vec()).unwrap_or_else(|e| eprintln!("{path}: {e}"));
         }

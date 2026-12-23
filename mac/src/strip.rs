@@ -447,6 +447,11 @@ impl Strip {
         }
     }
 
+    /// Trial only: the small line under the name.
+    pub fn told(&self) -> String {
+        self.ivars().words.ivars().0.borrow().1.clone()
+    }
+
     pub fn typed(&self) -> String {
         self.ivars().search.ivars().field.get().map(|field| field.stringValue().to_string()).unwrap_or_default()
     }

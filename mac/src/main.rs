@@ -1585,9 +1585,7 @@ fn main() {
     place::hold(&dir);
     settings::open(&dir);
     measure::mark("program");
-    // Trial only: the way it was before, to see what the rest gains.
-    let cold = measure::with("cold");
-    if !cold && !quiet::on() {
+    if !quiet::on() {
         std::thread::spawn(tiles::warm);
     }
     let mut opened = Mails::open(dir.clone(), START);
@@ -1614,7 +1612,7 @@ fn main() {
         show(mtm);
     }
     // Nobody opens a menu before there is a window, so the window comes first.
-    if WINDOW.with(|w| w.get().is_some()) && !cold { later(20, menu) } else { menu() }
+    if WINDOW.with(|w| w.get().is_some()) { later(20, menu) } else { menu() }
     // SAFETY: `covered:`, `keyed:` and `recoloured:` exist above and take a notification. The delegate lives as long as the program.
     unsafe {
         for change in [

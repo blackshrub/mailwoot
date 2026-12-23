@@ -226,8 +226,8 @@ const STEPS: [Step; 67] = [
     ("reply in the toolbar", || { click(4, Held::empty()); press("Reply"); }, Here(other), Nothing),
     ("words in the reply", || typed("Thank you, this is the tour."), Here(other), Front),
     ("send in the toolbar", || press("Send"), Gmail(|before, now| sent(now) > sent(before)), Main),
-    // Gmail's answer has to be here before the conversation ends with the person's own mail.
-    ("the reply is here", || click(4, Held::empty()), Here(|| { let mut mine = false; crate::with_mails(|all| mine = mails().first().is_some_and(|mail| all.is_mine(*mail))); mine }), Nothing),
+    // Gmail's answer has to be here before the conversation ends with the person's own mail. It is the newest one then.
+    ("the reply is here", || click(0, Held::empty()), Here(|| { let mut mine = false; crate::with_mails(|all| mine = mails().first().is_some_and(|mail| all.is_mine(*mail))); mine }), Nothing),
     ("when nobody answers", || crate::deed::run(Deed::Remind, &mails()), Here(|| sheet().is_some()), Front),
     ("not yet", shut, Here(|| sheet().is_none()), Nothing),
     ("a reminder", || crate::deed::act(&mails(), engine::changes::Action::Remind(crate::deed::answer_times()[1].2)), Here(|| reminder().is_some()), Main),
@@ -260,7 +260,7 @@ const STEPS: [Step; 67] = [
     ("honest mail again", || with_window(|w| w.header.search("")), Here(|| !crate::blank::is_shown()), Nothing),
     ("an empty place", || with_window(|w| w.places.choose(Place { account: None, folder: Folder::Snoozed })), Here(crate::blank::is_shown), Main),
     ("back in the Inbox", || with_window(|w| w.places.choose(START)), Here(|| !crate::blank::is_shown()), Nothing),
-    ("check for mail", || keys::run(What::Refresh), Here(|| { let mut told = false; with_window(|w| told = w.window.subtitle().to_string().contains("Updated")); told }), Main),
+    ("check for mail", || keys::run(What::Refresh), Here(|| { let mut told = false; with_window(|w| told = w.header.told().contains("Updated")); told }), Main),
     ("search with its key", || command("k"), Here(|| { let mut typing = false; with_window(|w| typing = w.window.firstResponder().is_some_and(|one| one.downcast_ref::<objc2_app_kit::NSText>().is_some())); typing }), Main),
     ("subscriptions", || with_window(|w| { w.window.makeFirstResponder(Some(&w.list)); w.places.choose(Place { account: None, folder: Folder::Subscriptions }); }), Here(|| crate::subs::find("Unsubscribe").is_some()), Main),
     ("auto-read", || tap_all(crate::subs::unread()), Gmail(|before, now| have(now, "UNREAD") < have(before, "UNREAD") && have(now, "INBOX") == have(before, "INBOX")), Main),

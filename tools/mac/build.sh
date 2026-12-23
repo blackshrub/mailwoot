@@ -12,12 +12,15 @@ python3 -I "$root/tools/mac/stubs.py" "$kit/stub"
 what=${1:-build}
 # A check wants to be quick, and what goes to a Mac wants to be fast.
 [ "$what" = build ] && how=ship || how=release
+# The invented mail services of the tour come from the same source as the app that meets them.
+[ "$what" != build ] || "$root/tools/test.sh" build --release -q -p trial &
 BOX_WORK=$root BOX_TARGET=$kit/target BOX_DIR=$root BOX_JOBS=24 BOX_ARGS="--ro-bind $kit/rustup $kit/rustup --bind $kit/cargo $kit/cargo --ro-bind $kit/stub $kit/stub \
  --setenv RUSTUP_HOME $kit/rustup --setenv CARGO_HOME $kit/cargo --setenv PATH $bin/bin:/usr/bin:/bin --setenv SDKROOT $kit/stub \
  --setenv MACOSX_DEPLOYMENT_TARGET 14.0 --setenv SQLITE3_LIB_DIR $kit/stub/usr/lib --setenv CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER $bin/lib/rustlib/x86_64-unknown-linux-gnu/bin/rust-lld \
  --setenv CARGO_ENCODED_RUSTFLAGS $(printf -- '-Clinker-flavor=ld64.lld\037-Clink-arg=-dead_strip_dylibs\037-Clink-arg=--error-limit=0\037-Clink-arg=-S\037-Clink-arg=-platform_version\037-Clink-arg=macos\037-Clink-arg=14.0\037-Clink-arg=27.0')" \
  /scratch/work/mail_app-tools/box.sh cargo "$what" --profile $how --target aarch64-apple-darwin -p email-mac
 [ "$what" = build ] || exit 0
+wait
 app="$out/Mailwoot.app"
 rm -rf "$app"; mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$kit/target/aarch64-apple-darwin/ship/email" "$app/Contents/MacOS/email"

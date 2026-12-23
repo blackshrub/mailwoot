@@ -3,6 +3,7 @@
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashSet;
 use std::ptr::{NonNull, null_mut};
+use std::sync::Arc;
 use std::time::Duration;
 
 use block2::RcBlock;
@@ -23,11 +24,11 @@ use objc2_app_kit::{
 use objc2_foundation::{NSArray, NSNotification, NSNotificationCenter, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString};
 
 use crate::deed::{self, Deed};
-use crate::draw::{Pen, rect, rgb, rgba, themed};
+use crate::draw::{Pen, Worn, rect, rgb, rgba, themed};
 use crate::mails::Found;
 use crate::measure::part;
 use crate::settings;
-use crate::tiles;
+use crate::tiles::{self, Band, Painter};
 use crate::touch::{Touch, fade, glide, slide, spring, stop};
 
 /// So wide the list is until the person moves its edge.
@@ -41,7 +42,10 @@ pub struct RowState {
     /// Its place in the list, and what it shows.
     n: Cell<usize>,
     thread: Cell<u32>,
-    line: RefCell<Line>,
+    line: RefCell<Arc<Line>>,
+    /// It shows something else now and has not been drawn since, and the picture of it that is ready.
+    waits: Cell<bool>,
+    ready: RefCell<Option<(Look, Band)>>,
     /// The colour of its account, where mail of several accounts is together.
     bar: Cell<Option<u32>>,
     marks: RefCell<Vec<String>>,
@@ -104,7 +108,15 @@ define_class!(
 
         #[unsafe(method(updateLayer))]
         fn update_layer(&self) {
-            tiles::show(self, self.bounds(), true, &[], &|pen, _| draw_row(pen, self.ivars(), self.frame().size));
+            let look = self.look();
+            if self.ivars().waits.get() && self.ivars().ready.borrow().is_none() {
+                part("rows", || self.draw_together());
+            }
+            self.ivars().waits.set(false);
+            match self.ivars().ready.take() {
+                Some((one, band)) if one == look => tiles::put(self, &band),
+                _ => tiles::show(self, self.bounds(), true, &[], &|pen, _| look.draw(pen)),
+            }
         }
 
         #[unsafe(method(isAccessibilityElement))]
@@ -138,7 +150,7 @@ define_class!(
 
 impl Row {
     fn new(mtm: MainThreadMarker) -> Retained<Self> {
-        let this = Self::alloc(mtm).set_ivars(RowState { n: Cell::new(usize::MAX), thread: Cell::new(u32::MAX), line: RefCell::default(), bar: Cell::new(None), marks: RefCell::default(), selected: Cell::new(false), picked: Cell::new(false), over: Cell::new(None), down: Cell::new(false), bare: Cell::new(false) });
+        let this = Self::alloc(mtm).set_ivars(RowState { n: Cell::new(usize::MAX), thread: Cell::new(u32::MAX), line: RefCell::default(), waits: Cell::new(false), ready: RefCell::default(), bar: Cell::new(None), marks: RefCell::default(), selected: Cell::new(false), picked: Cell::new(false), over: Cell::new(None), down: Cell::new(false), bare: Cell::new(false) });
         // SAFETY: the usual way to make a view.
         let this: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: rect(0.0, 0.0, WIDTH, ROW)] };
         this.setLayerContentsRedrawPolicy(NSViewLayerContentsRedrawPolicy::OnSetNeedsDisplay);
@@ -166,17 +178,81 @@ fn words(mail: &Line) -> String {
     state.chain([mail.names.clone(), mail.subject.clone(), date]).chain(count).chain([mail.preview.clone()]).filter(|part| !part.is_empty()).collect::<Vec<_>>().join(", ")
 }
 
-fn draw_row(pen: &mut Pen, state: &RowState, size: NSSize) {
-    let (mail, selected, over) = (&*state.line.borrow(), state.selected.get() || state.picked.get(), state.over.get());
-    let (lines, bars, cards) = settings::with(|settings| (settings.preview_lines, settings.account_colors, settings.attachment_cards));
-    let pictures = settings::with(|settings| settings.profile_pictures);
-    let (wide, height) = (size.width, size.height);
-    let text = if pictures { TEXT } else { 28.0 };
-    themed(|t| {
+/// All that a row looks like, so that any thread can draw it.
+#[derive(Clone, PartialEq)]
+struct Look {
+    line: Arc<Line>,
+    theme: Worn,
+    marks: Vec<String>,
+    /// The colour of its account, and the quick buttons with their middles.
+    bar: Option<u32>,
+    quick: Vec<(Deed, f64)>,
+    selected: bool,
+    picked: bool,
+    over: Option<usize>,
+    down: bool,
+    bare: bool,
+    /// The list has the keyboard.
+    keys: bool,
+    lines: u8,
+    cards: bool,
+    pictures: bool,
+    size: NSSize,
+    scale: f64,
+}
+
+impl Row {
+    fn look(&self) -> Look {
+        let (state, size) = (self.ivars(), self.frame().size);
+        let line = state.line.borrow().clone();
+        let quick = if state.over.get().is_some() { quick(line.flags, size.width) } else { vec![] };
+        let (lines, bars, cards, pictures) = settings::with(|settings| (settings.preview_lines, settings.account_colors, settings.attachment_cards, settings.profile_pictures));
+        Look {
+            line,
+            theme: Worn::now(),
+            marks: state.marks.borrow().clone(),
+            bar: state.bar.get().filter(|color| bars && *color != settings::NO_COLOR),
+            quick,
+            selected: state.selected.get(),
+            picked: state.picked.get(),
+            over: state.over.get(),
+            down: state.down.get(),
+            bare: state.bare.get(),
+            keys: KEYS.get(),
+            lines,
+            cards,
+            pictures,
+            size,
+            scale: self.window().map_or(2.0, |window| window.backingScaleFactor()),
+        }
+    }
+
+    /// Draws every row that waits, on several threads at once. Each takes its picture when macOS asks for it.
+    fn draw_together(&self) {
+        // SAFETY: a row has the list above it, and nobody changes the views meanwhile.
+        let Some(list) = unsafe { self.superview() }.and_then(|above| above.downcast::<List>().ok()) else { return };
+        let rows = list.ivars().rows.borrow();
+        let waiting: Vec<_> = rows.iter().filter(|row| row.ivars().waits.get() && row.ivars().n.get() != usize::MAX && row.ivars().ready.borrow().is_none()).collect();
+        if waiting.len() < 2 {
+            return;
+        }
+        let looks: Vec<Look> = waiting.iter().map(|row| row.look()).collect();
+        let work = looks.iter().cloned().map(|look| (look.size, look.scale, Arc::new(move |pen: &mut Pen, _| look.draw(pen)) as Painter)).collect();
+        for ((row, look), band) in waiting.into_iter().zip(looks).zip(tiles::draw_all(work)) {
+            row.ivars().ready.replace(band.map(|band| (look, band)));
+        }
+    }
+}
+
+impl Look {
+    fn draw(&self, pen: &mut Pen) {
+        let (mail, selected, over, t) = (&*self.line, self.selected || self.picked, self.over, self.theme.wear());
+        let (wide, height) = (self.size.width, self.size.height);
+        let text = if self.pictures { TEXT } else { 28.0 };
         pen.fill(rect(0.0, 0.0, wide, height), &t.white);
         let ground = rect(EDGE, 1.0, wide - 2.0 * EDGE, height - 3.0);
         // On the accent colour everything is white, and a little less so what matters less.
-        let bright = selected && KEYS.get();
+        let bright = selected && self.keys;
         let soft = rgba(0xffffff, 0.85);
         let (ink, grey, accent) = if bright { (&t.on_accent, &soft, &t.on_accent) } else { (&t.text, &t.grey, &t.accent) };
         if selected {
@@ -185,18 +261,18 @@ fn draw_row(pen: &mut Pen, state: &RowState, size: NSSize) {
             if over.is_some() {
                 pen.round(ground, 12.0, &t.over);
             }
-            if !state.bare.get() {
+            if !self.bare {
                 pen.fill(rect(text, height - 1.0, wide - text - 2.0 * EDGE, 1.0), &t.line);
             }
         }
-        if pictures {
+        if self.pictures {
             let disc = rect(22.0, 12.0, 38.0, 38.0);
             pen.gradient(disc, mail.colors.0, (mail.colors.1, 1.0), true, false, 1.0);
             pen.text(&t.initial, &t.on_accent, &mail.letter, 41.0 - t.initial.width(&mail.letter) / 2.0, 12.0, 38.0, 38.0);
         }
-        if over.is_some() || state.picked.get() {
-            let ring = rect(if pictures { 32.0 } else { 10.0 }, if pictures && height >= 80.0 { 58.0 } else if pictures { 52.0 } else { 36.0 }, 18.0, 18.0);
-            if state.picked.get() {
+        if over.is_some() || self.picked {
+            let ring = rect(if self.pictures { 32.0 } else { 10.0 }, if self.pictures && height >= 80.0 { 58.0 } else if self.pictures { 52.0 } else { 36.0 }, 18.0, 18.0);
+            if self.picked {
                 pen.disc(ring, accent);
                 pen.icon(&t.icons.check, ring.origin.x + 3.0, ring.origin.y + 3.0, 12.0, if bright { &t.accent } else { &t.on_accent });
             } else {
@@ -208,11 +284,11 @@ fn draw_row(pen: &mut Pen, state: &RowState, size: NSSize) {
         }
         // What nobody has read yet, and what has a flag, shows at the very edge.
         if mail.unread || mail.flagged {
-            pen.disc(rect(EDGE + 3.0, if pictures { 27.0 } else { 16.0 }, 8.0, 8.0), if mail.flagged { &t.flagged } else { accent });
+            pen.disc(rect(EDGE + 3.0, if self.pictures { 27.0 } else { 16.0 }, 8.0, 8.0), if mail.flagged { &t.flagged } else { accent });
         }
 
         let mut right = wide - 2.0 * EDGE;
-        if let Some(color) = state.bar.get().filter(|color| bars && *color != settings::NO_COLOR) {
+        if let Some(color) = self.bar {
             pen.round(rect(right - 3.0, 11.0, 3.0, 18.0), 1.5, &crate::draw::account(color, t.dark));
             right -= 9.0;
         }
@@ -223,9 +299,9 @@ fn draw_row(pen: &mut Pen, state: &RowState, size: NSSize) {
         }
         if over.is_some() {
             // The time gives way to the buttons.
-            for (n, (deed, x)) in quick(mail.flags, wide).into_iter().enumerate() {
+            for (n, (deed, x)) in self.quick.iter().enumerate() {
                 if over == Some(n) {
-                    pen.disc(rect(x - 16.0, 4.0, 32.0, 32.0), if state.down.get() || selected { &t.down } else { &t.over });
+                    pen.disc(rect(x - 16.0, 4.0, 32.0, 32.0), if self.down || selected { &t.down } else { &t.over });
                 }
                 pen.icon(deed.icon(mail.flags)(&t.icons), x - 9.0, 11.0, 18.0, grey);
                 right = right.min(x - 20.0);
@@ -249,7 +325,7 @@ fn draw_row(pen: &mut Pen, state: &RowState, size: NSSize) {
         let (clip, right) = (!mail.files.is_empty(), wide - 2.0 * EDGE);
         // The marks of a search are made for dark words.
         if !bright {
-            pen.1.clone_from(&state.marks.borrow());
+            pen.1.clone_from(&self.marks);
         }
         let ahead = if mail.important { 22.0 } else { 0.0 };
         if mail.important {
@@ -259,14 +335,14 @@ fn draw_row(pen: &mut Pen, state: &RowState, size: NSSize) {
         if clip {
             pen.icon(&t.icons.clip, right - 16.0, 36.0, 16.0, grey);
         }
-        if lines > 0 {
-            pen.paragraph(&t.preview, grey, &mail.preview, text, 57.5, LINE, right - text, lines.into());
+        if self.lines > 0 {
+            pen.paragraph(&t.preview, grey, &mail.preview, text, 57.5, LINE, right - text, self.lines.into());
         }
         pen.1.clear();
-        if !cards {
+        if !self.cards {
             return;
         }
-        let (top, mut x) = (65.0 + LINE * f64::from(lines), text);
+        let (top, mut x) = (65.0 + LINE * f64::from(self.lines), text);
         for (n, (name, kind)) in mail.files.iter().enumerate() {
             let card = t.preview.width(name) + 42.0;
             // One card always shows, and more of them as long as there is room.
@@ -278,7 +354,7 @@ fn draw_row(pen: &mut Pen, state: &RowState, size: NSSize) {
             pen.text(&t.preview, if bright { ink } else { &t.grey }, name, x + 32.0, top + 5.0, 18.0, right - x - 44.0);
             x += card + 8.0;
         }
-    });
+    }
 }
 
 /// A swipe that is under way.
@@ -1021,7 +1097,9 @@ impl List {
                 row.point(None, false);
                 let line = mails.line(found.rows[n]);
                 shown.bar.set(found.place.account.is_none().then(|| mails.color(line.account)));
-                *shown.line.borrow_mut() = line;
+                *shown.line.borrow_mut() = Arc::new(line);
+                shown.waits.set(true);
+                shown.ready.take();
                 shown.marks.borrow_mut().clone_from(&found.marks);
                 row.setFrame(rect(0.0, top, wide, found.heights.top(n + 1) - top));
                 row.setHidden(false);

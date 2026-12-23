@@ -3,13 +3,12 @@
 use std::cell::{Cell, OnceCell, RefCell};
 
 use objc2::rc::{Retained, Weak};
-use objc2::runtime::{AnyObject, ProtocolObject, Sel};
+use objc2::runtime::{ProtocolObject, Sel};
 use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSAccessibility, NSApplication, NSControl, NSControlTextEditingDelegate, NSImage, NSMenu, NSMenuDelegate, NSMenuToolbarItem, NSSearchFieldDelegate, NSSearchToolbarItem, NSSplitView,
+    NSAccessibility, NSApplication, NSControl, NSControlTextEditingDelegate, NSImage, NSMenu, NSMenuDelegate, NSMenuToolbarItem, NSSearchFieldDelegate, NSSplitView,
     NSTextFieldDelegate, NSTextView, NSToolbar, NSToolbarDelegate, NSToolbarDisplayMode, NSToolbarFlexibleSpaceItemIdentifier, NSToolbarItem, NSToolbarItemIdentifier,
-    NSToolbarSidebarTrackingSeparatorItemIdentifier, NSToolbarSpaceItemIdentifier, NSToolbarToggleSidebarItemIdentifier, NSTrackingSeparatorToolbarItem, NSWindow,
-    NSWindowToolbarStyle,
+    NSToolbarSpaceItemIdentifier, NSWindow, NSWindowToolbarStyle,
 };
 use objc2_foundation::{NSArray, NSNotification, NSObject, NSObjectProtocol, NSString};
 
@@ -18,22 +17,16 @@ use crate::deed::{self, Deed};
 use crate::reader;
 use crate::strip::Strip;
 
-/// A button by its name, what it does, and its symbol.
-const BUTTONS: [(&str, Do, &str); 9] = [
-    ("Refresh", Do::Refresh, "arrow.clockwise"),
-    ("Compose", Do::Compose, "square.and.pencil"),
+/// A button of a conversation in a window of its own: its name, what it does, and its symbol.
+const BUTTONS: [(&str, Do, &str); 6] = [
     ("Mark as Spam", Do::Deed(Deed::Spam), "exclamationmark.octagon"),
     ("Mark as Read or Unread", Do::Deed(Deed::Read), "envelope.badge"),
     ("Trash", Do::Deed(Deed::Trash), "trash"),
     ("Reply", Do::Deed(Deed::Reply), "arrowshape.turn.up.left"),
     ("Forward", Do::Deed(Deed::Forward), "arrowshape.turn.up.right"),
     (MORE, Do::More, "ellipsis"),
-    ("Open in New Window", Do::Deed(Deed::Popout), "arrow.up.forward.square"),
 ];
 const MORE: &str = "More";
-const SEARCH: &str = "Search";
-/// The line between the list and the mail goes on through the toolbar.
-const BETWEEN: &str = "Between";
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Do {
@@ -54,7 +47,6 @@ pub struct HeaderState {
     /// What works on a conversation, and so only while there is one.
     needs_mail: RefCell<Vec<Retained<NSToolbarItem>>>,
     open: Cell<bool>,
-    search: OnceCell<Retained<NSSearchToolbarItem>>,
     /// The field was emptied by its own button if this says otherwise.
     searched: Cell<bool>,
 }
@@ -92,14 +84,6 @@ define_class!(
         #[unsafe(method(pressed:))]
         fn pressed(&self, item: &NSToolbarItem) {
             BUTTONS.get(item.tag() as usize).inspect(|button| self.run(button.1));
-        }
-
-        /// The x in the field. While somebody types, the field tells its delegate.
-        #[unsafe(method(emptied:))]
-        fn emptied(&self, _sender: Option<&AnyObject>) {
-            if self.typed().is_empty() && self.ivars().searched.get() {
-                self.search("");
-            }
         }
     }
 
@@ -162,11 +146,6 @@ pub fn symbol(name: &str, says: &str) -> Option<Retained<NSImage>> {
     NSImage::imageWithSystemSymbolName_accessibilityDescription(&NSString::from_str(name), Some(&NSString::from_str(says)))
 }
 
-/// Trial only: the window with the list gets the toolbar of macOS too, to see what ours saves.
-fn is_native() -> bool {
-    crate::measure::with("native")
-}
-
 impl Header {
     /// Gives a window its toolbar. `split` holds the panes of the window with the list.
     pub fn new(window: &NSWindow, split: Option<Retained<NSSplitView>>) -> Retained<Self> {
@@ -183,7 +162,7 @@ impl Header {
         bar.setAllowsUserCustomization(false);
         window.setToolbarStyle(NSWindowToolbarStyle::Unified);
         window.setToolbar(Some(&bar));
-        if let Some(split) = this.ivars().split.clone().filter(|_| !is_native())
+        if let Some(split) = this.ivars().split.clone()
             && let Some(strip) = Strip::new(window, split, &this)
         {
             this.ivars().strip.set(strip).ok();
@@ -192,50 +171,21 @@ impl Header {
     }
 
     fn names(&self) -> Retained<NSArray<NSToolbarItemIdentifier>> {
-        // SAFETY: names that AppKit exports.
-        let (space, stretch, toggle, side) = unsafe {
-            (NSToolbarSpaceItemIdentifier, NSToolbarFlexibleSpaceItemIdentifier, NSToolbarToggleSidebarItemIdentifier, NSToolbarSidebarTrackingSeparatorItemIdentifier)
-        };
-        let own: Vec<_> = BUTTONS.iter().map(|button| NSString::from_str(button.0)).collect();
-        let (between, search) = (NSString::from_str(BETWEEN), NSString::from_str(SEARCH));
-        // Buttons side by side share one piece of glass, and a space parts them.
-        let deeds = [&own[2], &own[3], &own[4], space, &own[5], &own[6], space, &own[7]];
-        let mut names: Vec<&NSString> = vec![];
-        if self.ivars().split.is_some() && !is_native() {
+        if self.ivars().split.is_some() {
             // Our own ones stand there.
-        } else if self.ivars().split.is_some() {
-            names.extend([toggle, side, stretch, &own[0], &own[1], &between]);
-            names.extend(deeds);
-            names.extend([&*own[8], stretch, &search]);
-        } else {
-            names.push(stretch);
-            names.extend(deeds);
+            return NSArray::new();
         }
-        NSArray::from_slice(&names)
+        // SAFETY: names that AppKit exports.
+        let (space, stretch) = unsafe { (NSToolbarSpaceItemIdentifier, NSToolbarFlexibleSpaceItemIdentifier) };
+        let own: Vec<_> = BUTTONS.iter().map(|button| NSString::from_str(button.0)).collect();
+        // Buttons side by side share one piece of glass, and a space parts them.
+        NSArray::from_slice(&[stretch, &own[0], &own[1], &own[2], space, &own[3], &own[4], space, &own[5]])
     }
 
     fn make(&self, name: &NSToolbarItemIdentifier) -> Option<Retained<NSToolbarItem>> {
         let (mtm, state, called) = (self.mtm(), self.ivars(), name.to_string());
-        if called == BETWEEN {
-            let split = state.split.as_deref()?;
-            return Some(NSTrackingSeparatorToolbarItem::trackingSeparatorToolbarItemWithIdentifier_splitView_dividerIndex(name, split, 1).into_super());
-        }
-        if called == SEARCH {
-            let item = NSSearchToolbarItem::initWithItemIdentifier(NSSearchToolbarItem::alloc(mtm), name);
-            let field = item.searchField();
-            field.setPlaceholderString(Some(&NSString::from_str("Search all emails")));
-            // SAFETY: the toolbar lives as long as this object does, and `emptied:` exists above.
-            unsafe {
-                field.setDelegate(Some(ProtocolObject::from_ref(self)));
-                field.setTarget(Some(self));
-                field.setAction(Some(sel!(emptied:)));
-            }
-            item.setPreferredWidthForSearchField(260.0);
-            state.search.set(item.clone()).ok();
-            return Some(item.into_super());
-        }
         let n = BUTTONS.iter().position(|button| button.0 == called)?;
-        let (_, does, icon) = BUTTONS[n];
+        let icon = BUTTONS[n].2;
         let item = if called == MORE {
             let item = NSMenuToolbarItem::initWithItemIdentifier(NSMenuToolbarItem::alloc(mtm), name);
             let menu = NSMenu::new(mtm);
@@ -258,10 +208,8 @@ impl Header {
         item.setImage(symbol(icon, &called).as_deref());
         item.setBordered(true);
         item.setAutovalidates(false);
-        if !matches!(does, Do::Compose | Do::Refresh) {
-            item.setEnabled(state.open.get());
-            state.needs_mail.borrow_mut().push(item.clone());
-        }
+        item.setEnabled(state.open.get());
+        state.needs_mail.borrow_mut().push(item.clone());
         Some(item)
     }
 
@@ -315,10 +263,7 @@ impl Header {
     }
 
     pub fn typed(&self) -> String {
-        if let Some(strip) = self.ivars().strip.get() {
-            return strip.typed();
-        }
-        self.ivars().search.get().map(|item| item.searchField().stringValue().to_string()).unwrap_or_default()
+        self.ivars().strip.get().map(|strip| strip.typed()).unwrap_or_default()
     }
 
     pub fn name(&self, title: &str) {
@@ -330,21 +275,16 @@ impl Header {
 
     /// The small line under the name.
     pub fn tell(&self, words: &str) {
-        if let Some(strip) = self.ivars().strip.get() {
-            return strip.tell(words);
-        }
-        if let Some(window) = self.window().filter(|window| window.subtitle().to_string() != words) {
-            window.setSubtitle(&NSString::from_str(words));
-        }
+        self.ivars().strip.get().inspect(|strip| strip.tell(words));
+    }
+
+    /// Trial only: what stands there.
+    pub fn told(&self) -> String {
+        self.ivars().strip.get().map(|strip| strip.told()).unwrap_or_default()
     }
 
     pub fn focus(&self) {
-        if let Some(strip) = self.ivars().strip.get() {
-            return strip.focus();
-        }
-        if let Some(item) = self.ivars().search.get() {
-            item.beginSearchInteraction();
-        }
+        self.ivars().strip.get().inspect(|strip| strip.focus());
     }
 
     /// Changes the text without anybody typing, and does what typing it would do.
@@ -355,11 +295,6 @@ impl Header {
 
     pub fn write(&self, text: &str) {
         self.ivars().searched.set(!text.is_empty());
-        if let Some(strip) = self.ivars().strip.get() {
-            return strip.write(text);
-        }
-        if let Some(item) = self.ivars().search.get() {
-            item.searchField().setStringValue(&NSString::from_str(text));
-        }
+        self.ivars().strip.get().inspect(|strip| strip.write(text));
     }
 }

@@ -65,9 +65,9 @@ Nobody has stood beside us in these so far. We measure them all the same.
 | ---: | --- |
 | **22 MB** | of memory with the window closed, while Mailwoot stays ready for your next mail |
 | **250,000** | senders checked in one second, on one core. Each takes 0.004 ms |
-| **99.7 %** | of the pictures on time while you scroll at 120 Hz: 1,795 of 1,800 |
-| **3.9 ms** | from a key in the search field to the new list on your Mac. A 120 Hz screen needs 8.3 ms for its next picture |
-| **19.3 ms** | from a click to the next mail. The blink of an eye takes about five times as long |
+| **0.24 s** | from the start to the first picture, with 60,000 mails in 21 accounts |
+| **2.9 ms** | from a key in the search field to the new list on your Mac. A 120 Hz screen needs 8.3 ms for its next picture |
+| **15.8 ms** | from a click to the next mail. The blink of an eye takes about six times as long |
 | **76&nbsp;of&nbsp;76** | searches done before the screen could draw again, the slowest in 2.1 ms |
 | **4.7 MB** | for the whole program, with its three engines inside |
 | **0** | servers of ours between you and Gmail |
@@ -130,17 +130,19 @@ Nothing is hidden, sorted into another tab or thrown away unless you say so.
 
 | MacBook Pro with M4 Pro, 60,000 mails in 21 accounts | |
 | --- | --- |
-| **Memory with the window open**, after reading 60 mails | **63 MB** |
+| **Memory with the window open**, after reading 60 mails | **57 MB** |
 | **Memory with the window closed**, once you work in another app for two minutes | **22 MB** |
-| From a click to the next mail on the screen | 19.3 ms |
-| From a click to a mail far down the list | 23.4 ms |
-| From a key in the search field to the new list | 3.9 ms |
-| Pictures missed in 1,800 while scrolling at 120 Hz | 5 |
-| From the start to the first picture | 0.29 s |
+| From a click to the next mail on the screen | 15.8 ms |
+| From a click to a mail far down the list | 17.4 ms |
+| From a key in the search field to the new list | 2.9 ms |
+| From a click to another folder | 5.5 ms |
+| Pictures missed in 1,440 while reading, scrolling and flinging at 120 Hz | 3 |
+| Pictures missed in 360 while the scroller is dragged through all 60,000 mails | 56 |
+| From the start to the first picture | 0.24 s |
 
 How it gets there: on this screen macOS keeps eight bytes for each pixel that an app draws the usual way. We draw into surfaces of our own, cut so that a part of one colour takes nothing, black on white takes one byte and colour takes four. When you close the window, the app starts itself again without one, in a twentieth of a second, and stays the same app to macOS.
 
-These are the figures of 23 December 2026, with the new look of macOS 27, in a window of 1728 x 1084 points that shows newsletters with their pictures. Earlier that day, the same window took 84 MB. In that run the buttons and the search field in the toolbar of macOS took 8.5 MB and 0.06 s of the start, and half of a click was drawing on one core. We have rebuilt both since. Their new figures come here after the next run on that Mac.
+These are the figures of 23 December 2026, with the new look of macOS 27, in a window of 1728 x 1084 points that shows newsletters with their pictures. That morning the same window took 84 MB, and the next mail came after 19.3 ms. Since then the main window has a toolbar of our own, which starts 0.04 s sooner than the one of macOS and takes 7.5 MB less, and several cores draw the text of a mail. Dragging the scroller got worse in that run, from 1 missed picture to 56. Several cores draw the list too since then, and the new figure comes here after the next run on that Mac.
 
 The app measured itself, with invented mail and no connection to Gmail. The times are middle values. [How they were taken](docs/benchmarks.md#on-a-mac)
 
@@ -254,6 +256,7 @@ One race is still ahead: **whole apps on one Mac, memory included**, against App
 - Unsubscribe in one click that tells the sender, and blocking by sender or by domain
 - [Every subscription on one page](#fewer-newsletters-and-you-decide-which), and Auto-Read for the ones that you want to keep
 - Swipe to archive, flag, mark as read or throw away, and undo
+- Rules for new mail. Each one shows how many of your mails fit before you turn it on, and can do the same with those
 - Search on your Mac and in the old mail that is still only at Gmail
 - Keyboard shortcuts that you can change, with ⌘K for the search, notifications of macOS, a dark theme and a Settings window
 - The look of macOS 27: its toolbar, sidebar, glass and accent colour
@@ -266,7 +269,7 @@ One race is still ahead: **whole apps on one Mac, memory included**, against App
 - Mailwoot will notice the language by itself. If Apple's model does not know it, you can download Qwen once, an open model of 1.2 or 2.6 GB.
 - It writes drafts and never sends one by itself. Until you use it, it downloads nothing and takes no memory.
 
-**Also on the way:** Outlook, iCloud, Yahoo and other mail over IMAP, copying a verification code from the notification or the mail, a warning when a stranger shows the logo of a company you know, a reminder when nobody answers, calendar invitations, rules, and bringing in mail from other apps. So are the race against whole apps, a smaller start, and the first download.
+**Also on the way:** Outlook, iCloud, Yahoo and other mail over IMAP, copying a verification code from the notification or the mail, a warning when a stranger shows the logo of a company you know, a reminder when nobody answers, calendar invitations, and bringing in mail from other apps. So are the race against whole apps, a smaller start, and the first download.
 
 ## Take a number and make it smaller
 
@@ -275,7 +278,7 @@ Every change here is judged by a figure, so it is easy to see whether yours is a
 | Number | Now | Where | A way in |
 | --- | --- | --- | --- |
 | Building the word index | 13.3 s for 230,000 mails | [`words.rs`](engine/src/words.rs) | Join its files on several cores |
-| Going to another folder | 8.4 ms | [`sidebar.rs`](mac/src/sidebar.rs) | Draw only the lines that changed |
+| Going to another folder | 5.5 ms | [`sidebar.rs`](mac/src/sidebar.rs) | Draw only the lines that changed |
 | Memory of the list index | 6.6 MB for 100,000 mails | [`index.rs`](engine/src/index.rs) | Read it straight from the file |
 | Mails we hand to WebKit | right-to-left text | [`page`](engine/src/page) | Order the words of a line in both directions |
 

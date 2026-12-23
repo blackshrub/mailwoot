@@ -1,8 +1,9 @@
 //! Colours, fonts and drawing with Core Graphics and Core Text. Every view that uses this has its y axis pointing down.
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::ptr::null;
 use std::rc::Rc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use block2::RcBlock;
 use objc2::rc::Retained;
@@ -113,12 +114,46 @@ pub struct Theme {
     pub icons: Icons,
 }
 
+// SAFETY: a theme never changes once it is made, and what it holds of macOS are plain values that never change either: colours, outlines and
+// typefaces, which Apple allows on several threads at once.
+unsafe impl Send for Theme {}
+unsafe impl Sync for Theme {}
+
+/// A theme that goes to another thread together with what is to be drawn. Two are equal when they are the same one.
+#[derive(Clone)]
+pub struct Worn(Arc<Theme>);
+
+impl Worn {
+    pub fn now() -> Self {
+        Self(THEME.with_borrow(Arc::clone))
+    }
+
+    /// From now on this thread draws like this.
+    pub fn wear(&self) -> &Theme {
+        THEME.set(self.0.clone());
+        &self.0
+    }
+}
+
+impl PartialEq for Worn {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
 thread_local! {
-    static THEME: RefCell<Rc<Theme>> = RefCell::new(Rc::new(Theme::new(false, false)));
+    static THEME: RefCell<Arc<Theme>> = RefCell::new(Arc::new(Theme::new(false, false)));
+    /// Something could not be drawn, because only the window's thread may ask macOS for it.
+    static MISSED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether what this thread has drawn since the last question lacks something.
+pub fn missed() -> bool {
+    MISSED.replace(false)
 }
 
 pub fn themed<R>(f: impl FnOnce(&Theme) -> R) -> R {
-    let theme = THEME.with_borrow(Rc::clone);
+    let theme = THEME.with_borrow(Arc::clone);
     f(&theme)
 }
 
@@ -126,18 +161,18 @@ pub fn themed<R>(f: impl FnOnce(&Theme) -> R) -> R {
 pub fn dress(dark: bool, adapts: bool) -> bool {
     let other = themed(|t| (t.dark, t.adapts, t.look) != (dark, adapts, look(dark)));
     if other {
-        THEME.set(Rc::new(Theme::new(dark, adapts)));
+        THEME.set(Arc::new(Theme::new(dark, adapts)));
     }
     other
 }
 
 /// Draws for paper, which is white whatever the window looks like.
 pub fn on_paper<R>(f: impl FnOnce() -> R) -> R {
-    let theme = THEME.with_borrow(Rc::clone);
+    let theme = THEME.with_borrow(Arc::clone);
     if !theme.dark {
         return f();
     }
-    THEME.set(Rc::new(Theme::new(false, false)));
+    THEME.set(Arc::new(Theme::new(false, false)));
     let out = f();
     THEME.set(theme);
     out
@@ -525,13 +560,24 @@ type Mask = (CFRetained<CGImage>, f64, f64);
 
 /// A symbol of macOS at this size. It is drawn once and then only coloured, because the system takes far longer for it than we do for a row.
 fn symbol(name: &'static str, size: f64) -> Option<Mask> {
-    thread_local! {
-        static DRAWN: RefCell<HashMap<(&'static str, u64), Option<Mask>>> = RefCell::default();
-    }
+    struct Drawn(BTreeMap<(&'static str, u64), Option<Mask>>);
+    // SAFETY: a picture never changes once it is made, and Apple allows it on several threads at once.
+    unsafe impl Send for Drawn {}
+    static DRAWN: Mutex<Drawn> = Mutex::new(Drawn(BTreeMap::new()));
     if name.is_empty() {
         return None;
     }
-    DRAWN.with_borrow_mut(|all| all.entry((name, size.to_bits())).or_insert_with(|| draw_symbol(name, size)).clone())
+    let key = (name, size.to_bits());
+    let known = DRAWN.lock().unwrap_or_else(PoisonError::into_inner).0.get(&key).cloned();
+    known.unwrap_or_else(|| {
+        if MainThreadMarker::new().is_none() {
+            MISSED.set(true);
+            return None;
+        }
+        let new = draw_symbol(name, size);
+        DRAWN.lock().unwrap_or_else(PoisonError::into_inner).0.insert(key, new.clone());
+        new
+    })
 }
 
 fn draw_symbol(name: &str, size: f64) -> Option<Mask> {

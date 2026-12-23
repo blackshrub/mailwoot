@@ -4,9 +4,9 @@ use std::ops::Range;
 use std::ptr::{from_ref, null_mut};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Sender, channel};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-use dispatch2::{DispatchQoS, DispatchQueue, GlobalQueueIdentifier};
+use dispatch2::{DispatchQoS, DispatchQueue, DispatchRetained, GlobalQueueIdentifier};
 use engine::runs::{Run, split};
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
@@ -19,7 +19,7 @@ use objc2_io_surface::{
 };
 use objc2_quartz_core::{CALayer, CATransaction};
 
-use crate::draw::{Pen, letters, rect, rgb};
+use crate::draw::{Pen, letters, missed, rect, rgb};
 use crate::measure::part;
 
 /// The height of a band. A view that is hardly higher is one band, so that nothing in it is drawn twice.
@@ -40,9 +40,10 @@ impl Canvas {
         (at != libc::MAP_FAILED).then_some(Self(at.cast(), size))
     }
 
-    fn all(&mut self) -> &mut [u32] {
+    /// Its first part, or all of it.
+    fn first(&mut self, size: usize) -> &mut [u32] {
         // SAFETY: the memory is this large and has only this owner.
-        unsafe { std::slice::from_raw_parts_mut(self.0, self.1) }
+        unsafe { std::slice::from_raw_parts_mut(self.0, size.min(self.1)) }
     }
 }
 
@@ -54,7 +55,7 @@ impl Drop for Canvas {
 }
 
 /// What is kept of a band. A part of one colour has no picture.
-struct Band {
+pub struct Band {
     n: usize,
     rows: usize,
     ground: u32,
@@ -66,7 +67,7 @@ unsafe impl Send for Band {}
 
 impl Band {
     fn new(n: usize, rows: usize, wide: usize, canvas: &mut Canvas) -> Self {
-        let pixels = &canvas.all()[..wide * rows];
+        let pixels = &*canvas.first(wide * rows);
         let (ground, runs) = split(pixels, wide);
         let parts = runs.into_iter().filter_map(|run| {
             let picture = if run.flat.is_none() { Some(keep(pixels, wide, &run)?) } else { None };
@@ -79,32 +80,40 @@ impl Band {
 /// Draws a part of a view on any thread.
 pub type Painter = Arc<dyn Fn(&mut Pen, CGRect) + Send + Sync>;
 
-/// The bands of one turn, and who draws them. The window's thread draws those that need the window. All the others are for whoever has time.
-struct Work {
-    wide: usize,
-    high: usize,
+/// Canvases that are free again.
+type Pool = Mutex<Vec<Canvas>>;
+
+/// A view and its bands, in points and in points of light.
+#[derive(Clone, Copy)]
+struct Sheet {
     size: CGSize,
     band: f64,
     scale: f64,
-    shared: Vec<(usize, Painter)>,
-    next: AtomicUsize,
-    /// Canvases that are free again.
-    free: Mutex<Vec<Canvas>>,
-    done: Sender<Option<Band>>,
+    wide: usize,
+    high: usize,
 }
 
-impl Work {
-    fn draw(&self, n: usize, paint: &dyn Fn(&mut Pen, CGRect)) -> Option<Canvas> {
-        let old = self.free.lock().unwrap_or_else(PoisonError::into_inner).pop();
+impl Sheet {
+    fn new(size: CGSize, scale: f64) -> Self {
+        let band = if size.height <= 2.0 * BAND { size.height.ceil().max(1.0) } else { BAND };
+        Self { size, band, scale, wide: (size.width * scale).round() as usize, high: (band * scale) as usize }
+    }
+
+    fn draw(&self, n: usize, free: &Pool, paint: &dyn Fn(&mut Pen, CGRect)) -> Option<Canvas> {
+        let need = self.wide * self.high;
+        let old = {
+            let mut free = free.lock().unwrap_or_else(PoisonError::into_inner);
+            free.iter().position(|one| one.1 >= need).map(|at| free.swap_remove(at))
+        };
         let mut canvas = old.map(|mut old| {
-            old.all().fill(0);
+            old.first(need).fill(0);
             old
-        }).or_else(|| Canvas::new(self.wide * self.high))?;
+        }).or_else(|| Canvas::new(need))?;
         let top = n as f64 * self.band;
         // SAFETY: the memory is as large as the numbers say and outlives the context, which goes at the end of this turn.
         let to = unsafe {
             let how = CGImageAlphaInfo::PremultipliedFirst.0 | 2 << 12;
-            CGBitmapContextCreate(canvas.all().as_mut_ptr().cast(), self.wide, self.high, 8, self.wide * 4, CGColorSpace::with_name(Some(kCGColorSpaceSRGB)).as_deref(), how)
+            CGBitmapContextCreate(canvas.first(need).as_mut_ptr().cast(), self.wide, self.high, 8, self.wide * 4, CGColorSpace::with_name(Some(kCGColorSpaceSRGB)).as_deref(), how)
         }?;
         CGContext::concat_ctm(Some(&to), CGAffineTransform { a: self.scale, b: 0.0, c: 0.0, d: -self.scale, tx: 0.0, ty: self.high as f64 + top * self.scale });
         paint(&mut Pen::on(to), rect(0.0, top, self.size.width, self.band));
@@ -112,18 +121,78 @@ impl Work {
     }
 
     /// Keeps what is needed of a band.
-    fn cut(&self, n: usize, mut canvas: Canvas) -> Band {
+    fn cut(&self, n: usize, free: &Pool, mut canvas: Canvas) -> Band {
         let rows = self.high.min(((self.size.height - n as f64 * self.band) * self.scale).ceil() as usize);
         let band = Band::new(n, rows, self.wide, &mut canvas);
-        self.free.lock().unwrap_or_else(PoisonError::into_inner).push(canvas);
+        free.lock().unwrap_or_else(PoisonError::into_inner).push(canvas);
         band
     }
+}
 
-    /// Draws shared bands until none is left.
-    fn help(&self) {
-        while let Some((n, paint)) = self.shared.get(self.next.fetch_add(1, Ordering::Relaxed)) {
-            let _ = self.done.send(self.draw(*n, &**paint).map(|canvas| self.cut(*n, canvas)));
+/// The bands of one turn that any thread may draw. The window's thread draws those that need the window. Each comes back with its number.
+struct Work {
+    jobs: Vec<(Sheet, usize, Painter)>,
+    next: AtomicUsize,
+    free: Pool,
+    done: Sender<(usize, Option<Band>)>,
+}
+
+impl Work {
+    fn new(jobs: Vec<(Sheet, usize, Painter)>, done: Sender<(usize, Option<Band>)>) -> Arc<Self> {
+        let work = Arc::new(Self { jobs, next: AtomicUsize::new(0), free: Mutex::default(), done });
+        // The thread that asks helps as well, once it is done with its own.
+        for _ in 0..work.jobs.len().min(crew()) {
+            let work = work.clone();
+            others().exec_async(move || work.help());
         }
+        work
+    }
+
+    /// Draws until nothing is left.
+    fn help(&self) {
+        loop {
+            let at = self.next.fetch_add(1, Ordering::Relaxed);
+            let Some((sheet, n, paint)) = self.jobs.get(at) else { return };
+            // What only the window's thread can draw is left to it.
+            let canvas = sheet.draw(*n, &self.free, &**paint).filter(|_| !missed());
+            let _ = self.done.send((at, canvas.map(|canvas| sheet.cut(*n, &self.free, canvas))));
+        }
+    }
+}
+
+/// How many threads help. Only the fast cores count: a band on a thrifty one would be the last to be ready, and each needs a canvas of its own.
+fn crew() -> usize {
+    static CREW: OnceLock<usize> = OnceLock::new();
+    *CREW.get_or_init(|| {
+        let (mut fast, mut size) = (0_i32, size_of::<i32>());
+        // SAFETY: the name ends with a zero, and the answer fits into the number.
+        let known = unsafe { libc::sysctlbyname(c"hw.perflevel0.logicalcpu".as_ptr(), (&raw mut fast).cast(), &raw mut size, null_mut(), 0) } == 0;
+        let cores = if known && fast > 0 { fast as usize } else { std::thread::available_parallelism().map_or(2, |cores| cores.get()) };
+        cores.saturating_sub(1).max(1)
+    })
+}
+
+fn others() -> DispatchRetained<DispatchQueue> {
+    DispatchQueue::global_queue(GlobalQueueIdentifier::QualityOfService(DispatchQoS::UserInteractive))
+}
+
+/// Draws views that are one band each, on several threads at once. A view that has to be drawn by the window's thread comes back as `None`.
+pub fn draw_all(views: Vec<(CGSize, f64, Painter)>) -> Vec<Option<Band>> {
+    let mut all: Vec<Option<Band>> = views.iter().map(|_| None).collect();
+    let (done, ready) = channel();
+    let work = Work::new(views.into_iter().map(|(size, scale, paint)| (Sheet::new(size, scale), 0, paint)).collect(), done);
+    work.help();
+    for (at, band) in ready.iter().take(all.len()) {
+        all[at] = band;
+    }
+    all
+}
+
+/// Puts a band that is ready into its view, in place of the old one.
+pub fn put(view: &NSView, band: &Band) {
+    if let Some(layer) = view.layer() {
+        let sheet = Sheet::new(view.bounds().size, view.window().map_or(2.0, |window| window.backingScaleFactor()));
+        change(&layer, |_| true, std::slice::from_ref(band), sheet);
     }
 }
 
@@ -131,10 +200,9 @@ impl Work {
 /// takes nothing from the start.
 pub fn warm() {
     engine::haste(engine::Haste::Now);
-    let size = CGSize::new(512.0, BAND);
-    let work = Work { wide: 1024, high: 256, size, band: BAND, scale: 2.0, shared: vec![], next: AtomicUsize::new(0), free: Mutex::default(), done: channel().0 };
-    if let Some(canvas) = work.draw(0, &|pen, _| letters(pen)) {
-        work.cut(0, canvas);
+    let (sheet, free) = (Sheet::new(CGSize::new(512.0, BAND), 2.0), Pool::default());
+    if let Some(canvas) = sheet.draw(0, &free, &|pen, _| letters(pen)) {
+        sheet.cut(0, &free, canvas);
     }
 }
 
@@ -142,59 +210,54 @@ pub fn warm() {
 /// `apart` says for which heights of the view a painter needs nothing of the window: such bands are drawn on several threads at once.
 pub fn show(view: &NSView, area: CGRect, again: bool, apart: &[(Range<f64>, Painter)], paint: &dyn Fn(&mut Pen, CGRect)) {
     let (Some(layer), size) = (view.layer(), view.bounds().size) else { return };
-    let scale = view.window().map_or(2.0, |window| window.backingScaleFactor());
-    let band = if size.height <= 2.0 * BAND { size.height.ceil().max(1.0) } else { BAND };
-    let (wide, high) = ((size.width * scale).round() as usize, (band * scale) as usize);
+    let sheet = Sheet::new(size, view.window().map_or(2.0, |window| window.backingScaleFactor()));
     let end = (area.origin.y + area.size.height).min(size.height);
-    let wanted = (area.origin.y.max(0.0) / band) as usize..if wide == 0 { 0 } else { (end.max(0.0) / band).ceil() as usize };
+    let wanted = (area.origin.y.max(0.0) / sheet.band) as usize..if sheet.wide == 0 { 0 } else { (end.max(0.0) / sheet.band).ceil() as usize };
     let there = bands(&layer);
     let missing: Vec<usize> = wanted.clone().filter(|n| again || !there.iter().any(|(one, _)| one == n)).collect();
     let painter = |n: usize| {
-        let (top, end) = (n as f64 * band, ((n + 1) as f64 * band).min(size.height));
+        let (top, end) = (n as f64 * sheet.band, ((n + 1) as f64 * sheet.band).min(size.height));
         apart.iter().find(|(area, _)| missing.len() > 1 && area.start <= top && end <= area.end).map(|(_, painter)| painter.clone())
     };
     let (mut own, mut shared) = (vec![], vec![]);
     for n in &missing {
         match painter(*n) {
-            Some(painter) => shared.push((*n, painter)),
+            Some(painter) => shared.push((sheet, *n, painter)),
             None => own.push(*n),
         }
     }
     let (done, cut) = channel();
-    let work = Arc::new(Work { wide, high, size, band, scale, shared, next: AtomicUsize::new(0), free: Mutex::default(), done });
-    let others = || DispatchQueue::global_queue(GlobalQueueIdentifier::QualityOfService(DispatchQoS::UserInteractive));
-    // This thread helps as well, once it is done with its own.
-    for _ in 0..work.shared.len().min(std::thread::available_parallelism().map_or(1, |cores| cores.get() - 1)) {
-        let work = work.clone();
-        others().exec_async(move || work.help());
-    }
+    let work = Work::new(shared, done);
     let mut new = vec![];
     for n in &own {
-        let Some(canvas) = part("draw", || work.draw(*n, paint)) else {
-            let _ = work.done.send(None);
+        let Some(canvas) = part("draw", || sheet.draw(*n, &work.free, paint)) else {
+            let _ = work.done.send((0, None));
             continue;
         };
         if missing.len() == 1 {
-            new.push(part("cut", || work.cut(*n, canvas)));
+            new.push(part("cut", || sheet.cut(*n, &work.free, canvas)));
         } else {
             // While this thread draws the next band, others look for what to keep of the last one.
             let (work, n) = (work.clone(), *n);
-            others().exec_async(move || _ = work.done.send(Some(work.cut(n, canvas))));
+            others().exec_async(move || _ = work.done.send((0, Some(sheet.cut(n, &work.free, canvas)))));
         }
     }
     part("help", || work.help());
     let left = missing.len() - new.len();
-    part("cut", || new.extend(cut.iter().take(left).flatten()));
-    part("layers", || {
-        CATransaction::begin();
-        // Otherwise every new picture would fade in.
-        CATransaction::setDisableActions(true);
-        there.iter().filter(|(n, _)| again || !wanted.contains(n)).for_each(|(_, one)| one.removeFromSuperlayer());
-        for one in new {
-            hang(&layer, &one, one.n as f64 * band, size.width, scale);
-        }
-        CATransaction::commit();
-    });
+    part("cut", || new.extend(cut.iter().take(left).filter_map(|(_, band)| band)));
+    part("layers", || change(&layer, |n| again || !wanted.contains(&n), &new, sheet));
+}
+
+/// Takes the bands away that `goes` names, and hangs up the new ones.
+fn change(layer: &CALayer, goes: impl Fn(usize) -> bool, new: &[Band], sheet: Sheet) {
+    CATransaction::begin();
+    // Otherwise every new picture would fade in.
+    CATransaction::setDisableActions(true);
+    bands(layer).iter().filter(|(n, _)| goes(*n)).for_each(|(_, one)| one.removeFromSuperlayer());
+    for one in new {
+        hang(layer, one, one.n as f64 * sheet.band, sheet.size.width, sheet.scale);
+    }
+    CATransaction::commit();
 }
 
 fn hang(layer: &CALayer, band: &Band, top: f64, wide: f64, scale: f64) {

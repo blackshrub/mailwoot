@@ -338,12 +338,16 @@ pub fn from_html(html: &str) -> Vec<Line> {
     reader.lines
 }
 
+/// Stands between an answer and the mail that it answers.
+pub const GAP: &str = "<br>";
+
 /// What the person wrote, their signature, and the older mail under both. The last two stay as they are.
 pub fn apart(html: &str) -> (&str, &str, &str) {
     let find = |name: &str| html.find(&format!("class=\"{name}")).and_then(|at| html[..at].rfind('<')).unwrap_or(html.len());
     let quote = find("gmail_quote");
-    let signature = find("mailwoot_quote").min(quote);
-    (&html[..signature], &html[signature..quote], &html[quote..])
+    let above = html[..quote].strip_suffix(GAP).filter(|_| quote < html.len()).unwrap_or(&html[..quote]);
+    let signature = find("mailwoot_quote").min(above.len());
+    (&above[..signature], &above[signature..], &html[quote..])
 }
 
 /// A whole page as a part of another one: its own frame goes, its rules stay.
@@ -424,6 +428,7 @@ mod tests {
             assert!(quote.contains("Ana &lt;a@mail.example&gt;") && quote.contains("<style>p{color:red}</style><p>Old</p><header>h</header>") && !quote.contains("<body"), "{quote}");
             let whole = format!("<div>New</div>{quote}");
             assert_eq!(apart(&whole), ("<div>New</div>", "", &*quote));
+            assert_eq!(apart(&format!("<div>New</div>{GAP}{quote}")), ("<div>New</div>", "", &*quote));
             let whole = format!("<div>New</div><div class=\"mailwoot_quote\">Me</div>{quote}");
             assert_eq!(apart(&whole), ("<div>New</div>", "<div class=\"mailwoot_quote\">Me</div>", &*quote));
         }
