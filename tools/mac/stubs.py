@@ -72,7 +72,7 @@ SYMBOLS = {
         __dyld_image_count __exit __tlv_atexit __tlv_bootstrap _abort _accept _access _atan2 _bind _bzero _calloc _cbrtf _chdir _chroot
         _clock_gettime _close _closedir _confstr _connect _cos _cosf _dirfd _dispatch_after_f _dispatch_async_f _dispatch_get_global_queue
         _dispatch_release _dispatch_retain _dispatch_semaphore_create _dispatch_semaphore_signal _dispatch_semaphore_wait _dispatch_sync_f
-        _dispatch_time _dlopen _dlsym _dup _dup2 _environ _execvp _exit _exp _fcntl _fdopendir _flock _fmod _fmodf _fork _free
+        _dispatch_time _dlopen _dlsym _dup _dup2 _environ _execvp _exit _exp _expf _fcntl _fdopendir _flock _fmod _fmodf _fork _free
         _freeaddrinfo _fstat _gai_strerror _getaddrinfo _getcwd _getentropy _getenv _getpid _getsockname _hypot _hypotf _ioctl _kill
         _listen _localtime_r _log _lseek _lstat _malloc _malloc_zone_pressure_relief _memcmp _memcpy _memmove _memset _memset_pattern16
         _mkdir _mktime _mmap _mprotect _munmap _nanosleep _open _openat _opendir _pause _pipe _poll _posix_memalign _posix_spawn

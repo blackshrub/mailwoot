@@ -312,9 +312,10 @@ fn sent(all: &Value) -> u64 {
 
 type Step = (&'static str, fn(), Good, Of);
 
-const STEPS: [Step; 101] = [
+const STEPS: [Step; 102] = [
     ("start", || (), Here(|| { let mut any = false; with_window(|w| any = w.list.len() > 10); any }), Main),
     ("each row says how its mail begins", || (), Here(|| { let mut all = false; with_window(|w| { let rows = w.list.beginnings(); all = rows.len() > 3 && rows.iter().all(|row| !row.is_empty()); }); all }), Main),
+    ("a click opens a mail in a window behind", || { app().deactivate(); once(|| front().is_none(), 1); }, Late(|| front().is_none() && { let mut open = false; with_window(|w| open = reader::open_in(&w.window).is_some() && w.list.mail(1).is_some_and(|mail| mails() == [mail])); open }), Main),
     ("a click opens a mail", || click(1, Held::empty()), Here(|| { let mut open = false; with_window(|w| open = reader::open_in(&w.window).is_some()); open }), Main),
     ("a flag with its key", || command("s"), Gmail(|before, now| have(now, "STARRED") != have(before, "STARRED")), Nothing),
     ("three picked", || { click(2, Held::Command); click(3, Held::Command); }, Here(|| chosen() == 3), Main),
@@ -490,6 +491,15 @@ pub fn start(folder: String) {
             let () = unsafe { msg_send![&app(), activateIgnoringOtherApps: true] };
         });
         for (n, (name, act, good, of)) in STEPS.into_iter().enumerate() {
+            // Another app can come to the front in the middle of a tour. Then keys and new windows do not come here, and the notes say so.
+            let behind = there(|| front().is_none());
+            if behind {
+                there(|| {
+                    // SAFETY: the method takes a flag.
+                    let () = unsafe { msg_send![&app(), activateIgnoringOtherApps: true] };
+                });
+                std::thread::sleep(Duration::from_millis(400));
+            }
             let before = told(&at).unwrap_or_default();
             // If the program stops here, this says where.
             out.push(json!({ "step": name, "good": "stopped here" }));
@@ -510,7 +520,7 @@ pub fn start(folder: String) {
                     _ = std::fs::read(format!("{data}/mail.db{end}")).and_then(|all| std::fs::write(format!("{folder}/{n:02}.db{end}"), all));
                 }
             }
-            *out.last_mut().expect("just added") = json!({ "step": name, "good": fine, "ms": since.elapsed().as_millis() as u64 });
+            *out.last_mut().expect("just added") = json!({ "step": name, "good": fine, "ms": since.elapsed().as_millis() as u64, "behind": behind });
             if !matches!(of, Nothing) {
                 std::thread::sleep(Duration::from_millis(500));
                 picture(of, format!("{folder}/{n:02}-{}.png", name.replace(' ', "-")));

@@ -411,6 +411,14 @@ define_class!(
             NSCursor::arrowCursor().set();
         }
 
+        /// A click that brings the window to the front also counts where it only shows something. What changes a mail takes a click of its own.
+        #[unsafe(method(acceptsFirstMouse:))]
+        fn first_mouse(&self, event: Option<&NSEvent>) -> bool {
+            use Press::*;
+            let press = event.and_then(|event| self.pressed(self.at(event)));
+            press.is_some_and(|press| matches!(self.ivars().press.borrow()[press].1, Toggle(_) | More | All | Reply(_) | ReplyOne(_) | ReplyAll(_) | Forward(_) | Menu(_) | Edit(_) | Again(_) | To(_) | Code(_) | File(..) | Files(_)))
+        }
+
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self, event: &NSEvent) {
             if let Some(window) = self.window() {
