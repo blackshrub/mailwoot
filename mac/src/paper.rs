@@ -17,7 +17,7 @@ use crate::composer::{self, Start};
 use crate::deed::{self, Deed};
 use crate::draw::{Color, Font, Pen, Theme, rect, themed};
 use crate::files::{self, Want};
-use crate::mails::{INBOX_TAG, Leaving, Letter, Meeting, Tags, Talk, Warning};
+use crate::mails::{INBOX_TAG, Leaving, Letter, Meeting, Missing, Tags, Talk, Warning};
 use crate::pages::Page;
 use crate::reader;
 use crate::scenes::{self, Spot};
@@ -62,6 +62,8 @@ pub enum Press {
     Menu(u32),
     /// Goes on with a draft.
     Edit(u32),
+    /// Asks Gmail once more for the text of this mail.
+    Again(u32),
     /// Shows all addresses of a mail, or one line of them.
     To(usize),
     /// Gets the pictures from the internet after all.
@@ -113,6 +115,24 @@ impl Part {
     fn hides(&self) -> bool {
         !self.letter.outside && self.page.as_ref().is_some_and(|page| page.scene.pictures.iter().any(|address| address.starts_with("http") || address.starts_with("//")))
     }
+}
+
+const AGAIN: &str = "Try Again";
+const LINE: f64 = 20.0;
+
+fn why(missing: Missing) -> &'static str {
+    match missing {
+        Missing::Coming => "Getting the rest from Gmail\u{2026}",
+        Missing::Offline => "This Mac is offline. The rest of this mail comes when it is online again.",
+        Missing::Failed => "Gmail did not send the rest of this mail.",
+    }
+}
+
+/// How high the first words of a mail are whose text is still at Gmail, and where the button is that asks for it again.
+fn first_words(t: &Theme, words: &str, missing: Missing, wide: f64, top: f64) -> (f64, Option<CGRect>) {
+    let high = LINE * Pen::lines(&t.preview, words, wide - 2.0 * SIDE).clamp(1, 6) as f64 + 14.0 + 20.0;
+    let again = (missing == Missing::Failed).then(|| rect(SIDE, top + high + 12.0, t.label.width(AGAIN) + 28.0, 30.0));
+    (high + again.map_or(0.0, |area| 12.0 + area.size.height) + 20.0, again)
 }
 
 /// The right end of the head of an open mail.
@@ -247,6 +267,8 @@ pub struct State {
     fresh: Cell<Option<u32>>,
     /// The part beyond the screen is about to be drawn.
     ahead: Cell<bool>,
+    /// The text of an old mail takes long enough to say so.
+    slow: Cell<bool>,
 }
 
 /// The words of the button for a sender who only looks like a false one.
@@ -579,6 +601,21 @@ impl Paper {
         Some(self.convertPoint_toView(NSPoint::new(area.origin.x + area.size.width / 2.0, area.origin.y + area.size.height / 2.0), None))
     }
 
+    /// The text of an old mail is still on its way.
+    pub fn slow(&self) {
+        let state = self.ivars();
+        if !state.slow.get() && state.parts.borrow().iter().any(|part| part.open && part.letter.missing.is_some()) {
+            state.slow.set(true);
+            self.place(false);
+        }
+    }
+
+    /// For trials: whether the text of every open mail is there.
+    pub fn is_whole(&self) -> bool {
+        let parts = self.ivars().parts.borrow();
+        !parts.is_empty() && parts.iter().filter(|part| part.open).all(|part| part.letter.missing.is_none() && part.page.is_some())
+    }
+
     /// Whether a mail says that its list was left.
     pub fn has_left(&self) -> bool {
         self.ivars().parts.borrow().iter().any(|part| part.letter.list == Some(Leaving::Done))
@@ -664,6 +701,7 @@ impl Paper {
         state.fresh.set(mail);
         state.aside.set(talk.aside);
         state.down.set(talk.down);
+        state.slow.set(false);
         let newest = if talk.down { 0 } else { last };
         state.chosen.set(None);
         let parts: Vec<_> = talk.mails.into_iter().enumerate()
@@ -696,7 +734,7 @@ impl Paper {
 
     /// Whether these are the mails that are on the paper already.
     pub fn has(&self, talk: &Talk) -> bool {
-        let seen = |letter: &Letter| (letter.id, letter.waits.clone(), letter.meeting.clone());
+        let seen = |letter: &Letter| (letter.id, letter.waits.clone(), letter.meeting.clone(), letter.missing);
         self.ivars().parts.borrow().iter().map(|part| &part.letter).map(seen).eq(talk.mails.iter().map(seen))
     }
 
@@ -861,6 +899,11 @@ impl Paper {
                 }
                 let unsure = part.page.as_ref().is_some_and(|page| page.scene.unsure);
                 let text = part.web.filter(|_| unsure).or_else(|| part.page.as_ref().map(|page| f64::from(page.scene.height))).unwrap_or(GUESS);
+                let text = part.letter.missing.filter(|_| part.page.is_none()).map_or(text, |missing| themed(|t| {
+                    let (high, again) = first_words(t, &part.letter.preview, missing, wide, y + part.head);
+                    press.extend(again.map(|area| (area, Press::Again(id))));
+                    high
+                }));
                 let (areas, high) = cards(part.letter.files.len(), wide, y + part.head + text);
                 if areas.len() > 1 {
                     press.push((rect(wide - SIDE - 90.0, y + part.head + text + 18.0, 90.0, 26.0), Press::SaveAll(id)));
@@ -1079,6 +1122,10 @@ impl Paper {
             Press::Forward(mail) => reader::of(self, |reader| reader.answer(mail, true)),
             Press::Menu(mail) => NSMenu::popUpContextMenu_withEvent_forView(&deed::menu(self.mtm(), &[mail], true), event, self),
             Press::Edit(mail) => composer::open(Start::Draft(mail)),
+            Press::Again(_) => {
+                fade(self);
+                reader::of(self, |reader| reader.fetch_again());
+            }
             Press::To(at) => {
                 {
                     let mut parts = state.parts.borrow_mut();
@@ -1404,6 +1451,22 @@ impl Paper {
                     pen.middle(&t.preview, &t.grey, name, area.origin.x + 46.0, area.origin.y, CARD, area.size.width - 46.0 - 48.0);
                     state.touch.draw(pen, t, save, button, 8.0);
                     pen.icon(&t.icons.download, button.origin.x + 6.0, button.origin.y + 6.0, 20.0, &t.grey);
+                }
+                if let Some(missing) = letter.missing.filter(|_| part.page.is_none()) {
+                    // Most come at once, and then nobody has to read that they are coming.
+                    let top = part.text_top();
+                    let words = Pen::lines(&t.preview, &letter.preview, wide - 2.0 * SIDE).clamp(1, 6);
+                    pen.paragraph(&t.preview, &t.text, &letter.preview, SIDE, top, LINE, wide - 2.0 * SIDE, 6);
+                    let below = top + LINE * words as f64 + 14.0;
+                    if missing != Missing::Coming || state.slow.get() {
+                        pen.text(&t.note, &t.grey, why(missing), SIDE, below, 20.0, wide - 2.0 * SIDE);
+                    }
+                    if let Some(n) = place(Press::Again(letter.id)) {
+                        let area = press[n].0;
+                        state.touch.draw(pen, t, n, area, area.size.height / 2.0);
+                        pen.border(area, area.size.height / 2.0, &t.line);
+                        pen.text(&t.label, &t.text, AGAIN, area.origin.x + (area.size.width - t.label.width(AGAIN)) / 2.0, area.origin.y, area.size.height, area.size.width);
+                    }
                 }
                 if let Some(page) = part.page.as_ref().filter(|page| !page.scene.unsure) {
                     let now = state.hit.get();

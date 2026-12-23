@@ -225,7 +225,7 @@ impl Clerk {
     fn work(&mut self, jobs: VecDeque<(Call, Done)>) {
         let mut wanted = vec![];
         for (call, done) in jobs {
-            match call.path.strip_prefix("messages/").and_then(|path| path.strip_suffix("?format=full")).filter(|_| call.method == Method::Get).map(|id| u64::from_str_radix(id, 16).unwrap_or(0)) {
+            match call.path.strip_prefix("messages/").and_then(|path| path.strip_suffix("?format=full").or(path.split_once("?format=metadata").map(|(id, _)| id))).filter(|_| call.method == Method::Get).map(|id| u64::from_str_radix(id, 16).unwrap_or(0)) {
                 Some(id) => wanted.push((id, call, done)),
                 None => {
                     let reply = self.answer(&call);
@@ -703,7 +703,7 @@ impl Clerk {
             }
             (Method::Get, ["messages", id, "attachments", at]) => self.attachment(hex(id), at)?,
             // Nothing is saved by that here. The mails are asked for one by one.
-            (Method::Get, ["threads", _]) if asked.get("format").is_some_and(|format| format == "full") => no(404, "Not found"),
+            (Method::Get, ["threads", _]) if asked.get("format").is_some_and(|format| format != "minimal") => no(404, "Not found"),
             (Method::Get, ["threads", id]) => {
                 self.fresh()?;
                 let mut mails = vec![];

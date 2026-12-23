@@ -338,7 +338,7 @@ fn still_coming() -> Option<String> {
     let here = grouped(doing.here);
     is_coming(doing).then(|| {
         let far = if doing.listing { format!("{here} messages are on this Mac so far.") } else { format!("{here} of {} messages are on this Mac.", grouped(doing.here + doing.left)) };
-        format!("{far} The rest comes in the background, newest first. Search finds all of it now.")
+        format!("{far} The rest comes in the background, newest first. Search finds all of it now, and the text of mail older than 90 days comes when you open it.")
     })
 }
 
@@ -365,10 +365,13 @@ fn is_doing(doing: Doing) {
         });
     }
     with_window(Window::settle);
+    if before.offline && !doing.offline {
+        reader::all().iter().for_each(|reader| reader.fetch_again());
+    }
 }
 
 /// Does this on the main thread after so many milliseconds.
-fn later(wait: u64, then: impl FnOnce() + Send + 'static) {
+pub fn later(wait: u64, then: impl FnOnce() + Send + 'static) {
     let _ = DispatchQueue::main().after(DispatchTime::try_from(Duration::from_millis(wait)).unwrap_or(DispatchTime::NOW), then);
 }
 

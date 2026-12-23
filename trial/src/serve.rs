@@ -84,6 +84,19 @@ impl Server {
                     gmail.keep_draft(id);
                 }
             }
+            // Old mail whose text is only at Gmail. Of the second one Gmail does not give it.
+            for (at, days, subject) in [(0, 200, "Lease for the summer house"), (1, 210, "Keys for the boat shed")].into_iter().filter(|_| n == 0) {
+                let html = format!("<p>Hello,</p><p>The papers for this summer are ready to sign. {subject} was the first thing on our list, and it is done now.</p><p>Best regards,<br>Marta Lind</p>");
+                let files = if at == 0 { vec![File { name: "Lease.pdf".into(), kind: "application/pdf".into(), id: String::new(), bytes: b"This is Lease.pdf, an invented file.\n".to_vec() }] } else { vec![] };
+                gmail.now = now - days * 86_400_000;
+                let letter = Letter { from: "Marta Lind <marta@else.example>".into(), to: address.clone(), subject: subject.into(), html, files, ..Letter::default() };
+                let mut raw = String::from_utf8(letter.raw(&format!("mail-old{at}.{address}"), (gmail.now / 1000) as u32)).expect("the engine writes text");
+                if at == 1 {
+                    raw.insert_str(0, "X-Refused: yes\r\n");
+                }
+                gmail.arrive(&["INBOX"], &raw, None);
+                gmail.now = now;
+            }
             // Two senders who are not who they say they are, among the honest ones.
             let false_ones = [
                 ("PayPal Support <help@paypa1.example>", "Your account is limited", "Please confirm your account within a day.", "pass"),
@@ -174,6 +187,13 @@ impl Server {
         }
         let path = path.strip_prefix("/gmail/v1/users/me/").expect("an address of the Gmail API").to_string();
         if let Some(id) = path.strip_prefix("messages/").and_then(|rest| rest.strip_suffix("?format=full")) {
+            // The first time the engine learns that it is old.
+            if u64::from_str_radix(id, 16).is_ok_and(|id| account.gmail.is_refused(id)) && self.fetched.iter().any(|one| one.0 == id) {
+                return (500, vec![]);
+            }
+            self.fetched.push((id.into(), account.gmail.now));
+        }
+        if let Some((id, _)) = path.strip_prefix("messages/").and_then(|rest| rest.split_once("?format=metadata")) && u64::from_str_radix(id, 16).is_ok_and(|id| account.gmail.is_refused(id)) {
             self.fetched.push((id.into(), account.gmail.now));
         }
         if let Some(talk) = path.strip_prefix("threads/").and_then(|rest| rest.strip_suffix("?format=full")).and_then(|talk| u64::from_str_radix(talk, 16).ok()) {
@@ -365,8 +385,8 @@ mod tests {
         let (mut world, store, back, dir) = world("shown", Server::shown(2, 60, START), 2);
         world.pass(120_000);
         let all: Vec<(u32, engine::index::Mail)> = (1..200).filter_map(|id| Some((id, store.mail(id).ok()?))).collect();
-        // Sixty in each account, and two false ones. One of these did not come from the place that it names.
-        assert_eq!(all.len(), 128);
+        // Sixty in each account, two old ones, and two false ones. One of these did not come from the place that it names.
+        assert_eq!(all.len(), 130);
         let unproven: Vec<u32> = all.iter().map(|(id, _)| *id).filter(|id| store.is_unproven(*id)).collect();
         assert!(unproven.len() == 1 && store.head(unproven[0]).unwrap().from.contains("harborgoods"));
         assert!(all.iter().any(|(id, _)| store.leave(*id).unwrap().contains("leave@list.example")));
@@ -456,6 +476,84 @@ mod tests {
         let report = engine::invite::read(&store.event(sent).unwrap().0).unwrap();
         assert!(report.wants == Wants::Report && report.is_same(&invite) && report.start == invite.start);
         assert_eq!((report.guests[0].address.as_str(), report.guests[0].said), ("user0@mail.example", Said::Maybe));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Every mail is listed here, and the text of old ones is at Gmail until somebody opens them.
+    #[test]
+    fn old_mail_comes_when_it_is_opened() {
+        const DAY: i64 = 86_400_000;
+        let mut server = Server::new(1, 0, START);
+        for n in (0..60).rev() {
+            server.accounts[0].gmail.now = START - n * 5 * DAY - 3_600_000;
+            server.accounts[0].gmail.arrive(&["INBOX"], "", None);
+        }
+        server.accounts[0].gmail.now = START;
+        let (mut world, store, back, dir) = world("old", server, 1);
+        world.pass(120_000);
+        let all: Vec<engine::index::Mail> = (1..=60).map(|id| store.mail(id).unwrap()).collect();
+        let is_old = |mail: &engine::index::Mail| i64::from(mail.date) * 1000 + 90 * DAY <= START;
+        assert_eq!(all.iter().filter(|mail| is_old(mail)).count(), 42);
+        assert!(all.iter().all(|mail| store.has_text(mail.id) != is_old(mail)));
+        // One of them tells of its file, the other has none.
+        for with_file in [true, false] {
+            let mail = all.iter().find(|mail| is_old(mail) && (mail.flags & FILES != 0) == with_file).unwrap();
+            assert_eq!(store.head(mail.id).unwrap().files, if with_file { "offer.pdf" } else { "" });
+            world.told();
+            let (give, got) = channel();
+            back.send(Event::Whole(mail.id, Box::new(move |whole| give.send(whole.is_some()).unwrap()))).unwrap();
+            world.pass(100);
+            assert!(got.try_recv().unwrap() && store.body(mail.id).unwrap().unwrap().contains("<p>text "));
+            assert!(world.told().0 > 0);
+            assert_eq!(store.mail(mail.id).unwrap().flags & FILES != 0, with_file);
+        }
+        // The next round of the day takes them away again, and later what has grown old by then.
+        let clear = |world: &mut World| {
+            let next = world.worker.clear(world.now).unwrap();
+            world.now = next.max(world.now);
+            while world.worker.clear(world.now).unwrap() < world.now + 1_000 {}
+        };
+        clear(&mut world);
+        assert!(all.iter().all(|mail| store.has_text(mail.id) != is_old(mail)));
+        world.now += 10 * DAY;
+        clear(&mut world);
+        assert_eq!(all.iter().filter(|mail| store.has_text(mail.id)).count(), 16);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// What a mailbox of many years takes on the disk, before and after the text of old mail leaves it.
+    #[test]
+    #[ignore = "a measurement"]
+    fn how_much_old_mail_takes() {
+        let (dir, count) = (std::env::temp_dir().join(format!("old-{}", std::process::id())), std::env::var("MAILS").map_or(100_000, |n| n.parse().unwrap()));
+        sample::fill(&dir, count, 1_800_000_000).unwrap();
+        let mut store = engine::store::Store::open(&dir.join("mail.db")).unwrap();
+        store.fed(&(1..=count as u32).collect::<Vec<_>>()).unwrap();
+        // The mails of `fill` are some minutes apart, and a person gets as many as this in years.
+        let newest = i64::from((1..=count as u32).map(|id| store.mail(id).unwrap().date).max().unwrap());
+        let oldest = i64::from((1..=count as u32).map(|id| store.mail(id).unwrap().date).min().unwrap());
+        let size = || ["mail.db", "mail.db-wal"].iter().map(|name| std::fs::metadata(dir.join(name)).map_or(0, |file| file.len())).sum::<u64>() >> 20;
+        let before = size();
+        // One mail in ten is recent.
+        let now = (newest - (newest - oldest) / 10 + i64::from(engine::store::RECENT)) * 1000;
+        let (start, mut after, mut longest) = (std::time::Instant::now(), 0, std::time::Duration::ZERO);
+        loop {
+            let one = std::time::Instant::now();
+            let more = store.trim(now, &mut after, 200).unwrap();
+            longest = longest.max(one.elapsed());
+            if !more { break }
+        }
+        let trimmed = start.elapsed();
+        store.shrink(false).unwrap();
+        let shrunk = start.elapsed() - trimmed;
+        println!("{count} mails: {before} MB, then {} MB; {trimmed:.0?} in steps of at most {longest:.0?}, and {shrunk:.0?} to give the room back", size());
+        // The same for a store of an older version, which has to be written anew.
+        let db = rusqlite::Connection::open(dir.join("mail.db")).unwrap();
+        db.execute_batch("PRAGMA auto_vacuum = NONE; VACUUM; CREATE TABLE old (a); INSERT INTO old SELECT randomblob(90000) FROM mails LIMIT 10000; DROP TABLE old; PRAGMA wal_checkpoint(TRUNCATE);").unwrap();
+        drop(db);
+        let (before, start) = (size(), std::time::Instant::now());
+        store.shrink(true).unwrap();
+        println!("an older store of {before} MB: {} MB after {:.0?}", size(), start.elapsed());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

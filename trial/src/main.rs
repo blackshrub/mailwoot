@@ -131,6 +131,8 @@ fn run(seed: u64, dir: &Path, trace: bool) -> Report {
         // Some of them are long conversations, which come in one answer.
         let talk = if r.chance(60) { gmail.all().last().map(|(_, thread, _)| *thread) } else { None };
         let id = gmail.arrive(&labels, "", talk);
+        // Of the old ones only the head is kept here.
+        gmail.date(id, now - r.below(200) as i64 * 86_400_000);
         if phone && r.chance(5) {
             gmail.habits.fixed = id;
         }
@@ -395,6 +397,16 @@ fn run(seed: u64, dir: &Path, trace: bool) -> Report {
     for id in there.keys().chain(here.keys()).collect::<BTreeSet<_>>() {
         if here.get(id) != there.get(id) {
             bad.push(format!("{id:x} is {:?} here and {:?} at Gmail", here.get(id), there.get(id)));
+        }
+    }
+    // The text of recent mail is here and that of old mail is not, and each tells of its files.
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let mut texts = db.prepare("SELECT gmail, flags & 32 != 0, EXISTS (SELECT 1 FROM bodies WHERE mail = id), (SELECT files FROM heads WHERE mail = id) FROM mails").unwrap();
+    let texts = texts.query_map([], |row| Ok((row.get::<_, i64>(0)?.cast_unsigned(), row.get::<_, bool>(1)?, row.get::<_, bool>(2)?, row.get::<_, String>(3)?))).unwrap();
+    for (id, draft, text, files) in texts.map(Result::unwrap).filter(|one| there.contains_key(&one.0)) {
+        let (young, sure) = (gmail.is_since(id, now - 90 * 86_400_000), gmail.is_since(id, now - 89 * 86_400_000) == gmail.is_since(id, now - 91 * 86_400_000));
+        if sure && !draft && text != young || gmail.has_file(id) == files.is_empty() {
+            bad.push(format!("{id:x} is young: {young}, has its text: {text}, files: {files:?}"));
         }
     }
     if !phone {

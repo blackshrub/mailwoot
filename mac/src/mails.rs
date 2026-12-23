@@ -133,6 +133,8 @@ pub struct Mails {
     pub signing_in: Cell<Option<Instant>>,
     /// Whose logo is whose. Read when the first one is looked at.
     logos: RefCell<Option<Logos>>,
+    /// Old mails whose text was asked for and is not here.
+    fetched: RefCell<HashMap<u32, Missing>>,
 }
 
 /// One mail of an open conversation, without its text.
@@ -165,6 +167,16 @@ pub struct Letter {
     pub several: bool,
     pub warning: Option<Warning>,
     pub meeting: Option<Meeting>,
+    /// Only its first words are here.
+    pub missing: Option<Missing>,
+}
+
+/// Why the text of an old mail is not here yet.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Missing {
+    Coming,
+    Offline,
+    Failed,
 }
 
 /// What became of the wish to leave a list.
@@ -309,7 +321,7 @@ impl Mails {
                 let damaged = is_damaged(&trouble.to_string());
                 DispatchQueue::main().exec_async(move || crate::unreadable(damaged));
             })?;
-        Ok(Self { accounts: RefCell::new(accounts), kept_labels: RefCell::default(), logos: RefCell::default(), dir, store, ask, events, answers, number: Cell::new(0), first: Cell::new(kept), signing_in: Cell::new(None) })
+        Ok(Self { accounts: RefCell::new(accounts), kept_labels: RefCell::default(), logos: RefCell::default(), fetched: RefCell::default(), dir, store, ask, events, answers, number: Cell::new(0), first: Cell::new(kept), signing_in: Cell::new(None) })
     }
 
     /// Lets the person sign in with Google in their browser, with this address if it is known. The account comes by itself after that.
@@ -660,6 +672,7 @@ impl Mails {
             });
             Letter {
                 meeting,
+                missing: self.missing(one.id),
                 id: one.id,
                 from: shown(&name, &address, false, one.account, &accounts),
                 address: if name.is_empty() || name.eq_ignore_ascii_case(&address) || one.flags & (SENT | DRAFT) != 0 { String::new() } else { address.clone() },
@@ -757,6 +770,35 @@ impl Mails {
     pub fn scheduled(&self, marker: &str) -> Option<i64> {
         let now = i64::from(when::now()) * 1000;
         self.store.scheduled(now).ok()?.into_iter().find(|one| one.1 == marker).map(|one| one.2)
+    }
+
+    /// Why there is no text of this mail, if there is none.
+    pub fn missing(&self, mail: u32) -> Option<Missing> {
+        (!self.store.has_text(mail)).then(|| self.fetched.borrow().get(&mail).copied().unwrap_or(Missing::Coming))
+    }
+
+    /// Gets the text of an old mail from Gmail, unless somebody has asked for it already. `then` hears of it on the main thread.
+    pub fn fetch(&self, mail: u32, then: impl FnOnce() + Send + 'static) {
+        if self.fetched.borrow().contains_key(&mail) {
+            return;
+        }
+        self.fetched.borrow_mut().insert(mail, Missing::Coming);
+        self.tell(Event::Whole(mail, Box::new(move |_| DispatchQueue::main().exec_async(move || {
+            crate::with_mails(|mails| {
+                let mut fetched = mails.fetched.borrow_mut();
+                if mails.store.has_text(mail) {
+                    fetched.remove(&mail);
+                } else {
+                    fetched.insert(mail, if crate::is_offline() { Missing::Offline } else { Missing::Failed });
+                }
+            });
+            then();
+        }))));
+    }
+
+    /// What did not come may be asked for again.
+    pub fn fetch_again(&self) {
+        self.fetched.borrow_mut().retain(|_, missing| *missing == Missing::Coming);
     }
 
     pub fn body(&self, mail: u32) -> String {

@@ -9,7 +9,9 @@ use rusqlite::{Connection, OptionalExtension, Result, Transaction, params};
 
 use crate::bring::TABLE;
 use crate::invite::{self, Said};
-use crate::index::{DRAFT, GONE, INBOX, Index, LIST, Mail, SENT, SPAM, TRASH, UNREAD};
+use crate::changes::by_gmail;
+use crate::message::Message;
+use crate::index::{DRAFT, FILES, GONE, INBOX, Index, LIST, Mail, SENT, SPAM, TRASH, UNREAD};
 use crate::people::{People, Person, addresses};
 use crate::text::from_html;
 use crate::words::{self, Words};
@@ -189,6 +191,20 @@ const TALKS: &str = "ALTER TABLE unfetched ADD COLUMN thread INTEGER NOT NULL DE
     UPDATE accounts SET listing = '' WHERE ifnull(listing, '') != 'compare' AND id IN (SELECT account FROM unfetched);
     PRAGMA user_version = 9;";
 
+/// To the tenth: old mail comes without its text. `files` says that a mail has some, whose names only the whole mail tells.
+const HEADS: &str = "ALTER TABLE unfetched ADD COLUMN files INTEGER NOT NULL DEFAULT 0;
+    UPDATE accounts SET listing = '' WHERE ifnull(listing, '') != 'compare' AND id IN (SELECT account FROM unfetched);
+    PRAGMA user_version = 10;";
+
+/// The text of a mail stays on this Mac for so long, in seconds. Older mail is listed and can be searched like any other, and its text is fetched
+/// when somebody opens it, because nobody wants their disk full of mail that they no longer read.
+pub const RECENT: u32 = 90 * 86_400;
+
+/// Whether the text of such a mail belongs on this Mac.
+pub(crate) fn stays(mail: &Mail, now: i64) -> bool {
+    mail.flags & DRAFT != 0 || i64::from(mail.date) + i64::from(RECENT) > now / 1000
+}
+
 /// As a number in the store.
 const SAID: [Said; 4] = [Said::Nothing, Said::Yes, Said::Maybe, Said::No];
 
@@ -218,19 +234,20 @@ pub struct Sender {
 }
 
 /// Mails that a search found are fetched after new mail, which has far lower ranks, and before all others.
-const WANTED: i64 = 1_000_000;
+pub(crate) const WANTED: i64 = 1_000_000;
 
 impl Store {
     pub fn open(path: &Path) -> Result<Self> {
         let db = Connection::open(path)?;
-        db.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON; PRAGMA mmap_size = 268435456;")?;
+        // Room that is no longer needed goes back to the disk. This only counts for a store that is new, see `shrink`.
+        db.execute_batch("PRAGMA auto_vacuum = INCREMENTAL; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON; PRAGMA mmap_size = 268435456;")?;
         // The steps from each version to the next one.
-        let steps = [TABLES, DRAFTS, LATER, UNPROVEN, LISTS, WAITING, EVENTS, TABLE, TALKS];
+        let steps = [TABLES, DRAFTS, LATER, UNPROVEN, LISTS, WAITING, EVENTS, TABLE, TALKS, HEADS];
         match db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))? {
             // What the first one makes has all up to the seventh.
-            0 => db.execute_batch(&format!("BEGIN; {TABLES} {TABLE} {TALKS} COMMIT;"))?,
-            old @ 1..9 => db.execute_batch(&format!("BEGIN; {} COMMIT;", steps[old as usize..].concat()))?,
-            9 => {}
+            0 => db.execute_batch(&format!("BEGIN; {TABLES} {TABLE} {TALKS} {HEADS} COMMIT;"))?,
+            old @ 1..10 => db.execute_batch(&format!("BEGIN; {} COMMIT;", steps[old as usize..].concat()))?,
+            10 => {}
             newer => return Err(rusqlite::Error::IntegralValueOutOfRange(0, newer)),
         }
         Ok(Self(db))
@@ -444,7 +461,7 @@ impl Store {
             for (n, gmail) in found.iter().enumerate() {
                 new += step
                     .prepare_cached(
-                        "INSERT INTO unfetched SELECT ?1, ?2, ?3, 0 WHERE NOT EXISTS (SELECT 1 FROM mails WHERE account = ?1 AND gmail = ?2)
+                        "INSERT INTO unfetched SELECT ?1, ?2, ?3, 0, 0 WHERE NOT EXISTS (SELECT 1 FROM mails WHERE account = ?1 AND gmail = ?2)
                          ON CONFLICT DO UPDATE SET rank = min(rank, excluded.rank)",
                     )?
                     .execute(params![account, gmail.cast_signed(), (after + n) as i64 - WANTED])?;
@@ -482,17 +499,69 @@ impl Store {
         self.0.prepare_cached("SELECT packed FROM bodies WHERE mail = ?")?.query_row([mail], |row| Ok(unpack(row.get_ref(0)?.as_blob()?))).optional()
     }
 
+    pub fn has_text(&self, mail: u32) -> bool {
+        self.0.prepare_cached("SELECT EXISTS (SELECT 1 FROM bodies WHERE mail = ?)").and_then(|mut one| one.query_row([mail], |row| row.get(0))).unwrap_or(false)
+    }
+
+    /// Keeps the text of a mail that somebody opened, if only its head was here. Gives the number of the mail in that case.
+    pub fn complete(&mut self, account: u16, gmail: u64, message: &Message) -> Result<Option<u32>> {
+        self.step(|step| {
+            let Some(old) = by_gmail(step, account, gmail)? else { return Ok(None) };
+            let Some(new) = message.read(account, old.mail.flags & !FILES, vec![]) else { return Ok(None) };
+            Ok(fill(step, old.mail.id, &new)?.then_some(old.mail.id))
+        })
+    }
+
+    /// Drops the text of old mail, which Gmail keeps. Looks at `count` texts after the mail `after` and says whether there are more. A text
+    /// that the word index has not read yet stays until then.
+    pub fn trim(&mut self, now: i64, after: &mut u32, count: usize) -> Result<bool> {
+        let from = *after;
+        *after = self.step(|step| {
+            let seen = step.prepare_cached("SELECT mail FROM bodies WHERE mail > ? ORDER BY mail LIMIT ?")?.query_map(params![from, count as i64], |row| row.get(0))?.collect::<Result<Vec<u32>>>()?;
+            let Some(last) = seen.get(count - 1).or(seen.last()).copied() else { return Ok(u32::MAX) };
+            step.prepare_cached(
+                "DELETE FROM bodies WHERE mail > ?1 AND mail <= ?2 AND mail IN (SELECT id FROM mails WHERE id > ?1 AND id <= ?2 AND date + ?3 <= ?4 AND flags & ?5 = 0)
+                 AND NOT EXISTS (SELECT 1 FROM unread_words w WHERE w.mail = bodies.mail)",
+            )?.execute(params![from, last, RECENT, now / 1000, DRAFT])?;
+            Ok(if seen.len() < count { u32::MAX } else { last })
+        })?;
+        Ok(*after != u32::MAX)
+    }
+
+    /// Gives room that nothing uses back to the disk. An older store has to be written anew for that once, which takes a moment and is only done
+    /// when `whole` says so. Without room for it on the disk everything stays as it is.
+    pub fn shrink(&self, whole: bool) -> Result<()> {
+        let number = |name: &str| self.0.pragma_query_value(None, name, |row| row.get::<_, i64>(0));
+        let (free, all) = (number("freelist_count")?, number("page_count")?);
+        if number("auto_vacuum")? == 2 {
+            let mut some = self.0.prepare("PRAGMA incremental_vacuum")?;
+            let mut rows = some.query([])?;
+            while rows.next()?.is_some() {}
+        } else if whole && free > 4_096 && free * 5 > all {
+            let _ = self.0.execute_batch("PRAGMA auto_vacuum = INCREMENTAL; VACUUM;");
+        } else {
+            return Ok(());
+        }
+        // The file only gets shorter once everything is in it. While somebody reads, that comes by itself a little later.
+        let _ = self.0.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
+        Ok(())
+    }
+
     /// Hands up to `count` mails that are waiting to the word index and says how many there were.
     pub fn feed(&self, words: &Words, after: &mut u32, count: usize) -> Result<usize> {
         let mut waiting = self.0.prepare_cached(
-            "SELECT w.mail, h.sender, h.recipients, h.subject, h.files, b.packed FROM unread_words w JOIN heads h USING (mail) LEFT JOIN bodies b USING (mail)
+            "SELECT w.mail, h.sender, h.recipients, h.subject, h.files, b.packed, h.preview FROM unread_words w JOIN heads h USING (mail) LEFT JOIN bodies b USING (mail)
              WHERE w.mail > ? ORDER BY w.mail LIMIT ?",
         )?;
         let mut rows = waiting.query(params![*after, count as i64])?;
         let mut done = 0;
         while let Some(row) = rows.next()? {
             let text = |n: usize| row.get_ref(n).and_then(|t| Ok(t.as_str()?));
-            let body = row.get_ref(5)?.as_blob_or_null()?.map(|packed| from_html(&unpack(packed))).unwrap_or_default();
+            // Old mail has only its first words here. Gmail searches the rest.
+            let body = match row.get_ref(5)?.as_blob_or_null()? {
+                Some(packed) => from_html(&unpack(packed)),
+                None => text(6)?.into(),
+            };
             *after = row.get(0)?;
             words.add(*after, &[(words::FROM, text(1)?), (words::TO, text(2)?), (words::SUBJECT, text(3)?), (words::BODY, text(4)?), (words::BODY, &body)]);
             done += 1;
@@ -555,6 +624,21 @@ pub(crate) fn add(step: &Transaction, new: &mut New) -> Result<bool> {
             person.execute(params![address, name, sent, !sent && !new.unproven, m.date])?;
         }
     }
+    Ok(true)
+}
+
+/// The text and the files of a mail that only had its head here. Says no when it was whole.
+pub(crate) fn fill(step: &Transaction, id: u32, new: &New) -> Result<bool> {
+    let Some(text) = &new.body else { return Ok(false) };
+    if step.prepare_cached("INSERT INTO bodies VALUES (?, ?) ON CONFLICT DO NOTHING")?.execute(params![id, pack(text)])? == 0 {
+        return Ok(false);
+    }
+    step.prepare_cached("UPDATE heads SET files = ? WHERE mail = ?")?.execute(params![new.head.files, id])?;
+    step.prepare_cached("UPDATE mails SET flags = (flags & ~?1) | ?2 WHERE id = ?3")?.execute(params![FILES, new.mail.flags & FILES, id])?;
+    if new.event != Default::default() {
+        step.prepare_cached("INSERT INTO events (mail, calendar, at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING")?.execute(params![id, new.event.0, new.event.1])?;
+    }
+    step.prepare_cached("INSERT OR IGNORE INTO unread_words VALUES (?)")?.execute([id])?;
     Ok(true)
 }
 
@@ -700,6 +784,52 @@ mod tests {
         assert_eq!(store.senders(0, &[]).unwrap().iter().map(|one| &*one.address).collect::<Vec<_>>(), ["daily@paper.example"]);
     }
 
+    #[test]
+    fn the_text_of_old_mail_goes_and_comes_back() {
+        let path = std::env::temp_dir().join(format!("email-trim-{}.db", std::process::id()));
+        let clean = || ["", "-wal", "-shm"].iter().for_each(|end| drop(std::fs::remove_file(format!("{}{end}", path.display()))));
+        clean();
+        let mut store = Store::open(&path).unwrap();
+        let today = 1_800_000_000;
+        let made = |n: u64, days: u32, flags: u16| {
+            // Text that cannot be packed much smaller.
+            let mut state = n;
+            let mut one = new(n, "Plan", &(0..20_000).map(|_| {
+                state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+                char::from(b'a' + (state >> 60) as u8)
+            }).collect::<String>());
+            (one.mail.date, one.mail.flags) = (today - days * 86_400, flags);
+            one
+        };
+        let mut mails: Vec<New> = (1..=60).map(|n| made(n, if n > 50 { 89 } else { 91 }, INBOX)).collect();
+        mails.push(made(61, 500, DRAFT));
+        store.add(&mut mails).unwrap();
+        store.fed(&mails[1..].iter().map(|mail| mail.mail.id).collect::<Vec<_>>()).unwrap();
+        let size = |store: &Store| store.0.pragma_query_value(None, "page_count", |row| row.get::<_, i64>(0)).unwrap();
+        let (before, mut after) = (size(&store), 0);
+        while store.trim(i64::from(today) * 1000, &mut after, 7).unwrap() {}
+        store.shrink(false).unwrap();
+        // What is recent, a draft, or not in the word index yet has its text. All others keep their head.
+        let has: Vec<u64> = mails.iter().filter(|mail| store.has_text(mail.mail.id)).map(|mail| mail.gmail).collect();
+        assert_eq!(has, [vec![1], (51..=61).collect()].concat());
+        assert_eq!(store.head(mails[9].mail.id).unwrap().subject, "Plan");
+        assert!(size(&store) * 3 < before, "{} of {before} pages", size(&store));
+        // Somebody opens one, and it is whole again.
+        let (id, mut whole) = (mails[9].mail.id, made(10, 91, INBOX | FILES));
+        whole.head.files = "offer.pdf".into();
+        assert!(store.step(|step| fill(step, id, &whole)).unwrap() && !store.step(|step| fill(step, id, &whole)).unwrap());
+        assert_eq!((store.body(id).unwrap(), store.head(id).unwrap().files, store.mail(id).unwrap().flags), (whole.body, "offer.pdf".into(), INBOX | FILES));
+        // An older store cannot give room back until it was written anew.
+        store.0.execute_batch("PRAGMA auto_vacuum = NONE; VACUUM;").unwrap();
+        store.0.execute_batch("CREATE TABLE big (a); INSERT INTO big SELECT randomblob(4000) FROM (WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 9000) SELECT i FROM n); DROP TABLE big;").unwrap();
+        let before = size(&store);
+        store.shrink(false).unwrap();
+        assert_eq!(size(&store), before);
+        store.shrink(true).unwrap();
+        assert!(size(&store) * 5 < before && store.body(id).unwrap().is_some());
+        clean();
+    }
+
     /// This is the store of everybody who has used the app until now.
     #[test]
     fn a_store_of_the_last_version_goes_on() {
@@ -707,7 +837,7 @@ mod tests {
         let clean = || ["", "-wal", "-shm"].iter().for_each(|end| drop(std::fs::remove_file(format!("{}{end}", path.display()))));
         clean();
         let store = Store::open(&path).unwrap();
-        store.0.execute_batch("DROP INDEX talks; ALTER TABLE unfetched DROP COLUMN thread; PRAGMA user_version = 8;
+        store.0.execute_batch("DROP INDEX talks; ALTER TABLE unfetched DROP COLUMN thread; ALTER TABLE unfetched DROP COLUMN files; PRAGMA user_version = 8;
             INSERT INTO accounts (id, name, address, color) VALUES (1, 'a', 'a@mail.example', 0); INSERT INTO unfetched VALUES (1, 7, 7);").unwrap();
         drop(store);
         let mut store = Store::open(&path).unwrap();
@@ -722,7 +852,7 @@ mod tests {
         let store = Store::open(&path).unwrap();
         store.0.execute_batch("ALTER TABLE outbox DROP COLUMN wish; ALTER TABLE outbox DROP COLUMN version; ALTER TABLE outbox DROP COLUMN known; ALTER TABLE outbox DROP COLUMN remind; PRAGMA user_version = 1;
             DROP TABLE later; DROP TABLE leave; DROP TABLE unproven; DROP TABLE wait; DROP TABLE events; DROP TABLE bring;
-            DROP INDEX talks; ALTER TABLE unfetched DROP COLUMN thread;
+            DROP INDEX talks; ALTER TABLE unfetched DROP COLUMN thread; ALTER TABLE unfetched DROP COLUMN files;
             INSERT INTO accounts (id, name, address, color) VALUES (1, 'a', 'a@mail.example', 0); INSERT INTO unfetched VALUES (1, 7, 7);
             INSERT INTO outbox (account, after, marker, raw, thread) VALUES (1, 0, 'old@mail.example', x'41', '');").unwrap();
         drop(store);

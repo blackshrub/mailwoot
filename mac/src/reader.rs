@@ -186,6 +186,18 @@ pub fn pictured() {
     crate::prefs::pictured();
 }
 
+/// Whether only the first words of this mail are on this Mac.
+fn is_missing(mail: u32) -> bool {
+    let mut missing = false;
+    crate::with_mails(|mails| missing = mails.missing(mail).is_some());
+    missing
+}
+
+fn fetch(mail: u32) {
+    crate::later(400, || all().iter().for_each(|reader| reader.paper.slow()));
+    crate::with_mails(|mails| mails.fetch(mail, || all().iter().for_each(|reader| reader.relabel())));
+}
+
 impl Reader {
     pub fn new(mtm: MainThreadMarker, area: NSRect, data: PathBuf) -> Self {
         Self::beside(mtm, area, Rc::new(Pictures::new(data)), Rc::new(Pages::new()), None)
@@ -211,6 +223,7 @@ impl Reader {
         self.open.set(Some(mail));
         self.stop_seeking();
         self.pictures.retry();
+        crate::with_mails(|mails| mails.fetch_again());
         self.show(mail, false);
         // After the mail is there, so that nothing empty shows in between.
         crate::subs::settle();
@@ -249,10 +262,12 @@ impl Reader {
             for (mail, _) in &opened {
                 match self.pages.get(*mail, self.room.get()) {
                     Some(page) => _ = self.paper.take(*mail, page),
+                    None if is_missing(*mail) => fetch(*mail),
                     None => self.ask(*mail, Sizes::default()),
                 }
             }
             if let Some((newest, _)) = opened.first()
+                && !is_missing(*newest)
                 && self.pages.get(*newest, self.room.get()).is_none()
             {
                 self.collect(Some((*newest, PATIENCE)));
@@ -270,7 +285,9 @@ impl Reader {
     /// Lays a mail out that nobody has asked for yet. Its pictures stay away until then, because fetching them tells the sender.
     fn prepare(&self, mail: u32) {
         self.room.set(self.paper.room());
-        if self.pages.get(mail, self.room.get()).is_none() {
+        if is_missing(mail) {
+            fetch(mail);
+        } else if self.pages.get(mail, self.room.get()).is_none() {
             self.ask(mail, Sizes::default());
         }
     }
@@ -380,6 +397,12 @@ impl Reader {
     /// The mail that is open.
     pub fn opened(&self) -> Option<u32> {
         self.open.get()
+    }
+
+    /// Asks once more for the text that did not come.
+    pub fn fetch_again(&self) {
+        crate::with_mails(|mails| mails.fetch_again());
+        self.relabel();
     }
 
     /// The open conversation may have other labels now, or an answer that came or was sent.

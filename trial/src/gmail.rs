@@ -220,7 +220,36 @@ impl Gmail {
         state.labels.is_some().then_some((mail, state))
     }
 
-    fn json(&self, id: u64) -> Value {
+    /// Some of the plain mails have a file.
+    pub fn has_file(&self, id: u64) -> bool {
+        let text = &self.mails[&id].text;
+        if mime::header(text, "Message-ID").is_empty() { id.is_multiple_of(4) } else { !mime::read(text).1.is_empty() }
+    }
+
+    /// Gmail does not give the text of this one.
+    pub fn is_refused(&self, id: u64) -> bool {
+        self.mails.get(&id).is_some_and(|mail| !mime::header(&mail.text, "X-Refused").is_empty())
+    }
+
+    pub fn is_since(&self, id: u64, time: i64) -> bool {
+        self.mails[&id].date >= time
+    }
+
+    /// The mail came at another time than its place in the list says.
+    pub fn date(&mut self, id: u64, date: i64) {
+        self.mails.get_mut(&id).expect("a mail").date = date;
+    }
+
+    /// Without `whole` it is what `format=metadata` gives.
+    fn json(&self, id: u64, whole: bool) -> Value {
+        let mut mail = self.all_of(id);
+        if !whole && let Some(payload) = mail["payload"].as_object_mut() {
+            payload.retain(|name, _| ["mimeType", "headers"].contains(&name.as_str()));
+        }
+        mail
+    }
+
+    fn all_of(&self, id: u64) -> Value {
         let Some((mail, state)) = self.view(id) else { return Value::Null };
         if !mime::header(&mail.text, "Message-ID").is_empty() {
             return json!({
@@ -229,10 +258,13 @@ impl Gmail {
             });
         }
         let text = base64::engine::general_purpose::URL_SAFE.encode(format!("<p>text {id}</p>"));
+        let mut parts = vec![json!({ "mimeType": "text/html", "body": { "data": text } })];
+        if self.has_file(id) {
+            parts.push(json!({ "mimeType": "application/pdf", "filename": "offer.pdf", "body": { "attachmentId": "file0", "size": 5 } }));
+        }
         json!({
             "id": format!("{id:x}"), "threadId": format!("{:x}", mail.thread), "labelIds": state.labels, "historyId": state.history.to_string(), "internalDate": mail.date.to_string(),
-            "snippet": "text", "payload": { "mimeType": "text/html", "headers": [{ "name": "From", "value": "Ratna <ratna@mail.example>" }, { "name": "Subject", "value": format!("number {id}") }],
-            "body": { "data": text } },
+            "snippet": "text", "payload": { "mimeType": "multipart/mixed", "headers": [{ "name": "From", "value": "Ratna <ratna@mail.example>" }, { "name": "Subject", "value": format!("number {id}") }], "parts": parts },
         })
     }
 
@@ -278,7 +310,8 @@ impl Gmail {
                 let below = ask("pageToken").map_or(u64::MAX, hex);
                 let label = ask("labelIds");
                 let text = ask("q");
-                let fits = |id: &u64| text.is_none_or(|text| self.mails[id].marker == text.trim_start_matches("rfc822msgid:")) && self.view(*id).is_some_and(|(_, state)| label.is_none_or(|label| state.labels.as_ref().unwrap().contains(label)));
+                let old = text.and_then(|text| text.strip_prefix("has:attachment%20before:")).map(|before| before.parse::<i64>().expect("a time") * 1000);
+                let fits = |id: &u64| old.is_none_or(|before| self.has_file(*id) && !self.is_since(*id, before)) && text.is_none_or(|text| old.is_some() || self.mails[id].marker == text.trim_start_matches("rfc822msgid:")) && self.view(*id).is_some_and(|(_, state)| label.is_none_or(|label| state.labels.as_ref().unwrap().contains(label)));
                 let found: Vec<u64> = self.mails.keys().rev().copied().filter(|id| *id < below && fits(id)).take(self.habits.page + 1).collect();
                 let page = &found[..found.len().min(self.habits.page)];
                 let more = (found.len() > page.len()).then(|| format!("{:x}", page[page.len() - 1]));
@@ -304,7 +337,7 @@ impl Gmail {
                 }
             }
             (Method::Get, ["messages", id]) => match self.view(hex(id)) {
-                Some(_) => ok(self.json(hex(id))),
+                Some(_) => ok(self.json(hex(id), ask("format") != Some("metadata"))),
                 None => no(404),
             },
             (Method::Post, ["messages", "batchModify"]) => {
@@ -404,7 +437,7 @@ impl Gmail {
                 None => no(404),
             },
             (Method::Get, ["threads", thread]) => {
-                let messages: Vec<Value> = self.mails.iter().filter(|(_, mail)| mail.thread == hex(thread)).map(|(id, _)| self.json(*id)).filter(|m| !m.is_null()).collect();
+                let messages: Vec<Value> = self.mails.iter().filter(|(_, mail)| mail.thread == hex(thread)).map(|(id, _)| self.json(*id, ask("format") != Some("metadata"))).filter(|m| !m.is_null()).collect();
                 if messages.is_empty() { no(404) } else { ok(json!({ "messages": messages })) }
             }
             other => panic!("unknown call {other:?}"),

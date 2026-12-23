@@ -511,6 +511,11 @@ pub fn open(start: Start) {
             return sheet.window.makeKeyAndOrderFront(None);
         }
     }
+    if let Start::Answer(mail, _) | Start::Forward(mail) = start
+        && !crate::deed::has_text(&[mail], move || open(start))
+    {
+        return;
+    }
     let own = accounts();
     if own.is_empty() {
         return crate::say("Add an account first", "A mail needs an account that it can leave from.", None);

@@ -127,6 +127,13 @@ fn leaves() -> Option<NSPoint> {
     at
 }
 
+/// The button that asks for the text of the open mail once more.
+fn again() -> Option<NSPoint> {
+    let mut at = None;
+    reader::with_front(|reader| at = reader.paper.spot(|press| matches!(press, crate::paper::Press::Again(_))));
+    at
+}
+
 /// Opens one mail after the other until there is one whose list can be left.
 fn first_list() {
     with_window(|w| { w.header.search(""); w.places.choose(START); });
@@ -230,7 +237,7 @@ fn sent(all: &Value) -> u64 {
 
 type Step = (&'static str, fn(), Good, Of);
 
-const STEPS: [Step; 71] = [
+const STEPS: [Step; 75] = [
     ("start", || (), Here(|| { let mut any = false; with_window(|w| any = w.list.len() > 10); any }), Main),
     ("a click opens a mail", || click(1, Held::empty()), Here(|| { let mut open = false; with_window(|w| open = reader::open_in(&w.window).is_some()); open }), Main),
     ("a flag with its key", || command("s"), Gmail(|before, now| have(now, "STARRED") != have(before, "STARRED")), Nothing),
@@ -275,6 +282,10 @@ const STEPS: [Step; 71] = [
     ("an invitation", || first_of("spring catalog"), Here(|| coming().is_some()), Main),
     ("the person comes", || tap_all(coming()), Gmail(|before, now| sent(now) > sent(before)), Main),
     ("a canceled meeting", || first_of("walk-through"), Here(|| { let mut open = false; reader::with_front(|reader| open = reader.paper.title().starts_with("Canceled")); open && coming().is_none() }), Main),
+    ("an old mail", || first_of("summer house"), Here(|| { let mut whole = false; reader::with_front(|reader| whole = reader.paper.title().starts_with("Lease") && reader.paper.is_whole()); whole }), Main),
+    ("an old mail that does not come", || first_of("boat shed"), Here(|| again().is_some()), Main),
+    ("no answer without its text", || press("Reply"), Here(|| sheet().is_some()), Front),
+    ("the word about it is read", shut, Here(|| sheet().is_none()), Nothing),
     ("honest mail again", || with_window(|w| w.header.search("")), Here(|| !crate::blank::is_shown()), Nothing),
     ("an empty place", || with_window(|w| w.places.choose(Place { account: None, folder: Folder::Snoozed })), Here(crate::blank::is_shown), Main),
     ("back in the Inbox", || with_window(|w| w.places.choose(START)), Here(|| !crate::blank::is_shown()), Nothing),

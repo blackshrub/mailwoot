@@ -226,8 +226,23 @@ pub struct Worker {
     counted: (i64, u64),
     blocked: Vec<(String, u32)>,
     quiet: Vec<(String, u32)>,
+    old: Old,
 }
 
+/// The daily round that takes the text of old mail off this Mac.
+#[derive(Default)]
+struct Old {
+    /// When the next one begins, and how far this one is.
+    next: i64,
+    after: u32,
+    /// The room is still to be given back to the disk.
+    bulky: bool,
+    /// Since when the person has not looked at the window. 0 while they do.
+    away: i64,
+}
+
+/// Writing an older store anew takes a moment, so the person has to be away for so long.
+const AWAY: i64 = 60_000;
 /// So often Gmail is asked for changes while the person looks at the window, and while they do not, in milliseconds.
 const FRONT: i64 = 5_000;
 const BACK: i64 = 15_000;
@@ -286,7 +301,7 @@ fn now() -> i64 {
 impl Worker {
     /// `back` leads to the receiver that `run` gets. Without `google` nothing goes out.
     pub fn new(store: Store, words: Arc<Words>, google: Option<Google>, keys: Keys, around: Around, back: Sender<Event>) -> Result<Self> {
-        let mut this = Self { store, words, fed: 0, google, keys, each: vec![], around, back, online: true, every: FRONT, told: String::new(), undo: None, waiting: BTreeMap::new(), gone: HashSet::new(), inviting: HashSet::new(), rules: vec![], search: 0, looking: 0, wondered: 0, doing: Doing::default(), untold: true, counted: (0, u64::MAX), blocked: vec![], quiet: vec![], last: 0 };
+        let mut this = Self { store, words, fed: 0, google, keys, each: vec![], around, back, online: true, every: FRONT, told: String::new(), undo: None, waiting: BTreeMap::new(), gone: HashSet::new(), inviting: HashSet::new(), rules: vec![], search: 0, looking: 0, wondered: 0, doing: Doing::default(), untold: true, counted: (0, u64::MAX), blocked: vec![], quiet: vec![], last: 0, old: Old::default() };
         if this.words.is_new() {
             this.store.feed_all()?;
         }
@@ -368,13 +383,41 @@ impl Worker {
                 }
                 self.take(event, now())?;
             }
-            wake = self.round(now())?;
+            wake = self.round(now())?.min(self.clear(now())?);
             // Fetching takes far more room than what is kept of it.
             if self.store.writes() != tidied.1 && tidied.0.elapsed() > TIDY {
                 crate::give_back();
                 tidied = (Instant::now(), self.store.writes());
             }
         }
+    }
+
+    /// Once a day the text of mail that has grown old leaves this Mac, a little at a time. Says when to come back.
+    pub fn clear(&mut self, now: i64) -> Result<i64> {
+        if self.old.next == 0 {
+            // The start of the app has enough to do.
+            self.old.next = now + 5 * 60_000;
+        }
+        if self.old.next <= now {
+            if self.old.after == 0 {
+                // What the word index has only in memory would be read again from the text after a restart.
+                self.store.fed(&self.words.flush()?)?;
+            }
+            if self.store.trim(now, &mut self.old.after, 200)? {
+                return Ok(now + 20);
+            }
+            self.old = Old { next: now + 24 * HOUR, after: 0, bulky: true, away: self.old.away };
+            self.store.shrink(false)?;
+        }
+        if !self.old.bulky || self.old.away == 0 {
+            return Ok(self.old.next);
+        }
+        if now < self.old.away + AWAY {
+            return Ok(self.old.away + AWAY);
+        }
+        self.old.bulky = false;
+        self.store.shrink(true)?;
+        Ok(self.old.next)
     }
 
     /// Says what goes on, if that is something else than before.
@@ -546,6 +589,7 @@ impl Worker {
             }
             Event::Front(front) => {
                 self.every = if front { FRONT } else { BACK };
+                self.old.away = if front { 0 } else { now };
                 self.each.iter_mut().for_each(|own| own.sync.every = self.every);
                 if front {
                     self.poke();
@@ -610,12 +654,22 @@ impl Worker {
                 let waiting = self.waiting.entry((account, gmail)).or_default();
                 waiting.push(give);
                 if waiting.len() == 1 {
+                    if let Some(own) = self.each.iter_mut().find(|own| own.account.id == account) {
+                        own.sync.spend(60.0);
+                    }
                     let back = self.back.clone();
                     self.get(account, &format!("messages/{gmail:x}?format=full"), Box::new(move |reply| drop(back.send(Event::Parts(account, gmail, reply)))));
                 }
             }
             Event::Parts(account, gmail, reply) => {
                 let mail = if let Reply::Answer(200, body) = &reply { serde_json::from_slice::<Message>(body).ok() } else { None };
+                // Of old mail only the head was here. Its text stays until the next round of the day.
+                if let Some(message) = &mail
+                    && let Some(id) = self.store.complete(account, gmail, message)?
+                {
+                    self.feed()?;
+                    self.show_again(id)?;
+                }
                 for give in self.waiting.remove(&(account, gmail)).unwrap_or_default() {
                     give(mail.as_ref());
                 }

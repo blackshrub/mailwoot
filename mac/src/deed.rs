@@ -17,6 +17,7 @@ use objc2_foundation::NSString;
 
 use crate::button::Pick;
 use crate::composer::{self, Start};
+use crate::mails::Missing;
 use crate::draw::themed;
 use crate::settings;
 use crate::{glass, header, moment, picker, reader, toast, with_mails, with_window};
@@ -293,6 +294,45 @@ pub fn act(mails: &[u32], action: Action) {
     }
 }
 
+fn talk_of(mail: u32) -> Vec<u32> {
+    let mut all = vec![];
+    with_mails(|mails| all = mails.talk(mail, false).mails.iter().map(|letter| letter.id).collect());
+    all
+}
+
+/// Whether the text of all these mails is on this Mac. If not, it is fetched, and `then` goes on once it is here.
+pub fn has_text(mails: &[u32], then: impl FnOnce() + Send + 'static) -> bool {
+    let mut missing = vec![];
+    with_mails(|own| {
+        own.fetch_again();
+        missing = mails.iter().copied().filter(|mail| own.missing(*mail).is_some()).collect();
+    });
+    if missing.is_empty() {
+        return true;
+    }
+    toast::show("Getting the text from Gmail\u{2026}", None, 30.0);
+    // Whoever reads one of them may have asked for it already, so this looks at what is here instead of counting answers.
+    with_mails(|own| missing.iter().for_each(|mail| own.fetch(*mail, || reader::all().iter().for_each(|reader| reader.relabel()))));
+    wait_for(missing, Instant::now(), then);
+    false
+}
+
+fn wait_for(mails: Vec<u32>, since: Instant, then: impl FnOnce() + Send + 'static) {
+    const LONG: Duration = Duration::from_secs(30);
+    let mut left = vec![];
+    with_mails(|own| left = mails.iter().filter_map(|mail| Some((*mail, own.missing(*mail)?))).collect());
+    if left.is_empty() {
+        toast::hide();
+        return then();
+    }
+    if left.iter().any(|(_, why)| *why != Missing::Coming) || since.elapsed() > LONG {
+        toast::hide();
+        let why = if crate::is_offline() { "This Mac is offline. Try again when it is online." } else { "Gmail did not answer. Please try again in a moment." };
+        return crate::say("The text of this mail could not be fetched", why, None);
+    }
+    crate::later(30, move || wait_for(left.into_iter().map(|(mail, _)| mail).collect(), since, then));
+}
+
 pub fn run(deed: Deed, mails: &[u32]) {
     let Some(first) = mails.first().copied() else { return };
     let (mut any, mut all, mut account) = (0, 0, None);
@@ -329,8 +369,8 @@ pub fn run(deed: Deed, mails: &[u32]) {
         Block => block(first),
         Rule => rule_from(first),
         Leave => leave(first),
-        Print => crate::print::paper(first),
-        Pdf => crate::print::pdf(first),
+        Print => if has_text(&talk_of(first), move || crate::print::paper(first)) { crate::print::paper(first) },
+        Pdf => if has_text(&talk_of(first), move || crate::print::pdf(first)) { crate::print::pdf(first) },
         Original => crate::source::open(first),
         Find => reader::with_front(|reader| reader.find()),
         Popout => reader::popout(first),
