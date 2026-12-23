@@ -2,12 +2,12 @@
 :root {
   color-scheme: light dark;
   --ground: #fff; --ink: #0b1b33; --soft: #4c5f79; --line: #dbe5f1; --link: #0a55d6; --panel: #eef5fd;
-  --paper-top: #59c3ff; --paper-low: #0a5cf0; --fold: #0b4fd0; --fold-ink: #fff; --fold-soft: #d6e6ff; --bar: #ffffff70; --shade: #04318a59;
+  --paper-top: #59c3ff; --paper-low: #0a5cf0; --fold: #0b4fd0; --fold-ink: #fff; --fold-soft: #d6e6ff; --bar: #ffffff70; --shade: #04318a59; --false: #c22f1c; --false-ground: #fdeeea;
 }
 @media (prefers-color-scheme: dark) {
   :root {
     --ground: #0d1420; --ink: #edf3fb; --soft: #a3b5cc; --line: #243349; --link: #7dbbff; --panel: #141e2e;
-    --paper-top: #2f86d8; --paper-low: #0b3fae; --fold: #0b2f7a; --fold-soft: #b9d1f7; --bar: #ffffff5c; --shade: #0009;
+    --paper-top: #2f86d8; --paper-low: #0b3fae; --fold: #0b2f7a; --fold-soft: #b9d1f7; --bar: #ffffff5c; --shade: #0009; --false: #ff9482; --false-ground: #3a1d1b;
   }
 }
 * { box-sizing: border-box }
@@ -71,6 +71,34 @@ h1 span { white-space: nowrap }
 .under { display: flex; flex-wrap: wrap; gap: 24px 48px; align-items: center; justify-content: space-between; margin-top: 28px }
 .under p { font-size: 16px }
 
+.guard { padding: 104px 0 0 }
+.guard h2 { max-width: 20ch }
+.ask, .told { margin-top: 16px; color: var(--soft); font-size: 19px }
+.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 28px }
+.pair button { min-height: 128px; padding: 20px; border: 2px solid transparent; border-radius: 18px; background: var(--panel); color: var(--ink); font: 560 clamp(20px, 2.9vw, 34px)/1.2 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; letter-spacing: -.015em; cursor: pointer; transition: background .15s, border-color .15s, color .15s, transform .15s }
+.pair button:hover { border-color: var(--link) }
+.pair button:active { transform: scale(.985) }
+.pair b { font-weight: inherit; transition: color .15s, background .15s }
+.pair:not(.asks) [data-is="false"] { background: var(--false-ground); border-color: var(--false) }
+.pair:not(.asks) b { color: var(--false); text-decoration: underline; text-decoration-thickness: 3px; text-underline-offset: 6px }
+.told { max-width: 44rem; min-height: 3.1em }
+.shot { display: block; margin-top: 32px; padding: 32px 32px 0; border-radius: 18px; background: var(--panel); overflow: hidden }
+.shot img { width: 100%; border-radius: 12px 12px 0 0; box-shadow: 0 1px 2px #0b2f6b33, 0 14px 34px #0b2f6b24 }
+.catch { margin: 48px 0 0; display: grid; grid-template-columns: 1fr 1fr; gap: 0 72px }
+.catch div { padding: 20px 0 22px; border-top: 1px solid var(--line) }
+.catch dt { font-weight: 650 }
+.catch dd { margin: 6px 0 0; color: var(--soft) }
+.looks, .learns { margin-top: 56px; display: grid; grid-template-columns: 5fr 7fr; gap: 16px 72px }
+.looks p, .learns p { color: var(--soft); font-size: 18px }
+
+.next { margin-top: 104px; background: var(--fold); color: var(--fold-ink); padding: 88px 0 }
+.next h2 { max-width: 18ch; margin-top: 14px }
+.next .when { font-weight: 600 }
+.next .lead { margin-top: 18px; max-width: 41rem; font-size: 19px; color: var(--fold-soft) }
+.next .catch div { border-color: #ffffff2b }
+.next .catch dd { color: var(--fold-soft) }
+.next .also { margin-top: 64px }
+
 .does { padding: 104px 0 0 }
 .row { display: grid; grid-template-columns: 5fr 7fr; gap: 24px 72px; align-items: center; margin-top: 64px }
 .row p { margin-top: 12px; color: var(--soft); font-size: 18px }
@@ -108,22 +136,27 @@ footer p { max-width: 38rem }
 .bare { border-top: 1px solid var(--line) }
 
 @media (max-width: 860px) {
-  .top nav a:first-child { display: none }
+  .top nav a:nth-child(2) { display: none }
   .race { padding: 16px 0 72px }
   .race .head { grid-template-columns: 1fr }
   .clock { text-align: left }
   .lanes li { grid-template-columns: 1fr; gap: 0; height: auto; padding: 9px 0 13px }
-  .row, .also, .numbers, .gmail dl { grid-template-columns: 1fr }
+  .row, .also, .numbers, .gmail dl, .catch, .looks, .learns { grid-template-columns: 1fr }
   .row { margin-top: 56px }
   .row figure { height: auto; padding: 20px 20px 0; max-height: 360px }
-  .does, .numbers, .gmail { margin-top: 72px }
-  .does { padding: 0 }
+  .does, .guard, .numbers, .gmail, .next { margin-top: 72px }
+  .does, .guard { padding: 0 }
+  .next { padding: 64px 0 }
   .gmail { padding: 56px 0 }
   .gmail dd { border-top: 0; padding-top: 0 }
   .gmail dt { padding-bottom: 6px }
 }
 @media (max-width: 600px) {
   .in, .words { width: calc(100% - 40px) }
+  .top nav { gap: 18px }
+  .shot { padding: 16px 16px 0 }
+  .pair { grid-template-columns: 1fr; gap: 10px }
+  .pair button { min-height: 84px }
   .letter { width: 150%; margin-left: 20px }
   .also ul { columns: 1 }
   .fold { margin-top: -84px }

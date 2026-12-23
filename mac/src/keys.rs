@@ -1,4 +1,5 @@
-//! The keys. Edison's set is the usual one, and the person can give every command keys of their own.
+//! The keys. Edison's set is the usual one, and the person can give every command keys of their own. Only Cmd-K is
+//! different: it searches, as in most apps of today, and Cmd-Up alone goes to the folder before.
 use std::cell::RefCell;
 use std::time::{Duration, Instant};
 
@@ -48,7 +49,7 @@ const fn key(group: &'static str, name: &'static str, usual: &'static str, what:
 
 pub const KEYS: [Key; 53] = [
     key("Application", "New Message", "c,d,cmd+n", What::New),
-    key("Application", "Search", "/", What::Search),
+    key("Application", "Search", "/,cmd+k", What::Search),
     key("Application", "Undo", "cmd+z", What::Undo),
     key("Application", "Get new emails", "shift+cmd+n", What::Refresh),
     key("Actions", "Reply", "r,cmd+r", What::Deed(Deed::Reply)),
@@ -85,7 +86,7 @@ pub const KEYS: [Key; 53] = [
     key("Navigation", "Open selected thread", "return,o", What::Open),
     key("Navigation", "Move to newer thread", "up,k", What::Step(-1)),
     key("Navigation", "Move to older thread", "down,j", What::Step(1)),
-    key("Navigation", "Previous folder", "cmd+up,cmd+k", What::Place(-1)),
+    key("Navigation", "Previous folder", "cmd+up", What::Place(-1)),
     key("Navigation", "Next folder", "cmd+down,cmd+j", What::Place(1)),
     key("Selection", "Select thread", "x", What::Toggle),
     key("Selection", "Select all threads", "* a", What::Select(None)),

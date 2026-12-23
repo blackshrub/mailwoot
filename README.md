@@ -12,7 +12,7 @@
 <p align="center"><a href="#what-stands-behind-the-line-at-the-top">What stands behind that line, and what we still have to race</a></p>
 
 <p align="center">
-  <a href="https://mailwoot.com">mailwoot.com</a> &nbsp;·&nbsp; <a href="#the-engine-in-your-mail-app">Benchmarks</a> &nbsp;·&nbsp; <a href="#a-closer-look">A closer look</a> &nbsp;·&nbsp; <a href="#what-works-today">What works today</a> &nbsp;·&nbsp; <a href="CONTRIBUTING.md">Contribute</a>
+  <a href="https://mailwoot.com">mailwoot.com</a> &nbsp;·&nbsp; <a href="#the-engine-in-your-mail-app">Benchmarks</a> &nbsp;·&nbsp; <a href="#it-tells-you-when-a-sender-pretends">False senders</a> &nbsp;·&nbsp; <a href="#a-closer-look">A closer look</a> &nbsp;·&nbsp; <a href="#what-works-today">What works today</a> &nbsp;·&nbsp; <a href="CONTRIBUTING.md">Contribute</a>
 </p>
 
 <p align="center">
@@ -29,9 +29,27 @@
   <img src="docs/images/numbers-light.webp" width="896" alt="Mailwoot is 9 times as fast as Chromium at laying out a mail, 500 times as fast as SQLite full-text search for each key, 15 times as fast as SQLite at listing an inbox, and 125 of 125 test mails look as they do in WebKit.">
 </picture>
 
-Eight of the ten mail apps [below](#what-other-mail-apps-are-built-on) show your mail in a web browser engine. Mailwoot is a real Mac app, written in Rust on AppKit. It draws your mail, finds it and lists it with engines we wrote for mail and nothing else. We raced each of them against the ones other apps use, on the same mails and the same machine. They came first in every chart on this page.
+Eight of the ten mail apps [below](#what-other-mail-apps-are-built-on) show your mail in a web browser engine. Mailwoot is a real Mac app, written in Rust on AppKit. It draws your mail, finds it and lists it with engines we wrote for mail and nothing else, and it [warns you](#it-tells-you-when-a-sender-pretends) when a sender is not who they say they are. We raced each of them against the ones other apps use, on the same mails and the same machine. They came first in every chart on this page.
 
 It is young. It reads, writes, sorts and searches your mail today. There is no download yet. The first one will be for Macs with Apple silicon and macOS 14 or newer. Until then you can [build it and try it with invented mail](CONTRIBUTING.md).
+
+## It tells you when a sender pretends
+
+`hello@mailwoot.com` and `hello@mailwооt.com` are two different addresses. The second has two Cyrillic letters, and nobody can see that. Mailwoot can.
+
+<img src="docs/images/warning.webp" width="896" alt="An invented mail from PayPal Support, help@paypa1.example. Above its text stands: This may be a fake sender. The address ends in paypa1.example. It looks like PayPal, but it belongs to somebody else.">
+
+| It warns you about | Such as |
+| --- | --- |
+| **An address that only looks right** | `paypa1.com`, `rnicrosoft.com`, or a letter of another alphabet |
+| **A borrowed name** | "PT Bank Central Asia Tbk" or a person you write to, at the address of a stranger |
+| **A borrowed logo** | The picture at the top is labelled with the name of a company that the mail does not come from |
+| **A name that shows another address** | "ceo@yourbank.example", sent from somewhere else |
+| **A borrowed address** | Gmail checked the sender (DMARC), and could not confirm it |
+
+**It learns who is who from your own mail.** Nobody can keep a list of every company, and your school was never on one. Mailwoot starts with a short list and then goes by your mail: after about ten mails from one place it knows who that is, and it tells you when somebody else uses that name. Ten mails from a look-alike do not make it a real one.
+
+All of it happens on your Mac. Looking at one sender takes 0.002 ms, nothing is sent to anybody, and there is nothing to set up. [How it decides](engine/src/doubt.rs)
 
 ## A closer look
 
@@ -51,6 +69,7 @@ It is young. It reads, writes, sorts and searches your mail today. There is no d
 | **Newsletters as they were designed** | All 125 test mails look as they do in WebKit, the engine behind Apple Mail. |
 | **One inbox for 21 accounts** | Unread, Spam, Trash and Sent work across all of them too. |
 | **Old mail without the download** | Search also asks Gmail for the mail that is not on your Mac. |
+| **A warning when a sender pretends** | The app compares each one with your own mail and with what Gmail found. |
 | **Mail that stays yours** | There is no server of ours. Your mail is on your Mac and at Gmail. |
 | **Numbers you can check** | Every race is in this repository. Run it on your own machine. |
 
@@ -60,8 +79,8 @@ It is young. It reads, writes, sorts and searches your mail today. There is no d
 | --- | --- |
 | **Memory with the window open**, after reading 60 mails | **63 MB** |
 | **Memory with the window closed**, once you work in another app for two minutes | **22 MB** |
-| From a click to the next mail on the screen | 18.3 ms |
-| From a click to a mail far down the list | 24.7 ms |
+| From a click to the next mail on the screen | 19.3 ms |
+| From a click to a mail far down the list | 23.4 ms |
 | From a key in the search field to the new list | 3.9 ms |
 | Pictures missed in 1,800 while scrolling at 120 Hz | 5 |
 | From the start to the first picture | 0.29 s |
@@ -184,13 +203,22 @@ So the line rests on our engines so far. The figures under [On a Mac](#on-a-mac)
 - Attachments that open with one click, and all of them saved with another
 - Drafts that are saved while you type, sending later, and a moment to take a sent mail back
 - Labels, pinning, and putting a mail off until later
+- A warning when a sender is not who they say they are, which learns from your own mail
 - Unsubscribe in one click that tells the sender, and blocking by sender or by domain
 - Swipe to archive, flag, mark as read or throw away, and undo
 - Search on your Mac and in the old mail that is still only at Gmail
 - Keyboard shortcuts that you can change, notifications of macOS, a dark theme and a Settings window
 - The look of macOS 27: its toolbar, sidebar, glass and accent colour
 
-Next come the race against whole apps, a smaller start, and the first download.
+## What comes next
+
+**A first draft of your answer, written on your Mac.** You will press Draft Reply and change what you like. No AI company will read your mail, because the model runs on your own Mac. There is no account to make, no key to paste and no MCP server. This is what we work on next, and it is not in the app yet.
+
+- Apple Intelligence comes first. Where Apple's model knows the language of the mail, there is nothing to download.
+- Mailwoot will notice the language by itself. If Apple's model does not know it, you can download Qwen once, an open model of 1.2 or 2.6 GB.
+- It writes drafts and never sends one by itself. Until you use it, it downloads nothing and takes no memory.
+
+**Also on the way:** Outlook, iCloud, Yahoo and other mail over IMAP, copying a verification code from the notification, a reminder when nobody answers, calendar invitations, rules, and bringing in mail from other apps. So are the race against whole apps, a smaller start, and the first download.
 
 ## Take a number and make it smaller
 
@@ -200,8 +228,8 @@ Every change here is judged by a figure, so it is easy to see whether yours is a
 | --- | --- | --- | --- |
 | Building the word index | 13.3 s for 230,000 mails | [`words.rs`](engine/src/words.rs) | Join its files on several cores |
 | Memory of the program with its window open | 63 MB | [`header.rs`](mac/src/header.rs) | The buttons and the search field in the toolbar take 8.5 MB and 0.06 s of the start. An empty toolbar costs nothing, so draw them ourselves |
-| From a click to the next mail | 18.3 ms | [`tiles.rs`](mac/src/tiles.rs) | Half of it is drawing on one core. Draw the bands of a mail on several |
-| Going to another folder | 8.1 ms | [`sidebar.rs`](mac/src/sidebar.rs) | Draw only the lines that changed |
+| From a click to the next mail | 19.3 ms | [`tiles.rs`](mac/src/tiles.rs) | Half of it is drawing on one core. Draw the bands of a mail on several |
+| Going to another folder | 8.4 ms | [`sidebar.rs`](mac/src/sidebar.rs) | Draw only the lines that changed |
 | Memory of the list index | 6.6 MB for 100,000 mails | [`index.rs`](engine/src/index.rs) | Read it straight from the file |
 | Mails we hand to WebKit | right-to-left text | [`page`](engine/src/page) | Order the words of a line in both directions |
 

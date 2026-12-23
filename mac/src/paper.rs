@@ -127,12 +127,13 @@ fn corner(t: &Theme, part: &Part, wide: f64, y: f64) -> Corner {
     Corner { more, images, block, leave, reply: rect(x - 44.0, y + 1.0, 28.0, 28.0) }
 }
 
-/// The warning about a sender: its ground without the lines of its text, its button, and the room for the text.
+/// The warning about a sender: its ground, its button, and the room for the text.
 fn warned(t: &Theme, warning: &Warning, wide: f64, y: f64) -> (CGRect, Option<CGRect>, f64) {
-    let area = rect(SIDE, y, wide - 2.0 * SIDE, 46.0);
-    let w = t.label.width(TRUST) + 26.0;
-    let trust = warning.excused.then(|| rect(SIDE + area.size.width - w - 12.0, y + 11.0, w, 28.0));
-    (area, trust, (area.size.width - 48.0 - trust.map_or(16.0, |area| area.size.width + 28.0)).max(100.0))
+    let (across, w) = (wide - 2.0 * SIDE, t.label.width(TRUST) + 26.0);
+    let room = (across - 48.0 - if warning.excused { w + 28.0 } else { 16.0 }).max(100.0);
+    let high = 46.0 + 20.0 * Pen::lines(&t.note, &warning.text, room) as f64;
+    let trust = warning.excused.then(|| rect(SIDE + across - w - 14.0, y + (high - 28.0) / 2.0, w, 28.0));
+    (rect(SIDE, y, across, high), trust, room)
 }
 
 /// How much room the names of a mail have beside its time.
@@ -693,9 +694,9 @@ impl Paper {
                     }
                     part.warn = 0.0;
                     if let Some(warning) = &part.letter.warning {
-                        let (area, trust, room) = warned(t, warning, wide, y + part.head);
+                        let (area, trust, _) = warned(t, warning, wide, y + part.head);
                         press.extend(trust.map(|area| (area, Press::Trust(id))));
-                        part.warn = area.size.height + 20.0 * Pen::lines(&t.note, &warning.text, room) as f64 + 16.0;
+                        part.warn = area.size.height + 16.0;
                         part.head += part.warn;
                     }
                 });
@@ -1152,14 +1153,14 @@ impl Paper {
                 if let Some(warning) = &letter.warning {
                     let top = y + part.head - part.warn;
                     let (area, trust, room) = warned(t, warning, wide, top);
-                    pen.round(rect(area.origin.x, top, area.size.width, part.warn - 16.0), 12.0, &t.warn);
+                    pen.round(area, 12.0, &t.warn);
                     pen.icon(&t.icons.warning, SIDE + 14.0, top + 12.0, 22.0, if warning.strong { &t.draft } else { &t.flagged });
                     pen.text(&t.strong, &t.text, &warning.title, SIDE + 48.0, top + 12.0, 20.0, room);
                     pen.paragraph(&t.note, &t.text, &warning.text, SIDE + 48.0, top + 33.0, 20.0, room, 100);
                     if let Some((area, n)) = trust.zip(place(Press::Trust(letter.id))) {
                         pen.round(area, 14.0, &t.field);
                         state.touch.draw(pen, t, n, area, 14.0);
-                        pen.text(&t.label, &t.accent, TRUST, area.origin.x + 13.0, area.origin.y, area.size.height, area.size.width);
+                        pen.text(&t.label, &t.grey, TRUST, area.origin.x + 13.0, area.origin.y, area.size.height, area.size.width);
                     }
                 }
                 pen.text_right(&t.note, &t.grey, &letter.time, corner.reply.origin.x - 16.0, y + 5.0, 20.0);
@@ -1167,7 +1168,7 @@ impl Paper {
                 let name = pen.text(&t.strong, &t.text, &letter.from, left, y + 1.0, 20.0, room);
                 // A name says what its writer wants. Only the address tells where a mail comes from, and its end most of all, so the middle is cut.
                 if !letter.address.is_empty() && room - name > 80.0 {
-                    pen.middle(&t.note, &t.faint, &letter.address, left + name + 8.0, y + 1.0, 20.0, room - name - 8.0);
+                    pen.middle(&t.note, &t.grey, &letter.address, left + name + 8.0, y + 1.0, 20.0, room - name - 8.0);
                 }
                 match place(Press::To(at)) {
                     Some(n) => {

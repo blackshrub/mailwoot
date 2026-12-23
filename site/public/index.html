@@ -4,12 +4,12 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Mailwoot, a Gmail app for the Mac</title>
-<meta name="description" content="Mailwoot puts all your Gmail accounts in one Mac window. It is written in Rust, with its own engines to draw, search and list mail, and it is open source.">
+<meta name="description" content="Mailwoot puts all your Gmail accounts in one Mac window and warns you when a sender is not who they say they are. Open source, with its own engines to draw, search and list mail.">
 <link rel="canonical" href="https://mailwoot.com/">
 <link rel="icon" href="/icon.png">
 <link rel="apple-touch-icon" href="/logo-512.png">
 <meta property="og:title" content="Mailwoot, a Gmail app for the Mac">
-<meta property="og:description" content="All your Gmail accounts in one Mac window, with its own engines to draw, search and list mail.">
+<meta property="og:description" content="All your Gmail accounts in one fast Mac window, with a warning when a sender is not who they say they are.">
 <meta property="og:url" content="https://mailwoot.com/">
 <meta property="og:type" content="website">
 <meta property="og:image" content="https://mailwoot.com/img/share.jpg">
@@ -24,11 +24,11 @@
 <header class="flap">
 <div class="in top">
 <a class="name" href="/"><img src="/icon.png" width="44" height="44" alt="">Mailwoot</a>
-<nav aria-label="Main"><a href="#gmail">Your Gmail</a><a href="/privacy/">Privacy</a><a href="https://github.com/blackshrub/mailwoot">GitHub</a></nav>
+<nav aria-label="Main"><a href="#safety">Safety</a><a href="#gmail">Your Gmail</a><a href="/privacy/">Privacy</a><a href="https://github.com/blackshrub/mailwoot">GitHub</a></nav>
 </div>
 <div class="in say">
 <h1>The Fastest &amp; Most <span>Resource-Efficient</span> macOS Mail Client Ever Made</h1>
-<p>Mailwoot is a Gmail app for the Mac. It puts all your accounts in one window, and the next mail is laid out before you click it.</p>
+<p>Mailwoot is a Gmail app for the Mac. It puts all your accounts in one window, opens a mail as you click it, and warns you when a sender is not who they say they are.</p>
 <a class="go" href="https://github.com/blackshrub/mailwoot">See the code on GitHub</a>
 <p class="small">There is no download yet. The first one will be for Macs with Apple silicon and macOS 14 or newer. <a href="#numbers">What we raced, and what we still have to</a></p>
 </div>
@@ -60,6 +60,30 @@
 <p>From the HTML of a mail to its finished layout. Each time is the median of 125 public newsletters and receipts, all on the same machine. In Mailwoot, all 125 look as they do in WebKit, the engine behind Apple Mail.</p>
 <button class="again" id="again" type="button">Run it again</button>
 </div>
+</div>
+</section>
+
+<section class="guard in" id="safety">
+<h2>One of these addresses is not ours</h2>
+<div class="pair" id="pair">
+<button type="button" data-is="ours">hello@mailwoot.com</button>
+<button type="button" data-is="false">hello@mailw<b>оо</b>t.com</button>
+</div>
+<p class="told" id="told" role="status">The second one. Both letters o in its name are Cyrillic, so it leads to somebody else. You cannot see that. Mailwoot can, and says so above the mail.</p>
+<div class="looks">
+<h3>It looks at every sender for you</h3>
+<p>The address always stands beside the name. A mail that pretends gets a warning above its text, with the reason. There is nothing to set up.</p>
+</div>
+<picture class="shot"><source media="(max-width: 600px)" srcset="/img/warning-phone.webp" width="1322" height="808"><img src="/img/warning.webp" width="2118" height="808" loading="lazy" alt="An invented mail from PayPal Support, help@paypa1.example. Above its text stands: This may be a fake sender. The address ends in paypa1.example. It looks like PayPal, but it belongs to somebody else."></picture>
+<dl class="catch">
+<div><dt>Addresses that look right</dt><dd>A digit in place of a letter, r and n in place of m, or a letter of another alphabet.</dd></div>
+<div><dt>Names that are borrowed</dt><dd>The name is that of a bank, a shop or somebody you know, and the address belongs to a stranger.</dd></div>
+<div><dt>Logos that are borrowed</dt><dd>The picture at the top names a company that the mail does not come from.</dd></div>
+<div><dt>Addresses that are borrowed</dt><dd>Gmail could not confirm that the mail comes from the place it names.</dd></div>
+</dl>
+<div class="learns">
+<h3>It learns who is who from your own mail</h3>
+<p>A list of well-known companies is always out of date, and your school or your dentist was never on it. So Mailwoot starts with a short list and then goes by your mail. After about ten mails from one place it knows who that is, and it tells you when somebody else writes under that name. What it learns stays on your Mac.</p>
 </div>
 </section>
 
@@ -95,6 +119,31 @@
 </div>
 </section>
 
+<section class="next" id="next">
+<div class="in">
+<p class="when">Coming next, not in the app yet</p>
+<h2>A first draft of your answer, written on your Mac</h2>
+<p class="lead">You will press Draft Reply, and change what you like. No AI company will read your mail, because the model runs on the Mac in front of you. Mailwoot will write drafts and never send one by itself.</p>
+<dl class="catch">
+<div><dt>Nothing to connect</dt><dd>No account with an AI service, no key to paste and no MCP server. It will work without internet too.</dd></div>
+<div><dt>Apple Intelligence first</dt><dd>Where Apple’s model knows the language of the mail, macOS already has all that is needed.</dd></div>
+<div><dt>Qwen for other languages</dt><dd>Mailwoot will notice the language by itself. If Apple’s model does not know it, you can download Qwen, an open model of 1.2 or 2.6 GB, once.</dd></div>
+<div><dt>Yours to leave out</dt><dd>Until you use it, it downloads nothing and takes no memory.</dd></div>
+</dl>
+<div class="also">
+<h3>Also on the way</h3>
+<ul>
+<li>Outlook, iCloud, Yahoo and other mail</li>
+<li>Copying a code from the notification</li>
+<li>A reminder when nobody answers</li>
+<li>Answering calendar invitations</li>
+<li>Rules that sort your mail</li>
+<li>Bringing in mail from other apps</li>
+</ul>
+</div>
+</div>
+</section>
+
 <section class="numbers in" id="numbers">
 <div><h2>The numbers so far</h2>
 <p>Our engines were raced against the ones in other mail apps, on the same mail and the same machine, and came first each time. Whole apps have not been raced yet, so the line at the top still has that test ahead of it. The result will be here, whoever wins.</p>
@@ -103,7 +152,7 @@
 <tbody>
 <tr><th scope="row">Memory with the window open, after 60 mails</th><td>63 MB</td></tr>
 <tr><th scope="row">Memory with the window closed</th><td>22 MB</td></tr>
-<tr><th scope="row">From a click to the next mail</th><td>18.3 ms</td></tr>
+<tr><th scope="row">From a click to the next mail</th><td>19.3 ms</td></tr>
 <tr><th scope="row">From a key in the search field to the new list</th><td>3.9 ms</td></tr>
 <tr><th scope="row">From the start to the first picture</th><td>0.29 s</td></tr>
 <tr class="open"><th scope="row">Against Apple Mail, Mimestream, Edison Mail, Flectar and Hyperbox</th><td>not raced yet</td></tr>
@@ -149,6 +198,17 @@ function run() {
   requestAnimationFrame(tick);
 }
 document.getElementById("again").addEventListener("click", run);
+
+// Without this script the answer simply stands there.
+const pair = document.getElementById("pair"), told = document.getElementById("told"), answer = told.textContent;
+pair.classList.add("asks");
+told.textContent = "Press the one that you think is false.";
+pair.addEventListener("click", event => {
+  const chosen = event.target.closest("button");
+  if (!chosen) return;
+  pair.classList.remove("asks");
+  told.textContent = chosen.dataset.is === "false" ? answer.replace("The second one.", "Well spotted.") : answer.replace("The second one.", "That one is ours. The other is false.").replace("its name", "that name");
+});
 new IntersectionObserver((seen, watch) => {
   if (seen.some(one => one.isIntersecting)) { watch.disconnect(); run(); }
 }, { threshold: .5 }).observe(lanes);
