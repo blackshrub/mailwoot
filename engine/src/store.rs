@@ -44,6 +44,8 @@ pub struct New {
     pub body: Option<String>,
     /// How to leave the list that it came from, as `leave::kept` gives it.
     pub leave: String,
+    /// The mail service found that it does not come from the place that its sender names.
+    pub unproven: bool,
 }
 
 pub struct Store(pub(crate) Connection);
@@ -133,9 +135,11 @@ const TABLES: &str = "
     CREATE TABLE later (mail INTEGER PRIMARY KEY REFERENCES mails (id) ON DELETE CASCADE, until INTEGER NOT NULL);
     -- How to leave the list that a mail came from.
     CREATE TABLE leave (mail INTEGER PRIMARY KEY REFERENCES mails (id) ON DELETE CASCADE, how TEXT NOT NULL);
+    -- Mails that do not come from the place that their sender names, as the mail service found.
+    CREATE TABLE unproven (mail INTEGER PRIMARY KEY REFERENCES mails (id) ON DELETE CASCADE);
     -- Mails whose words are not safely in the word index yet.
     CREATE TABLE unread_words (mail INTEGER PRIMARY KEY REFERENCES mails (id) ON DELETE CASCADE);
-    PRAGMA user_version = 3;";
+    PRAGMA user_version = 4;";
 
 /// From the first version to the second: mails that are still being written.
 const DRAFTS: &str = "ALTER TABLE outbox ADD COLUMN wish INTEGER NOT NULL DEFAULT 0;
@@ -148,6 +152,10 @@ const LATER: &str = "CREATE TABLE later (mail INTEGER PRIMARY KEY REFERENCES mai
     CREATE TABLE leave (mail INTEGER PRIMARY KEY REFERENCES mails (id) ON DELETE CASCADE, how TEXT NOT NULL);
     PRAGMA user_version = 3;";
 
+/// To the fourth: senders that could not be confirmed.
+const UNPROVEN: &str = "CREATE TABLE unproven (mail INTEGER PRIMARY KEY REFERENCES mails (id) ON DELETE CASCADE);
+    PRAGMA user_version = 4;";
+
 /// Mails that a search found are fetched after new mail, which has far lower ranks, and before all others.
 const WANTED: i64 = 1_000_000;
 
@@ -157,9 +165,10 @@ impl Store {
         db.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON; PRAGMA mmap_size = 268435456;")?;
         match db.pragma_query_value(None, "user_version", |row| row.get(0))? {
             0 => db.execute_batch(&format!("BEGIN; {TABLES} COMMIT;"))?,
-            1 => db.execute_batch(&format!("BEGIN; {DRAFTS} {LATER} COMMIT;"))?,
-            2 => db.execute_batch(&format!("BEGIN; {LATER} COMMIT;"))?,
-            3 => {}
+            1 => db.execute_batch(&format!("BEGIN; {DRAFTS} {LATER} {UNPROVEN} COMMIT;"))?,
+            2 => db.execute_batch(&format!("BEGIN; {LATER} {UNPROVEN} COMMIT;"))?,
+            3 => db.execute_batch(&format!("BEGIN; {UNPROVEN} COMMIT;"))?,
+            4 => {}
             newer => return Err(rusqlite::Error::IntegralValueOutOfRange(0, newer)),
         }
         Ok(Self(db))
@@ -262,6 +271,16 @@ impl Store {
     }
 
     /// Account, conversation, date and flags of a mail, without its labels.
+    /// Whom the person wrote to and who writes to them, for `doubt::Known`.
+    pub fn friends(&self) -> Result<Vec<Person>> {
+        let mut all = self.0.prepare("SELECT address, name, sent, received, last FROM people WHERE sent > 0 OR received > 2")?;
+        all.query_map([], |row| Ok(Person { address: row.get(0)?, name: row.get(1)?, sent: row.get(2)?, received: row.get(3)?, last: row.get(4)? }))?.collect()
+    }
+
+    pub fn is_unproven(&self, mail: u32) -> bool {
+        self.0.prepare_cached("SELECT 1 FROM unproven WHERE mail = ?").and_then(|mut find| find.exists([mail])).unwrap_or(false)
+    }
+
     pub fn mail(&self, mail: u32) -> Result<Mail> {
         self.0.prepare_cached("SELECT id, account, thread, date, flags FROM mails WHERE id = ?")?.query_row([mail], |row| {
             Ok(Mail { id: row.get(0)?, account: row.get(1)?, thread: row.get::<_, i64>(2)?.cast_unsigned(), date: row.get(3)?, flags: row.get(4)?, labels: vec![] })
@@ -369,6 +388,9 @@ pub(crate) fn add(step: &Transaction, new: &mut New) -> Result<bool> {
     if !new.leave.is_empty() {
         step.prepare_cached("INSERT INTO leave VALUES (?, ?)")?.execute(params![m.id, new.leave])?;
     }
+    if new.unproven {
+        step.prepare_cached("INSERT INTO unproven VALUES (?)")?.execute([m.id])?;
+    }
     step.prepare_cached("INSERT INTO unread_words VALUES (?)")?.execute([m.id])?;
     if m.flags & (DRAFT | SPAM | TRASH) == 0 {
         let sent = m.flags & SENT != 0;
@@ -378,7 +400,8 @@ pub(crate) fn add(step: &Transaction, new: &mut New) -> Result<bool> {
              sent = sent + excluded.sent, received = received + excluded.received, last = max(last, excluded.last)",
         )?;
         for (name, address) in addresses(if sent { &h.to } else { &h.from }) {
-            person.execute(params![address, name, sent, !sent, m.date])?;
+            // Whoever borrows an address does not make it better known.
+            person.execute(params![address, name, sent, !sent && !new.unproven, m.date])?;
         }
     }
     Ok(true)
@@ -413,7 +436,7 @@ mod tests {
 
     fn new(gmail: u64, subject: &str, body: &str) -> New {
         let mail = Mail { id: 0, account: 2, thread: u64::MAX - gmail / 2, date: 1000 + (gmail % 100) as u32, flags: INBOX | UNREAD, labels: vec![4, 9] };
-        New { gmail, mail, history: 0, head: Head { subject: subject.into(), from: if gmail < 9 { "Shop <Shop@mail.example>" } else { "" }.into(), ..Head::default() }, body: Some(body.into()), leave: String::new() }
+        New { gmail, mail, history: 0, head: Head { subject: subject.into(), from: if gmail < 9 { "Shop <Shop@mail.example>" } else { "" }.into(), ..Head::default() }, body: Some(body.into()), leave: String::new(), unproven: false }
     }
 
     #[test]
@@ -474,6 +497,11 @@ mod tests {
         store.0.execute_batch("DELETE FROM outbox").unwrap();
         assert_eq!(store.forget(2).unwrap(), Some(vec![1, 2, 3]));
         assert!(store.head(2).is_err() && store.body(other[0].mail.id).unwrap().is_some());
+        // Whoever borrows an address stays marked, and does not count as somebody who writes.
+        let mut borrowed = [New { unproven: true, mail: Mail { account: 3, ..new(9, "", "").mail }, head: Head { from: "x@borrowed.example".into(), ..Head::default() }, ..new(9, "", "") }];
+        store.add(&mut borrowed).unwrap();
+        assert!(store.is_unproven(borrowed[0].mail.id) && !store.is_unproven(other[0].mail.id));
+        assert!(!store.friends().unwrap().iter().any(|one| one.address == "x@borrowed.example"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -482,7 +510,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("email-older-{}.db", std::process::id()));
         let store = Store::open(&path).unwrap();
         store.0.execute_batch("ALTER TABLE outbox DROP COLUMN wish; ALTER TABLE outbox DROP COLUMN version; ALTER TABLE outbox DROP COLUMN known; PRAGMA user_version = 1;
-            DROP TABLE later; DROP TABLE leave;
+            DROP TABLE later; DROP TABLE leave; DROP TABLE unproven;
             INSERT INTO outbox (account, after, marker, raw, thread) VALUES (1, 0, 'old@mail.example', x'41', '');").unwrap();
         drop(store);
         let mut store = Store::open(&path).unwrap();

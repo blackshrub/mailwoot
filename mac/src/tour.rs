@@ -151,7 +151,7 @@ fn sent(all: &Value) -> u64 {
 
 type Step = (&'static str, fn(), Good, Of);
 
-const STEPS: [Step; 36] = [
+const STEPS: [Step; 40] = [
     ("start", || (), Here(|| { let mut any = false; with_window(|w| any = w.list.len() > 10); any }), Main),
     ("a click opens a mail", || click(1, Held::empty()), Here(|| { let mut open = false; with_window(|w| open = reader::open_in(&w.window).is_some()); open }), Main),
     ("a flag with its key", || command("s"), Gmail(|before, now| have(now, "STARRED") != have(before, "STARRED")), Nothing),
@@ -180,6 +180,10 @@ const STEPS: [Step; 36] = [
     ("search ends", || with_window(|w| w.header.search("")), Here(|| { let mut any = false; with_window(|w| any = w.list.len() > 10); any }), Nothing),
     ("nobody fits", || with_window(|w| w.header.search("zzqqxx")), Here(crate::blank::is_shown), Main),
     ("search ends again", || with_window(|w| w.header.search("")), Here(|| !crate::blank::is_shown()), Nothing),
+    ("false senders found", || with_window(|w| w.header.search("limited")), Here(|| { let mut few = false; with_window(|w| few = (1..5).contains(&w.list.len())); few }), Nothing),
+    ("a false sender", || click(0, Held::empty()), Here(|| { let mut warns = false; reader::with_front(|reader| warns = reader.paper.warns()); warns }), Main),
+    ("a borrowed address", || { with_window(|w| w.header.search("new bank details")); std::thread::spawn(|| { std::thread::sleep(Duration::from_millis(400)); there(|| click(0, Held::empty())); }); }, Here(|| { let mut warns = false; reader::with_front(|reader| warns = reader.paper.warns()); warns }), Main),
+    ("honest mail again", || with_window(|w| w.header.search("")), Here(|| !crate::blank::is_shown()), Nothing),
     ("an empty place", || with_window(|w| w.places.choose(Place { account: None, folder: Folder::Snoozed })), Here(crate::blank::is_shown), Main),
     ("back in the Inbox", || with_window(|w| w.places.choose(START)), Here(|| !crate::blank::is_shown()), Nothing),
     ("check for mail", || keys::run(What::Refresh), Here(|| { let mut told = false; with_window(|w| told = w.window.subtitle().to_string().contains("Updated")); told }), Main),

@@ -72,7 +72,7 @@ macro_rules! icons {
 icons! {
     pencil "pencil" "pencil"  clip "attachments" "paperclip"
     pdf "attachment-pdf" "doc.richtext"  doc "attachment-doc" "doc.text"  sheet "attachment-xls" "tablecells"
-    picture "attachment-img" "photo"  other "attachment-other" "doc"  spam "junk" "exclamationmark.octagon"
+    picture "attachment-img" "photo"  other "attachment-other" "doc"  spam "junk" "exclamationmark.octagon"  warning "junk" "exclamationmark.triangle.fill"
     unread "unread" "envelope.badge"  trash "trash" "trash"  more "more" "ellipsis"
     popout "popout" "arrow.up.forward.square"  inbox "inbox" "tray"  today "today" "calendar"
     flag "flag" "flag"  pin "pin" "pin"  snoozed "snoozed" "clock"

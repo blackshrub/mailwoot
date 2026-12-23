@@ -4,16 +4,18 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, RwLock};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
 use dispatch2::DispatchQueue;
 use engine::changes::Action;
+use engine::doubt::{Doubt, Known};
 use engine::first;
 use engine::google::Google;
 use engine::heights::Heights;
-use engine::index::{BACK, DRAFT, INBOX, Mail, PINNED, Row, SPAM, TRASH, UNREAD, place_of};
+use engine::index::{BACK, DRAFT, INBOX, Mail, PINNED, Row, SENT, SPAM, TRASH, UNREAD, place_of};
 use engine::leave::{self, Leave};
 use engine::line::{Line, line};
 use engine::names::{picture, shown};
@@ -123,6 +125,8 @@ pub struct Mails {
 pub struct Letter {
     pub id: u32,
     pub from: String,
+    /// Its address, unless that is what `from` says already.
+    pub address: String,
     /// "To: Me, Budi".
     pub to: String,
     pub time: String,
@@ -141,7 +145,42 @@ pub struct Letter {
     pub draft: bool,
     /// An answer could go to more people than one.
     pub several: bool,
+    pub warning: Option<Warning>,
 }
+
+/// Why the sender may be somebody else than it seems.
+#[derive(Clone)]
+pub struct Warning {
+    pub title: String,
+    pub text: String,
+    /// It looks made to deceive, so its pictures stay away until they are asked for. Fetching them would tell the sender that somebody reads.
+    pub strong: bool,
+    /// The person may say that this address is right. Not when the address itself may be borrowed.
+    pub excused: bool,
+}
+
+impl Warning {
+    fn new(doubt: Doubt) -> Self {
+        const FAKE: &str = "This may be a fake sender";
+        let (strong, excused) = (!matches!(doubt, Doubt::OtherAddress { .. } | Doubt::OtherPlace { .. } | Doubt::Private { .. } | Doubt::Unproven { .. }), !matches!(doubt, Doubt::Unproven { .. }));
+        let (title, text) = match doubt {
+            Doubt::Imitates { place, real } => (FAKE.into(), format!("The address ends in {place}. It looks like {real}, but it belongs to somebody else.")),
+            Doubt::Mixed { place } => (FAKE.into(), format!("The address ends in {place}. It mixes letters of different alphabets that look the same.")),
+            Doubt::SaysOther { said, from } => (FAKE.into(), format!("The name shows {said}, but the message comes from {from}.")),
+            Doubt::NotFrom { company, place } => (format!("This is probably not {company}"), format!("The name says {company}, but the address ends in {place}.")),
+            Doubt::OtherAddress { name, known, from } => (format!("You know {name} by another address"), format!("You write to {known}. This message comes from {from}.")),
+            Doubt::OtherPlace { name, known, place } => (format!("{name} usually writes from another address"), format!("Its messages came from {known} until now. This one comes from {place}. Be careful if you did not expect it.")),
+            Doubt::Shows { company, place } => (format!("This is probably not {company}"), format!("The message shows the logo of {company}, but it comes from {place}.")),
+            Doubt::Private { name, place } => ("A company with a private address".into(), format!("Anybody can make an address at {place} and call it {name}. Banks and large companies write from their own.")),
+            Doubt::Unproven { place } => ("The sender could not be confirmed".into(), format!("Gmail could not confirm that this message comes from {place}. Be careful with links and with requests for money.")),
+        };
+        Self { title, text, strong, excused }
+    }
+}
+
+/// Who is who in this person's mail, and when that was read.
+static KNOWN: RwLock<Option<(Instant, Arc<Known>)>> = RwLock::new(None);
+static KNOWING: AtomicBool = AtomicBool::new(false);
 
 /// Stands for the Inbox among the numbers of the labels.
 pub const INBOX_TAG: u32 = u32::MAX;
@@ -359,10 +398,57 @@ impl Mails {
         Some((shown(&name, &address, false, about.account, &self.accounts.borrow()), head.subject, head.preview))
     }
 
+    /// Whether a mail was made to look like one of somebody else.
+    pub fn is_fake(&self, mail: u32) -> bool {
+        let (Ok(head), Ok(about)) = (self.store.head(mail), self.store.mail(mail)) else { return false };
+        let (name, address) = addresses(&head.from).into_iter().next().unwrap_or_default();
+        self.warning(&self.known(), &about, &name, &address).is_some_and(|warning| warning.strong)
+    }
+
     /// The account of a mail, and all mails of its conversation.
     pub fn conversation(&self, mail: u32) -> Option<(u16, Vec<u32>)> {
         let mails = self.store.conversation(mail).ok()?;
         Some((mails.first()?.0.account, mails.iter().map(|(mail, _)| mail.id).collect()))
+    }
+
+    /// Reads again who is who in the person's mail, beside everything else.
+    pub fn know(&self) {
+        if KNOWING.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        let own: Vec<String> = self.accounts.borrow().iter().map(|own| own.address.clone()).collect();
+        let file = self.dir.join("mail.db");
+        std::thread::spawn(move || {
+            if let Ok(friends) = Store::open(&file).and_then(|store| store.friends()) {
+                let known = Arc::new(Known::new(&friends, &own));
+                KNOWN.write().unwrap_or_else(|broken| broken.into_inner()).replace((Instant::now(), known));
+            }
+            KNOWING.store(false, Ordering::Relaxed);
+        });
+    }
+
+    /// What was read before, which is read again after a while.
+    fn known(&self) -> Arc<Known> {
+        let now = KNOWN.read().unwrap_or_else(|broken| broken.into_inner()).clone();
+        if now.as_ref().is_none_or(|(since, _)| since.elapsed() > Duration::from_secs(600)) {
+            self.know();
+        }
+        now.map(|(_, known)| known).unwrap_or_default()
+    }
+
+    fn warning(&self, known: &Known, mail: &Mail, name: &str, address: &str) -> Option<Warning> {
+        if mail.flags & (SENT | DRAFT) != 0 {
+            return None;
+        }
+        let failed = self.store.is_unproven(mail.id);
+        // Its owner is known, and still somebody else could write in its name.
+        let trusted = settings::with(|settings| settings.trusted.iter().any(|one| one.eq_ignore_ascii_case(address)));
+        let doubt = match known.doubt(if trusted { "" } else { name }, address, failed) {
+            // What the text shows weighs more than an address that could not be confirmed.
+            None | Some(Doubt::Private { .. }) if !trusted && known.is_stranger(address) => known.shows(&self.body(mail.id), address).or_else(|| known.doubt(name, address, failed)),
+            doubt => doubt,
+        };
+        doubt.map(Warning::new).filter(|warning| !trusted || !warning.excused)
     }
 
     /// The conversation of a mail. What lies in Trash or Spam is only in it when the mail itself does, or when `all` of it is wanted.
@@ -374,13 +460,16 @@ impl Mails {
         let subject = found.first().map(|(_, head)| head.subject.clone()).unwrap_or_default();
         let shown_ones = found.iter().filter(|(one, _)| all || aside(one) == here).count();
         let (images, down) = settings::with(|settings| (settings.autoload_images, settings.newest_first));
+        let known = self.known();
         let mut mails: Vec<_> = found.iter().filter(|(one, _)| all || aside(one) == here).map(|(one, head)| {
             let (name, address) = addresses(&head.from).into_iter().next().unwrap_or_default();
             let (letter, disc) = picture(&name, &address);
             let to: Vec<String> = addresses(&head.to).iter().map(|(name, address)| shown(name, address, false, one.account, &accounts)).collect();
+            let warning = self.warning(&known, one, &name, &address);
             Letter {
                 id: one.id,
                 from: shown(&name, &address, false, one.account, &accounts),
+                address: if name.is_empty() || name.eq_ignore_ascii_case(&address) || one.flags & (SENT | DRAFT) != 0 { String::new() } else { address.clone() },
                 to: format!("To: {}", to.join(", ")),
                 time: when::in_mail(one.date, now),
                 short: when::in_list(one.date, now),
@@ -398,7 +487,8 @@ impl Mails {
                     others.dedup();
                     others.len() > 1
                 },
-                outside: images && one.flags & SPAM == 0,
+                outside: images && one.flags & SPAM == 0 && warning.as_ref().is_none_or(|warning| !warning.strong),
+                warning,
             }
         }).collect();
         if down {

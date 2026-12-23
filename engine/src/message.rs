@@ -267,6 +267,8 @@ impl Message<'_> {
             head: Head { from: line("From"), to: to.join(", "), subject: line("Subject"), preview: preview.join(" "), files: files.join("\n") },
             body: Some(body),
             leave: crate::leave::kept(self.payload.header("List-Unsubscribe"), self.payload.header("List-Unsubscribe-Post")),
+            // The first of these headers is from the mail service itself. Whatever stands below it may have come with the mail.
+            unproven: crate::doubt::failed(self.payload.header("Authentication-Results"), self.payload.header("List-Id")),
         })
     }
 }
@@ -310,7 +312,7 @@ mod tests {
         let json = format!(
             r#"{{"id":"18f","threadId":"18e","labelIds":["INBOX"],"historyId":"77","internalDate":"1797897600123","snippet":"Hello &amp; greetings","new":1,
             "payload":{{"mimeType":"multipart/mixed","headers":[{{"name":"SUBJECT","value":"Trial"}},{{"name":"From","value":"A <a@b.example>"}},{{"name":"to","value":"c@d.example"}},
-            {{"name":"Cc","value":"e@f.example"}}],"parts":[{{"mimeType":"multipart/alternative","parts":[{},{}]}},{},{},{}]}}}}"#,
+            {{"name":"Cc","value":"e@f.example"}},{{"name":"Authentication-Results","value":"mx.google.com; dmarc=fail (p=NONE)"}},{{"name":"Authentication-Results","value":"x; dmarc=pass"}}],"parts":[{{"mimeType":"multipart/alternative","parts":[{},{}]}},{},{},{}]}}}}"#,
             part("text/plain", "", "", b"polos"),
             part("text/html", "", r#"{"name":"Content-Type","value":"text/html; charset=\"windows-1252\"; x=1"}"#, b"<p>caf\xe9</p>"),
             part("image/png", "logo.png", r#"{"name":"Content-ID","value":"<x>"}"#, b""),
@@ -319,6 +321,7 @@ mod tests {
         );
         let message: Message = serde_json::from_str(&json).unwrap();
         let new = message.read(3, 8, vec![5]).unwrap();
+        assert!(new.unproven);
         assert_eq!((new.gmail, new.mail.thread, new.history, new.mail.date, new.mail.flags), (0x18f, 0x18e, 77, 1_797_897_600, 8 | FILES));
         assert_eq!(new.head, Head { from: "A <a@b.example>".into(), to: "c@d.example, e@f.example".into(), subject: "Trial".into(), preview: "Hello & greetings".into(), files: "Price.pdf".into() });
         assert_eq!(new.body.unwrap(), "<p>café</p>");

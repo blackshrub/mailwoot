@@ -52,7 +52,7 @@ pub fn addresses(line: &str) -> Vec<(String, String)> {
 }
 
 /// Nobody writes to these.
-fn is_machine(address: &str) -> bool {
+pub(crate) fn is_machine(address: &str) -> bool {
     let name: String = address.split('@').next().unwrap_or_default().chars().filter(|c| c.is_ascii_alphanumeric()).collect();
     ["noreply", "donotreply", "mailerdaemon", "bounce", "unsubscribe"].iter().any(|machine| name.contains(machine))
 }

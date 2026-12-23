@@ -92,6 +92,7 @@ fn next() {
         crate::with_mails(|mails| {
             if let Some((from, subject, preview)) = mails.brief(mail) {
                 let (subtitle, body) = if subject.is_empty() { (preview, String::new()) } else { (subject, preview) };
+                let from = if mails.is_fake(mail) { format!("Possibly fake: {from}") } else { from };
                 show(&mail.to_string(), &from, &subtitle, &body);
             }
         });

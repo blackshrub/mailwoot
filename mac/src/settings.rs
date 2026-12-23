@@ -52,6 +52,8 @@ pub struct Settings {
     pub templates: Vec<Text>,
     /// Addresses, or `@` and a domain, with the second from which on their mail goes to Trash.
     pub blocked: Vec<(String, u32)>,
+    /// Addresses that look like somebody else's, and that the person knows to be right.
+    pub trusted: Vec<String>,
     /// The person's own keys, by the name of the command.
     pub keys: BTreeMap<String, String>,
 
@@ -134,6 +136,7 @@ impl Default for Settings {
             signatures: vec![],
             templates: vec![],
             blocked: vec![],
+            trusted: vec![],
             keys: BTreeMap::new(),
             default_account: String::new(),
             reply_all: true,

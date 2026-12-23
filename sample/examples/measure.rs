@@ -2,8 +2,10 @@
 use std::path::Path;
 use std::time::Instant;
 
+use engine::doubt::Known;
 use engine::index::{Filter, INBOX, UNREAD};
 use engine::line::line;
+use engine::people::addresses;
 use engine::place::Folder;
 use engine::query::{Context, search};
 use engine::store::{Account, Store};
@@ -68,6 +70,10 @@ fn main() {
     println!("open the files {:.1} ms", ms(t));
     spread("load the list of all mails", five(|| store.load().unwrap()));
     spread("load the people", five(|| store.people().unwrap()));
+    let known = Known::new(&store.friends().unwrap(), &[]);
+    spread("learn who is who", five(|| Known::new(&store.friends().unwrap(), &[])));
+    let senders = ["Ana Reyes <ana@studio.example>", "PayPal <x@paypa1.example>", "Shop <no-reply@shop.example>"].map(|line| addresses(line).remove(0));
+    spread("judge 1,000 senders", five(|| (0..1000).filter(|n| known.doubt(&senders[n % 3].0, &senders[n % 3].1, false).is_some()).count()));
     let mut index = store.load().unwrap();
     let people = store.people().unwrap();
     println!("memory after loading: {}", memory());

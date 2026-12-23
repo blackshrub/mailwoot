@@ -523,7 +523,10 @@ fn take_answer(wait: Duration) -> bool {
             settings::with(|settings| settings.dress(&mut accounts));
             LOST.with_borrow_mut(|lost| lost.retain(|address| accounts.iter().any(|own| own.address == *address)));
             let none = accounts.is_empty();
-            with_mails(|mails| *mails.accounts.borrow_mut() = accounts);
+            with_mails(|mails| {
+                *mails.accounts.borrow_mut() = accounts;
+                mails.know();
+            });
             // The last one was removed.
             with_window(|w| if none && w.window.isVisible() {
                 welcome::open();
@@ -1134,7 +1137,9 @@ fn show(mtm: MainThreadMarker) {
     });
     DispatchQueue::main().exec_async(|| {
         measure::mark("reader starts");
-        with_window(|w| w.reader.close(w.list.mail(0)));
+        // Whoever was quick has chosen a mail already.
+        with_window(|w| if w.list.meant().is_empty() { w.reader.close(w.list.mail(0)) });
+        with_mails(|mails| mails.know());
         measure::mark("reader made");
         with_window(|w| {
             w.header.late();

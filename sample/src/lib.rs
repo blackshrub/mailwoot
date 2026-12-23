@@ -85,6 +85,7 @@ pub fn mail(words: &corpus::Words, n: usize, now: u32) -> New {
             preview: PREVIEWS[mix(n, 3) % PREVIEWS.len()].into(),
             files,
         },
+        unproven: false,
         leave: if mine || !person.is_multiple_of(3) { String::new() } else { "1<https://list.example/leave>".into() },
         // The mails at the top are read by people, the others are there to be searched.
         body: Some(format!("{}<p>{}</p>", body(n, PEOPLE[person], subject), if n < 60 { String::new() } else { corpus::mail(words, n).body })),

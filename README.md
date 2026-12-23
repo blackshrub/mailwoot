@@ -60,15 +60,15 @@ It is young. It reads, writes, sorts and searches your mail today. There is no d
 | --- | --- |
 | **Memory with the window open**, after reading 60 mails | **63 MB** |
 | **Memory with the window closed**, once you work in another app for two minutes | **22 MB** |
-| From a click to the next mail on the screen | 20.5 ms |
-| From a click to a mail far down the list | 26.8 ms |
+| From a click to the next mail on the screen | 18.3 ms |
+| From a click to a mail far down the list | 24.7 ms |
 | From a key in the search field to the new list | 3.9 ms |
 | Pictures missed in 1,800 while scrolling at 120 Hz | 5 |
-| From the start to the first picture | 0.30 s |
+| From the start to the first picture | 0.29 s |
 
 How it gets there: on this screen macOS keeps eight bytes for each pixel that an app draws the usual way. We draw into surfaces of our own, cut so that a part of one colour takes nothing, black on white takes one byte and colour takes four. When you close the window, the app starts itself again without one, in a twentieth of a second, and stays the same app to macOS.
 
-These are the figures of 23 December 2026, with the new look of macOS 27, in a window of 1728 x 1084 points that shows newsletters with their pictures. An hour before, the same window took 84 MB. The buttons and the search field in the toolbar of macOS take 8.5 MB and 0.06 s of the start, and drawing takes half of a click, so those two are what we work on next.
+These are the figures of 23 December 2026, with the new look of macOS 27, in a window of 1728 x 1084 points that shows newsletters with their pictures. Earlier that day, the same window took 84 MB. The buttons and the search field in the toolbar of macOS take 8.5 MB and 0.06 s of the start, and drawing takes half of a click, so those two are what we work on next.
 
 The app measured itself, with invented mail and no connection to Gmail. The times are middle values. [How they were taken](docs/benchmarks.md#on-a-mac)
 
@@ -179,7 +179,9 @@ So the line rests on our engines so far. The figures under [On a Mac](#on-a-mac)
 
 - All your Gmail accounts in one list, with Unread, Spam, Trash and Sent across all of them
 - Whole conversations, with the pictures of the mail
-- Writing, answering and forwarding, with suggestions for recipients, files, pictures, signatures and templates
+- Writing, answering one person or everybody, and forwarding, with suggestions for recipients, files, pictures and templates
+- Signatures written as they will look, or as HTML with a preview beside it
+- Attachments that open with one click, and all of them saved with another
 - Drafts that are saved while you type, sending later, and a moment to take a sent mail back
 - Labels, pinning, and putting a mail off until later
 - Unsubscribe in one click that tells the sender, and blocking by sender or by domain
@@ -198,8 +200,8 @@ Every change here is judged by a figure, so it is easy to see whether yours is a
 | --- | --- | --- | --- |
 | Building the word index | 13.3 s for 230,000 mails | [`words.rs`](engine/src/words.rs) | Join its files on several cores |
 | Memory of the program with its window open | 63 MB | [`header.rs`](mac/src/header.rs) | The buttons and the search field in the toolbar take 8.5 MB and 0.06 s of the start. An empty toolbar costs nothing, so draw them ourselves |
-| From a click to the next mail | 20.5 ms | [`tiles.rs`](mac/src/tiles.rs) | Half of it is drawing on one core. Draw the bands of a mail on several |
-| Going to another folder | 5.9 ms | [`sidebar.rs`](mac/src/sidebar.rs) | Draw only the lines that changed |
+| From a click to the next mail | 18.3 ms | [`tiles.rs`](mac/src/tiles.rs) | Half of it is drawing on one core. Draw the bands of a mail on several |
+| Going to another folder | 8.1 ms | [`sidebar.rs`](mac/src/sidebar.rs) | Draw only the lines that changed |
 | Memory of the list index | 6.6 MB for 100,000 mails | [`index.rs`](engine/src/index.rs) | Read it straight from the file |
 | Mails we hand to WebKit | right-to-left text | [`page`](engine/src/page) | Order the words of a line in both directions |
 

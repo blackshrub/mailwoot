@@ -9,7 +9,7 @@ use engine::worker::Event;
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2::{AnyThread, MainThreadMarker, MainThreadOnly, define_class, msg_send};
-use objc2_app_kit::{NSEvent, NSResponder, NSView, NSWorkspace};
+use objc2_app_kit::{NSEvent, NSResponder, NSView};
 use objc2_foundation::{NSData, NSError, NSNumber, NSObject, NSObjectProtocol, NSRect, NSString, NSURLResponse};
 use objc2_web_kit::{
     WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate, WKNavigationType, WKScriptMessage, WKScriptMessageHandler, WKURLSchemeHandler,
@@ -30,12 +30,13 @@ define_class!(
     unsafe impl WKNavigationDelegate for Helper {
         /// Only the text that we hand over loads here. A link that the person clicks opens in the browser.
         #[unsafe(method(webView:decidePolicyForNavigationAction:decisionHandler:))]
-        fn may_go(&self, _web: &WKWebView, going: &WKNavigationAction, answer: &Block<dyn Fn(WKNavigationActionPolicy)>) {
+        fn may_go(&self, web: &WKWebView, going: &WKNavigationAction, answer: &Block<dyn Fn(WKNavigationActionPolicy)>) {
             // SAFETY: WebKit hands over a valid action.
             let (url, clicked) = unsafe { (going.request().URL(), going.navigationType() == WKNavigationType::LinkActivated) };
             let kind = url.as_ref().and_then(|url| url.scheme()).map(|kind| kind.to_string().to_lowercase()).unwrap_or_default();
             if let Some(url) = url.filter(|_| clicked && ["http", "https", "mailto"].contains(&&*kind)) {
-                NSWorkspace::sharedWorkspace().openURL(&url);
+                let address = url.absoluteString().map(|address| address.to_string()).unwrap_or_default();
+                crate::reader::of(web, |reader| reader.paper.follow_in_web(&address));
             }
             answer.call((if kind == "about" && !clicked { WKNavigationActionPolicy::Allow } else { WKNavigationActionPolicy::Cancel },));
         }

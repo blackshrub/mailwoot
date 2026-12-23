@@ -873,7 +873,7 @@ impl Prefs {
             form.say(&format!("{FIRST_NAME} becomes the first name of the person that the message goes to."), till - form.x);
         } else {
             let (raw, html) = (text.raw, text.html.clone());
-            press(form, form.x, form.y - 4.0, false, if raw { "Edit without HTML" } else { "Edit as HTML" }, move || {
+            press(form, form.x, form.y + 8.0, false, if raw { "Edit without HTML" } else { "Edit as HTML" }, move || {
                 let turn = move || {
                     set(|settings| if let Some(text) = settings.signatures.get_mut(open) { text.raw = !raw });
                     again();
@@ -885,7 +885,7 @@ impl Prefs {
                 }
                 turn();
             });
-            form.y += 44.0;
+            form.y += 56.0;
             form.small("Use this signature as the default for:");
             for own in crate::prefs::all() {
                 let on = now.accounts.get(&own.address).is_some_and(|mine| mine.signature == open + 1);

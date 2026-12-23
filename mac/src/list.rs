@@ -446,6 +446,12 @@ define_class!(
             self.point(None, false);
         }
 
+        /// A click that brings the window to the front opens the mail under it as well. What changes a mail takes a click of its own.
+        #[unsafe(method(acceptsFirstMouse:))]
+        fn first_mouse(&self, event: Option<&NSEvent>) -> bool {
+            event.and_then(|event| self.under(event)).is_some_and(|(_, part)| part == REST)
+        }
+
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self, event: &NSEvent) {
             let state = self.ivars();

@@ -83,6 +83,19 @@ impl Server {
                     gmail.keep_draft(id);
                 }
             }
+            // Two senders who are not who they say they are, among the honest ones.
+            let false_ones = [
+                ("PayPal Support <help@paypa1.example>", "Your account is limited", "Please confirm your account within a day.", "pass"),
+                ("Harbor Goods <orders@harborgoods.example>", "New bank details for invoice 0231", "From today on, please pay to the new account below.", "fail"),
+            ];
+            for (at, (from, subject, text, found)) in false_ones.into_iter().enumerate().filter(|_| n == 0) {
+                let html = format!("<p>Hello,</p><p>{text}</p><p><a href=\"https://login.elsewhere.example/\">Open your account</a></p>");
+                let letter = Letter { from: from.into(), to: address.clone(), subject: subject.into(), html, ..Letter::default() };
+                gmail.now = now - (30 + at as i64) * 3_600_000;
+                let mut raw = String::from_utf8(letter.raw(&format!("mail-false{at}.{address}"), (gmail.now / 1000) as u32)).expect("the engine writes text");
+                raw.insert_str(0, &format!("Authentication-Results: mx.google.com; dmarc={found} (p=NONE sp=NONE dis=NONE) header.from=mail.example\r\n"));
+                gmail.arrive(&["INBOX"], &raw, None);
+            }
             gmail.now = now;
             Account { gmail, token: 0, revoked: false, closed: false }
         });
@@ -316,7 +329,10 @@ mod tests {
         let (mut world, store, back, dir) = world("shown", Server::shown(2, 60, START), 2);
         world.pass(120_000);
         let all: Vec<(u32, engine::index::Mail)> = (1..200).filter_map(|id| Some((id, store.mail(id).ok()?))).collect();
-        assert_eq!(all.len(), 120);
+        // Sixty in each account, and two false ones. One of these did not come from the place that it names.
+        assert_eq!(all.len(), 122);
+        let unproven: Vec<u32> = all.iter().map(|(id, _)| *id).filter(|id| store.is_unproven(*id)).collect();
+        assert!(unproven.len() == 1 && store.head(unproven[0]).unwrap().from.contains("harborgoods"));
         assert!(all.iter().any(|(id, _)| store.leave(*id).unwrap().contains("leave@list.example")));
         assert!(store.labels(all[0].1.account).unwrap().iter().any(|label| label.2 == "Invoices"));
 

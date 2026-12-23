@@ -65,6 +65,11 @@ define_class!(
             self.ivars().touch.over(self, None);
         }
 
+        #[unsafe(method(acceptsFirstMouse:))]
+        fn first_mouse(&self, _event: Option<&NSEvent>) -> bool {
+            true
+        }
+
         /// As in every list of macOS the choice is made when the button goes down.
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self, event: &NSEvent) {

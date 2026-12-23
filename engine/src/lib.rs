@@ -4,6 +4,7 @@
 pub mod bits;
 pub mod changes;
 pub mod compose;
+pub mod doubt;
 pub mod first;
 pub mod google;
 mod hash;

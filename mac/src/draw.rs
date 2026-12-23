@@ -80,6 +80,8 @@ pub struct Theme {
     pub pill: Color,
     /// Behind the word that some mails of a conversation are not shown.
     pub band: Color,
+    /// Behind a warning.
+    pub warn: Color,
     pub flagged: Color,
     pub draft: Color,
     pub field: Color,
@@ -216,6 +218,7 @@ impl Theme {
             chosen_text,
             pill: veil(0.08, 0.14),
             band: rgba(accent_hex, if dark { 0.2 } else { 0.1 }),
+            warn: rgba(look[9].0, if dark { 0.22 } else { 0.13 }),
             flagged: orange,
             draft: red,
             field: veil(0.035, 0.05),

@@ -15,7 +15,7 @@ use crate::composer::{self, Start};
 use crate::deed::{self, Deed};
 use crate::draw::{Pen, Theme, rect, themed};
 use crate::files::{self, Want};
-use crate::mails::{INBOX_TAG, Letter, Tags, Talk};
+use crate::mails::{INBOX_TAG, Letter, Tags, Talk, Warning};
 use crate::pages::Page;
 use crate::reader;
 use crate::scenes::{self, Spot};
@@ -66,6 +66,8 @@ pub enum Press {
     Images(u32),
     Leave(u32),
     Block(u32),
+    /// The sender of this mail is who they say they are.
+    Trust(u32),
     /// A file of a mail, by its number there.
     File(u32, usize),
     Save(u32, usize),
@@ -87,6 +89,8 @@ struct Part {
     web: Option<f64>,
     /// From its top to its text. All addresses take more room than one line of them.
     head: f64,
+    /// The part of that which the warning about the sender takes.
+    warn: f64,
     wide: bool,
 }
 
@@ -121,6 +125,14 @@ fn corner(t: &Theme, part: &Part, wide: f64, y: f64) -> Corner {
     let images = part.hides().then(|| pill("Load Images"));
     let (block, leave) = if part.letter.list && wide > ROOMY { (Some(pill("Block")), Some(pill("Unsubscribe"))) } else { (None, None) };
     Corner { more, images, block, leave, reply: rect(x - 44.0, y + 1.0, 28.0, 28.0) }
+}
+
+/// The warning about a sender: its ground without the lines of its text, its button, and the room for the text.
+fn warned(t: &Theme, warning: &Warning, wide: f64, y: f64) -> (CGRect, Option<CGRect>, f64) {
+    let area = rect(SIDE, y, wide - 2.0 * SIDE, 46.0);
+    let w = t.label.width(TRUST) + 26.0;
+    let trust = warning.excused.then(|| rect(SIDE + area.size.width - w - 12.0, y + 11.0, w, 28.0));
+    (area, trust, (area.size.width - 48.0 - trust.map_or(16.0, |area| area.size.width + 28.0)).max(100.0))
 }
 
 /// How much room the names of a mail have beside its time.
@@ -172,6 +184,9 @@ pub struct State {
     /// The part beyond the screen is about to be drawn.
     ahead: Cell<bool>,
 }
+
+/// The words of the button for a sender who only looks like a false one.
+const TRUST: &str = "Trust Sender";
 
 /// So much of a window is kept ready above and below it.
 const AHEAD: f64 = 0.5;
@@ -307,7 +322,8 @@ define_class!(
             if !state.moved.get() {
                 state.chosen.set(None);
                 if let Some(address) = self.link(at) {
-                    follow(&address, &self.said(at).unwrap_or_default());
+                    let part = self.under(at).map(|(n, ..)| n);
+                    self.follow(&address, &self.said(at).unwrap_or_default(), part);
                 }
             }
         }
@@ -416,13 +432,6 @@ define_class!(
 /// The menu of a file.
 const FILE_MENU: [(&str, Want); 5] = [("Open", Want::Open), ("Quick Look", Want::Look), ("Save to Downloads", Want::Save), ("Save As\u{2026}", Want::SaveAs), ("Save All to Downloads", Want::SaveAll)];
 
-/// Opens a link whose words are these. When they name another place than the one it leads to, the person decides.
-fn follow(address: &str, words: &str) {
-    let Some((said, real)) = guard::lies(words, address) else { return open(address) };
-    let (text, address) = (format!("The words say {said}, but the link leads to {real}. Mails that want to steal a password often do this."), address.to_string());
-    crate::ask("This link leads somewhere else", &text, &[format!("Open {real}")], move |_| open(&address));
-}
-
 fn open(address: &str) {
     let address = &*guard::clean(address);
     let small = address.to_ascii_lowercase();
@@ -444,6 +453,35 @@ pub fn keep(text: &str) {
 }
 
 impl Paper {
+    /// Opens a link of a mail, whose words are these. When they name another place than the one it leads to, or when its sender may be a false
+    /// one, the person decides.
+    fn follow(&self, address: &str, words: &str, part: Option<usize>) {
+        let address = address.to_string();
+        if let Some((said, real)) = guard::lies(words, &address) {
+            let text = format!("The words say {said}, but the link leads to {real}. Mails that want to steal a password often do this.");
+            return crate::ask("This link leads somewhere else", &text, &[format!("Open {real}")], move |_| open(&address));
+        }
+        let warning = part.and_then(|n| self.ivars().parts.borrow().get(n)?.letter.warning.clone());
+        let real = guard::host(&guard::clean(&address));
+        match warning.zip(real) {
+            Some((warning, real)) => {
+                let text = format!("{} The link leads to {real}. Never type a password there unless you are sure.", warning.text);
+                crate::ask(&warning.title, &text, &[format!("Open {real}")], move |_| open(&address));
+            }
+            None => open(&address),
+        }
+    }
+
+    /// Whether the person is warned about the sender of an open mail.
+    pub fn warns(&self) -> bool {
+        self.ivars().parts.borrow().iter().any(|part| part.open && part.warn > 0.0)
+    }
+
+    /// The same for a link in the mail that the web view shows.
+    pub fn follow_in_web(&self, address: &str) {
+        self.follow(address, "", self.in_web());
+    }
+
     pub fn new(mtm: MainThreadMarker, frame: NSRect) -> (Retained<NSScrollView>, Retained<Self>) {
         // SAFETY: the usual way to make a view.
         let this: Retained<Self> = unsafe { msg_send![super(Self::alloc(mtm).set_ivars(State::default())), initWithFrame: rect(0.0, 0.0, frame.size.width, frame.size.height)] };
@@ -500,7 +538,7 @@ impl Paper {
         let newest = if talk.down { 0 } else { last };
         state.chosen.set(None);
         let parts: Vec<_> = talk.mails.into_iter().enumerate()
-            .map(|(at, letter)| Part { open: at == newest || letter.unread, letter, top: 0.0, high: 0.0, page: None, web: None, head: HEAD, wide: false })
+            .map(|(at, letter)| Part { open: at == newest || letter.unread, letter, top: 0.0, high: 0.0, page: None, web: None, head: HEAD, warn: 0.0, wide: false })
             .collect();
         // Up to three closed ones stand under each other.
         state.folded.set(parts.iter().take_while(|part| !part.open).count() > 3);
@@ -521,7 +559,7 @@ impl Paper {
         let mut old = state.parts.take();
         let parts = talk.mails.into_iter().map(|letter| match old.iter().position(|part| part.letter.id == letter.id) {
             Some(n) => Part { letter, ..old.swap_remove(n) },
-            None => Part { open: true, letter, top: 0.0, high: 0.0, page: None, web: None, head: HEAD, wide: false },
+            None => Part { open: true, letter, top: 0.0, high: 0.0, page: None, web: None, head: HEAD, warn: 0.0, wide: false },
         });
         let parts = parts.collect();
         state.parts.replace(parts);
@@ -652,6 +690,13 @@ impl Paper {
                         let lines = if part.wide { Pen::lines(&t.note, &part.letter.to, room) as f64 } else { 1.0 };
                         part.head += 20.0 * (lines - 1.0);
                         press.push((rect(SIDE + 52.0, y + 21.0, room + 8.0, 20.0 * lines), Press::To(at)));
+                    }
+                    part.warn = 0.0;
+                    if let Some(warning) = &part.letter.warning {
+                        let (area, trust, room) = warned(t, warning, wide, y + part.head);
+                        press.extend(trust.map(|area| (area, Press::Trust(id))));
+                        part.warn = area.size.height + 20.0 * Pen::lines(&t.note, &warning.text, room) as f64 + 16.0;
+                        part.head += part.warn;
                     }
                 });
                 if count > 1 {
@@ -828,6 +873,9 @@ impl Paper {
         let mut out = String::new();
         for part in parts.iter().filter(|part| part.high > 0.0) {
             out += &format!("{}, {}\n", part.letter.from, part.letter.time);
+            if let Some(warning) = part.letter.warning.as_ref().filter(|_| part.open) {
+                out += &format!("Warning: {}. {}\n", warning.title, warning.text);
+            }
             match part.page.as_ref().filter(|_| part.open) {
                 Some(page) if !page.scene.runs.is_empty() => {
                     let last = page.scene.runs.len() - 1;
@@ -886,6 +934,18 @@ impl Paper {
             }
             Press::Leave(mail) => deed::run(Deed::Leave, &[mail]),
             Press::Block(mail) => deed::run(Deed::Block, &[mail]),
+            Press::Trust(mail) => {
+                let mut address = String::new();
+                crate::with_mails(|mails| address = mails.sender(mail).unwrap_or_default().1);
+                crate::settings::change(|settings| settings.trusted.push(address));
+                let images = crate::settings::with(|settings| settings.autoload_images);
+                state.parts.borrow_mut().iter_mut().filter(|part| part.letter.id == mail).for_each(|part| {
+                    (part.letter.outside, part.web, part.letter.warning) = (part.letter.outside || images, None, None);
+                });
+                fade(self);
+                reader::of(self, |reader| _ = reader.settle());
+                self.place(false);
+            }
             Press::File(mail, n) => files::get(mail, n, Want::Look),
             Press::Save(mail, n) => files::get(mail, n, Want::Save),
             Press::SaveAll(mail) => files::get(mail, 0, Want::SaveAll),
@@ -1089,9 +1149,26 @@ impl Paper {
                         pen.text(&t.label, &t.accent, words, area.origin.x + 13.0, area.origin.y, area.size.height, area.size.width);
                     }
                 }
+                if let Some(warning) = &letter.warning {
+                    let top = y + part.head - part.warn;
+                    let (area, trust, room) = warned(t, warning, wide, top);
+                    pen.round(rect(area.origin.x, top, area.size.width, part.warn - 16.0), 12.0, &t.warn);
+                    pen.icon(&t.icons.warning, SIDE + 14.0, top + 12.0, 22.0, if warning.strong { &t.draft } else { &t.flagged });
+                    pen.text(&t.strong, &t.text, &warning.title, SIDE + 48.0, top + 12.0, 20.0, room);
+                    pen.paragraph(&t.note, &t.text, &warning.text, SIDE + 48.0, top + 33.0, 20.0, room, 100);
+                    if let Some((area, n)) = trust.zip(place(Press::Trust(letter.id))) {
+                        pen.round(area, 14.0, &t.field);
+                        state.touch.draw(pen, t, n, area, 14.0);
+                        pen.text(&t.label, &t.accent, TRUST, area.origin.x + 13.0, area.origin.y, area.size.height, area.size.width);
+                    }
+                }
                 pen.text_right(&t.note, &t.grey, &letter.time, corner.reply.origin.x - 16.0, y + 5.0, 20.0);
                 let room = room_for_names(t, part, wide);
-                pen.text(&t.strong, &t.text, &letter.from, left, y + 1.0, 20.0, room);
+                let name = pen.text(&t.strong, &t.text, &letter.from, left, y + 1.0, 20.0, room);
+                // A name says what its writer wants. Only the address tells where a mail comes from, and its end most of all, so the middle is cut.
+                if !letter.address.is_empty() && room - name > 80.0 {
+                    pen.middle(&t.note, &t.faint, &letter.address, left + name + 8.0, y + 1.0, 20.0, room - name - 8.0);
+                }
                 match place(Press::To(at)) {
                     Some(n) => {
                         state.touch.draw(pen, t, n, press[n].0, 4.0);

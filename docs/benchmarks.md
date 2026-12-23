@@ -79,23 +79,25 @@ MacBook Pro with M4 Pro, macOS 27.2, 120 Hz, a window of 1728 x 1084 points, 60,
 
 | | Middle | Slowest 5 % | Worst |
 | --- | --- | --- | --- |
-| Click to the next mail, 29 times | 20.5 ms | 26.9 ms | 27.0 ms |
-| Click to a mail far away, 30 times | 26.8 ms | 30.6 ms | 39.2 ms |
-| A key in the search field to the new list | 3.9 ms | 5.2 ms | 20.4 ms |
-| Another folder or account | 5.9 ms | 12.5 ms | 15.1 ms |
+| Click to the next mail, 29 times | 18.3 ms | 22.6 ms | 25.3 ms |
+| Click to a mail far away, 30 times | 24.7 ms | 29.1 ms | 31.3 ms |
+| A key in the search field to the new list | 3.9 ms | 5.2 ms | 19.2 ms |
+| Another folder or account | 8.1 ms | 12.5 ms | 15.0 ms |
 | Start to the first picture, 5 times | 296 ms | | 299 ms |
 
 | Memory | |
 | --- | --- |
 | After 60 mails were read | 63 MB |
-| The most it took at any moment | 80 MB |
+| The most it took at any moment | 78 MB |
 | The window covered or hidden | 63 MB |
 | Started again without a window, 3 seconds later | 22 MB |
 | The window made again after that | 47 MB |
 
 Scrolling through the list at four speeds and through a mail takes 1,800 pictures. This run missed 5. In the trial the app starts itself again 2 seconds after the window was closed instead of 120.
 
-**What changed since the run an hour before.** Memory after 60 mails went from 84 to 63 MB, and the most at any moment from 143 to 80 MB. A newsletter on a coloured ground used to take four bytes for each point of that ground. Now each band of the window is cut into parts, and a part of one colour takes nothing. The pictures of a mail also go when the mail does. The click did not get faster: it was 18.3 ms then and is 20.5 ms now. Of those, 10.4 ms are drawing on one core.
+**How much a run differs from the next.** Three runs on this day, with the same way of drawing in the last two, gave 18.3, 20.5 and 18.3 ms for the next mail, and the last two gave 5.9 and 8.1 ms for another folder. So a millisecond or two more or less says nothing. The table shows the last run, except the start: its five times are from the run before, and the one start of the last run took 293 ms.
+
+**What went before.** Memory after 60 mails was 84 MB in the first run of the day, and the most at any moment 143 MB. A newsletter on a coloured ground used to take four bytes for each point of that ground. Now each band of the window is cut into parts, and a part of one colour takes nothing. The pictures of a mail also go when the mail does. The click did not get faster by it. Half of a click, 9.1 of 18.3 ms, is drawing on one core.
 
 The day before, a plain window of the same size took 59 MB after 60 mails, went to the next mail in 14.6 ms and started in 230 ms. The pictures in the invented newsletters stayed empty in that run, and the window did not yet have the toolbar, sidebar and glass of macOS 27.
 

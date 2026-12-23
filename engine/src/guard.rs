@@ -36,7 +36,7 @@ pub fn clean(link: &str) -> String {
 }
 
 /// The name of the computer in a link, or in words that look like one.
-fn host(text: &str) -> Option<String> {
+pub fn host(text: &str) -> Option<String> {
     let text = text.trim();
     let rest = text.split_once("://").map_or(text, |(_, rest)| rest);
     let host = rest.split(['/', '?', '#', '\\']).next()?;
@@ -47,7 +47,7 @@ fn host(text: &str) -> Option<String> {
 }
 
 /// The part of a name that somebody owns: `shop.example.co.uk` belongs to `example.co.uk`.
-fn owned(host: &str) -> &str {
+pub(crate) fn owned(host: &str) -> &str {
     let dots: Vec<usize> = host.rmatch_indices('.').map(|(at, _)| at).collect();
     // "co.uk", "com.au" and "or.id" belong to nobody.
     let shared = dots.len() > 1 && host.len() - dots[0] == 3 && dots[0] - dots[1] <= 4;
