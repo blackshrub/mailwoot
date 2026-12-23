@@ -116,6 +116,8 @@ pub struct SearchState {
     header: OnceCell<Weak<Header>>,
     /// The keys go into it.
     active: Cell<bool>,
+    /// Something is typed, so the words that say what the field is for are gone.
+    typed: Cell<bool>,
 }
 
 define_class!(
@@ -158,7 +160,8 @@ define_class!(
                 let small = width < LEAST;
                 let (at, size) = if small { ((width - 18.0) / 2.0, 18.0) } else { (EDGE + 12.0, 16.0) };
                 pen.icon(&t.icons.search, at, (height - size) / 2.0, size, if small { &t.text } else { &t.grey });
-                if !small && self.ivars().field.get().is_none() {
+                // Not the placeholder of the text field: macOS leaves that one standing under what is typed.
+                if !small && !self.ivars().typed.get() {
                     pen.text(&t.note, &t.grey, SEARCH, EDGE + 36.0, 0.0, height, width - 2.0 * EDGE - 44.0);
                 }
             });
@@ -206,7 +209,6 @@ impl Search {
             let field = NSTextField::initWithFrame(NSTextField::alloc(mtm), rect(0.0, 0.0, 100.0, 17.0));
             let words = NSString::from_str(SEARCH);
             field.setFont(Some(&NSFont::systemFontOfSize(13.0)));
-            field.setPlaceholderString(Some(&words));
             field.setAccessibilityLabel(Some(&words));
             // SAFETY: every view has this method, and it takes a name.
             let () = unsafe { msg_send![&field, setAccessibilitySubrole: &*NSString::from_str("AXSearchField")] };
@@ -238,8 +240,13 @@ impl Search {
         let (Some(field), Some(clear)) = (state.field.get(), state.clear.get()) else { return };
         let NSSize { width, height } = self.bounds().size;
         let small = width < LEAST;
+        // Signs that are still being put together, as in Japanese, are only in the editor.
+        let typed = field.currentEditor().map_or_else(|| field.stringValue(), |editor| editor.string()).length() > 0;
+        if state.typed.replace(typed) != typed {
+            self.setNeedsDisplay(true);
+        }
         field.setHidden(small);
-        clear.setHidden(small || field.stringValue().is_empty());
+        clear.setHidden(small || !typed);
         field.setFrame(rect(EDGE + 34.0, (height - 17.0) / 2.0, (width - 2.0 * EDGE - 34.0 - 32.0).max(10.0), 17.0));
         clear.setFrameOrigin(NSPoint::new(width - EDGE - 33.0, (height - 30.0) / 2.0));
     }

@@ -17,7 +17,9 @@ main() {
   [ "$(printf '%s\n' "$name" | grep -c .)" = 1 ] || { echo "This needs exactly one valid Developer ID Application certificate in the keychain."; return 1; }
   # Its window remembers the ground by this path.
   disk=/Volumes/Mailwoot; open=
-  [ ! -e "$disk" ] || { echo "A disk called Mailwoot is open. Eject it in Finder and start again."; return 1; }
+  # The disk of the last round is often still open, because this script opens it at its end.
+  [ ! -d "$disk/Mailwoot.app" ] || hdiutil detach "$disk" >/dev/null 2>&1
+  [ ! -e "$disk" ] || { echo "A disk called Mailwoot is open and in use. Eject it in Finder and start again."; return 1; }
   dir=$(mktemp -d) || return 1
   trap 'hdiutil detach "$dir/look" >/dev/null 2>&1; [ -z "$open" ] || hdiutil detach "$disk" >/dev/null 2>&1; rm -rf "$dir"' EXIT
   mkdir "$dir/disk" "$dir/disk/.ground" "$dir/look" "$dir/data" "$dir/tools"

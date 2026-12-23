@@ -511,12 +511,12 @@ mod tests {
         let mut store = Store::open(&path).unwrap();
         store.add_account(&Account { id: 1, name: "a".into(), address: "a@mail.example".into(), color: 0 }).unwrap();
         let (mut sync, start, mut calls) = (Sync::new(1), now, vec![]);
-        let here = |store: &Store| store.progress().unwrap();
-        while calls.is_empty() || here(&store) != (0, 0, false) {
+        let here = |store: &Store| store.gmails(1).unwrap().values().filter(|mail| store.has_text(**mail)).count();
+        while here(&store) < mails as usize {
             while let Some(call) = sync.next(&mut store, now).unwrap() {
                 calls.push(call.path.clone());
                 gmail.now = now;
-                let reply = gmail.call(&call, None);
+                let reply = gmail.metered(&call);
                 sync.answer(&mut store, call.number, &reply, now).unwrap();
             }
             now += 200;
@@ -532,8 +532,87 @@ mod tests {
         let ((apart, _), (two, calls), (ten, long)) = (fetch(600, 1), fetch(600, 2), fetch(600, 10));
         println!("600 mails take {} s one by one, {} s in pairs and {} s in conversations of ten", apart / 1000, two / 1000, ten / 1000);
         assert!(!calls.iter().any(|path| path.starts_with("threads/")), "two mails cost the same alone");
-        assert_eq!(long.iter().filter(|path| path.starts_with("threads/")).count(), 60);
+        assert_eq!(long.iter().filter(|path| path.starts_with("threads/")).count(), 2 * 60, "once for the heads and once for the texts");
         assert!(!long.iter().any(|path| path.starts_with("messages/")));
         assert!(ten * 4 < apart, "{ten} and {apart} ms");
+    }
+
+    /// Somebody adds an account with mail of many months, of which one in twelve lies in the Inbox. Gives when so many of the newest mails of the
+    /// Inbox were here, when their texts were, how many mails were here after three minutes, and how often Gmail refused.
+    #[derive(Debug, Default)]
+    struct Arrival {
+        first: i64,
+        screen: i64,
+        hundred: i64,
+        texts: i64,
+        three_minutes: (u64, u64),
+        everything: i64,
+        refused: u32,
+    }
+
+    fn arrival(mails: u32, minutes: i64) -> Arrival {
+        const DAY: i64 = 86_400_000;
+        let path = std::env::temp_dir().join(format!("arrival-{}-{mails}.db", std::process::id()));
+        let clean = || ["", "-wal", "-shm"].iter().for_each(|end| _ = std::fs::remove_file(format!("{}{end}", path.display())));
+        clean();
+        let start = 1_800_000_000_000;
+        let mut gmail = Gmail::honest(Random(7), start, "a@mail.example");
+        let mut inbox = vec![];
+        for n in 0..mails {
+            // Fifty mails a day.
+            gmail.now = start - i64::from(mails - n) * DAY / 50;
+            let id = gmail.arrive(if n % 12 == 0 { &["INBOX"] } else { &[] }, "", None);
+            if n % 12 == 0 {
+                inbox.insert(0, id);
+            }
+        }
+        let mut store = Store::open(&path).unwrap();
+        store.add_account(&Account { id: 1, name: "a".into(), address: "a@mail.example".into(), color: 0 }).unwrap();
+        let (mut sync, mut now, mut answers, mut out) = (Sync::new(1), start, BTreeMap::new(), Arrival::default());
+        while now < start + minutes * 60_000 && out.everything == 0 {
+            while let Some(call) = sync.next(&mut store, now).unwrap() {
+                gmail.now = now;
+                let reply = gmail.metered(&call);
+                out.refused += u32::from(matches!(reply, Reply::Answer(403, _)));
+                answers.insert((now + if call.path.contains("format=metadata") { 150 } else { 250 }, call.number), reply);
+            }
+            // Nothing happens while the minute is used up.
+            now += if answers.is_empty() { 1_000 } else { 50 };
+            while let Some(((at, number), reply)) = answers.pop_first() {
+                if at > now {
+                    answers.insert((at, number), reply);
+                    break;
+                }
+                sync.answer(&mut store, number, &reply, now).unwrap();
+            }
+            if now > start + 10_000 && !answers.is_empty() {
+                continue;
+            }
+            let known = store.gmails(1).unwrap();
+            let here = |count: usize| inbox.iter().take(count).all(|id| known.contains_key(id));
+            for (time, is_so) in [(&mut out.first, here(1)), (&mut out.screen, here(15)), (&mut out.hundred, here(100)), (&mut out.texts, inbox[..15].iter().all(|id| known.get(id).is_some_and(|mail| store.has_text(*mail))))] {
+                if *time == 0 && is_so {
+                    *time = now - start;
+                }
+            }
+            if out.three_minutes.1 == 0 && now >= start + 180_000 {
+                out.three_minutes = (inbox.iter().filter(|id| known.contains_key(id)).count() as u64, store.progress().unwrap().1);
+            }
+            if known.len() == mails as usize {
+                out.everything = now - start;
+            }
+        }
+        drop(store);
+        clean();
+        out
+    }
+
+    #[test]
+    fn the_inbox_of_a_new_account_comes_first() {
+        let new = arrival(4_000, 90);
+        println!("{new:#?}");
+        assert_eq!(new.refused, 0);
+        assert!(new.screen < 2_000 && new.hundred < 5_000 && new.texts < 8_000, "the first minute is for what is looked at");
+        assert_eq!(new.three_minutes.0, 334);
     }
 }

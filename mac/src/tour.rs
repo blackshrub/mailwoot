@@ -169,7 +169,10 @@ fn first_list() {
     std::thread::spawn(|| {
         for row in 0..12 {
             std::thread::sleep(Duration::from_millis(400));
-            DispatchQueue::main().exec_async(move || if leaves().is_none() { click(row, Held::empty()) });
+            // After the first one that fits this is over. The steps that follow open mails of their own.
+            if there(move || leaves().map(|_| ()).or_else(|| { click(row, Held::empty()); None }).is_some()) {
+                return;
+            }
         }
     });
 }
@@ -277,7 +280,7 @@ fn sent(all: &Value) -> u64 {
 
 type Step = (&'static str, fn(), Good, Of);
 
-const STEPS: [Step; 94] = [
+const STEPS: [Step; 96] = [
     ("start", || (), Here(|| { let mut any = false; with_window(|w| any = w.list.len() > 10); any }), Main),
     ("a click opens a mail", || click(1, Held::empty()), Here(|| { let mut open = false; with_window(|w| open = reader::open_in(&w.window).is_some()); open }), Main),
     ("a flag with its key", || command("s"), Gmail(|before, now| have(now, "STARRED") != have(before, "STARRED")), Nothing),
@@ -318,7 +321,8 @@ const STEPS: [Step; 94] = [
     ("not blocked", shut, Here(|| sheet().is_none()), Nothing),
     ("a borrowed address", || { with_window(|w| w.header.search("new bank details")); std::thread::spawn(|| { std::thread::sleep(Duration::from_millis(400)); there(|| click(0, Held::empty())); }); }, Here(|| { let mut warns = false; reader::with_front(|reader| warns = reader.paper.warns()); warns }), Main),
     ("two mails with a logo", || { with_window(|w| w.header.search("delivery note ready")); std::thread::spawn(|| [2, 1].into_iter().for_each(|row| { std::thread::sleep(Duration::from_millis(500)); there(move || click(row, Held::empty())); })); }, Here(|| { let mut open = false; reader::with_front(|reader| open = reader.paper.title().starts_with("Delivery note 2")); open }), Nothing),
-    ("the logo of somebody else", || click(0, Held::empty()), Here(|| { let mut warns = false; reader::with_front(|reader| warns = reader.paper.warns()); warns }), Main),
+    // The logo of the mail before it has to be seen first.
+    ("the logo of somebody else", || _ = std::thread::spawn(|| { std::thread::sleep(Duration::from_millis(800)); there(|| click(0, Held::empty())); }), Here(|| { let mut warns = false; reader::with_front(|reader| warns = reader.paper.warns()); warns }), Main),
     ("a mail with a code", || { with_window(|w| w.header.search("harbor bank")); std::thread::spawn(|| { std::thread::sleep(Duration::from_millis(400)); there(|| click(0, Held::empty())); }); }, Here(|| code().is_some()), Main),
     ("copy the code", || tap_all(code()), Here(|| copied() == "482913"), Main),
     ("files over the text", || first_of("winter menu"), Here(|| (1..14).contains(&files()) && more_files().is_some()), Main),
@@ -335,6 +339,8 @@ const STEPS: [Step; 94] = [
     ("back in the Inbox", || with_window(|w| w.places.choose(START)), Here(|| !crate::blank::is_shown()), Nothing),
     ("check for mail", || keys::run(What::Refresh), Here(|| { let mut told = false; with_window(|w| told = w.header.told().contains("Updated")); told }), Main),
     ("search with its key", || command("k"), Here(|| { let mut typing = false; with_window(|w| typing = w.window.firstResponder().is_some_and(|one| one.downcast_ref::<objc2_app_kit::NSText>().is_some())); typing }), Main),
+    ("words typed into the search", || typed("invoice"), Here(|| { let mut some = false; with_window(|w| some = (1..200).contains(&w.list.len()) && w.header.told().contains("result")); some }), Main),
+    ("no words in the search", || with_window(|w| w.header.search("")), Here(|| { let mut any = false; with_window(|w| any = w.list.len() > 10); any }), Main),
     ("subscriptions", || with_window(|w| { w.window.makeFirstResponder(Some(&w.list)); w.places.choose(Place { account: None, folder: Folder::Subscriptions }); }), Here(|| crate::subs::find("Unsubscribe").is_some()), Main),
     ("auto-read", || tap_all(crate::subs::unread()), Gmail(|before, now| have(now, "UNREAD") < have(before, "UNREAD") && have(now, "INBOX") == have(before, "INBOX")), Main),
     ("one of the senders", || choose(""), Here(|| crate::subs::find("Archive").is_some()), Main),
@@ -460,6 +466,12 @@ pub fn start(folder: String) {
                     Here(good) | Late(good) => there(good),
                     Gmail(good) => told(&at).is_some_and(|now| good(&before, &now)),
                 };
+            }
+            // What the store knew then says why Gmail did not get it.
+            if !fine && matches!(good, Gmail(_)) && let Some(data) = crate::option("--data") {
+                for end in ["", "-wal"] {
+                    _ = std::fs::copy(format!("{data}/mail.db{end}"), format!("{folder}/{n:02}.db{end}"));
+                }
             }
             *out.last_mut().expect("just added") = json!({ "step": name, "good": fine, "ms": since.elapsed().as_millis() as u64 });
             if !matches!(of, Nothing) {

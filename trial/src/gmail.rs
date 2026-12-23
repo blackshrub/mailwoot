@@ -1,5 +1,5 @@
 //! An invented Gmail: the few calls that the engine makes, with the habits that Gmail has or may have.
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
 use base64::Engine;
 use engine::sync::{Call, Method, Reply};
@@ -100,6 +100,28 @@ pub struct Gmail {
     oldest: u64,
     /// How often in a row, for each label of each mail.
     lied: HashMap<(u64, String), u32>,
+    /// What was asked in the last minute, in Gmail's units.
+    asked: VecDeque<(i64, u32)>,
+}
+
+/// What Gmail allows an account in a minute.
+const MINUTE: u32 = 6_000;
+
+/// What a call costs: https://developers.google.com/workspace/gmail/api/reference/quota
+fn price(call: &Call) -> u32 {
+    let (path, query) = call.path.split_once('?').unwrap_or((&call.path, ""));
+    let whole = !query.contains("format=metadata") && !query.contains("format=minimal");
+    match (call.method, &path.split('/').collect::<Vec<_>>()[..]) {
+        (_, ["profile" | "labels", ..]) => 1,
+        (_, ["history"]) => 2,
+        (Method::Get, ["messages"]) => 5,
+        (Method::Get, ["messages", _]) => if whole { 60 } else { 20 },
+        (Method::Get, ["threads", _]) => if whole { 120 } else { 40 },
+        (_, ["messages", "batchModify"]) => 50,
+        (_, ["messages", _, "modify"]) => 5,
+        (_, ["messages", _, "attachments", _]) => 5,
+        _ => 25,
+    }
 }
 
 pub const OWN: [&str; 2] = ["Label_1", "Label_2"];
@@ -114,13 +136,26 @@ impl Gmail {
             lag: *r.of(&[0, 0, 300, 5_000, 20_000]), early: r.chance(50), drops: r.chance(50), two: r.chance(50), page: *r.of(&[1, 2, 3, 100]), strict: r.chance(50),
             lies: *r.of(&[0, 0, 20]), forgets: r.chance(20), fixed: 0,
         };
-        Self { r, now, address: String::new(), habits, mails: BTreeMap::new(), records: vec![], drafts: BTreeMap::new(), own: OWN.map(|id| (id.into(), id.to_lowercase())).into(), sent: HashMap::new(), said: HashMap::new(), next: 0x18f0_0000_0000, history: 1000, oldest: 0, lied: HashMap::new() }
+        Self { r, now, address: String::new(), habits, mails: BTreeMap::new(), records: vec![], drafts: BTreeMap::new(), own: OWN.map(|id| (id.into(), id.to_lowercase())).into(), sent: HashMap::new(), said: HashMap::new(), next: 0x18f0_0000_0000, history: 1000, oldest: 0, lied: HashMap::new(), asked: VecDeque::new() }
     }
 
     /// Without surprises, for trials of what is around the engine.
     pub fn honest(r: Random, now: i64, address: &str) -> Self {
         let habits = Habits { lag: 0, early: false, drops: true, two: false, page: 500, strict: false, lies: 0, forgets: false, fixed: 0 };
         Self { habits, address: address.into(), ..Self::new(r, now) }
+    }
+
+    /// As `call`, for an account that may not ask for more in a minute than Gmail allows.
+    pub fn metered(&mut self, call: &Call) -> Reply {
+        while self.asked.front().is_some_and(|(at, _)| *at <= self.now - 60_000) {
+            self.asked.pop_front();
+        }
+        let price = price(call);
+        if self.asked.iter().map(|(_, units)| units).sum::<u32>() + price > MINUTE {
+            return Reply::Answer(403, br#"{"error":{"code":403,"errors":[{"reason":"rateLimitExceeded"}],"message":"Quota exceeded for quota metric 'Queries'"}}"#.to_vec());
+        }
+        self.asked.push_back((self.now, price));
+        self.call(call, None)
     }
 
     pub fn calm(&mut self) {

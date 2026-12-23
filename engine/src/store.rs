@@ -70,7 +70,7 @@ const TABLES: &str = "
     CREATE TABLE accounts (id INTEGER PRIMARY KEY, name TEXT NOT NULL, address TEXT NOT NULL UNIQUE, color INTEGER NOT NULL,
         -- Changes at Gmail are read from here on. 0 before the first contact, or when Gmail no longer knows the number.
         history INTEGER NOT NULL DEFAULT 0,
-        -- Where the listing of all mails goes on. NULL when it is done, 'compare' when everything has to be compared.
+        -- Where the listing of all mails goes on. 'inbox' before it begins, NULL when it is done, 'compare' when everything has to be compared.
         listing TEXT,
         -- When all mails and labels are compared with Gmail the next time, in milliseconds since 1970.
         checked INTEGER NOT NULL DEFAULT 0
@@ -255,10 +255,10 @@ impl Store {
         Ok(Self(db))
     }
 
-    /// How many mails of all accounts are still to be fetched, how many are here, and whether Gmail has yet to name more of them. Mails that
-    /// Gmail did not give stay out of it.
+    /// How many mails of all accounts are still to be fetched, how many are here, and whether Gmail has yet to name more of them. Mails of which
+    /// only the text is still to come count as here.
     pub fn progress(&self) -> Result<(u64, u64, bool)> {
-        let left = self.0.prepare_cached("SELECT count(*) FROM unfetched WHERE rank < ?")?.query_row([i64::MAX], |row| row.get::<_, i64>(0))?;
+        let left = self.0.prepare_cached("SELECT count(*) FROM unfetched WHERE rank < ?")?.query_row([crate::sync::TEXT], |row| row.get::<_, i64>(0))?;
         let listing = self.0.prepare_cached("SELECT EXISTS (SELECT 1 FROM accounts WHERE listing IS NOT NULL)")?.query_row([], |row| row.get(0))?;
         let here = if left > 0 || listing { self.0.prepare_cached("SELECT count(*) FROM mails")?.query_row([], |row| row.get::<_, i64>(0))? } else { 0 };
         Ok((left.cast_unsigned(), here.cast_unsigned(), listing))
@@ -451,6 +451,12 @@ impl Store {
         })
     }
 
+    /// The numbers at Gmail of all mails of an account that are here, with their own.
+    pub fn gmails(&self, account: u16) -> Result<HashMap<u64, u32>> {
+        let mut all = self.0.prepare_cached("SELECT gmail, id FROM mails WHERE account = ?")?;
+        all.query_map([account], |row| Ok((row.get::<_, i64>(0)?.cast_unsigned(), row.get(1)?)))?.collect()
+    }
+
     /// The account of a mail and its number at Gmail.
     pub fn gmail(&self, mail: u32) -> Result<(u16, u64)> {
         self.0.prepare_cached("SELECT account, gmail FROM mails WHERE id = ?")?.query_row([mail], |row| Ok((row.get(0)?, row.get::<_, i64>(1)?.cast_unsigned())))
@@ -510,6 +516,7 @@ impl Store {
         self.step(|step| {
             let Some(old) = by_gmail(step, account, gmail)? else { return Ok(None) };
             let Some(new) = message.read(account, old.mail.flags & !FILES, vec![]) else { return Ok(None) };
+            step.prepare_cached("DELETE FROM unfetched WHERE account = ? AND gmail = ? AND rank >= ?")?.execute(params![account, gmail.cast_signed(), crate::sync::TEXT])?;
             Ok(fill(step, old.mail.id, &new)?.then_some(old.mail.id))
         })
     }
@@ -594,11 +601,13 @@ pub(crate) fn add(step: &Transaction, new: &mut New) -> Result<bool> {
         m.flags |= LIST;
     }
     let gmail = new.gmail.cast_signed();
-    let mut mail = step.prepare_cached("INSERT INTO mails (account, gmail, thread, date, flags, labels, history) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING")?;
-    if mail.execute(params![m.account, gmail, m.thread.cast_signed(), m.date, m.flags, bytes(&m.labels), new.history.cast_signed()])? == 0 {
-        m.id = step.prepare_cached("SELECT id FROM mails WHERE account = ? AND gmail = ?")?.query_row(params![m.account, gmail], |row| row.get(0))?;
+    // An insert that finds the mail here would still use up a number, and the lists in memory are as long as the highest number.
+    if let Some(id) = step.prepare_cached("SELECT id FROM mails WHERE account = ? AND gmail = ?")?.query_row(params![m.account, gmail], |row| row.get(0)).optional()? {
+        m.id = id;
         return Ok(false);
     }
+    let mut mail = step.prepare_cached("INSERT INTO mails (account, gmail, thread, date, flags, labels, history) VALUES (?, ?, ?, ?, ?, ?, ?)")?;
+    mail.execute(params![m.account, gmail, m.thread.cast_signed(), m.date, m.flags, bytes(&m.labels), new.history.cast_signed()])?;
     m.id = u32::try_from(step.last_insert_rowid()).map_err(|_| rusqlite::Error::IntegralValueOutOfRange(0, step.last_insert_rowid()))?;
     step.prepare_cached("INSERT INTO heads VALUES (?, ?, ?, ?, ?, ?)")?.execute(params![m.id, h.from, h.to, h.subject, h.preview, h.files])?;
     if let Some(text) = &new.body {
@@ -631,7 +640,14 @@ pub(crate) fn add(step: &Transaction, new: &mut New) -> Result<bool> {
 
 /// The text and the files of a mail that only had its head here. Says no when it was whole.
 pub(crate) fn fill(step: &Transaction, id: u32, new: &New) -> Result<bool> {
-    let Some(text) = &new.body else { return Ok(false) };
+    let Some(text) = &new.body else {
+        // Of an old mail that came whole only the names of its files stay.
+        if !new.head.files.is_empty() {
+            step.prepare_cached("UPDATE heads SET files = ? WHERE mail = ?")?.execute(params![new.head.files, id])?;
+            step.prepare_cached("UPDATE mails SET flags = flags | ? WHERE id = ?")?.execute(params![FILES, id])?;
+        }
+        return Ok(false);
+    };
     if step.prepare_cached("INSERT INTO bodies VALUES (?, ?) ON CONFLICT DO NOTHING")?.execute(params![id, pack(text)])? == 0 {
         return Ok(false);
     }

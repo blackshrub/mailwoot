@@ -655,7 +655,7 @@ impl Worker {
                 waiting.push(give);
                 if waiting.len() == 1 {
                     if let Some(own) = self.each.iter_mut().find(|own| own.account.id == account) {
-                        own.sync.spend(60.0);
+                        own.sync.spend(60.0, now);
                     }
                     let back = self.back.clone();
                     self.get(account, &format!("messages/{gmail:x}?format=full"), Box::new(move |reply| drop(back.send(Event::Parts(account, gmail, reply)))));

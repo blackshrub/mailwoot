@@ -27,6 +27,7 @@ main() {
   sleep 5; n=0
   while pgrep -f "$app/Contents/MacOS/email" >/dev/null && [ $n -lt 220 ]; do sleep 1; n=$((n + 1)); done
   pkill -f "$app/Contents/MacOS/email"; kill $gmail
+  cp "$dir/gmail.txt" "$dir/results/gmail.txt"
   crash=$(find "$HOME/Library/Logs/DiagnosticReports" -name 'email-*.ips' -mmin -4 2>/dev/null | tail -1)
   [ -z "$crash" ] || cp "$crash" "$dir/results/stopped.ips"
   if xcrun --find actool >/dev/null 2>&1; then

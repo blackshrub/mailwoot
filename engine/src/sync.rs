@@ -92,10 +92,12 @@ enum Job {
     Name,
 }
 
-/// What Gmail allows in a minute for each account, in its own units.
-const UNITS: f64 = 6000.0;
-/// Fetching old mail stops at this rest, so that the person never waits for it.
-const SPARE: f64 = 1500.0;
+/// Gmail allows 6,000 of its units in a minute for each account, whether they are spent at once or one by one. Whoever asks for more is refused
+/// and loses more time than they won. These two stay below that, also when a call arrives a little later than the one before it.
+const UNITS: f64 = 5_900.0;
+const MINUTE: i64 = 61_000;
+/// Fetching in the background stops at this rest, so that the person never waits for it.
+const SPARE: f64 = 1_000.0;
 /// Answers with whole mails on their way at the same time, and so many of them with a whole conversation, because those can be large.
 const FETCHES: usize = 8;
 const TALKS: usize = 2;
@@ -104,6 +106,15 @@ const MANY: i64 = 3;
 /// The same for mails from other programs, and so many bytes of them. A larger one goes alone.
 const UPS: usize = 4;
 const LOAD: u64 = 8 << 20;
+/// A new account begins with the newest mails of the Inbox, and only then all mails are listed. So many are on one page of Gmail.
+const FRONT: &str = "inbox";
+const AHEAD: i64 = 500;
+/// After so many of their heads come the texts of the first ones, because those are opened first. All of it fits into the first minute.
+const SCREENS: i64 = 100;
+const SOON: i64 = 40;
+/// First comes the head of every mail, which is all that a list shows and a third of the price. The text of a mail that keeps it here has the rank
+/// of its head and this. Whoever opens the mail before gets it at once.
+pub(crate) const TEXT: i64 = 1 << 60;
 /// After all mails are listed, the old ones that have files are. This stands before the page where that goes on.
 const FILED: &str = "files:";
 /// What is asked of a mail whose text stays at Gmail.
@@ -132,13 +143,17 @@ pub struct Sync {
     fetching: HashSet<u64>,
     /// The first listing names the newest mails first. From this rank on they are too old for their text to stay here.
     edge: Option<i64>,
+    /// What is left of this minute's units, and when the ones of the last minute were spent.
     units: f64,
-    units_at: i64,
+    spent: VecDeque<(i64, f64)>,
+    now: i64,
     /// Nothing is waiting until then, as long as the store has had no more writes than this.
     idle: (i64, u64),
     /// After trouble nothing is sent until then.
     quiet_until: i64,
     troubles: u32,
+    /// The calls up to this one were on their way when the last trouble came.
+    troubled: u64,
     pass: Pass,
     compare: Option<Compare>,
     labels_known: bool,
@@ -260,8 +275,8 @@ fn gone(step: &Transaction, account: u16, gmail: u64, news: &mut News) -> Result
 impl Sync {
     pub fn new(account: u16) -> Self {
         Self {
-            account, every: 5_000, calls: 0, open: HashMap::new(), busy: HashSet::new(), posting: vec![], single: HashSet::new(), bringing: HashMap::new(), bring_after: 0, bring_troubles: 0, fetching: HashSet::new(), edge: None, units: UNITS / 2.0,
-            units_at: 0, idle: (0, 0), quiet_until: 0, troubles: 0, pass: Pass::default(), compare: None, labels_known: false, checked: 0, news: News::default(),
+            account, every: 5_000, calls: 0, open: HashMap::new(), busy: HashSet::new(), posting: vec![], single: HashSet::new(), bringing: HashMap::new(), bring_after: 0, bring_troubles: 0, fetching: HashSet::new(), edge: None, units: UNITS,
+            spent: VecDeque::new(), now: 0, idle: (0, 0), quiet_until: 0, troubles: 0, troubled: 0, pass: Pass::default(), compare: None, labels_known: false, checked: 0, news: News::default(),
         }
     }
 
@@ -282,7 +297,7 @@ impl Sync {
 
     /// Forgets the calls underway, for after a disk error. Their answers are ignored when they still come.
     pub fn again(&mut self) {
-        *self = Self { every: self.every, calls: self.calls, ..Self::new(self.account) };
+        *self = Self { every: self.every, calls: self.calls, units: self.units, spent: std::mem::take(&mut self.spent), ..Self::new(self.account) };
     }
 
     /// When to call `next` again if nothing comes in and nobody clicks. Asked after `next` had nothing more to do.
@@ -293,8 +308,10 @@ impl Sync {
 
     /// The next call to make now, or none. Call it until there is none, and again after each answer, after a click, and at `until`.
     pub fn next(&mut self, store: &mut Store, now: i64) -> Result<Option<Call>> {
-        let rest = (now - self.units_at).clamp(0, 60_000) as f64 / 60_000.0;
-        (self.units, self.units_at) = ((self.units + rest * UNITS * 0.9).min(UNITS / 2.0), now);
+        self.now = now;
+        while let Some((_, units)) = self.spent.pop_front_if(|(at, _)| *at <= now - MINUTE || *at > now) {
+            self.units += units;
+        }
         if now < self.quiet_until || self.units < 100.0 || now < self.idle.0 && store.writes() == self.idle.1 {
             return Ok(None);
         }
@@ -347,23 +364,31 @@ impl Sync {
             return Ok(None);
         }
         // One more than are on their way, so that there is one that is not, if there is any.
-        let mut waiting = store.0.prepare_cached("SELECT gmail, rank, thread, files FROM unfetched WHERE account = ? ORDER BY rank LIMIT ?")?;
-        let waiting = waiting.query_map(params![self.account, self.fetching.len() as i64 + 1], |row| Ok((row.get::<_, i64>(0)?.cast_unsigned(), row.get::<_, i64>(1)?, row.get::<_, i64>(2)?, row.get::<_, bool>(3)?)))?.collect::<Result<Vec<_>>>()?;
-        if waiting.is_empty() && self.open.is_empty() {
+        let waiting = |from: i64| {
+            let mut waiting = store.0.prepare_cached("SELECT gmail, rank, thread, files FROM unfetched WHERE account = ? AND rank >= ? ORDER BY rank LIMIT ?")?;
+            let waiting = waiting.query_map(params![self.account, from, self.fetching.len() as i64 + 1], |row| Ok((row.get::<_, i64>(0)?.cast_unsigned(), row.get::<_, i64>(1)?, row.get::<_, i64>(2)?, row.get::<_, bool>(3)?)))?.collect::<Result<Vec<_>>>()?;
+            Ok::<_, rusqlite::Error>(waiting.into_iter().find(|(gmail, ..)| !self.fetching.contains(gmail)))
+        };
+        let edge = self.edge.unwrap_or(TEXT);
+        let mut first = waiting(i64::MIN)?;
+        // The texts of the last weeks come before the heads of old mail.
+        if let Some((_, head, ..)) = first && (SCREENS + 1..TEXT).contains(&head) {
+            first = waiting(TEXT)?.filter(|(_, rank, ..)| if head < edge { *rank <= TEXT + SOON } else { *rank < i64::MAX }).or(first);
+        }
+        if first.is_none() && self.open.is_empty() {
             let until = self.pass.due.min(checked);
             let busy = format!("SELECT EXISTS (SELECT 1 FROM changes) OR EXISTS (SELECT 1 FROM outbox WHERE {}) OR EXISTS (SELECT 1 FROM bring WHERE step <= {})", outbox::WAITING, bring::GOING);
             if !store.0.prepare_cached(&busy)?.query_row([until], |row| row.get::<_, bool>(0))? {
                 self.idle = (until, store.writes());
             }
         }
-        let Some((gmail, rank, thread, files)) = waiting.into_iter().find(|(gmail, rank, ..)| !self.fetching.contains(gmail) && (*rank < 0 || self.units > SPARE)) else { return Ok(None) };
-        let edge = self.edge.unwrap_or(i64::MAX);
-        // What a search found, now or before, is mostly old. The names of files are only in the whole mail.
-        let is_whole = |rank: i64, files: bool| files || !(-store::WANTED..=0).contains(&rank) && rank < edge;
+        let Some((gmail, rank, thread, files)) = first.filter(|(_, rank, ..)| *rank < 0 || self.units > SPARE) else { return Ok(None) };
+        // New mail comes with its text. The names of files are only in the whole mail.
+        let is_whole = |rank: i64, files: bool| files || !(-store::WANTED..TEXT).contains(&rank);
         let whole = is_whole(rank, files);
         let (kind, price) = if whole { ("format=full", 60.0) } else { (HEAD, 20.0) };
         // Which of the old ones have files is known at the end of the listing.
-        if !whole && rank >= 0 && !is_listed {
+        if !whole && rank >= edge && !is_listed {
             return Ok(None);
         }
         // Whoever waits for a mail gets it alone, which is the smaller answer.
@@ -372,7 +397,7 @@ impl Sync {
             let others = others.query_map(params![self.account, thread, i64::MAX], |row| Ok((row.get::<_, i64>(0)?.cast_unsigned(), is_whole(row.get(1)?, row.get(2)?))))?.collect::<Result<Vec<_>>>()?;
             let others: Vec<u64> = others.into_iter().filter(|(gmail, same)| *same == whole && !self.fetching.contains(gmail)).map(|(gmail, _)| gmail).collect();
             if others.len() as i64 >= MANY {
-                if self.open.values().filter(|job| matches!(job, Job::Together(..))).count() >= TALKS {
+                if whole && self.open.values().filter(|job| matches!(job, Job::Together(_, true))).count() >= TALKS {
                     return Ok(None);
                 }
                 self.fetching.extend(&others);
@@ -389,12 +414,13 @@ impl Sync {
     }
 
     /// The person had something fetched, which Gmail counts with the rest.
-    pub fn spend(&mut self, units: f64) {
+    pub fn spend(&mut self, units: f64, now: i64) {
         self.units -= units;
+        self.spent.push_back((now, units));
     }
 
     fn call(&mut self, job: Job, units: f64, method: Method, path: String, body: Option<String>) -> Call {
-        self.units -= units;
+        self.spend(units, self.now);
         self.calls += 1;
         self.open.insert(self.calls, job);
         Call { number: self.calls, method, path, body, raw: None }
@@ -492,6 +518,9 @@ impl Sync {
             let page = if page.is_empty() { String::new() } else { format!("&pageToken={page}") };
             return Ok(Some(self.call(Job::List, 5.0, Method::Get, format!("{LIST}&q=has:attachment%20before:{before}{page}"), None)));
         }
+        if listing == FRONT {
+            return Ok(Some(self.call(Job::List, 5.0, Method::Get, format!("messages?maxResults={AHEAD}&labelIds=INBOX"), None)));
+        }
         if listing != "compare" {
             let page = if listing.is_empty() { String::new() } else { format!("&pageToken={listing}") };
             return Ok(Some(self.call(Job::List, 5.0, Method::Get, format!("{LIST}{page}"), None)));
@@ -514,12 +543,15 @@ impl Sync {
         if matches!(job, Job::Known(_) | Job::Bring(_) | Job::Name) {
             return self.brought(store, &job, reply, now);
         }
-        if reply.is_lost() || reply.is_refused_for_now() {
-            // Half a second, one, two, and so on up to a minute.
-            self.quiet_until = now + (500 << self.troubles.min(7)).min(60_000);
-            self.troubles += 1;
-        } else {
-            self.troubles = 0;
+        // Calls that are on their way together fail together. That is one trouble, and what came through beside it does not end it.
+        if number > self.troubled {
+            if reply.is_lost() || reply.is_refused_for_now() {
+                // Half a second, one, two, and so on up to a minute.
+                self.quiet_until = now + (500 << self.troubles.min(7)).min(60_000);
+                (self.troubles, self.troubled) = (self.troubles + 1, self.calls);
+            } else {
+                self.troubles = 0;
+            }
         }
         match job {
             Job::Change(send) => {
@@ -554,7 +586,7 @@ impl Sync {
                     self.pass = Pass::default();
                     store.step(|step| {
                         changes::unsure(step, self.account, now)?;
-                        step.execute("UPDATE accounts SET history = ?1, listing = ifnull(listing, ''), checked = ?2 WHERE id = ?3", params![top.cast_signed(), now + MARGIN, self.account]).map(|_| ())
+                        step.execute("UPDATE accounts SET history = ?1, listing = ifnull(listing, ?4), checked = ?2 WHERE id = ?3", params![top.cast_signed(), now + MARGIN, self.account, FRONT]).map(|_| ())
                     })
                 }
                 _ => Ok(()),
@@ -786,23 +818,24 @@ impl Sync {
     /// One page of the first listing.
     fn listed(&mut self, store: &mut Store, reply: &Reply, now: i64) -> Result<()> {
         let listing: Option<String> = store.0.prepare_cached("SELECT listing FROM accounts WHERE id = ?")?.query_row([self.account], |row| row.get(0))?;
-        if let Some(listing) = listing.filter(|listing| listing.starts_with(FILED)) {
+        if let Some(listing) = listing.as_ref().filter(|listing| listing.starts_with(FILED)) {
             return self.filed(store, reply, listing != FILED, now);
         }
+        let is_front = listing.as_deref() == Some(FRONT);
         let (page, next) = match reply {
             Reply::Answer(200, body) => {
                 let Some(page) = read::<Page>(body) else { return Ok(()) };
-                let next = page.next_page_token.clone();
-                (page.messages, Some(next.unwrap_or(FILED.into())))
+                (page.messages, if is_front { String::new() } else { page.next_page_token.unwrap_or(FILED.into()) })
             }
             // Gmail forgot where the listing was.
-            Reply::Answer(400, _) => (vec![], Some(String::new())),
+            Reply::Answer(400, _) => (vec![], String::new()),
             _ => return Ok(()),
         };
+        let first = if is_front { 1 } else { now * 1000 };
         store.step(|step| {
             for (n, (gmail, thread)) in page.iter().filter_map(|message| Some((number(&message.id)?, number(&message.thread_id).unwrap_or(0)))).enumerate() {
                 if by_gmail(step, self.account, gmail)?.is_none() {
-                    fetch(step, self.account, gmail, now * 1000 + n as i64, thread)?;
+                    fetch(step, self.account, gmail, first + n as i64, thread)?;
                 }
             }
             step.execute("UPDATE accounts SET listing = ? WHERE id = ?", params![next, self.account]).map(|_| ())
@@ -899,7 +932,7 @@ impl Sync {
 
     /// The mail, or none when it cannot be read. Without `whole` it is only its head.
     fn got(&mut self, store: &mut Store, gmail: u64, message: Option<Message>, whole: bool, now: i64) -> Result<()> {
-        let (account, due, news, edge) = (self.account, self.due(now), &mut self.news, &mut self.edge);
+        let (account, due, news, edge, fetching) = (self.account, self.due(now), &mut self.news, &mut self.edge, &mut self.fetching);
         let new_label = store.step(|step| {
             let before: i64 = step.prepare_cached("SELECT count(*) FROM labels WHERE account = ? AND name = ''")?.query_row([account], |row| row.get(0))?;
             let mut new = None;
@@ -908,18 +941,18 @@ impl Sync {
                 new = message.read(account, flags, labels);
             }
             let (Some(message), Some(mut new)) = (message, new) else {
-                // Not readable. It goes to the end of the line instead of blocking it.
+                // Not readable. It goes to the end of the line instead of blocking it, and is tried again after the next start.
+                fetching.insert(gmail);
                 return step.prepare_cached("UPDATE unfetched SET rank = ? WHERE account = ? AND gmail = ?")?.execute(params![i64::MAX, account, gmail.cast_signed()]).map(|_| false);
             };
             let stays = store::stays(&new.mail, now);
             if !whole || !stays {
                 new.body = None;
             }
-            if whole && !stays {
-                let rank: Option<(i64, bool)> = step.prepare_cached("SELECT rank, files FROM unfetched WHERE account = ? AND gmail = ?")?.query_row(params![account, gmail.cast_signed()], |row| Ok((row.get(0)?, row.get(1)?))).optional()?;
-                if let Some((rank, _)) = rank.filter(|(rank, files)| *rank > 0 && !files) {
-                    *edge = Some(edge.map_or(rank, |edge| edge.min(rank)));
-                }
+            let place: Option<(i64, i64, bool)> = step.prepare_cached("SELECT rank, thread, files FROM unfetched WHERE account = ? AND gmail = ?")?.query_row(params![account, gmail.cast_signed()], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).optional()?;
+            let (rank, thread, files) = place.unwrap_or_default();
+            if !whole && !stays && rank > AHEAD {
+                *edge = Some(edge.map_or(rank, |edge| edge.min(rank)));
             }
             let mut known = true;
             if store::add(step, &mut new)? {
@@ -934,11 +967,11 @@ impl Sync {
                     }
                 }
             }
-            if known {
+            // While its head was on its way, the list of the mails with files came and named it. Then the whole mail is still to come.
+            if known && (whole || !files) {
                 fetched(step, account, gmail)?;
-                // It is not as old as its place in the list said.
                 if stays && !whole && !step.prepare_cached("SELECT EXISTS (SELECT 1 FROM bodies WHERE mail = ?)")?.query_row([new.mail.id], |row| row.get(0))? {
-                    fetch(step, account, gmail, -now, 0)?;
+                    fetch(step, account, gmail, TEXT + rank.max(0), thread.cast_unsigned())?;
                 }
             }
             let after: i64 = step.prepare_cached("SELECT count(*) FROM labels WHERE account = ? AND name = ''")?.query_row([account], |row| row.get(0))?;

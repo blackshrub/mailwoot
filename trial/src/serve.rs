@@ -289,11 +289,16 @@ fn serve(mut stream: &TcpStream, server: &Mutex<Server>) -> Option<()> {
     };
     let mut body = vec![0; of("Content-Length").parse().unwrap_or(0)];
     reader.read_exact(&mut body).ok()?;
+    let path = first.next()?;
     let (code, answer) = {
         let mut server = server.lock().unwrap();
         server.accounts.iter_mut().for_each(|account| account.gmail.now = now());
-        server.answer(method, first.next()?, of("Content-Type"), of("Authorization").trim_start_matches("Bearer "), &body)
+        server.answer(method, path, of("Content-Type"), of("Authorization").trim_start_matches("Bearer "), &body)
     };
+    // What changes something at Gmail is noted, for a tour in which a step fails.
+    if method != Method::Get && !path.starts_with("/batch") && path != "/token" {
+        println!("{} {path} {code} {}", now(), String::from_utf8_lossy(&body[..body.len().min(300)]).replace(['\r', '\n'], " "));
+    }
     stream.write_all(&[format!("HTTP/1.1 {code} X\r\nContent-Length: {}\r\n\r\n", answer.len()).as_bytes(), &answer].concat()).ok()
 }
 
@@ -610,7 +615,8 @@ mod tests {
         back.send(Event::Exchanged(Reply::Answer(200, token.into_bytes()))).unwrap();
         world.pass(300_000);
         let (mails, rest) = world.told();
-        assert_eq!((mails, rest, kept.borrow().len()), (21 * 30, vec!["21 accounts".to_string()], 21));
+        // Each one shows with its head and again with its text.
+        assert_eq!((mails, rest, kept.borrow().len()), (2 * 21 * 30, vec!["21 accounts".to_string()], 21));
         assert_eq!(world.new.get(), 0, "old mail is no news");
 
         // Nothing happens for ten minutes: one request every five seconds, and one in fifteen while nobody looks.
