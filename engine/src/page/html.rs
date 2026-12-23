@@ -8,7 +8,8 @@ macro_rules! tags { ($($id:ident $name:literal),* $(,)?) => {
 tags! { Html b"html", Head b"head", Body b"body", Div b"div", P b"p", Span b"span", A b"a", B b"b", Strong b"strong", I b"i", Em b"em", U b"u", S b"s", Strike b"strike", Del b"del", Font b"font", Br b"br", Hr b"hr", Img b"img", Table b"table",
 Tbody b"tbody", Thead b"thead", Tfoot b"tfoot", Tr b"tr", Td b"td", Th b"th", Caption b"caption", Colgroup b"colgroup", Col b"col", Center b"center", Ul b"ul", Ol b"ol", Li b"li", Dl b"dl", Dt b"dt", Dd b"dd", H1 b"h1", H2 b"h2", H3 b"h3", H4 b"h4", H5 b"h5", H6 b"h6",
 Blockquote b"blockquote", Pre b"pre", Code b"code", Small b"small", Big b"big", Sub b"sub", Sup b"sup", Style b"style", Script b"script", Title b"title", Meta b"meta", Link b"link", Base b"base", Input b"input", Button b"button", Section b"section", Article b"article", Header b"header",
-Footer b"footer", Main b"main", Nav b"nav", Aside b"aside", Address b"address", Figure b"figure", Figcaption b"figcaption", Tt b"tt", Kbd b"kbd", Samp b"samp", Cite b"cite", Var b"var", Dfn b"dfn", Ins b"ins", Svg b"svg", Template b"template", Noscript b"noscript", Textarea b"textarea", Wbr b"wbr", Area b"area", Source b"source", Param b"param", Embed b"embed", Track b"track", Details b"details", Summary b"summary", Form b"form", Fieldset b"fieldset", Q b"q", Iframe b"iframe", Object b"object", Video b"video" }
+Footer b"footer", Main b"main", Nav b"nav", Aside b"aside", Address b"address", Figure b"figure", Figcaption b"figcaption", Tt b"tt", Kbd b"kbd", Samp b"samp", Cite b"cite", Var b"var", Dfn b"dfn", Ins b"ins", Svg b"svg", Template b"template", Noscript b"noscript", Textarea b"textarea", Wbr b"wbr", Area b"area", Source b"source", Param b"param", Embed b"embed", Track b"track", Details b"details", Summary b"summary", Form b"form", Fieldset b"fieldset", Q b"q", Iframe b"iframe", Object b"object", Video b"video", Audio b"audio",
+Dialog b"dialog", Datalist b"datalist", Rp b"rp", Select b"select", Progress b"progress", Meter b"meter", Marquee b"marquee", Math b"math", Ruby b"ruby", Rt b"rt", Bdo b"bdo", Mark b"mark", Abbr b"abbr" }
 
 pub const NONE: u32 = u32::MAX;
 #[derive(Clone, Copy)]
@@ -25,7 +26,8 @@ pub struct Node<'a> {
 pub struct Dom<'a> {
     pub nodes: Vec<Node<'a>>,
     pub attrs: Vec<(&'a str, &'a str)>,
-    pub css: Vec<&'a str>,
+    /// Each style sheet with the screens that it is for.
+    pub css: Vec<(&'a str, &'a str)>,
     pub quirks: bool,
     pub almost: bool,
 }
@@ -234,11 +236,18 @@ pub fn parse(src: &str) -> Dom<'_> {
         match tag {
             Style => {
                 let end = memmem::find(&b[p..], b"</style").or_else(|| memmem::find(&b[p..], b"</STYLE")).map_or(b.len(), |i| p + i);
-                d.css.push(&src[p..end]);
+                let screens = d.attrs[from as usize..].iter().find(|(name, _)| name.eq_ignore_ascii_case("media")).map_or("", |(_, screens)| screens);
+                d.css.push((screens, &src[p..end]));
                 p = memchr(b'>', &b[end..]).map_or(b.len(), |i| end + i + 1);
                 continue;
             }
-            Script | Title | Textarea | Template | Noscript | Svg | Iframe | Object | Video => {
+            // A browser that gets this mail does not know them either, and shows what the sender put in them for that case.
+            Noscript | Object | Video | Audio => continue,
+            Script | Title | Textarea | Template | Svg | Iframe => {
+                if matches!(tag, Textarea | Svg) {
+                    let top = *stack.last().unwrap();
+                    d.add(top, tag, (from, d.attrs.len() as u32), "");
+                }
                 let name = &src[s..s + b[s..].iter().take_while(|c| c.is_ascii_alphanumeric()).count()];
                 let lower =
                     b[p..].windows(name.len() + 2).position(|w| w[0] == b'<' && w[1] == b'/' && w[2..].eq_ignore_ascii_case(name.as_bytes())).map_or(b.len(), |i| p + i);

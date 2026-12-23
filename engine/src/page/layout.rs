@@ -208,7 +208,7 @@ impl<'a, 'f> Page<'a, 'f> {
     fn top(&self, n: u32, w: f32) -> f32 {
         let s = self.st(n);
         let m = s.margin[0].or0(w);
-        if !matches!(s.display, Display::Block | Display::ListItem | Display::Inline) || s.pad[0].or0(w) + s.b(0) > 0.0 || s.clip || s.float != 0 {
+        if !matches!(s.display, Display::Block | Display::ListItem | Display::Inline) || s.pad[0].or0(w) + s.b(0) > 0.0 || s.apart() || s.float != 0 {
             return m;
         }
         for c in self.kids(n) {
@@ -298,7 +298,7 @@ impl<'a, 'f> Page<'a, 'f> {
         let h = if matches!(s.display, Display::Flex | Display::InlineFlex) {
             self.flex(n, inner, f[3], f[0], s.h.fixed().map(|h| self.outer(h, &s, fy) - fy))
         } else {
-            let alone = shrink || s.clip || s.display == Display::Cell || force.is_some();
+            let alone = shrink || s.apart() || s.display == Display::Cell || force.is_some();
             let mut own = Floats::default();
             let c = if alone {
                 self.flow(n, inner, f[3], f[0], &mut own, f[3], f[0], true, true)
@@ -378,7 +378,7 @@ impl<'a, 'f> Page<'a, 'f> {
             if cs.clear != 0 {
                 at = at.max(fl.end(cs.clear) - oy);
             }
-            let root = matches!(cs.display, Display::Table | Display::Flex) || cs.clip;
+            let root = matches!(cs.display, Display::Table | Display::Flex) || cs.apart();
             let (mut l, mut r) = (0.0, w);
             if root && !fl.0.is_empty() {
                 let need = self.intrinsic(c).0.max(cs.w.px(w).unwrap_or(0.0));

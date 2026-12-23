@@ -1,5 +1,6 @@
 //! Lays out the HTML of a mail without a browser: reads it, gives every element its style and place, and leaves the drawing to the app.
 //! What it does not know (grid, animations, right to left text and the like) it reports, so that a browser can show that mail instead.
+mod beyond;
 pub mod ground;
 pub mod html;
 pub mod layout;
@@ -7,6 +8,7 @@ pub mod night;
 pub mod scene;
 pub mod style;
 pub mod text;
+mod values;
 
 use layout::{Page, Sizes};
 use text::Fonts;
@@ -105,6 +107,46 @@ mod tests {
         let mail = "<p>a &lt;b</p><LINK rel=preconnect href='//x.example/>'><base href=//x.example><b>c</b></script><img src=a.png><link <i>d</i>";
         assert_eq!(tame(mail), "<p>a &lt;b</p><b>c</b><img src=a.png>d</i>");
         assert_eq!(tame("1 < 2 <"), "1 < 2 <");
+    }
+
+    #[test]
+    fn rules_reach_the_elements_that_a_browser_would_take() {
+        // Six pictures in a row of boxes, and how many of them a selector makes 50 high.
+        let hit = |rule: &str| {
+            let html = format!("{NEW}<style>img{{width:10px;height:10px;display:block}}{rule}{{height:50px}}</style><div class='a sm:b' id=one lang=en-US><img class=x src=a><img src=b title='Two Words'><p>c</p><img class='x y' src=c><img src=d><img src=e><img src=f></div>");
+            let (_, unsure, all) = boxes(&html, 300.0, Tag::Img);
+            (all.iter().map(|one| if one.h == 50.0 { '1' } else { '0' }).collect::<String>(), unsure)
+        };
+        for (rule, all) in [
+            ("img:first-child", "100000"), ("img:last-child", "000001"), ("img:nth-child(2n+1)", "100101"), ("img:nth-child(-n+2)", "110000"), ("img:nth-last-child(2)", "000010"), ("img:nth-of-type(3)", "001000"),
+            ("img:not(.x)", "010111"), ("img:not(.x, [title])", "000111"), ("img:is(.y, [src=f])", "001001"), ("img:where(.x)", "101000"), ("img[title='two words' i]", "010000"), ("img[title*='']", "000000"),
+            (".sm\\:b img:first-child", "100000"), ("img:hover, img.y", "001000"), ("img:unheard, img.y", "000000"), ("img::-moz-focus-inner, img", "000000"), ("p:empty ~ img", "000000"), ("/* one */ p + /* two */ img", "001000"),
+            ("img:first-of-type, img:last-of-type", "100001"), ("div[lang|=en] > img", "111111"), ("@media (width < 500px) { img.y", "001000"), ("@supports (display: grid) { img.y", "001000"), ("@supports (-ms-ime-align: auto) { img.y", "000000"),
+        ] {
+            let closed = if rule.starts_with('@') { rule.to_string() } else { rule.replace("/* two */ ", "") };
+            assert_eq!(hit(&closed), (all.to_string(), false), "{rule}");
+        }
+        assert!(hit("div:has(p) img").1 && !hit("table:has(p) img").1);
+    }
+
+    #[test]
+    fn a_browser_takes_what_is_not_drawn_here() {
+        let unsure = |inside: &str| boxes(&format!("{NEW}{inside}"), 300.0, Tag::Img).1;
+        for odd in [
+            "<p style='transform:rotate(3deg)'>a", "<p style='display:grid'>a", "<p style='position:absolute;top:0'>a", "<p style='position:relative;top:3px'>a", "<p style='width:var(--w)'>a", "<p style='height:20px;overflow:auto'>a",
+            "<button>a</button>", "<input>", "<svg></svg>", "<style>p::before{content:'x'}</style><p>a", "<style>p{color:red; b{color:blue}}</style><p>a", "<p style='-webkit-filter:blur(2px)'>a", "<p style='text-decoration:underline wavy'>a",
+        ] {
+            assert!(unsure(odd), "{odd}");
+        }
+        for plain in [
+            "<p style='transform:rotate(3deg);transform:none'>a", "<p style='display:grid;display:block'>a", "<p style='position:relative'>a", "<div style='display:none'><button>a</button></div>", "<input type=hidden>", "<p style='overflow:auto'>a",
+            "<style>p::before{content:''}</style><p>a", "<style>b{display:grid}</style><p>a", "<p hidden style='filter:blur(2px)'>a", "<p style='color:inherit;margin:unset;width:calc(100% - 2 * 10px)'>a", "<p style='box-sizing:border-box;cursor:pointer;-webkit-text-size-adjust:100%'>a",
+        ] {
+            assert!(!unsure(plain), "{plain}");
+        }
+        // The empty box at the end keeps the floats inside.
+        let high = |class: &str| boxes(&format!("{NEW}<style>.c::after{{content:'';display:table;clear:both}}</style><div class={class}><img width=10 height=70 style='float:left' src=a></div>"), 300.0, Tag::Div).2[0].h;
+        assert_eq!([high("c"), high("d")], [70.0, 0.0]);
     }
 
     #[test]
