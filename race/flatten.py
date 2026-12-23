@@ -1,15 +1,11 @@
 # The same mails without what is not about layout: fonts by a name that every engine finds, and a box of the same size for each picture.
 # `flatten.py original` makes `mail4/` with the same pictures and the fonts that the mail names, for the comparison on a Mac.
 # `flatten.py picture` makes `mail3/` instead: real pictures of one colour in the mail itself, each with a size of its own that the mail does not always tell.
-import base64, os, re, struct, sys, zlib
+import os, re, sys
+from png import picture
 own = sys.argv[1:] == ['original']; real = own or sys.argv[1:] == ['picture']
 to = 'mail4' if own else 'mail3' if real else 'mail2'
 os.makedirs(to, exist_ok=True)
-def picture(name):
-    k = zlib.crc32(name.encode()); w, h = (40, 120, 300, 600, 900, 1200)[k % 6], (30, 60, 100, 200, 400)[k // 6 % 5]
-    part = lambda kind, data: struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data))
-    rows = (b'\0' + bytes([k >> 8 & 127 | 64, k >> 16 & 127 | 96, k >> 24 & 127 | 64]) * w) * h
-    return 'data:image/png;base64,' + base64.b64encode(b'\x89PNG\r\n\x1a\n' + part(b'IHDR', struct.pack('>IIBBBBB', w, h, 8, 2, 0, 0, 0)) + part(b'IDAT', zlib.compress(rows, 9)) + part(b'IEND', b'')).decode()
 def fam(m):
     v = m[2].lower(); f = 'Liberation Mono' if 'mono' in v or 'courier' in v else 'Liberation Serif' if ('serif' in v and 'sans' not in v) or ('georgia' in v or 'times' in v) and 'sans' not in v else 'Liberation Sans'
     return f"{m[1]}{f}{' !important' if 'important' in v else ''}"

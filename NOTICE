@@ -14,6 +14,10 @@ Taken from Edison Mail 1.24.886:
 Changed on 22 and 23 December 2026: the layout, the colours and the controls now follow the design of macOS 27, and everything else is written anew in Rust for AppKit. Nothing from Edison's mail engine, name, logo,
 app icon, servers or keys is in this program, and it has no connection with the makers of Edison Mail, Mailspring or Nylas Mail.
 
+Taken from the HTML Standard (https://html.spec.whatwg.org/), Copyright WHATWG (Apple, Google, Mozilla, Microsoft), whose parts in source code
+are under the BSD 3-Clause License (https://github.com/whatwg/html/blob/main/LICENSE):
+- the names of signs such as &eacute; in engine/src/page/names.rs, written in another form
+
 In the pictures of the documents and on the website:
 - the letters are Funnel Display (docs/art/funnel-display.woff2, site/public/funnel.woff2), Copyright 2023 The Funnel Project Authors, SIL Open Font License 1.1
 - the newsletters in docs/images/likeness-* and docs/images/wall-* are templates of Sendwithus, Apache License 2.0, with their photos replaced by boxes

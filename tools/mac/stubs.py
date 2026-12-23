@@ -26,21 +26,23 @@ SYMBOLS = {
         _NSWindowDidChangeOcclusionStateNotification _NSWindowDidDeminiaturizeNotification _NSWindowDidMiniaturizeNotification
         _NSWindowDidResignKeyNotification _NSWindowDidResignMainNotification _NSWindowWillCloseNotification''',
     'CoreFoundation': '''
-        _CFAttributedStringCreate _CFDataCreate _CFDictionaryCreate _CFNumberCreate _CFRelease _CFRetain _CFStringCreateWithBytes
-        _CFStringCreateWithBytesNoCopy _kCFAllocatorNull _kCFBooleanTrue _kCFTypeDictionaryKeyCallBacks _kCFTypeDictionaryValueCallBacks''',
+        _CFAttributedStringCreate _CFDataCreate _CFDictionaryCreate _CFLocaleCreate _CFNumberCreate _CFRelease _CFRetain
+        _CFStringCreateWithBytes _CFStringCreateWithBytesNoCopy _CFStringGetHyphenationLocationBeforeIndex _CFStringIsHyphenationAvailableForLocale
+        _kCFAllocatorNull _kCFBooleanTrue _kCFTypeDictionaryKeyCallBacks _kCFTypeDictionaryValueCallBacks''',
     'CoreGraphics': '''
         _CGBitmapContextCreate _CGBitmapContextCreateImage _CGColorCreateSRGB _CGColorSpaceCopyPropertyList _CGColorSpaceCreateDeviceGray
-        _CGColorSpaceCreateDeviceRGB _CGColorSpaceCreateWithName _CGContextAddArcToPoint _CGContextAddEllipseInRect _CGContextAddPath
+        _CGColorSpaceCreateDeviceRGB _CGColorSpaceCreateWithName _CGContextAddArcToPoint _CGContextAddCurveToPoint _CGContextAddEllipseInRect
+        _CGContextAddLineToPoint _CGContextAddPath
         _CGContextClip _CGContextClipToMask _CGContextClipToRect _CGContextClosePath _CGContextConcatCTM _CGContextDrawImage
-        _CGContextDrawLinearGradient _CGContextDrawTiledImage _CGContextFillEllipseInRect _CGContextFillPath _CGContextFillRect
+        _CGContextDrawLinearGradient _CGContextDrawTiledImage _CGContextEOClip _CGContextEOFillPath _CGContextFillEllipseInRect _CGContextFillPath _CGContextFillRect
         _CGContextGetCTM _CGContextMoveToPoint _CGContextRestoreGState _CGContextSaveGState _CGContextScaleCTM
-        _CGContextSetFillColorWithColor _CGContextSetInterpolationQuality _CGContextSetLineWidth _CGContextSetRGBFillColor
+        _CGContextSetFillColorWithColor _CGContextSetInterpolationQuality _CGContextSetLineDash _CGContextSetLineWidth _CGContextSetRGBFillColor
         _CGContextSetRGBStrokeColor _CGContextSetShadowWithColor _CGContextSetStrokeColorWithColor _CGContextSetTextMatrix
         _CGContextSetTextPosition _CGContextStrokePath _CGContextTranslateCTM _CGGradientCreateWithColorComponents _CGImageGetHeight
-        _CGImageGetWidth _CGPathAddCurveToPoint _CGPathAddLineToPoint _CGPathAddQuadCurveToPoint _CGPathCloseSubpath _CGPathCreateMutable
+        _CGImageGetWidth _CGPathAddCurveToPoint _CGPathApply _CGPathAddLineToPoint _CGPathAddQuadCurveToPoint _CGPathCloseSubpath _CGPathCreateMutable
         _CGPathCreateWithRoundedRect _CGPathMoveToPoint _kCGColorSpaceSRGB''',
     'CoreText': '''
-        _CTFontCreateCopyWithSymbolicTraits _CTFontCreateUIFontForLanguage _CTFontCreateWithName _CTFontGetAscent _CTFontGetDescent
+        _CTFontCreateCopyWithSymbolicTraits _CTFontCreatePathForGlyph _CTFontGetGlyphsForCharacters _CTFontCreateUIFontForLanguage _CTFontCreateWithName _CTFontGetAscent _CTFontGetDescent
         _CTFontGetLeading _CTFontGetXHeight _CTLineCreateTruncatedLine _CTLineCreateWithAttributedString _CTLineDraw
         _CTLineGetOffsetForStringIndex _CTLineGetStringIndexForPosition _CTLineGetStringRange _CTLineGetTypographicBounds
         _CTTypesetterCreateLine _CTTypesetterCreateWithAttributedString _CTTypesetterSuggestLineBreak _kCTFontAttributeName

@@ -7,6 +7,8 @@ pub enum Fit {
     Own,
     Cover,
     Contain,
+    /// Its own size, or as `Contain` when that is less.
+    Less,
     Size(Len, Len),
 }
 
@@ -220,7 +222,8 @@ impl Ground {
         let ratio = if own.0 > 0.0 { own.1 / own.0 } else { 0.0 };
         let (w, h) = match self.fit {
             Fit::Own => own,
-            Fit::Cover | Fit::Contain => {
+            Fit::Less if own.0 <= wide && own.1 <= high => own,
+            Fit::Cover | Fit::Contain | Fit::Less => {
                 let by = (wide / own.0, high / own.1);
                 let by = if self.fit == Fit::Cover { by.0.max(by.1) } else { by.0.min(by.1) };
                 (own.0 * by, own.1 * by)

@@ -1,6 +1,8 @@
 //! Mail HTML into one flat list of nodes. Text and attributes stay slices of the source.
 use memchr::{memchr, memmem};
 
+use super::names::{ALL, OLD};
+
 macro_rules! tags { ($($id:ident $name:literal),* $(,)?) => {
     #[derive(Clone, Copy, PartialEq, Eq, Debug)] #[repr(u8)] #[allow(clippy::upper_case_acronyms)] pub enum Tag { Text, Other, $($id),* }
     impl Tag { pub fn of(name: &[u8]) -> Tag { let mut b = [0u8; 12]; if name.len() > 12 { return Tag::Other; } for (i, c) in name.iter().enumerate() { b[i] = c.to_ascii_lowercase(); } match &b[..name.len()] { $($name => Tag::$id,)* _ => Tag::Other } } }
@@ -9,7 +11,7 @@ tags! { Html b"html", Head b"head", Body b"body", Div b"div", P b"p", Span b"spa
 Tbody b"tbody", Thead b"thead", Tfoot b"tfoot", Tr b"tr", Td b"td", Th b"th", Caption b"caption", Colgroup b"colgroup", Col b"col", Center b"center", Ul b"ul", Ol b"ol", Li b"li", Dl b"dl", Dt b"dt", Dd b"dd", H1 b"h1", H2 b"h2", H3 b"h3", H4 b"h4", H5 b"h5", H6 b"h6",
 Blockquote b"blockquote", Pre b"pre", Code b"code", Small b"small", Big b"big", Sub b"sub", Sup b"sup", Style b"style", Script b"script", Title b"title", Meta b"meta", Link b"link", Base b"base", Input b"input", Button b"button", Section b"section", Article b"article", Header b"header",
 Footer b"footer", Main b"main", Nav b"nav", Aside b"aside", Address b"address", Figure b"figure", Figcaption b"figcaption", Tt b"tt", Kbd b"kbd", Samp b"samp", Cite b"cite", Var b"var", Dfn b"dfn", Ins b"ins", Svg b"svg", Template b"template", Noscript b"noscript", Textarea b"textarea", Wbr b"wbr", Area b"area", Source b"source", Param b"param", Embed b"embed", Track b"track", Details b"details", Summary b"summary", Form b"form", Fieldset b"fieldset", Q b"q", Iframe b"iframe", Object b"object", Video b"video", Audio b"audio",
-Dialog b"dialog", Datalist b"datalist", Rp b"rp", Select b"select", Progress b"progress", Meter b"meter", Marquee b"marquee", Math b"math", Ruby b"ruby", Rt b"rt", Bdo b"bdo", Mark b"mark", Abbr b"abbr" }
+Dialog b"dialog", Datalist b"datalist", Rp b"rp", Select b"select", Progress b"progress", Meter b"meter", Marquee b"marquee", Math b"math", Ruby b"ruby", Rt b"rt", Bdo b"bdo", Mark b"mark", Abbr b"abbr", Acronym b"acronym", Nobr b"nobr" }
 
 pub const NONE: u32 = u32::MAX;
 #[derive(Clone, Copy)]
@@ -113,7 +115,9 @@ pub fn parse(src: &str) -> Dom<'_> {
             let top = *stack.last().unwrap();
             let in_table = matches!(d.nodes[top as usize].tag, Table | Tbody | Thead | Tfoot | Tr);
             if !in_table {
-                d.add(top, Text, (0, 0), t);
+                // The end of the line that a `<pre>` begins on is not part of it.
+                let first = d.nodes[top as usize].tag == Pre && d.nodes[top as usize].last == NONE;
+                d.add(top, Text, (0, 0), if first { t.strip_prefix("\r\n").or_else(|| t.strip_prefix('\n')).unwrap_or(t) } else { t });
             } else if t.bytes().any(|c| !c.is_ascii_whitespace()) {
                 // Text between cells belongs in front of the table.
                 let table = stack.iter().rposition(|n| d.nodes[*n as usize].tag == Table).unwrap();
@@ -286,12 +290,16 @@ pub fn parse(src: &str) -> Dom<'_> {
             A => pop_to(&d, &mut stack, &[A], &[Td, Th, Table]),
             Td | Th => pop_to(&d, &mut stack, &[Td, Th], &[Tr, Table]),
             Tr => pop_to(&d, &mut stack, &[Tr], &[Table]),
-            Tbody | Thead | Tfoot => pop_to(&d, &mut stack, &[Tbody, Thead, Tfoot], &[Table]),
+            Tbody | Thead | Tfoot | Caption | Colgroup => pop_to(&d, &mut stack, &[Tbody, Thead, Tfoot, Caption, Colgroup], &[Table]),
             _ => {}
+        }
+        if matches!(tag, Td | Th | Tr) && tag_at(&d, *stack.last().unwrap()) == Table {
+            let n = d.add(*stack.last().unwrap(), Tbody, (0, 0), "");
+            stack.push(n);
         }
         if matches!(tag, Td | Th) && !matches!(tag_at(&d, *stack.last().unwrap()), Tr) {
             match tag_at(&d, *stack.last().unwrap()) {
-                Table | Tbody | Thead | Tfoot => {
+                Tbody | Thead | Tfoot => {
                     let top = *stack.last().unwrap();
                     let n = d.add(top, Tr, (0, 0), "");
                     stack.push(n);
@@ -318,106 +326,89 @@ pub fn parse(src: &str) -> Dom<'_> {
     d
 }
 
+/// What `&#128;` and the next ones stand for, as Windows counted them. Nothing is the sign with that number.
+const WINDOWS: [char; 32] = [
+    '€', '\u{81}', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\u{8d}', 'Ž', '\u{8f}', '\u{90}', '‘', '’', '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ', '\u{9d}', 'ž', 'Ÿ',
+];
+
+/// The sign with a name that ends in a semicolon.
+fn named(name: &str) -> Option<&'static str> {
+    // These are nearly all that mails have. The full list takes longer to go through.
+    Some(match name {
+        "nbsp" => "\u{a0}",
+        "amp" => "&",
+        "lt" => "<",
+        "gt" => ">",
+        "quot" => "\"",
+        "apos" => "'",
+        "copy" => "©",
+        "reg" => "®",
+        "zwnj" => "\u{200c}",
+        "mdash" => "—",
+        "ndash" => "–",
+        "hellip" => "…",
+        "bull" => "•",
+        "middot" => "·",
+        "rsquo" => "’",
+        "ldquo" => "“",
+        "rdquo" => "”",
+        _ => {
+            let mut key = [b' '; 40];
+            key[0] = b'\n';
+            key.get_mut(1..=name.len())?.copy_from_slice(name.as_bytes());
+            let end = name.len() + 2;
+            let rest = &ALL[memmem::find(ALL.as_bytes(), key.get(..end)?)? + end..];
+            &rest[..memchr(b'\n', rest.as_bytes())?]
+        }
+    })
+}
+
 /// Appends text with its entities read and white space as it stands.
 pub fn decode(t: &str, out: &mut String) {
+    read(t, false, out);
+}
+
+/// The same for the value of an attribute, where `?a=1&copy=2` is an address and has no sign in it.
+pub fn decode_attr(t: &str, out: &mut String) {
+    read(t, true, out);
+}
+
+fn read(t: &str, attr: bool, out: &mut String) {
     let mut rest = t;
     while let Some(i) = memchr(b'&', rest.as_bytes()) {
         out.push_str(&rest[..i]);
-        rest = &rest[i..];
-        let end = rest.bytes().skip(1).take(10).position(|c| !c.is_ascii_alphanumeric() && c != b'#').map_or(rest.len().min(11), |i| i + 1);
-        let name = rest.get(1..end).unwrap_or("");
-        let c = if let Some(num) = name.strip_prefix('#') {
-            let v = if let Some(h) = num.strip_prefix(['x', 'X']) { u32::from_str_radix(h, 16).ok() } else { num.parse().ok() };
-            v.and_then(|v| {
-                char::from_u32(match v {
-                    0x80 => 0x20AC,
-                    0x91 => 0x2018,
-                    0x92 => 0x2019,
-                    0x93 => 0x201C,
-                    0x94 => 0x201D,
-                    0x95 => 0x2022,
-                    0x96 => 0x2013,
-                    0x97 => 0x2014,
-                    0x99 => 0x2122,
-                    v => v,
-                })
-            })
-        } else {
-            Some(match name {
-                "nbsp" => '\u{a0}',
-                "amp" => '&',
-                "lt" => '<',
-                "gt" => '>',
-                "quot" => '"',
-                "apos" => '\'',
-                "copy" => '©',
-                "reg" => '®',
-                "trade" => '™',
-                "zwnj" => '\u{200c}',
-                "zwj" => '\u{200d}',
-                "shy" => '\u{ad}',
-                "mdash" => '—',
-                "ndash" => '–',
-                "hellip" => '…',
-                "bull" => '•',
-                "middot" => '·',
-                "rsquo" => '’',
-                "lsquo" => '‘',
-                "rdquo" => '”',
-                "ldquo" => '“',
-                "laquo" => '«',
-                "raquo" => '»',
-                "euro" => '€',
-                "pound" => '£',
-                "yen" => '¥',
-                "cent" => '¢',
-                "times" => '×',
-                "rarr" => '→',
-                "larr" => '←',
-                "uarr" => '↑',
-                "darr" => '↓',
-                "rsaquo" => '›',
-                "lsaquo" => '‹',
-                "ensp" => '\u{2002}',
-                "emsp" => '\u{2003}',
-                "thinsp" => '\u{2009}',
-                "deg" => '°',
-                "eacute" => 'é',
-                "egrave" => 'è',
-                "agrave" => 'à',
-                "aacute" => 'á',
-                "ouml" => 'ö',
-                "uuml" => 'ü',
-                "auml" => 'ä',
-                "ntilde" => 'ñ',
-                "ccedil" => 'ç',
-                "oacute" => 'ó',
-                "iacute" => 'í',
-                "uacute" => 'ú',
-                "szlig" => 'ß',
-                "frac12" => '½',
-                "hearts" => '♥',
-                "check" => '✓',
-                _ => {
-                    out.push('&');
-                    rest = &rest[1..];
-                    continue;
-                }
-            })
-        };
-        match c {
-            Some(c) => {
-                out.push(c);
-                rest = &rest[end..];
-                if rest.starts_with(';') {
-                    rest = &rest[1..];
-                }
-            }
-            None => {
+        rest = &rest[i + 1..];
+        let run = |from: usize, is: fn(&u8) -> bool| rest.bytes().skip(from).take_while(is).count();
+        let mut end;
+        if rest.starts_with('#') {
+            let hex = rest[1..].starts_with(['x', 'X']);
+            let from = 1 + hex as usize;
+            end = from + run(from, if hex { u8::is_ascii_hexdigit } else { u8::is_ascii_digit });
+            if end == from {
                 out.push('&');
-                rest = &rest[1..];
+                continue;
+            }
+            out.push(match u32::from_str_radix(&rest[from..end], if hex { 16 } else { 10 }) {
+                Ok(at @ 0x80..=0x9f) => WINDOWS[at as usize - 0x80],
+                Ok(0) | Err(_) => '\u{fffd}',
+                Ok(at) => char::from_u32(at).unwrap_or('\u{fffd}'),
+            });
+        } else {
+            end = run(0, u8::is_ascii_alphanumeric);
+            let next = rest.as_bytes().get(end);
+            if let Some(sign) = (next == Some(&b';')).then(|| named(&rest[..end])).flatten() {
+                out.push_str(sign);
+            } else if let Some(old) = (2..=end.min(6)).rev().find(|end| OLD.binary_search(&&rest[..*end]).is_ok()).filter(|old| !attr || *old == end && next != Some(&b'=')) {
+                out.push_str(named(&rest[..old]).unwrap_or(""));
+                rest = &rest[old..];
+                continue;
+            } else {
+                out.push('&');
+                continue;
             }
         }
+        end += rest[end..].starts_with(';') as usize;
+        rest = &rest[end..];
     }
     out.push_str(rest);
 }

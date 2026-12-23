@@ -20,6 +20,9 @@ impl Shape for Plain {
         Line { upem: 1000.0, up: 800.0, down: 200.0, gap: 0.0, x: 500.0 }
     }
     fn clear(&mut self) {}
+    fn outline(&mut self, _: usize, _: char, put: &mut dyn FnMut([f32; 4])) {
+        put([100.0, 700.0, 400.0, -200.0]);
+    }
     fn width(&mut self, _: usize, text: &str) -> f32 {
         text.chars().count() as f32 * 500.0
     }
@@ -90,6 +93,7 @@ fn read(mail: &[u8]) -> usize {
         for area in scene.items.iter().map(|item| item.area).chain(scene.links.iter().map(|link| link.0)) {
             assert!([area.x, area.y, area.w, area.h].iter().all(|side| side.is_finite()), "a box without an end");
         }
+        size += scene.grounds().len() + scene.shades.iter().map(|shade| shade.dots.len()).sum::<usize>();
         size += scene.items.len() + scene.runs.len();
     }
     size

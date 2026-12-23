@@ -3,7 +3,7 @@
 use std::fmt::Write;
 
 use crate::compose::Origin;
-use crate::page::html::{Dom, NONE, Tag, decode, parse};
+use crate::page::html::{Dom, NONE, Tag, decode, decode_attr, parse};
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Look {
@@ -244,7 +244,7 @@ impl Reader {
         let mut block = false;
         let attr = |name: &str| dom.attr(node, name).map(|value| {
             let mut out = String::new();
-            decode(value, &mut out);
+            decode_attr(value, &mut out);
             out
         });
         match one.tag {

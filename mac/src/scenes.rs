@@ -1,13 +1,14 @@
 //! Draws a page of the engine with Core Graphics, and finds text in it.
 use std::f64::consts::PI;
-use std::ptr::null_mut;
+use std::ptr::{null, null_mut};
 
+use engine::page::frame::{Round, SQUARE, Step, outline, pieces, shrunk, stripe, within};
 use engine::page::layout::Rect;
 use engine::page::night;
-use engine::page::scene::What;
+use engine::page::scene::{Shading, What};
 use engine::page::style::Color;
-use objc2_core_foundation::{CFRetained, CGPoint, CGRect};
-use objc2_core_graphics::{CGColorSpace, CGContext, CGGradient, CGGradientDrawingOptions, CGImage};
+use objc2_core_foundation::{CFRetained, CGPoint, CGRect, CGSize};
+use objc2_core_graphics::{CGColor, CGColorSpace, CGContext, CGGradient, CGGradientDrawingOptions, CGImage};
 
 use crate::draw::{Pen, rect, rgb, themed};
 use crate::pages::Page;
@@ -25,16 +26,89 @@ fn paint(to: &CGContext, color: Color) {
     CGContext::set_rgb_fill_color(Some(to), part(0), part(1), part(2), part(3));
 }
 
-/// A rectangle whose corners are round, each as much as it wants. `inset` moves its sides inwards.
-fn corners(to: &CGContext, area: CGRect, round: [f32; 4], inset: f64) {
-    let (x, y) = (area.origin.x + inset, area.origin.y + inset);
-    let (r, b) = (area.origin.x + area.size.width - inset, area.origin.y + area.size.height - inset);
-    let [tl, tr, br, bl] = round.map(|one| (f64::from(one) - inset).max(0.0));
-    CGContext::move_to_point(Some(to), x + tl, y);
-    for (x1, y1, x2, y2, radius) in [(r, y, r, b, tr), (r, b, x, b, br), (x, b, x, y, bl), (x, y, r, y, tl)] {
-        CGContext::add_arc_to_point(Some(to), x1, y1, x2, y2, radius);
+fn ink(to: &CGContext, color: Color) {
+    let part = |at: usize| f64::from(color[at]) / 255.0;
+    CGContext::set_rgb_stroke_color(Some(to), part(0), part(1), part(2), part(3));
+}
+
+/// Adds an outline of the page to the path.
+fn path(to: &CGContext, steps: &[Step], (x, y): (f64, f64)) {
+    let to = Some(to);
+    for step in steps {
+        let at = |a: f32, b: f32| (x + f64::from(a), y + f64::from(b));
+        match *step {
+            Step::Move(a, b) => CGContext::move_to_point(to, at(a, b).0, at(a, b).1),
+            Step::Line(a, b) => CGContext::add_line_to_point(to, at(a, b).0, at(a, b).1),
+            Step::Curve([a, b, c, d, e, f]) => {
+                let (one, two, end) = (at(a, b), at(c, d), at(e, f));
+                CGContext::add_curve_to_point(to, one.0, one.1, two.0, two.1, end.0, end.1);
+            }
+            Step::Close => CGContext::close_path(to),
+        }
     }
-    CGContext::close_path(Some(to));
+}
+
+/// Adds a rectangle whose corners are round, each as much as it wants.
+fn corners(to: &CGContext, area: &Rect, round: &Round, at: (f64, f64)) {
+    let mut steps = Vec::with_capacity(10);
+    outline(area, round, &mut steps);
+    path(to, &steps, at);
+}
+
+/// How many dots of the screen a point has.
+fn dots(to: &CGContext) -> f64 {
+    let how = CGContext::ctm(Some(to));
+    how.a.hypot(how.b)
+}
+
+/// The shadow of a box.
+fn shade(to: &CGContext, page: &Page, one: &Shading, color: Color, area: &Rect, at: (f64, f64)) {
+    CGContext::save_g_state(Some(to));
+    corners(to, &one.hole, &one.hole_round, at);
+    if !one.inside {
+        path(to, &wider(area), at);
+    }
+    CGContext::eo_clip(Some(to));
+    paint(to, color);
+    let shade = one.shade.and_then(|at| Some((&page.scene.shades[at as usize], page.shades()[at as usize].as_ref()?)));
+    if let Some((shade, mask)) = shade {
+        let (wide, high) = (shade.wide as f64, shade.high as f64);
+        for (from, part) in pieces(shade, &one.on).iter().filter(|(_, part)| part.w > 0.0 && part.h > 0.0) {
+            let place = moved(part, at.0, at.1);
+            let (across, down) = (f64::from(part.w / from.w), f64::from(part.h / from.h));
+            CGContext::save_g_state(Some(to));
+            CGContext::clip_to_rect(Some(to), place);
+            // The whole mask lies so that this part of it falls on its place, and is turned over as a picture is.
+            let (left, top) = (place.origin.x - f64::from(from.x) * across, place.origin.y - f64::from(from.y) * down);
+            CGContext::translate_ctm(Some(to), left, top + high * down);
+            CGContext::scale_ctm(Some(to), 1.0, -1.0);
+            let whole = rect(0.0, 0.0, wide * across, high * down);
+            CGContext::clip_to_mask(Some(to), whole, Some(&mask.0));
+            CGContext::fill_rect(Some(to), whole);
+            CGContext::restore_g_state(Some(to));
+        }
+        if one.inside {
+            path(to, &wider(&one.hole), at);
+            corners(to, &shrunk(&one.on, [-shade.out; 4]), &SQUARE, at);
+            CGContext::eo_fill_path(Some(to));
+        }
+    } else {
+        if one.on.w > 0.0 && one.on.h > 0.0 {
+            corners(to, &one.on, &one.round, at);
+        }
+        if one.inside {
+            path(to, &wider(&one.hole), at);
+        }
+        CGContext::eo_fill_path(Some(to));
+    }
+    CGContext::restore_g_state(Some(to));
+}
+
+/// A rectangle a little larger than this one.
+fn wider(area: &Rect) -> Vec<Step> {
+    let mut steps = vec![];
+    outline(&shrunk(area, [-9.0; 4]), &SQUARE, &mut steps);
+    steps
 }
 
 /// Core Graphics counts upwards, so a picture is turned over around its own middle.
@@ -94,30 +168,80 @@ pub fn draw_with(pen: &Pen, page: &Page, look: &Look, (x, y): (f64, f64), dirty:
         // A mail that keeps its colours needs the white paper that they were chosen for.
         pen.round(rect(x - 12.0, y - 12.0, f64::from(scene.width) + 24.0, f64::from(scene.height) + 24.0), 8.0, &rgb(0xffffff));
     }
-    let ground = |color: Color| if night { night::ground(color) } else { color };
-    for item in &scene.items {
+    for (n, item) in scene.items.iter().enumerate() {
         let area = moved(&item.area, x, y);
         if !meets(&area, &dirty) && !matches!(item.what, What::Cut | What::Uncut) {
             continue;
         }
-        let square = item.round == [0.0; 4];
+        let square = item.round == SQUARE;
+        let shown = |color: Color| if night { night::shown(item.role, color, page.grounds()[n]) } else { color };
         match &item.what {
             What::Fill(color) => {
-                paint(to, ground(*color));
+                paint(to, shown(*color));
                 if square {
                     CGContext::fill_rect(Some(to), area);
                 } else {
-                    corners(to, area, item.round, 0.0);
+                    corners(to, &item.area, &item.round, (x, y));
                     CGContext::fill_path(Some(to));
                 }
             }
-            What::Edge(thick, color) => {
-                let color = ground(*color);
-                let part = |at: usize| f64::from(color[at]) / 255.0;
-                CGContext::set_rgb_stroke_color(Some(to), part(0), part(1), part(2), part(3));
+            What::Edge(thick, color, gaps) => {
+                ink(to, shown(*color));
                 CGContext::set_line_width(Some(to), f64::from(*thick));
-                corners(to, area, item.round, f64::from(*thick) / 2.0);
+                if let Some(gaps) = gaps {
+                    // SAFETY: two numbers, which are copied.
+                    unsafe { CGContext::set_line_dash(Some(to), 0.0, gaps.map(f64::from).as_ptr(), 2) };
+                }
+                let half = [*thick / 2.0; 4];
+                corners(to, &shrunk(&item.area, half), &within(&item.round, half), (x, y));
                 CGContext::stroke_path(Some(to));
+                if gaps.is_some() {
+                    // SAFETY: none at all makes the line whole again.
+                    unsafe { CGContext::set_line_dash(Some(to), 0.0, null(), 0) };
+                }
+            }
+            What::Shape(color, steps) => {
+                paint(to, shown(*color));
+                path(to, steps, (x, y));
+                CGContext::eo_fill_path(Some(to));
+            }
+            What::Dashes(color, step, phase) => {
+                paint(to, shown(*color));
+                let (level, step) = (area.size.width >= area.size.height, f64::from(*step));
+                let long = if level { area.size.width } else { area.size.height };
+                let mut from = -f64::from(*phase);
+                while from < long {
+                    let (a, b) = (from.max(0.0), (from + step).min(long));
+                    if b > a {
+                        CGContext::fill_rect(Some(to), if level { rect(area.origin.x + a, area.origin.y, b - a, area.size.height) } else { rect(area.origin.x, area.origin.y + a, area.size.width, b - a) });
+                    }
+                    from += 2.0 * step;
+                }
+            }
+            What::Stripe(color, how, holes) => {
+                paint(to, shown(*color));
+                stripe(&item.area, *how, holes, dots(to) as f32, |one| CGContext::fill_rect(Some(to), moved(&one, x, y)));
+            }
+            What::Shade(one) => shade(to, page, one, shown(one.color), &item.area, (x, y)),
+            What::Glow(at, color, [right, down, blur]) => {
+                let run = &scene.runs[*at as usize];
+                let color = shown(*color).map(|part| f64::from(part) / 255.0);
+                let scale = dots(to);
+                // The letters themselves stand far outside, and only what they throw falls on the page. Core Graphics counts that in dots and upwards.
+                let far = f64::from(scene.width) + area.size.width + 100.0;
+                CGContext::save_g_state(Some(to));
+                CGContext::clip_to_rect(Some(to), area);
+                CGContext::set_shadow_with_color(
+                    Some(to), CGSize::new((far + f64::from(*right)) * scale, -f64::from(*down) * scale), f64::from(*blur) * scale,
+                    Some(&CGColor::new_srgb(color[0], color[1], color[2], color[3])),
+                );
+                paint(to, [0, 0, 0, 255]);
+                page.with_line(*at as usize, |line| {
+                    CGContext::set_text_position(Some(to), x + f64::from(run.x) - far, y + f64::from(run.base));
+                    // SAFETY: only this thread draws in the context.
+                    unsafe { line.draw(to) };
+                });
+                CGContext::restore_g_state(Some(to));
             }
             What::Text(at) => {
                 let run = &scene.runs[*at as usize];
@@ -129,20 +253,13 @@ pub fn draw_with(pen: &Pen, page: &Page, look: &Look, (x, y): (f64, f64), dirty:
                         themed(|t| pen.round(rect(x + area.origin.x - 1.0, y + area.origin.y, area.size.width + 2.0, area.size.height), 2.0, if *here { &t.flagged } else { &t.mark }));
                     }
                 }
-                paint(to, if night { night::letters(run.color, page.grounds()[*at as usize]) } else { run.color });
+                paint(to, shown(run.color));
                 let (left, base) = (x + f64::from(run.x), y + f64::from(run.base));
                 page.with_line(*at as usize, |line| {
                     CGContext::set_text_position(Some(to), left, base);
                     // SAFETY: only this thread draws in the context.
                     unsafe { line.draw(to) };
                 });
-                let thick = f64::from((run.size / 14.0).max(1.0).round());
-                if run.under {
-                    CGContext::fill_rect(Some(to), rect(left, base + f64::from((run.size * 0.11).round().max(1.0)), f64::from(run.w), thick));
-                }
-                if run.strike {
-                    CGContext::fill_rect(Some(to), rect(left, base - f64::from((run.size * 0.3).round()), f64::from(run.w), thick));
-                }
             }
             What::Picture(at) => {
                 let Some(picture) = &look.pictures[*at as usize] else { continue };
@@ -151,7 +268,7 @@ pub fn draw_with(pen: &Pen, page: &Page, look: &Look, (x, y): (f64, f64), dirty:
                     continue;
                 }
                 CGContext::save_g_state(Some(to));
-                corners(to, area, item.round, 0.0);
+                corners(to, &item.area, &item.round, (x, y));
                 CGContext::clip(Some(to));
                 image(to, picture, area);
                 CGContext::restore_g_state(Some(to));
@@ -159,23 +276,28 @@ pub fn draw_with(pen: &Pen, page: &Page, look: &Look, (x, y): (f64, f64), dirty:
             What::Behind(at, first, repeat) => {
                 let Some(picture) = &look.pictures[*at as usize] else { continue };
                 CGContext::save_g_state(Some(to));
-                corners(to, area, item.round, 0.0);
+                corners(to, &item.area, &item.round, (x, y));
                 CGContext::clip(Some(to));
                 behind(to, picture, area, first, *repeat, dirty);
                 CGContext::restore_g_state(Some(to));
             }
             What::Colors(way, stops) => {
                 CGContext::save_g_state(Some(to));
-                corners(to, area, item.round, 0.0);
+                corners(to, &item.area, &item.round, (x, y));
                 CGContext::clip(Some(to));
                 // One that has any strong colour stays as it is.
-                let turned: Vec<_> = stops.iter().map(|(at, color)| (*at, ground(*color))).collect();
+                let turned: Vec<_> = stops.iter().map(|(at, color)| (*at, shown(*color))).collect();
                 colors(to, area, *way, if turned.iter().zip(stops).all(|(new, old)| new != old) { &turned } else { stops });
                 CGContext::restore_g_state(Some(to));
             }
             What::Cut => {
                 CGContext::save_g_state(Some(to));
-                CGContext::clip_to_rect(Some(to), area);
+                if square {
+                    CGContext::clip_to_rect(Some(to), area);
+                } else {
+                    corners(to, &item.area, &item.round, (x, y));
+                    CGContext::clip(Some(to));
+                }
             }
             What::Uncut => CGContext::restore_g_state(Some(to)),
         }

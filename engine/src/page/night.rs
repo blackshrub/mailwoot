@@ -1,7 +1,7 @@
 //! Mails in a dark window. A light ground turns dark and what is written on it turns light. Where a mail brings a strong or a dark colour of
 //! its own, such as a button, that part stays as it was sent, together with the words on it.
 use super::layout::Rect;
-use super::scene::{Scene, What};
+use super::scene::{Role, Scene, What};
 use super::style::Color;
 
 /// How light the window behind the mail is.
@@ -60,28 +60,57 @@ pub fn letters(old: Color, on: Option<Color>) -> Color {
     }
 }
 
+/// The colour of a line on this ground. One without much colour stands out as much as before, however dark it was.
+pub fn line(old: Color, on: Option<Color>) -> Color {
+    let [light, a, b] = lab(old);
+    match on.map(lab) {
+        Some(on) if turns(on) && a.hypot(b) < 0.1 => color([(NIGHT + (1.0 - light) * 0.9).min(0.9), a * 0.6, b * 0.6], old[3]),
+        Some(on) if turns(on) => color([light.max(0.45), a, b], old[3]),
+        _ => old,
+    }
+}
+
+/// A colour of the mail as a dark window shows it. `on` is the ground that it lies on.
+pub fn shown(role: Role, color: Color, on: Option<Color>) -> Color {
+    match role {
+        Role::Ground => ground(color),
+        Role::Frame => line(color, on),
+        Role::Letter => letters(color, on),
+    }
+}
+
 impl Scene {
-    /// What lies behind each run, before anything is turned.
+    /// What lies behind each item that needs to know it, before anything is turned.
     pub fn grounds(&self) -> Vec<Option<Color>> {
-        let mut behind = vec![Some(PAPER); self.runs.len()];
         let mut laid: Vec<(&Rect, Option<Color>)> = vec![];
-        for item in &self.items {
-            match &item.what {
-                What::Fill(color) if color[3] > 127 => laid.push((&item.area, Some(*color))),
-                What::Colors(_, stops) => laid.push((&item.area, stops.first().map(|(_, color)| *color))),
-                What::Picture(_) | What::Behind(..) => laid.push((&item.area, None)),
-                What::Text(at) => {
-                    let run = &self.runs[*at as usize];
-                    let (x, y) = (run.x + run.w / 2.0, run.base - run.size * 0.3);
+        self.items
+            .iter()
+            .map(|item| {
+                let mut behind = Some(PAPER);
+                if item.role != Role::Ground {
+                    let area = &item.area;
+                    // The middle of the letters, which stand in the lower part of their box.
+                    let (x, y) = match &item.what {
+                        What::Text(at) => (self.runs[*at as usize].x + self.runs[*at as usize].w / 2.0, self.runs[*at as usize].base - self.runs[*at as usize].size * 0.3),
+                        // The middle of a frame is not on it.
+                        What::Edge(thick, ..) => (area.x + thick / 2.0, area.y + area.h / 2.0),
+                        What::Shape(..) => (area.x + 0.5, area.y + area.h / 2.0),
+                        _ => (area.x + area.w / 2.0, area.y + area.h / 2.0),
+                    };
                     let over = |area: &Rect| (area.x..area.x + area.w).contains(&x) && (area.y..area.y + area.h).contains(&y);
                     if let Some((_, color)) = laid.iter().rev().find(|(area, _)| over(area)) {
-                        behind[*at as usize] = *color;
+                        behind = *color;
                     }
                 }
-                _ => {}
-            }
-        }
-        behind
+                match &item.what {
+                    What::Fill(color) if color[3] > 127 && item.role == Role::Ground => laid.push((&item.area, Some(*color))),
+                    What::Colors(_, stops) => laid.push((&item.area, stops.first().map(|(_, color)| *color))),
+                    What::Picture(_) | What::Behind(..) => laid.push((&item.area, None)),
+                    _ => {}
+                }
+                behind
+            })
+            .collect()
     }
 }
 

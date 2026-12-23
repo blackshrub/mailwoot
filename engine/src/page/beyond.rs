@@ -4,14 +4,13 @@ use super::html::{Dom, Tag};
 use super::style::number;
 
 /// Properties that change what is seen, in the order of the alphabet and without `-webkit-`. The place of a name is its bit.
-/// Shadows are not here yet, although we do not draw them: mails have them often, and one without its shadow still reads the same. They will be drawn.
-const NAMES: [&str; 72] = [
-    "all", "animation", "animation-name", "aspect-ratio", "backdrop-filter", "background-blend-mode", "background-clip", "background-origin", "border-image", "border-image-source", "bottom", "box-decoration-break",
+const NAMES: [&str; 53] = [
+    "all", "animation", "animation-name", "aspect-ratio", "backdrop-filter", "background-blend-mode", "background-clip", "background-origin", "border-image", "border-image-source", "box-decoration-break",
     "box-reflect", "caption-side", "clip-path", "color-scheme", "column-count", "column-width", "columns", "content", "content-visibility", "empty-cells", "filter", "font-kerning", "font-size-adjust",
-    "font-stretch", "font-variant", "font-variant-caps", "hyphens", "inset", "inset-block", "inset-block-end", "inset-block-start", "inset-inline", "inset-inline-end", "inset-inline-start", "left", "line-clamp",
-    "list-style-image", "mask", "mask-image", "mix-blend-mode", "object-fit", "outline", "outline-style", "perspective", "right", "rotate", "scale", "shape-outside", "tab-size", "text-align-last", "text-emphasis",
-    "text-emphasis-style", "text-fill-color", "text-indent", "text-justify", "text-overflow", "text-stroke", "text-stroke-width", "text-underline-offset", "text-underline-position", "text-wrap",
-    "text-wrap-style", "top", "transform", "translate", "unicode-bidi", "white-space-collapse", "word-spacing", "writing-mode", "zoom",
+    "font-stretch", "font-variant", "font-variant-caps", "line-clamp",
+    "list-style-image", "mask", "mask-image", "mix-blend-mode", "perspective", "rotate", "scale", "shape-outside", "tab-size", "text-align-last", "text-emphasis",
+    "text-emphasis-style", "text-fill-color", "text-justify", "text-stroke", "text-stroke-width", "text-underline-position", "text-wrap",
+    "text-wrap-style", "transform", "translate", "unicode-bidi", "white-space-collapse", "writing-mode", "zoom",
 ];
 
 /// What an element has that only a browser can draw, one bit for each property, so that a later rule can take it back.
@@ -23,11 +22,10 @@ impl Odd {
     pub const VALUE: u8 = 127;
     pub const DISPLAY: u8 = 126;
     pub const OUT: u8 = 125;
-    /// Stands where it would stand anyway, and moved from there by `top` and the like.
-    pub const MOVED: u8 = 124;
     pub const GROUND: u8 = 123;
     pub const LINES: u8 = 122;
-    pub const RISE: u8 = 121;
+    /// Three dots where the text of a box that cuts off ends.
+    const DOTS: u8 = 121;
     /// Can be moved about by hand when its content does not fit.
     pub const ROLLS: u8 = 120;
 
@@ -35,37 +33,29 @@ impl Odd {
         self.0 = self.0 & !(1 << bit) | (on as u128) << bit;
     }
 
-    fn has(self, name: &str) -> bool {
-        NAMES.binary_search(&name).is_ok_and(|at| self.0 >> at & 1 == 1)
-    }
-
     /// Takes a property that the engine does not know. `name` has small letters and no `-webkit-`.
     pub fn take(&mut self, name: &str, value: &str) {
-        if let Ok(at) = NAMES.binary_search(&name) {
+        // Many mails are full of what only Word reads.
+        if name.starts_with("mso-") {
+            return;
+        }
+        let at = if name == "text-overflow" { Ok(Self::DOTS as usize) } else { NAMES.binary_search(&name) };
+        if let Ok(at) = at {
             self.set(at as u8, is_seen(name, &value.to_ascii_lowercase()));
         }
     }
 
-    /// Whether it shows. `clip` is whether what sticks out of the box is cut off, `cell` whether the box is one of a table.
-    pub fn shows(mut self, clip: bool, cell: bool) -> bool {
-        const SIDES: [&str; 11] = ["bottom", "inset", "inset-block", "inset-block-end", "inset-block-start", "inset-inline", "inset-inline-end", "inset-inline-start", "left", "right", "top"];
-        if self.0 == 0 {
-            return false;
+    /// Whether it shows. `clip` is whether what sticks out of the box is cut off.
+    pub fn shows(self, clip: bool) -> bool {
+        if clip {
+            return self.0 != 0;
         }
-        let moved = self.0 >> Self::MOVED & 1 == 1 && SIDES.iter().any(|side| self.has(side));
-        for name in SIDES.iter().chain(if clip { &[][..] } else { &["text-overflow"][..] }) {
-            self.0 &= !(1 << NAMES.binary_search(name).unwrap_or(127));
-        }
-        self.set(Self::MOVED, moved);
-        if cell {
-            self.set(Self::RISE, false);
-        }
-        self.0 != 0
+        self.0 & !(1 << Self::DOTS) != 0
     }
 }
 
 fn is_seen(name: &str, value: &str) -> bool {
-    if matches!(value, "none" | "normal" | "auto" | "initial" | "unset" | "revert" | "inherit" | "revert-layer") && name != "all" {
+    if matches!(value, "none" | "normal" | "auto" | "initial" | "unset" | "revert" | "inherit" | "revert-layer") && !matches!(name, "all" | "font-kerning") {
         return false;
     }
     let is_nothing = |word: &str| number(word.trim_end_matches(|c: char| c.is_ascii_alphabetic() || c == '%')) == Some(0.0);
@@ -79,10 +69,6 @@ fn is_seen(name: &str, value: &str) -> bool {
         "font-kerning" => value == "none",
         "font-stretch" => value != "100%",
         "font-variant" | "font-variant-caps" => value.contains("caps"),
-        "hyphens" => value == "auto",
-        "object-fit" => value != "fill",
-        // Without a kind of line there is none.
-        "outline" | "outline-style" => ["solid", "dashed", "dotted", "double", "groove", "ridge", "inset", "outset"].iter().any(|kind| value.contains(kind)) && !value.split_ascii_whitespace().any(is_nothing),
         "tab-size" => value != "8",
         "text-overflow" => value.contains("ellipsis"),
         "text-wrap" | "text-wrap-style" => matches!(value, "balance" | "pretty" | "nowrap"),
@@ -91,8 +77,7 @@ fn is_seen(name: &str, value: &str) -> bool {
         "writing-mode" => !matches!(value, "horizontal-tb" | "lr-tb" | "lr" | "rl" | "rl-tb"),
         "zoom" => !matches!(value, "1" | "100%" | "1.0"),
         "box-decoration-break" => value == "clone",
-        "bottom" | "left" | "right" | "top" | "text-indent" | "text-stroke-width" | "word-spacing" => !is_nothing(value),
-        _ if name.starts_with("inset") => !value.split_ascii_whitespace().all(is_nothing),
+        "text-stroke-width" => !is_nothing(value),
         _ => true,
     }
 }
@@ -287,17 +272,15 @@ mod tests {
     #[test]
     fn names_are_found() {
         assert!(NAMES.is_sorted() && NAMES.len() < Odd::ROLLS as usize);
-        let shows = |list: &[(&str, &str)], moved: bool, clip: bool| {
+        let shows = |list: &[(&str, &str)], clip: bool| {
             let mut odd = Odd::default();
             list.iter().for_each(|(name, value)| odd.take(name, value));
-            odd.set(Odd::MOVED, moved);
-            odd.shows(clip, false)
+            odd.shows(clip)
         };
-        assert!(shows(&[("transform", "rotate(3deg)")], false, false));
-        assert!(!shows(&[("transform", "rotate(3deg)"), ("transform", "None")], false, false));
-        assert!(!shows(&[("outline", "0"), ("text-indent", "0px"), ("cursor", "pointer")], false, false));
-        assert_eq!([shows(&[("top", "3px")], false, false), shows(&[("top", "3px")], true, false), shows(&[("top", "0")], true, false)], [false, true, false]);
-        assert_eq!([shows(&[("text-overflow", "ellipsis")], false, false), shows(&[("text-overflow", "ellipsis")], false, true)], [false, true]);
+        assert!(shows(&[("transform", "rotate(3deg)")], false));
+        assert!(!shows(&[("transform", "rotate(3deg)"), ("transform", "None")], false));
+        assert!(!shows(&[("text-stroke-width", "0px"), ("cursor", "pointer")], false));
+        assert_eq!([false, true].map(|clip| shows(&[("text-overflow", "ellipsis")], clip)), [false, true]);
     }
 
     #[test]

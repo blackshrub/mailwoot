@@ -1,9 +1,11 @@
 //! Lays out the HTML of a mail without a browser: reads it, gives every element its style and place, and leaves the drawing to the app.
 //! What it does not know (grid, animations, right to left text and the like) it reports, so that a browser can show that mail instead.
 mod beyond;
+pub mod frame;
 pub mod ground;
 pub mod html;
 pub mod layout;
+mod names;
 pub mod night;
 pub mod scene;
 pub mod style;
@@ -76,6 +78,15 @@ mod tests {
             text::Line { upem: 1000.0, up: 800.0, down: 200.0, gap: 0.0, x: 500.0 }
         }
         fn clear(&mut self) {}
+        fn cut(&mut self, _: &str, most: usize, lang: &str) -> Option<usize> {
+            (lang == "en").then_some(most / 4 * 4)
+        }
+        fn outline(&mut self, _: usize, letter: char, put: &mut dyn FnMut([f32; 4])) {
+            if letter == 'g' {
+                put([100.0, 0.0, 100.0, -200.0]);
+                put([400.0, 0.0, 400.0, -200.0]);
+            }
+        }
         fn width(&mut self, _: usize, text: &str) -> f32 {
             text.chars().count() as f32 * 500.0
         }
@@ -133,13 +144,13 @@ mod tests {
     fn a_browser_takes_what_is_not_drawn_here() {
         let unsure = |inside: &str| boxes(&format!("{NEW}{inside}"), 300.0, Tag::Img).1;
         for odd in [
-            "<p style='transform:rotate(3deg)'>a", "<p style='display:grid'>a", "<p style='position:absolute;top:0'>a", "<p style='position:relative;top:3px'>a", "<p style='width:var(--w)'>a", "<p style='height:20px;overflow:auto'>a",
+            "<p style='transform:rotate(3deg)'>a", "<p style='display:grid'>a", "<p style='position:absolute;top:0'>a", "<p style='width:var(--w)'>a", "<p style='height:20px;overflow:auto'>a",
             "<button>a</button>", "<input>", "<svg></svg>", "<style>p::before{content:'x'}</style><p>a", "<style>p{color:red; b{color:blue}}</style><p>a", "<p style='-webkit-filter:blur(2px)'>a", "<p style='text-decoration:underline wavy'>a",
         ] {
             assert!(unsure(odd), "{odd}");
         }
         for plain in [
-            "<p style='transform:rotate(3deg);transform:none'>a", "<p style='display:grid;display:block'>a", "<p style='position:relative'>a", "<div style='display:none'><button>a</button></div>", "<input type=hidden>", "<p style='overflow:auto'>a",
+            "<p style='transform:rotate(3deg);transform:none'>a", "<p style='display:grid;display:block'>a", "<p style='position:relative;top:3px'>a", "<div style='display:none'><button>a</button></div>", "<input type=hidden>", "<p style='overflow:auto'>a",
             "<style>p::before{content:''}</style><p>a", "<style>b{display:grid}</style><p>a", "<p hidden style='filter:blur(2px)'>a", "<p style='color:inherit;margin:unset;width:calc(100% - 2 * 10px)'>a", "<p style='box-sizing:border-box;cursor:pointer;-webkit-text-size-adjust:100%'>a",
         ] {
             assert!(!unsure(plain), "{plain}");
@@ -260,9 +271,77 @@ mod tests {
     }
 
     #[test]
+    fn shadows_frames_and_lines_are_drawn() {
+        let kinds = |inside: &str| {
+            let page = scene(inside, &[]);
+            assert!(!page.unsure, "{inside}");
+            page.items.iter().map(|item| match &item.what {
+                scene::What::Fill(_) => 'f', scene::What::Edge(..) => 'e', scene::What::Shape(..) => 's', scene::What::Dashes(..) => 'd', scene::What::Shade(_) => 'b', scene::What::Glow(..) => 'g',
+                scene::What::Stripe(..) => 'l', scene::What::Text(_) => 't', scene::What::Cut => '(', scene::What::Uncut => ')', _ => '?',
+            }).collect::<String>()
+        };
+        assert_eq!(kinds("<p style='background:red;box-shadow:0 1px 3px #000, inset 0 0 2px red'>a"), "bfbt");
+        assert_eq!(kinds("<p style='border:1px solid red;border-radius:4px'>a"), "et");
+        assert_eq!(kinds("<p style='border-left:4px solid red;border-radius:4px'>a"), "st");
+        assert_eq!(kinds("<p style='border-top:2px dashed red'>a"), "ffdt");
+        assert_eq!(kinds("<p style='text-shadow:1px 1px 2px red, 0 0 1px blue'>a"), "ggt");
+        assert_eq!(kinds("<p style='text-decoration:underline line-through dotted'>a b"), "ltltt");
+        assert_eq!(kinds("<p style='overflow:hidden;border-radius:9px'>a"), "(t)");
+    }
+
+    #[test]
+    fn a_line_under_words_is_one_line_with_room_for_the_letters() {
+        let page = scene("<p style='white-space:nowrap'><u>ag b</u>", &[]);
+        let lines: Vec<_> = page.items.iter().filter_map(|item| if let scene::What::Stripe(_, _, holes) = &item.what { Some((item.area.w, holes.len())) } else { None }).collect();
+        assert_eq!((lines.len(), lines[0].1), (1, 1), "{lines:?}");
+    }
+
+    #[test]
+    fn a_ground_goes_on_over_the_end_of_a_line() {
+        let page = scene("<p><b style='background:#ff0;border:1px solid red'>aaaa bbbb cccc dddd eeee ffff gggg hhhh</b>", &[]);
+        let grounds = page.items.iter().filter(|item| matches!(item.what, scene::What::Fill([255, 255, 0, 255]))).count();
+        let lines: std::collections::BTreeSet<_> = page.runs.iter().map(|run| run.base as i32).collect();
+        assert!(lines.len() > 1 && grounds == lines.len(), "{grounds} {lines:?}");
+        // Only its two ends have a side: one more line than those above and below it on each of them, and one on the last.
+        let red = page.items.iter().filter(|item| matches!(item.what, scene::What::Fill([255, 0, 0, 255]))).count();
+        assert_eq!(red, 2 * grounds + 2);
+    }
+
+    #[test]
+    fn words_are_cut_as_their_language_does_it() {
+        let lines = |inside: &str| {
+            let page = scene(inside, &[]);
+            assert!(!page.unsure);
+            let mut lines: std::collections::BTreeMap<i32, String> = Default::default();
+            (0..page.runs.len()).for_each(|run| lines.entry(page.runs[run].base as i32).or_default().push_str(page.words(run)));
+            lines.into_values().collect::<Vec<_>>().join("|")
+        };
+        // A line has room for 20 letters. The spaces between words are not in the text of a run.
+        assert_eq!(lines("<p lang=en style='hyphens:auto'>aaaa bbbbbbbbbbbbbbbbbbbbbbbb"), "aaaabbbbbbbbbbbb-|bbbbbbbbbbbb");
+        assert_eq!(lines("<p lang=en style='-webkit-hyphens:auto'>aaaa <b>bbbbbbbbbbbbbbbbbb"), "aaaabbbbbbbbbbbb-|bbbbbb");
+        assert_eq!(lines("<p lang=en style='hyphens:auto'>aaaaaaaaaaaaaaaaa bbbbbbbb"), "aaaaaaaaaaaaaaaaa|bbbbbbbb");
+        assert_eq!(lines("<p style='hyphens:auto'>aaaaaaaaaa bbbbbbbbbbbbbbbb"), "aaaaaaaaaa|bbbbbbbbbbbbbbbb");
+        assert_eq!(lines("<p lang=en>aaaaaaaaaa bbbbbbbbbbbbbbbb"), "aaaaaaaaaa|bbbbbbbbbbbbbbbb");
+        assert_eq!(lines("<p>aaaaaaaaaa bbbb&shy;bbbbbbbbbbbb"), "aaaaaaaaaabbbb-|bbbbbbbbbbbb");
+        assert_eq!(lines("<p style='hyphens:none'>aaaaaaaaaa bbbb&shy;bbbbbbbbbbbb").replace('\u{ad}', ""), "aaaaaaaaaa|bbbbbbbbbbbbbbbb");
+    }
+
+    #[test]
+    fn spaces_and_lines_that_a_mail_keeps() {
+        for (inside, high) in [
+            ("<pre>\nx\n</pre>", 1), ("<pre>\n\nx\n\n</pre>", 3), ("<pre>x\n  </pre>", 2), ("<pre>  </pre>", 1), ("<div style='white-space:pre'>\nx\n</div>", 2), ("<div style='white-space:pre-line'>\n  x  \n   </div>", 2),
+            ("<div>a<br></div>", 1), ("<div>a<br><br></div>", 2),
+        ] {
+            let one = boxes(&format!("{NEW}<style>*{{margin:0;font:16px a}}</style><div>x</div>"), 300.0, Tag::Div).0;
+            let seen = boxes(&format!("{NEW}<style>*{{margin:0;font:16px a}}</style>{inside}"), 300.0, Tag::Div).0;
+            assert_eq!((seen / one).round() as i32, high, "{inside}");
+        }
+    }
+
+    #[test]
     fn words_know_what_they_stand_on() {
         let page = scene("<p>a</p><div style='background:#1293fd;color:#fff'>b</div><p>a</p>", &[]);
-        let behind: Vec<_> = page.grounds();
+        let behind: Vec<_> = page.grounds().into_iter().zip(&page.items).filter(|(_, item)| matches!(item.what, scene::What::Text(_))).map(|(ground, _)| ground).collect();
         assert_eq!(behind, [Some(night::PAPER), Some([18, 147, 253, 255]), Some(night::PAPER)]);
     }
 

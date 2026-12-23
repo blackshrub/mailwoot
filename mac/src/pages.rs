@@ -5,11 +5,13 @@ use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 use dispatch2::DispatchQueue;
+use engine::page::frame::Shade;
 use engine::page::layout::Sizes;
 use engine::page::scene::Scene;
 use engine::page::style::Color;
 use engine::page::text::{Face, Fonts};
 use objc2_core_foundation::CFRetained;
+use objc2_core_graphics::{CGBitmapContextCreate, CGBitmapContextCreateImage, CGColorSpace, CGImage, CGImageAlphaInfo};
 use objc2_core_text::CTLine;
 
 use crate::letters::{self, Letters};
@@ -23,6 +25,22 @@ unsafe impl Send for Shaped {}
 // SAFETY: as above.
 unsafe impl Sync for Shaped {}
 
+/// A picture without a colour of its own.
+pub struct Mask(pub CFRetained<CGImage>);
+
+// SAFETY: Core Graphics never changes a picture once it is made, and any thread may draw it.
+unsafe impl Send for Mask {}
+// SAFETY: as above.
+unsafe impl Sync for Mask {}
+
+fn mask(shade: &Shade) -> Option<CFRetained<CGImage>> {
+    let mut dots = shade.dots.clone();
+    let space = CGColorSpace::new_device_gray();
+    // SAFETY: the memory is as large as the numbers say and outlives the context. The picture made from it has a copy of its own.
+    let to = unsafe { CGBitmapContextCreate(dots.as_mut_ptr().cast(), shade.wide, shade.high, 8, shade.wide, space.as_deref(), CGImageAlphaInfo::None.0) }?;
+    CGBitmapContextCreateImage(Some(&to))
+}
+
 /// A mail that is laid out, with its lines as Core Text draws them. A line is made when it is first seen. Several threads may draw it at once.
 pub struct Page {
     pub scene: Arc<Scene>,
@@ -30,13 +48,14 @@ pub struct Page {
     /// Only a dark window asks for it.
     grounds: OnceLock<Vec<Option<Color>>>,
     pictures: OnceLock<Vec<String>>,
+    shades: OnceLock<Vec<Option<Mask>>>,
 }
 
 impl Page {
     pub fn new(scene: impl Into<Arc<Scene>>) -> Self {
         let scene = scene.into();
         let lines = scene.runs.iter().map(|_| RwLock::new(None)).collect();
-        Self { scene, lines, grounds: OnceLock::new(), pictures: OnceLock::new() }
+        Self { scene, lines, grounds: OnceLock::new(), pictures: OnceLock::new(), shades: OnceLock::new() }
     }
 
     /// The names of its pictures in the store. A page belongs to one mail.
@@ -44,7 +63,12 @@ impl Page {
         self.pictures.get_or_init(|| self.scene.pictures.iter().map(|address| key(mail, address)).collect())
     }
 
-    /// What lies behind each run.
+    /// The shadows of its boxes, as masks that a colour is painted through.
+    pub fn shades(&self) -> &[Option<Mask>] {
+        self.shades.get_or_init(|| self.scene.shades.iter().map(|shade| mask(shade).map(Mask)).collect())
+    }
+
+    /// What lies behind each item.
     pub fn grounds(&self) -> &[Option<Color>] {
         self.grounds.get_or_init(|| self.scene.grounds())
     }

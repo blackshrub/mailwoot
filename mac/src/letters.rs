@@ -1,8 +1,11 @@
 //! The letters of macOS for the page engine: it asks how wide words are, on its own thread, and the window draws with the same typefaces.
+use std::ffi::c_void;
+use std::ptr::NonNull;
 use std::sync::{Mutex, PoisonError};
 
-use engine::page::text::{FAMILIES, Face, Line, SYSTEM, Shape};
-use objc2_core_foundation::{CFAttributedString, CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType, kCFBooleanTrue};
+use engine::page::text::{FAMILIES, Face, Line, SYSTEM, Shape, Trace};
+use objc2_core_foundation::{CFAttributedString, CFBoolean, CFDictionary, CFLocale, CFNumber, CFRange, CFRetained, CFString, CFType, kCFBooleanTrue};
+use objc2_core_graphics::{CGPath, CGPathElement, CGPathElementType};
 use objc2_core_text::{
     CTFont, CTFontSymbolicTraits, CTFontUIFontType, CTLine, kCTFontAttributeName, kCTForegroundColorFromContextAttributeName, kCTKernAttributeName,
 };
@@ -82,9 +85,32 @@ pub fn line(face: Face, text: &str, spacing: f32) -> Option<CFRetained<CTLine>> 
     shape(&font(face), text, f64::from(spacing))
 }
 
+/// Gives one piece of an outline to the `Trace` behind `to`.
+unsafe extern "C-unwind" fn follow(to: *mut c_void, piece: NonNull<CGPathElement>) {
+    // SAFETY: `outline` hands over a `Trace` that nothing else uses, and Core Graphics a piece with as many points as its kind has.
+    unsafe {
+        let (trace, piece) = (&mut *to.cast::<Trace>(), piece.as_ref());
+        let at = |n: usize| {
+            let point = piece.points.add(n).read();
+            (point.x as f32, point.y as f32)
+        };
+        match piece.r#type {
+            CGPathElementType::MoveToPoint => trace.go(at(0)),
+            CGPathElementType::AddLineToPoint => trace.line(at(0)),
+            CGPathElementType::AddQuadCurveToPoint => trace.bend(at(0), at(1)),
+            CGPathElementType::AddCurveToPoint => trace.curve(at(0), at(1), at(2)),
+            _ => trace.close(),
+        }
+    }
+}
+
 /// Measures for one thread.
 #[derive(Default)]
-pub struct Letters(Vec<CFRetained<CTFont>>);
+pub struct Letters {
+    faces: Vec<CFRetained<CTFont>>,
+    /// The last language that was asked for, if macOS knows how to cut its words.
+    language: Option<(String, Option<CFRetained<CFLocale>>)>,
+}
 
 impl Shape for Letters {
     fn face(&mut self, face: Face) -> Line {
@@ -96,16 +122,48 @@ impl Shape for Letters {
         if matches!(NAMES[face.family as usize], "Helvetica" | "Times" | "Courier") {
             up += (up + down) * 0.15;
         }
-        self.0.push(font);
+        self.faces.push(font);
         Line { upem: size, up, down, gap, x }
     }
 
     fn width(&mut self, face: usize, text: &str) -> f32 {
         // SAFETY: null pointers mean that these values are not wanted.
-        shape(&self.0[face], text, 0.0).map_or(0.0, |line| unsafe { line.typographic_bounds(std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()) as f32 })
+        shape(&self.faces[face], text, 0.0).map_or(0.0, |line| unsafe { line.typographic_bounds(std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()) as f32 })
+    }
+
+    fn outline(&mut self, face: usize, letter: char, put: &mut dyn FnMut([f32; 4])) {
+        let (mut units, mut glyphs) = ([0_u16; 2], [0_u16; 2]);
+        let count = letter.encode_utf16(&mut units).len() as isize;
+        let mut trace = Trace::new(put);
+        // SAFETY: both lists hold as many as `count` says, null means no transform, and `follow` gets the `Trace` that it expects, which outlives the call.
+        unsafe {
+            if !self.faces[face].glyphs_for_characters(NonNull::from(&mut units).cast(), NonNull::from(&mut glyphs).cast(), count) {
+                return;
+            }
+            let path = self.faces[face].path_for_glyph(glyphs[0], std::ptr::null());
+            CGPath::apply(path.as_deref(), (&raw mut trace).cast(), Some(follow));
+        }
+    }
+
+    fn cut(&mut self, word: &str, most: usize, lang: &str) -> Option<usize> {
+        if self.language.as_ref().is_none_or(|(known, _)| known != lang) {
+            let place = CFLocale::new(None, Some(&CFString::from_str(lang))).filter(|place| CFString::is_hyphenation_available_for_locale(Some(place)));
+            self.language = Some((lang.to_owned(), place));
+        }
+        let place = self.language.as_ref()?.1.as_ref()?;
+        let units = |text: &str| text.encode_utf16().count() as isize;
+        let (all, before) = (units(word), units(&word[..most]) + 1);
+        // SAFETY: the range is the whole word, and null means that the sign for the cut is not wanted.
+        let at = unsafe { CFString::from_str(word).hyphenation_location_before_index(before.min(all), CFRange { location: 0, length: all }, 0, Some(place), std::ptr::null_mut()) };
+        let mut count = 0;
+        word.char_indices().find_map(|(byte, letter)| {
+            let here = count;
+            count += letter.len_utf16() as isize;
+            (here == at && at > 0).then_some(byte)
+        })
     }
 
     fn clear(&mut self) {
-        self.0.clear();
+        self.faces.clear();
     }
 }

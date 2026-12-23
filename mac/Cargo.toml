@@ -29,7 +29,7 @@ features = ["std", "NSAccessibility", "NSAccessibilityElement", "NSAccessibility
 [dependencies.objc2-core-foundation]
 version = "0.3.2"
 default-features = false
-features = ["std", "CFAttributedString", "CFCGTypes", "CFData", "CFDictionary", "CFNumber", "CFString", "CFDate"]
+features = ["std", "CFAttributedString", "CFCGTypes", "CFData", "CFDictionary", "CFLocale", "CFNumber", "CFString", "CFDate"]
 
 [dependencies.objc2-core-graphics]
 version = "0.3.2"

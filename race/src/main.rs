@@ -3,11 +3,12 @@ use anyrender::{AntiAliasing, Glyph, ImageRenderer, PaintScene};
 use harfrust::{FontRef, ShaperData, UnicodeBuffer};
 use engine::page::html::{NONE, Tag};
 use engine::page::layout::{Rect, Sizes};
+use engine::page::frame::{Round, SQUARE, Shade, Step, outline, pieces, stripe};
 use engine::page::scene::{Scene, What};
 use engine::page::style::Color as C;
 use engine::page::{open, text};
-use kurbo::{Affine, Rect as R, RoundedRect, RoundedRectRadii, Vec2};
-use peniko::{Blob, Color, Fill, FontData};
+use kurbo::{Affine, BezPath, Rect as R, Shape as _, Vec2};
+use peniko::{Blob, Color, Fill, FontData, ImageAlphaType, ImageBrush, ImageData, ImageFormat};
 use std::collections::HashMap;
 use std::time::Instant;
 use std::{cell::RefCell, rc::Rc};
@@ -80,6 +81,31 @@ impl text::Shape for Letters {
     fn clear(&mut self) {
         self.0.borrow_mut().known.clear();
     }
+    fn outline(&mut self, face: usize, letter: char, put: &mut dyn FnMut([f32; 4])) {
+        use skrifa::MetadataProvider;
+        let set = self.0.borrow();
+        let font = skrifa::FontRef::new(set.faces[set.known[face]].data).unwrap();
+        let Some(glyph) = font.charmap().map(letter).and_then(|id| font.outline_glyphs().get(id)) else { return };
+        let _ = glyph.draw(skrifa::instance::Size::unscaled(), &mut Pen(text::Trace::new(put)));
+    }
+}
+struct Pen<'a>(text::Trace<'a>);
+impl skrifa::outline::OutlinePen for Pen<'_> {
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.0.go((x, y));
+    }
+    fn line_to(&mut self, x: f32, y: f32) {
+        self.0.line((x, y));
+    }
+    fn quad_to(&mut self, a: f32, b: f32, x: f32, y: f32) {
+        self.0.bend((a, b), (x, y));
+    }
+    fn curve_to(&mut self, a: f32, b: f32, c: f32, d: f32, x: f32, y: f32) {
+        self.0.curve((a, b), (c, d), (x, y));
+    }
+    fn close(&mut self) {
+        self.0.close();
+    }
 }
 struct Draw<'x, S: PaintScene> {
     s: &'x mut S,
@@ -92,22 +118,101 @@ fn c(v: C) -> Color {
 fn area(r: &Rect) -> R {
     R::new(r.x as f64, r.y as f64, (r.x + r.w) as f64, (r.y + r.h) as f64)
 }
+fn path(steps: &[Step]) -> BezPath {
+    let mut out = BezPath::new();
+    for step in steps {
+        let p = |x: f32, y: f32| (f64::from(x), f64::from(y));
+        match *step {
+            Step::Move(x, y) => out.move_to(p(x, y)),
+            Step::Line(x, y) => out.line_to(p(x, y)),
+            Step::Curve([a, b, c, d, x, y]) => out.curve_to(p(a, b), p(c, d), p(x, y)),
+            Step::Close => out.close_path(),
+        }
+    }
+    out
+}
+fn rounded(on: &Rect, round: &Round) -> BezPath {
+    if *round == SQUARE {
+        return area(on).to_path(0.1);
+    }
+    let mut steps = vec![];
+    outline(on, round, &mut steps);
+    path(&steps)
+}
+fn tinted(shade: &Shade, color: C) -> ImageBrush {
+    let dots: Vec<u8> = shade.dots.iter().flat_map(|dot| [color[0], color[1], color[2], (u32::from(*dot) * u32::from(color[3]) / 255) as u8]).collect();
+    ImageBrush::new(ImageData { data: Blob::from(dots), format: ImageFormat::Rgba8, alpha_type: ImageAlphaType::Alpha, width: shade.wide as u32, height: shade.high as u32 })
+}
 impl<S: PaintScene> Draw<'_, S> {
+    fn plain(&mut self, color: C, shape: &impl kurbo::Shape) {
+        self.s.fill(Fill::NonZero, Affine::IDENTITY, c(color), None, shape, AntiAliasing::default());
+    }
     fn all(&mut self, scene: &Scene, show: f32) {
         for item in &scene.items {
             let near = item.area.y < show || matches!(item.what, What::Cut | What::Uncut);
             if !near {
                 continue;
             }
-            let shape = |inset: f32| {
-                let k = item.round.map(|r| (r - inset).max(0.0) as f64);
-                RoundedRect::from_rect(area(&item.area).inset(-inset as f64), RoundedRectRadii::new(k[0], k[1], k[2], k[3]))
-            };
+            let shape = |inset: f32| rounded(&engine::page::frame::shrunk(&item.area, [inset; 4]), &engine::page::frame::within(&item.round, [inset; 4]));
             match &item.what {
-                What::Fill(color) if item.round == [0.0; 4] => self.s.fill(Fill::NonZero, Affine::IDENTITY, c(*color), None, &area(&item.area), AntiAliasing::default()),
-                What::Fill(color) => self.s.fill(Fill::NonZero, Affine::IDENTITY, c(*color), None, &shape(0.0), AntiAliasing::default()),
-                What::Edge(thick, color) => self.s.stroke(&kurbo::Stroke::new(*thick as f64), Affine::IDENTITY, c(*color), None, &shape(thick / 2.0), AntiAliasing::default()),
-                What::Cut => self.s.push_clip_layer(Fill::NonZero, Affine::IDENTITY, &area(&item.area)),
+                What::Fill(color) if item.round == SQUARE => self.plain(*color, &area(&item.area)),
+                What::Fill(color) => self.plain(*color, &shape(0.0)),
+                What::Edge(thick, color, gaps) => {
+                    let mut how = kurbo::Stroke::new(*thick as f64);
+                    if let Some(gaps) = gaps {
+                        how = how.with_dashes(0.0, gaps.map(f64::from)).with_caps(kurbo::Cap::Butt);
+                    }
+                    self.s.stroke(&how, Affine::IDENTITY, c(*color), None, &shape(thick / 2.0), AntiAliasing::default());
+                }
+                What::Shape(color, steps) => self.s.fill(Fill::EvenOdd, Affine::IDENTITY, c(*color), None, &path(steps), AntiAliasing::default()),
+                What::Dashes(color, step, phase) => {
+                    let a = area(&item.area);
+                    let level = a.width() >= a.height();
+                    let line = if level { kurbo::Line::new((a.x0, a.center().y), (a.x1, a.center().y)) } else { kurbo::Line::new((a.center().x, a.y0), (a.center().x, a.y1)) };
+                    let how = kurbo::Stroke::new(if level { a.height() } else { a.width() }).with_dashes(*phase as f64, [*step as f64; 2]).with_caps(kurbo::Cap::Butt);
+                    self.s.stroke(&how, Affine::IDENTITY, c(*color), None, &line, AntiAliasing::default());
+                }
+                What::Stripe(color, how, holes) => stripe(&item.area, *how, holes, 1.0, |one| self.plain(*color, &area(&one))),
+                What::Shade(one) => {
+                    let mut clip = rounded(&one.hole, &one.hole_round);
+                    if !one.inside {
+                        clip.extend(area(&item.area).inset(9.0).to_path(0.1));
+                    }
+                    self.s.push_clip_layer(Fill::EvenOdd, Affine::IDENTITY, &clip);
+                    match one.shade.map(|at| &scene.shades[at as usize]) {
+                        Some(shade) => {
+                            let brush = tinted(shade, one.color);
+                            for (from, to) in pieces(shade, &one.on).iter().filter(|(_, to)| to.w > 0.0 && to.h > 0.0) {
+                                let back = Affine::translate((to.x as f64, to.y as f64)) * Affine::scale_non_uniform((to.w / from.w) as f64, (to.h / from.h) as f64) * Affine::translate((-from.x as f64, -from.y as f64));
+                                self.s.fill(Fill::NonZero, Affine::IDENTITY, brush.as_ref(), Some(back), &area(to), AntiAliasing::default());
+                            }
+                            if one.inside {
+                                let mut rest = area(&one.hole).inset(9.0).to_path(0.1);
+                                rest.extend(area(&one.on).inset(shade.out as f64).to_path(0.1));
+                                self.s.fill(Fill::EvenOdd, Affine::IDENTITY, c(one.color), None, &rest, AntiAliasing::default());
+                            }
+                        }
+                        None => {
+                            let mut shape = if one.on.w > 0.0 && one.on.h > 0.0 { rounded(&one.on, &one.round) } else { BezPath::new() };
+                            if one.inside {
+                                shape.extend(area(&one.hole).inset(9.0).to_path(0.1));
+                            }
+                            self.s.fill(Fill::EvenOdd, Affine::IDENTITY, c(one.color), None, &shape, AntiAliasing::default());
+                        }
+                    }
+                    self.s.pop_layer();
+                }
+                What::Glow(at, color, [x, y, blur]) => {
+                    // Vello has no blurred letters here, so they are drawn faintly many times, as the bell curve spreads them.
+                    let count = if *blur > 0.0 { 64 } else { 1 };
+                    let alpha = 1.0 - (1.0 - f32::from(color[3]) / 255.0 * 0.999).powf(1.0 / count as f32);
+                    for n in 0..count {
+                        let far = if count == 1 { 0.0 } else { blur / 2.0 * (-2.0 * (1.0 - (n as f32 + 0.5) / count as f32).ln()).sqrt() };
+                        let (sin, cos) = (n as f32 * 2.399_963).sin_cos();
+                        self.letters(scene, *at as usize, *color, alpha / (f32::from(color[3]) / 255.0), (x + far * cos, y + far * sin));
+                    }
+                }
+                What::Cut => self.s.push_clip_layer(Fill::NonZero, Affine::IDENTITY, &shape(0.0)),
                 What::Uncut => self.s.pop_layer(),
                 // The pictures of the race have one colour each.
                 What::Picture(at) => {
@@ -128,27 +233,21 @@ impl<S: PaintScene> Draw<'_, S> {
                     }
                 }
                 What::Colors(..) => {}
-                What::Text(at) => self.text(scene, *at as usize),
+                What::Text(at) => self.letters(scene, *at as usize, scene.runs[*at as usize].color, 1.0, (0.0, 0.0)),
             }
         }
     }
-    fn text(&mut self, scene: &Scene, at: usize) {
+    fn letters(&mut self, scene: &Scene, at: usize, color: C, alpha: f32, (left, down): (f32, f32)) {
         let run = &scene.runs[at];
         let i = number(run.family, run.bold, run.italic);
         let k = run.size / self.letters.0.borrow().faces[i].line.upem;
         let (mut glyphs, mut more) = (vec![], 0.0);
         self.letters.shape(i, scene.words(at), |id, dx, dy| {
-            glyphs.push(Glyph { id, x: run.x + dx * k + more, y: run.base - dy * k });
+            glyphs.push(Glyph { id, x: run.x + left + dx * k + more, y: run.base + down - dy * k });
             more += run.spacing;
         });
         let font = self.letters.0.borrow().faces[i].font.clone();
-        self.s.draw_glyphs(&font, run.size, false, &[], Vec2::ZERO, Fill::NonZero, c(run.color), 1.0, Affine::IDENTITY, None, glyphs.into_iter(), AntiAliasing::default());
-        let thick = (run.size / 14.0).max(1.0).round();
-        for (on, y) in [(run.under, run.base + (run.size * 0.11).round().max(1.0)), (run.strike, run.base - (run.size * 0.3).round())] {
-            if on {
-                self.s.fill(Fill::NonZero, Affine::IDENTITY, c(run.color), None, &area(&Rect { x: run.x, y, w: run.w, h: thick }), AntiAliasing::default());
-            }
-        }
+        self.s.draw_glyphs(&font, run.size, false, &[], Vec2::ZERO, Fill::NonZero, c(color), alpha, Affine::IDENTITY, None, glyphs.into_iter(), AntiAliasing::default());
     }
 }
 fn whole(src: &str, w: f32, fonts: &mut text::Fonts) -> f32 {

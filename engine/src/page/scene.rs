@@ -1,15 +1,26 @@
 //! What has to be drawn for a mail, in order, without anything of the mail itself. It is made once, on any thread, and drawn as often as needed.
-use super::ground::Kind;
-use super::html::{NONE, Tag, decode};
-use super::layout::{Page, Rect, Sizes};
+use super::frame::{Frame, Round, SQUARE, Shade, Shadow, Step, Stroke, frame, round, shade, shrunk, within};
+use super::ground::{Fit, Kind};
+use super::html::{NONE, Tag, decode_attr};
+use super::layout::{Page, Rect, Seams, Side, Sizes, halves};
 use super::style::{Color, Display, Len, Sheet, Style};
 use super::text::Fonts;
 
 #[derive(Clone, Debug)]
 pub enum What {
     Fill(Color),
-    /// A line along the inside of the box, as thick as the number.
-    Edge(f32, Color),
+    /// A line along the inside of the box, as thick as the number, and how long its pieces and the gaps between them are when it is not whole.
+    Edge(f32, Color, Option<[f32; 2]>),
+    /// What lies in this outline an odd number of times.
+    Shape(Color, Vec<Step>),
+    /// A straight line of pieces and gaps that are as long as the first number. The second one is how far into them it begins.
+    Dashes(Color, f32, f32),
+    /// A line along words, with the places where a letter crosses it, from the left of the box. The box is as high as the line is thick.
+    Stripe(Color, Stroke, Vec<(f32, f32)>),
+    /// What a box lets fall on the ground, or into itself.
+    Shade(Box<Shading>),
+    /// The shadow of `Scene::runs`: how far to the side, down, and how blurred.
+    Glow(u32, Color, [f32; 3]),
     /// Which of `Scene::runs`.
     Text(u32),
     /// Which of `Scene::pictures`, filling the box.
@@ -22,11 +33,34 @@ pub enum What {
     Uncut,
 }
 
+/// What a colour is for, which decides what becomes of it in a dark window.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Role {
+    Ground,
+    Frame,
+    Letter,
+}
+
 #[derive(Clone, Debug)]
 pub struct Item {
     pub area: Rect,
-    pub round: [f32; 4],
+    pub round: Round,
+    pub role: Role,
     pub what: What,
+}
+
+#[derive(Clone, Debug)]
+pub struct Shading {
+    pub color: Color,
+    /// Which of `Scene::shades`. Without one its edge is sharp.
+    pub shade: Option<u32>,
+    /// The shadow as a box, before it is blurred.
+    pub on: Rect,
+    pub round: Round,
+    /// The box itself. Nothing is drawn in it, and with `inside` only there.
+    pub hole: Rect,
+    pub hole_round: Round,
+    pub inside: bool,
 }
 
 /// Letters of one kind on one line.
@@ -42,8 +76,6 @@ pub struct Run {
     pub size: f32,
     pub spacing: f32,
     pub color: Color,
-    pub under: bool,
-    pub strike: bool,
     /// The part of `Scene::text`.
     pub text: (u32, u32),
     /// The paragraph or cell that it belongs to.
@@ -66,8 +98,13 @@ pub struct Scene {
     pub addresses: Vec<String>,
     /// The addresses of the pictures, each once, and whether it is one that only tells the sender that the mail was opened.
     pub pictures: Vec<String>,
+    pub shades: Vec<Shade>,
 }
 
+/// The dots of all shadows of a mail together. No mail that somebody means well with has so many.
+const SHADES: usize = 1 << 22;
+/// A box this thin with a colour is a line between two parts of a mail.
+const THIN: f32 = 4.0;
 /// A picture this small shows nothing to a person. It counts who opens the mail.
 const HIDDEN: f32 = 3.0;
 
@@ -75,6 +112,7 @@ impl Scene {
     pub fn new(html: &str, width: f32, fonts: &mut Fonts, sizes: &Sizes) -> Self {
         super::open(html, width, fonts, sizes, |page, height, sheet| {
             let mut walk = Walk { scene: Scene { width, height: height.clamp(0.0, super::style::MOST), unsure: sheet.unsure, ..Scene::default() }, sheet, sizes };
+            walk.canvas(page);
             walk.node(page, 0, (0.0, 0.0), NONE, 1.0);
             let mut scene = walk.scene;
             scene.text = std::mem::take(&mut page.buf);
@@ -95,7 +133,7 @@ impl Scene {
         let mut old: Vec<_> = std::mem::take(&mut self.runs).into_iter().map(Some).collect();
         self.runs = order.iter().filter_map(|at| old[*at as usize].take()).collect();
         for item in &mut self.items {
-            if let What::Text(at) = &mut item.what {
+            if let What::Text(at) | What::Glow(at, ..) = &mut item.what {
                 *at = to[*at as usize];
             }
         }
@@ -182,19 +220,22 @@ fn faint(color: Color, opacity: f32) -> Color {
 }
 
 impl Walk<'_, '_> {
-    fn put(&mut self, x: f32, y: f32, w: f32, h: f32, what: What) {
-        self.scene.items.push(Item { area: Rect { x, y, w, h }, round: [0.0; 4], what });
+    fn put(&mut self, area: Rect, role: Role, what: What) {
+        self.scene.items.push(Item { area, round: SQUARE, role, what });
     }
 
-    fn fill(&mut self, x: f32, y: f32, w: f32, h: f32, color: Color) {
-        if color[3] > 0 && w > 0.0 && h > 0.0 {
-            self.put(x, y, w, h, What::Fill(color));
-        }
+    /// The ground of the whole page is behind all of it, however small its box is.
+    fn canvas(&mut self, page: &mut Page) {
+        let Some(of) = [0, 1].into_iter().find(|n| page.s.get(*n).is_some_and(|s| s.bg[3] > 0 || s.ground > 0)) else { return };
+        let mut s = page.s[of];
+        (page.s[of].bg, page.s[of].ground) = ([0; 4], 0);
+        (s.line, s.rare, s.radius) = ([Stroke::None; 4], 0, [0.0; 4]);
+        self.ground(&s, 0.0, 0.0, self.scene.width, self.scene.height, s.opacity.clamp(0.0, 1.0));
     }
 
     fn address(&mut self, list: fn(&mut Scene) -> &mut Vec<String>, raw: &str) -> u32 {
         let mut address = String::new();
-        decode(raw.trim(), &mut address);
+        decode_attr(raw.trim(), &mut address);
         let list = list(&mut self.scene);
         // Mails point to few places, and mostly to the same one again.
         list.iter().rposition(|one| *one == address).unwrap_or_else(|| {
@@ -210,13 +251,23 @@ impl Walk<'_, '_> {
         }
         let (x0, y0) = (x.round(), y.round());
         let (w, h) = ((x + w).round() - x0, (y + h).round() - y0);
-        let edge: [f32; 4] = std::array::from_fn(|side| s.b(side));
-        let half = w.min(h) / 2.0;
-        let round = s.radius.map(|r| if r >= 1000.0 { half } else { r.min(half) }.max(0.0));
-        if s.bg[3] > 0 && w > 0.0 && h > 0.0 {
-            self.scene.items.push(Item { area: Rect { x: x0, y: y0, w, h }, round, what: What::Fill(faint(s.bg, opacity)) });
+        if w <= 0.0 && h <= 0.0 {
+            return;
         }
-        if let Some(ground) = s.ground.checked_sub(1).map(|at| &self.sheet.grounds[at as usize])
+        let area = Rect { x: x0, y: y0, w: w.max(0.0), h: h.max(0.0) };
+        let edge: [f32; 4] = std::array::from_fn(|side| s.b(side));
+        let sheet = self.sheet;
+        let rare = s.rare.checked_sub(1).map(|at| &sheet.more.rares[at as usize]);
+        let corners = round(s.radius, rare.and_then(|rare| rare.tall), area.w, area.h);
+        let role = if w.min(h) < THIN { Role::Frame } else { Role::Ground };
+        let shadows = rare.map_or(&[][..], |rare| &rare.shadows);
+        for shadow in shadows.iter().rev().filter(|shadow| !shadow.inside) {
+            self.shadow(shadow, area, corners, s, opacity);
+        }
+        if s.bg[3] > 0 && w > 0.0 && h > 0.0 {
+            self.scene.items.push(Item { area, round: corners, role, what: What::Fill(faint(s.bg, opacity)) });
+        }
+        if let Some(ground) = s.ground.checked_sub(1).map(|at| &sheet.more.grounds[at as usize])
             && w > 0.0
             && h > 0.0
         {
@@ -226,24 +277,105 @@ impl Walk<'_, '_> {
                 Kind::Picture(address) => {
                     let picture = self.address(|scene| &mut scene.pictures, address);
                     let own = self.sizes.get(&self.scene.pictures[picture as usize]).copied().unwrap_or((0.0, 0.0));
-                    let (px, py, pw, ph) = ground.area(w, h, own);
-                    (own.0 > 0.0 && pw > 0.0 && ph > 0.0).then_some(What::Behind(picture, Rect { x: px, y: py, w: pw, h: ph }, ground.repeat))
+                    // It is measured from inside the frame, and goes on under the frame.
+                    let (px, py, pw, ph) = ground.area(w - edge[1] - edge[3], h - edge[0] - edge[2], own);
+                    (own.0 > 0.0 && pw > 0.0 && ph > 0.0).then_some(What::Behind(picture, Rect { x: px + edge[3], y: py + edge[0], w: pw, h: ph }, ground.repeat))
                 }
             };
             if let Some(what) = what {
-                self.scene.items.push(Item { area: Rect { x: x0, y: y0, w, h }, round, what });
+                self.scene.items.push(Item { area, round: corners, role, what });
             }
         }
+        for shadow in shadows.iter().rev().filter(|shadow| shadow.inside) {
+            self.shadow(shadow, shrunk(&area, edge), within(&corners, edge), s, opacity);
+        }
         if edge.iter().sum::<f32>() > 0.0 {
-            let color = |side: usize| faint(s.border_c[side].unwrap_or(s.color), opacity);
-            if round.iter().any(|r| *r > 0.0) && edge.iter().all(|one| *one == edge[0]) {
-                self.scene.items.push(Item { area: Rect { x: x0, y: y0, w, h }, round, what: What::Edge(edge[0], color(0)) });
-            } else {
-                self.fill(x0, y0, w, edge[0], color(0));
-                self.fill(x0, y0 + h - edge[2], w, edge[2], color(2));
-                self.fill(x0, y0 + edge[0], edge[3], h - edge[0] - edge[2], color(3));
-                self.fill(x0 + w - edge[1], y0 + edge[0], edge[1], h - edge[0] - edge[2], color(1));
+            let color = std::array::from_fn(|side| faint(s.border_c[side].unwrap_or(s.color), opacity));
+            frame(&Frame { area, round: corners, edge, line: s.line, color }, &mut self.scene.items);
+        }
+        if let Some((wide, line, color, off)) = rare.map(|rare| rare.outline).filter(|line| line.0 > 0.0 && line.1 > Stroke::Hidden) {
+            let out = -(wide + off);
+            let round = corners.map(|r| if r[0] > 0.0 { [(r[0] - out).max(0.0), (r[1] - out).max(0.0)] } else { r });
+            let color = [faint(color.unwrap_or(s.color), opacity); 4];
+            frame(&Frame { area: shrunk(&area, [out; 4]), round, edge: [wide; 4], line: [line; 4], color }, &mut self.scene.items);
+        }
+    }
+
+    /// The shadow of a box with this ground, or with `inside` the one that its frame throws into it.
+    fn shadow(&mut self, shadow: &Shadow, hole: Rect, hole_round: Round, s: &Style, opacity: f32) {
+        let color = faint(shadow.color.unwrap_or(s.color), opacity);
+        let more = if shadow.inside { -shadow.spread } else { shadow.spread };
+        let on = Rect { x: hole.x + shadow.x - more, y: hole.y + shadow.y - more, w: (hole.w + 2.0 * more).max(0.0), h: (hole.h + 2.0 * more).max(0.0) };
+        if color[3] == 0 || hole.w <= 0.0 || hole.h <= 0.0 || !shadow.inside && (on.w <= 0.0 || on.h <= 0.0) {
+            return;
+        }
+        let round = hole_round.map(|r| if r[0] > 0.0 && r[0] + more > 0.0 && r[1] + more > 0.0 { [r[0] + more, r[1] + more] } else { [0.0; 2] });
+        let mut picture = None;
+        if shadow.blur > 0.0 {
+            let made = shade(on.w, on.h, &round, shadow.blur, shadow.inside);
+            let known = self.scene.shades.iter().position(|one| *one == made);
+            if known.is_none() && self.scene.shades.iter().map(|one| one.dots.len()).sum::<usize>() > SHADES {
+                return;
             }
+            picture = Some(known.unwrap_or_else(|| {
+                self.scene.shades.push(made);
+                self.scene.shades.len() - 1
+            }) as u32);
+        }
+        let out = super::frame::reach(shadow.blur);
+        let area = if shadow.inside { hole } else { shrunk(&on, [-out; 4]) };
+        // Under a ground that nothing shows through it goes on a little, so that no light comes between the two.
+        let (hole, hole_round) = if shadow.inside || s.bg[3] < 255 || hole.w < 4.0 || hole.h < 4.0 { (hole, hole_round) } else { (shrunk(&hole, [1.0; 4]), within(&hole_round, [1.0; 4])) };
+        self.scene.items.push(Item { area, round: SQUARE, role: Role::Ground, what: What::Shade(Box::new(Shading { color, shade: picture, on, round, hole, hole_round, inside: shadow.inside })) });
+    }
+
+    /// The lines between the cells of a table, the weakest ones first, so that the others lie over their ends.
+    fn seams(&mut self, seams: &Seams, (x, y): (f32, f32), opacity: f32) {
+        let mut all: Vec<(Side, Rect, bool)> = vec![];
+        for edge in &seams.edges {
+            let place = |list: &[f32], at: u32, from: f32| (from + list.get(at as usize).copied().unwrap_or(0.0)).round();
+            let (a, b) = (place(&seams.xs, edge.from.0, x), place(&seams.xs, edge.to.0, x));
+            let (l, r) = (a.min(b), a.max(b));
+            let (t, d) = (place(&seams.ys, edge.from.1, y), place(&seams.ys, edge.to.1, y));
+            // How far each line goes to the left or up from where the cells meet, and how far to the other side.
+            let [top, right, low, left] = edge.sides.map(|side| halves(side.wide));
+            for (at, side) in edge.sides.into_iter().enumerate().filter(|(_, side)| side.wide > 0.0 && side.color[3] > 0) {
+                let (into, off) = halves(side.wide);
+                let level = at % 2 == 0;
+                let area = if level {
+                    let y = if at == 0 { t } else { d };
+                    Rect { x: l - left.1, y: y - off, w: r + right.0 - l + left.1, h: into + off }
+                } else {
+                    let x = if at == 1 { r } else { l };
+                    Rect { x: x - off, y: t - top.1, w: into + off, h: d + low.0 - t + top.1 }
+                };
+                all.push((side, area, level));
+            }
+        }
+        all.sort_by(|(a, p, up), (b, q, down)| {
+            let place = |r: &Rect, level: bool| if level { [r.y, r.x] } else { [r.x, r.y] };
+            a.wide.total_cmp(&b.wide).then(a.line.cmp(&b.line)).then(a.color.cmp(&b.color)).then(up.cmp(down)).then(place(p, *up)[0].total_cmp(&place(q, *down)[0])).then(place(p, *up)[1].total_cmp(&place(q, *down)[1]))
+        });
+        let mut whole: Vec<(Side, Rect, bool)> = Vec::with_capacity(all.len());
+        for (side, area, level) in all {
+            if let Some((last, to, same)) = whole.last_mut()
+                && (*last, *same) == (side, level)
+            {
+                // Pieces of one line become one, and a line that two cells tell of is drawn once.
+                if level && to.y == area.y && area.x <= to.x + to.w {
+                    to.w = to.w.max(area.x + area.w - to.x);
+                    continue;
+                }
+                if !level && to.x == area.x && area.y <= to.y + to.h {
+                    to.h = to.h.max(area.y + area.h - to.y);
+                    continue;
+                }
+            }
+            whole.push((side, area, level));
+        }
+        for (side, area, level) in whole {
+            let edge = if level { [area.h, 0.0, 0.0, 0.0] } else { [0.0, 0.0, 0.0, area.w] };
+            frame(&Frame { area, round: SQUARE, edge, line: [side.line; 4], color: [faint(side.color, opacity); 4] }, &mut self.scene.items);
         }
     }
 
@@ -258,8 +390,24 @@ impl Walk<'_, '_> {
         let inner = Rect { x: area.x + side(3), y: area.y + side(0), w: area.w - side(1) - side(3), h: area.h - side(0) - side(2) };
         let Some(address) = page.d.attr(n, "src").filter(|address| !address.trim().is_empty()) else { return };
         let picture = self.address(|scene| &mut scene.pictures, address);
-        let half = inner.w.min(inner.h) / 2.0;
-        self.scene.items.push(Item { area: inner, round: s.radius.map(|r| r.min(half).max(0.0)), what: What::Picture(picture) });
+        let rare = s.rare.checked_sub(1).map(|at| &self.sheet.more.rares[at as usize]);
+        let edge: [f32; 4] = std::array::from_fn(side);
+        let corners = within(&round(s.radius, rare.and_then(|rare| rare.tall), area.w, area.h), edge);
+        let own = self.sizes.get(&self.scene.pictures[picture as usize]).copied().filter(|own| own.0 > 0.0 && own.1 > 0.0);
+        if let Some((fit, own)) = rare.and_then(|rare| rare.fit).zip(own) {
+            let ground = super::ground::Ground { fit, at: (Len::Mix(0.5, 0.0), Len::Mix(0.5, 0.0)), ..Default::default() };
+            let (x, y, w, h) = ground.area(inner.w, inner.h, own);
+            let out = matches!(fit, Fit::Cover | Fit::Own) || corners != SQUARE;
+            if out {
+                self.scene.items.push(Item { area: inner, round: corners, role: Role::Ground, what: What::Cut });
+            }
+            self.put(Rect { x: inner.x + x, y: inner.y + y, w, h }, Role::Ground, What::Picture(picture));
+            if out {
+                self.put(inner, Role::Ground, What::Uncut);
+            }
+        } else {
+            self.scene.items.push(Item { area: inner, round: corners, role: Role::Ground, what: What::Picture(picture) });
+        }
         if link != NONE && area.w > 0.0 && area.h > 0.0 {
             self.scene.links.push((area, link));
         }
@@ -280,8 +428,63 @@ impl Walk<'_, '_> {
         outer
     }
 
+    /// How far `position: relative` moves an element from its place.
+    fn moved(&self, s: &Style) -> (f32, f32) {
+        let Some(rare) = s.rare.checked_sub(1).map(|at| &self.sheet.more.rares[at as usize]).filter(|rare| rare.moves) else { return (0.0, 0.0) };
+        // shortcut: a part of the width of the box around it is not worked out, because no mail was seen with it.
+        let [top, right, bottom, left] = rare.at.map(Len::fixed);
+        (left.or(right.map(|x| -x)).unwrap_or(0.0), top.or(bottom.map(|y| -y)).unwrap_or(0.0))
+    }
+
+    /// The lines along a word. Those of the words before it on the same line go on, so that there is no seam.
+    fn stripes(&mut self, page: &mut Page, frag: &super::layout::Frag, (left, base): (f32, f32), opacity: f32, over: bool, open: &mut [Option<(usize, f32)>; 3]) {
+        let own = page.s[frag.node as usize];
+        let lines = own.lines.checked_sub(1).map_or([None; 3], |at| self.sheet.more.lines[at as usize]);
+        // Browsers draw the line through the words after them, and the two others before them.
+        for at in if over { &[1][..] } else { &[0, 2] } {
+            let Some(line) = lines[*at] else {
+                open[*at] = None;
+                continue;
+            };
+            let of = page.s[line.node as usize];
+            // Where the letters of the element that asked for the line stand.
+            let base = (base - page.shift(frag.node) + page.shift(line.node)).round();
+            let thick = line.thick.unwrap_or(line.size / 16.0).max(0.0);
+            let face = page.fonts.find(of.family, of.bold, of.italic, line.size);
+            let up = (page.fonts.faces[face].up * line.size / page.fonts.faces[face].upem).round();
+            let y = match at {
+                0 => base + line.gap.unwrap_or_else(|| (thick / 2.0).ceil().max(1.0)),
+                1 => base - up / 3.0,
+                _ => base - up,
+            };
+            let begun = open[*at].filter(|(item, end)| {
+                let item = &self.scene.items[*item];
+                (end - left).abs() < 0.05 && item.area.y == y && item.area.h == thick && matches!(item.what, What::Stripe(color, how, _) if (color, how) == (faint(line.color, opacity), line.how))
+            });
+            let item = begun.map_or(self.scene.items.len(), |(item, _)| item);
+            if begun.is_none() {
+                self.scene.items.push(Item { area: Rect { x: left, y, w: 0.0, h: thick }, round: SQUARE, role: Role::Letter, what: What::Stripe(faint(line.color, opacity), line.how, vec![]) });
+            }
+            let mut holes = vec![];
+            if *at != 1 && line.how != Stroke::Wavy {
+                let face = page.fonts.find(own.family, own.bold, own.italic, own.size);
+                let text = &page.buf[frag.text.0 as usize..frag.text.1 as usize];
+                page.fonts.crossed(face, own.size, own.spacing, text, (y - base, thick), &mut holes);
+            }
+            let to = &mut self.scene.items[item];
+            let from = left - to.area.x;
+            to.area.w = from + frag.w;
+            if let What::Stripe(_, _, all) = &mut to.what {
+                all.extend(holes.into_iter().map(|(a, b)| (from + a - thick, from + b + thick)));
+            }
+            open[*at] = Some((item, left + frag.w));
+        }
+    }
+
     fn node(&mut self, page: &mut Page, n: u32, (x, y): (f32, f32), link: u32, opacity: f32) {
         let s = page.s[n as usize];
+        let (dx, dy) = self.moved(&s);
+        let (x, y) = (x + dx, y + dy);
         let opacity = opacity * s.opacity.clamp(0.0, 1.0);
         let tag = page.d.nodes[n as usize].tag;
         if s.display == Display::None || s.out || tag == Tag::Text || opacity <= 0.0 {
@@ -309,14 +512,33 @@ impl Walk<'_, '_> {
             if r.h < 0.5 || r.w < 0.5 {
                 return;
             }
-            self.put(ax, ay, r.w, r.h, What::Cut);
+            let edge: [f32; 4] = std::array::from_fn(|side| s.b(side));
+            let tall = s.rare.checked_sub(1).and_then(|at| self.sheet.more.rares[at as usize].tall);
+            let area = Rect { x: ax, y: ay, w: r.w, h: r.h };
+            self.scene.items.push(Item { area: shrunk(&area, edge), round: within(&round(s.radius, tall, r.w, r.h), edge), role: Role::Ground, what: What::Cut });
         }
+        let mut stripes = [None; 3];
         let mut next = page.head[n as usize].0;
         while next != NONE {
             let frag = page.frags[next as usize];
             next = frag.next;
             let own = page.s[frag.node as usize];
+            let (mut cx, mut cy) = (cx, cy);
+            if self.sheet.more.moves && frag.node != n {
+                let mut at = frag.node;
+                while at != n && at != NONE {
+                    let (dx, dy) = if page.d.nodes[at as usize].tag == Tag::Text { (0.0, 0.0) } else { self.moved(&page.s[at as usize]) };
+                    (cx, cy) = (cx + dx, cy + dy);
+                    at = page.d.nodes[at as usize].parent;
+                }
+            }
             if frag.text.0 == frag.text.1 {
+                // On the lines between its first and its last one, its frame has no ends.
+                let mut own = own;
+                for (_, side, corners) in [(1, 3, [0, 3]), (2, 1, [1, 2])].into_iter().filter(|(end, ..)| frag.text.0 & end != 0) {
+                    own.line[side] = Stroke::None;
+                    corners.iter().for_each(|corner| own.radius[*corner] = 0.0);
+                }
                 self.ground(&own, cx + frag.x, cy + frag.y, frag.w, frag.h, opacity);
                 continue;
             }
@@ -335,8 +557,8 @@ impl Walk<'_, '_> {
                     let size = ((part + 1.0) / 2.0).floor();
                     let area = Rect { x: if own.inside { left.round() - 1.0 } else { (cx + frag.x + frag.w + own.size * 0.5 - part - 8.0).round() }, y: base - up + (3.0 * (up - part) / 2.0).floor(), w: size, h: size };
                     let color = faint(own.color, opacity);
-                    let what = if kind == 1 { What::Edge(1.0, color) } else { What::Fill(color) };
-                    self.scene.items.push(Item { area, round: [if kind == 2 { 0.0 } else { size / 2.0 }; 4], what });
+                    let what = if kind == 1 { What::Edge(1.0, color, None) } else { What::Fill(color) };
+                    self.scene.items.push(Item { area, round: [[if kind == 2 { 0.0 } else { size / 2.0 }; 2]; 4], role: Role::Letter, what });
                     continue;
                 }
             }
@@ -356,21 +578,34 @@ impl Walk<'_, '_> {
                 size: own.size,
                 spacing: own.spacing,
                 color: faint(own.color, opacity),
-                under: own.under,
-                strike: own.strike,
                 text: frag.text,
                 block: n,
                 node: frag.node,
             });
-            self.scene.items.push(Item { area, round: [0.0; 4], what: What::Text(run) });
+            if own.glow > 0 {
+                for shadow in self.sheet.more.glows[own.glow as usize - 1].iter().rev() {
+                    let out = shadow.blur + shadow.x.abs().max(shadow.y.abs());
+                    self.put(shrunk(&area, [-out; 4]), Role::Ground, What::Glow(run, faint(shadow.color.unwrap_or(own.color), opacity), [shadow.x, shadow.y, shadow.blur]));
+                }
+            }
+            if own.lines > 0 {
+                self.stripes(page, &frag, (left, base), opacity, false, &mut stripes);
+            }
+            self.put(area, Role::Letter, What::Text(run));
+            if own.lines > 0 {
+                self.stripes(page, &frag, (left, base), opacity, true, &mut stripes);
+            }
         }
         let mut kid = page.d.nodes[n as usize].first;
         while kid != NONE {
             self.node(page, kid, (cx, cy), link, opacity);
             kid = page.d.nodes[kid as usize].next;
         }
+        if let Some(seams) = page.seams.get(&n).filter(|_| !s.unseen) {
+            self.seams(seams, (ax, ay), opacity);
+        }
         if cut {
-            self.put(ax, ay, r.w, r.h, What::Uncut);
+            self.put(Rect { x: ax, y: ay, w: r.w, h: r.h }, Role::Ground, What::Uncut);
         }
     }
 }
