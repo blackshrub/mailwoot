@@ -68,7 +68,7 @@ Nobody has stood beside us in these so far. We measure them all the same.
 | **99.7 %** | of the pictures on time while you scroll at 120 Hz: 1,795 of 1,800 |
 | **3.9 ms** | from a key in the search field to the new list on your Mac. A 120 Hz screen needs 8.3 ms for its next picture |
 | **19.3 ms** | from a click to the next mail. The blink of an eye takes about five times as long |
-| **76 of 76** | searches done before the screen could draw again, the slowest in 2.1 ms |
+| **76&nbsp;of&nbsp;76** | searches done before the screen could draw again, the slowest in 2.1 ms |
 | **4.7 MB** | for the whole program, with its three engines inside |
 | **0** | servers of ours between you and Gmail |
 
