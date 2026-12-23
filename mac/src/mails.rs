@@ -183,7 +183,7 @@ impl Mails {
 
     /// Lets the person sign in with Google in their browser. The account comes by itself after that.
     pub fn sign_in(&self) -> Result<(), String> {
-        let google = Google::read(&self.dir.join("google.json"))
+        let google = google(&self.dir)
             .ok_or_else(|| format!("Mailwoot needs the file from Google's console for this. Save it as {}", self.dir.join("google.json").display()))?;
         let mut random = [0; 48];
         // SAFETY: the system fills as many bytes as it is told.
@@ -611,11 +611,17 @@ fn open_words<'a>(words: &'a mut Option<Arc<Words>>, dir: &Path) -> std::io::Res
     Ok(words.as_ref().expect("opened above"))
 }
 
+/// How this app is known to Google: the person's own file, or else the one that `tools/mac/release.sh` puts into the app for a download.
+fn google(dir: &Path) -> Option<Google> {
+    let inside = || Google::read(&std::env::current_exe().ok()?.parent()?.join("../Resources/google.json"));
+    Google::read(&dir.join("google.json")).or_else(inside)
+}
+
 /// The thread that keeps the accounts the same as Gmail. Only this one writes to the disk.
 fn ask_gmail(dir: &Path, words: Arc<Words>, gmail: &Gmail) {
     let ask = gmail.ask.clone();
     let tell = move |tell| drop(ask.send(Ask::Tell(tell)));
-    let mut google = Google::read(&dir.join("google.json"));
+    let mut google = google(dir);
     // Trials have the keys in a file and never touch the Keychain.
     let trial = crate::option("--keys");
     let keys = match &trial {
