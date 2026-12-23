@@ -12,7 +12,7 @@
 <p align="center"><a href="#what-stands-behind-the-line-at-the-top">What stands behind that line, and what we still have to race</a></p>
 
 <p align="center">
-  <a href="https://mailwoot.com">mailwoot.com</a> &nbsp;·&nbsp; <a href="#the-engine-in-your-mail-app">Benchmarks</a> &nbsp;·&nbsp; <a href="#it-tells-you-when-a-sender-pretends">False senders</a> &nbsp;·&nbsp; <a href="#a-closer-look">A closer look</a> &nbsp;·&nbsp; <a href="#what-works-today">What works today</a> &nbsp;·&nbsp; <a href="CONTRIBUTING.md">Contribute</a>
+  <a href="https://mailwoot.com">mailwoot.com</a> &nbsp;·&nbsp; <a href="#the-engine-in-your-mail-app">Benchmarks</a> &nbsp;·&nbsp; <a href="#it-tells-you-when-a-sender-pretends">False senders</a> &nbsp;·&nbsp; <a href="#fewer-newsletters-and-you-decide-which">Newsletters</a> &nbsp;·&nbsp; <a href="#a-closer-look">A closer look</a> &nbsp;·&nbsp; <a href="#what-works-today">What works today</a> &nbsp;·&nbsp; <a href="CONTRIBUTING.md">Contribute</a>
 </p>
 
 <p align="center">
@@ -50,6 +50,18 @@ It is young. It reads, writes, sorts and searches your mail today. There is no d
 **It learns who is who from your own mail.** Nobody can keep a list of every company, and your school was never on one. Mailwoot starts with a short list and then goes by your mail: after about ten mails from one place it knows who that is, and it tells you when somebody else uses that name. Ten mails from a look-alike do not make it a real one.
 
 All of it happens on your Mac. Looking at one sender takes 0.002 ms, nothing is sent to anybody, and there is nothing to set up. [How it decides](engine/src/doubt.rs)
+
+## Fewer newsletters, and you decide which
+
+Many apps empty your inbox by hiding mail from you. Mailwoot shows you who fills it, and you say what happens.
+
+<img src="docs/images/subscriptions.webp" width="896" alt="The page Subscriptions: six senders, how much each of them wrote in 90 days, and beside each the buttons Auto-Read and Unsubscribe. Auto-Read is on for the first one.">
+
+- **Unsubscribe** tells the sender. If they still write after two weeks, the page says so, and you can block them.
+- **Auto-Read** is for a newsletter that you want to keep. It stays in your Inbox and comes in as read, and so do its old issues.
+- **Archive** clears away what a sender has left in your Inbox, with Undo beside it.
+
+Nothing is hidden, sorted into another tab or thrown away unless you say so.
 
 ## A closer look
 
@@ -205,9 +217,10 @@ So the line rests on our engines so far. The figures under [On a Mac](#on-a-mac)
 - Labels, pinning, and putting a mail off until later
 - A warning when a sender is not who they say they are, which learns from your own mail
 - Unsubscribe in one click that tells the sender, and blocking by sender or by domain
+- [Every subscription on one page](#fewer-newsletters-and-you-decide-which), and Auto-Read for the ones that you want to keep
 - Swipe to archive, flag, mark as read or throw away, and undo
 - Search on your Mac and in the old mail that is still only at Gmail
-- Keyboard shortcuts that you can change, notifications of macOS, a dark theme and a Settings window
+- Keyboard shortcuts that you can change, with ⌘K for the search, notifications of macOS, a dark theme and a Settings window
 - The look of macOS 27: its toolbar, sidebar, glass and accent colour
 
 ## What comes next
@@ -218,9 +231,7 @@ So the line rests on our engines so far. The figures under [On a Mac](#on-a-mac)
 - Mailwoot will notice the language by itself. If Apple's model does not know it, you can download Qwen once, an open model of 1.2 or 2.6 GB.
 - It writes drafts and never sends one by itself. Until you use it, it downloads nothing and takes no memory.
 
-**Your subscriptions in one place.** Everybody who writes to you through a mailing list, with how much they send and how much of it you read. Unsubscribe with one click, and see later whether they really stopped. For a newsletter that you want to keep, turn on Auto-Read: it stays in your Inbox and no longer adds to your unread mail, old issues included. Nothing is hidden or moved unless you say so. This is written and waits for its test on a Mac.
-
-**Also on the way:** Outlook, iCloud, Yahoo and other mail over IMAP, copying a verification code from the notification, a reminder when nobody answers, calendar invitations, rules, and bringing in mail from other apps. So are the race against whole apps, a smaller start, and the first download.
+**Also on the way:** Outlook, iCloud, Yahoo and other mail over IMAP, copying a verification code from the notification or the mail, a warning when a stranger shows the logo of a company you know, a reminder when nobody answers, calendar invitations, rules, and bringing in mail from other apps. So are the race against whole apps, a smaller start, and the first download.
 
 ## Take a number and make it smaller
 
