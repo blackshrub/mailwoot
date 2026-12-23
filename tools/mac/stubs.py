@@ -66,7 +66,7 @@ SYMBOLS = {
         _CCRandomGenerateBytes _CC_SHA256 __Block_copy __Block_release __NSConcreteStackBlock __NSGetArgc __NSGetArgv __NSGetEnviron
         __NSGetExecutablePath __Unwind_Backtrace __Unwind_GetDataRelBase __Unwind_GetIP __Unwind_GetIPInfo
         __Unwind_GetLanguageSpecificData __Unwind_GetRegionStart __Unwind_GetTextRelBase __Unwind_Resume __Unwind_SetGR __Unwind_SetIP
-        ___error ___sincos_stret __dispatch_main_q __dyld_get_image_header __dyld_get_image_name __dyld_get_image_vmaddr_slide
+        ___error ___sincos_stret ___sincosf_stret __dispatch_main_q __dyld_get_image_header __dyld_get_image_name __dyld_get_image_vmaddr_slide
         __dyld_image_count __exit __tlv_atexit __tlv_bootstrap _abort _accept _access _atan2 _bind _bzero _calloc _cbrtf _chdir _chroot
         _clock_gettime _close _closedir _confstr _connect _cos _cosf _dirfd _dispatch_after_f _dispatch_async_f _dispatch_get_global_queue
         _dispatch_release _dispatch_retain _dispatch_semaphore_create _dispatch_semaphore_signal _dispatch_semaphore_wait _dispatch_sync_f
