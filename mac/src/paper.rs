@@ -498,6 +498,30 @@ impl Paper {
         }
     }
 
+    /// Whether these are the mails that are on the paper already.
+    pub fn has(&self, talk: &Talk) -> bool {
+        self.ivars().parts.borrow().iter().map(|part| part.letter.id).eq(talk.mails.iter().map(|letter| letter.id))
+    }
+
+    /// The same conversation with a mail more or less. What was open and where the person reads stays as it is, and what is new is open.
+    pub fn renew(&self, talk: Talk) {
+        let state = self.ivars();
+        let mut old = state.parts.take();
+        let parts = talk.mails.into_iter().map(|letter| match old.iter().position(|part| part.letter.id == letter.id) {
+            Some(n) => Part { letter, ..old.swap_remove(n) },
+            None => Part { open: true, letter, top: 0.0, high: 0.0, page: None, web: None, head: HEAD, wide: false },
+        });
+        let parts = parts.collect();
+        state.parts.replace(parts);
+        state.tags.replace(talk.tags);
+        state.aside.set(talk.aside);
+        state.chosen.set(None);
+        // Nobody sees a mail that comes while the window lies behind others, so that one stays unread.
+        if self.window().is_some_and(|window| window.isKeyWindow()) {
+            state.fresh.set(state.mail.get());
+        }
+    }
+
     /// The open mails, the newest first, with what is allowed for their pictures.
     pub fn opened(&self) -> Vec<(u32, bool)> {
         let mut opened: Vec<_> = self.ivars().parts.borrow().iter().filter(|part| part.open).map(|part| (part.letter.id, part.letter.outside)).collect();
@@ -945,6 +969,9 @@ impl Paper {
         themed(|t| {
             pen.fill(dirty, &t.white);
             if parts.is_empty() {
+                let seen = self.visibleRect();
+                let words = "No Message Selected";
+                pen.text(&t.subject, &t.grey, words, (wide - t.subject.width(words)) / 2.0, seen.origin.y + seen.size.height / 2.0 - 12.0, 24.0, wide);
                 return;
             }
             let subject = state.subject.borrow();
@@ -1086,8 +1113,10 @@ impl Paper {
                 };
                 state.touch.draw(pen, t, n, area, area.size.height / 2.0);
                 pen.border(area, area.size.height / 2.0, &t.line);
-                pen.icon(icon, area.origin.x + 14.0, area.origin.y + 9.0, 18.0, &t.text);
-                pen.text(&t.answer, &t.text, name, area.origin.x + 41.0, area.origin.y, area.size.height, area.size.width - 50.0);
+                let words = t.answer.width(name);
+                let left = area.origin.x + (area.size.width - words - 26.0) / 2.0;
+                pen.icon(icon, left, area.origin.y + (area.size.height - 18.0) / 2.0, 18.0, &t.text);
+                pen.text(&t.answer, &t.text, name, left + 26.0, area.origin.y, area.size.height, words + 2.0);
             }
         });
     }

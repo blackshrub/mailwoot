@@ -42,6 +42,8 @@ pub struct Reader {
     under: RefCell<Option<Retained<NSView>>>,
     stack: RefCell<Option<Retained<Stack>>>,
     open: Cell<Option<u32>>,
+    /// Its mails in Trash and Spam show as well.
+    all: Cell<bool>,
     /// The width that the pages on the paper were laid out for.
     room: Cell<f32>,
     /// With how many pictures each page was asked for last.
@@ -176,7 +178,7 @@ impl Reader {
         let header = window.as_deref().map(|window| Header::new(window, None));
         let (scroll, paper) = Paper::new(mtm, area);
         let room = Cell::new(paper.room());
-        Self { scroll, paper, pictures, pages, window, header, finder: RefCell::default(), under: RefCell::default(), stack: RefCell::default(), open: Cell::new(None), room, asked: RefCell::default() }
+        Self { scroll, paper, pictures, pages, window, header, finder: RefCell::default(), under: RefCell::default(), stack: RefCell::default(), open: Cell::new(None), all: Cell::new(false), room, asked: RefCell::default() }
     }
 
     /// The buttons of the toolbar need a conversation to work on.
@@ -197,6 +199,7 @@ impl Reader {
 
     /// Puts the conversation of a mail on the paper. `all` brings the mails in Trash and Spam with it.
     pub fn show(&self, mail: u32, all: bool) {
+        self.all.set(all);
         crate::with_mails(|mails| self.paper.show(Some(mails.talk(mail, all)), Some(mail)));
         self.bring(true);
     }
@@ -217,6 +220,8 @@ impl Reader {
     }
 
     fn bring(&self, start: bool) {
+        // The window may have got another width before anybody could tell this reader, as it does when it opens as the person left it.
+        self.room.set(self.paper.room());
         let opened = self.paper.opened();
         for (mail, _) in &opened {
             match self.pages.get(*mail, self.room.get()) {
@@ -240,6 +245,7 @@ impl Reader {
 
     /// Lays a mail out that nobody has asked for yet. Its pictures stay away until then, because fetching them tells the sender.
     fn prepare(&self, mail: u32) {
+        self.room.set(self.paper.room());
         if self.pages.get(mail, self.room.get()).is_none() {
             self.ask(mail, Sizes::default());
         }
@@ -336,10 +342,23 @@ impl Reader {
         });
     }
 
-    /// The labels of the open conversation may be others now.
+    /// The mail that is open.
+    pub fn opened(&self) -> Option<u32> {
+        self.open.get()
+    }
+
+    /// The open conversation may have other labels now, or an answer that came or was sent.
     pub fn relabel(&self) {
-        if let Some(mail) = self.open.get() {
-            crate::with_mails(|mails| self.paper.relabel(mails.tags(mail)));
+        let Some(mail) = self.open.get() else { return };
+        let mut other = false;
+        crate::with_mails(|mails| {
+            let talk = mails.talk(mail, self.all.get());
+            other = !talk.mails.is_empty() && !self.paper.has(&talk);
+            if other { self.paper.renew(talk) } else { self.paper.relabel(talk.tags) }
+        });
+        if other {
+            fade(&self.paper);
+            self.bring(false);
         }
     }
 

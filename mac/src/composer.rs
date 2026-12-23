@@ -51,6 +51,8 @@ const FILES: f64 = 52.0;
 const SIDE: f64 = 20.0;
 /// Where the text of a field starts.
 const TEXT: f64 = 78.0;
+/// AppKit draws a recipient this far inside its field, and writes this far inside a text.
+const INSIDE: f64 = 5.0;
 /// So long after the last key a draft is saved.
 const PAUSE: Duration = Duration::from_secs(10);
 /// Gmail takes no more than this in one mail.
@@ -570,9 +572,10 @@ impl Sheet {
             from.setTarget(Some(&ground));
             from.setAction(Some(sel!(fromChanged:)));
         }
+        from.sizeToFit();
         ground.addSubview(&from);
 
-        let text = Editor::new(mtm, rect(SIDE, 12.0, wide - 2.0 * SIDE, 40.0));
+        let text = Editor::new(mtm, rect(SIDE - INSIDE, 12.0, wide - 2.0 * (SIDE - INSIDE), 40.0));
         desk.addSubview(&text);
         let scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), rect(0.0, 0.0, wide, 200.0));
         scroll.setHasVerticalScroller(true);
@@ -612,7 +615,7 @@ impl Sheet {
         let templates = move |menu: &NSMenu| if let Some(sheet) = weak.upgrade() { sheet.templates(menu) };
         let items = vec![
             Item::Stretch,
-            Item::Press("Delete", "Throw this mail away", "trash", act(Self::delete)),
+            Item::Press("Delete", "Delete this draft", "trash", act(Self::delete)),
             Item::Space,
             Item::Menu("Templates", "doc.on.doc", Rc::new(templates)),
             Item::Press("Insert Picture", "Put a picture into the text", "photo", act(|s| s.choose(true))),
@@ -652,7 +655,7 @@ impl Sheet {
         icon(536.0, |i| &i.higher, "Outdent (\u{2318}[)", |s| s.format(Format::Higher));
         let sides = [
             icon(570.0, |i| &i.left, "Align left", |s| s.format(Format::Side(Side::Left))),
-            icon(604.0, |i| &i.center, "Align centre", |s| s.format(Format::Side(Side::Center))),
+            icon(604.0, |i| &i.center, "Align center", |s| s.format(Format::Side(Side::Center))),
             icon(638.0, |i| &i.right, "Align right", |s| s.format(Format::Side(Side::Right))),
         ];
         let quote = icon(672.0, |i| &i.quote, "Quote (\u{21e7}\u{2318}9)", |s| s.format(Format::Quote));
@@ -661,7 +664,7 @@ impl Sheet {
         let bullets = icon(774.0, |i| &i.bullets, "Bulleted list (\u{21e7}\u{2318}8)", |s| s.format(Format::Bullets));
         // The square with the colour is drawn over it.
         let color: crate::button::Pick = |i| &i.square;
-        icon(197.0, color, "Text colour", |s| {
+        icon(197.0, color, "Text color", |s| {
             s.window.makeFirstResponder(Some(&s.text));
             NSColorPanel::sharedColorPanel(s.mtm).orderFront(None);
         });
@@ -731,7 +734,7 @@ impl Sheet {
             }
             (start, Some((_, thread, date, origin, html))) => {
                 let mine: Vec<&str> = mine.iter().map(String::as_str).collect();
-                let when = when::in_mail(date, when::now());
+                let when = when::in_full(date);
                 let forward = matches!(start, Start::Forward(_));
                 self.set_answer(start, &origin, &mine);
                 self.subject.setStringValue(&NSString::from_str(&prefixed(&origin.subject, if forward { "Fwd:" } else { "Re:" })));
@@ -947,9 +950,9 @@ impl Sheet {
             }
             let room = wide - TEXT - if n == TO { 116.0 } else { SIDE };
             // More people than fit in one line make the field higher, up to four lines.
-            let needs = field.cell().map_or(22.0, |cell| cell.cellSizeForBounds(rect(0.0, 0.0, room, 1000.0)).height).clamp(22.0, 96.0);
+            let needs = field.cell().map_or(22.0, |cell| cell.cellSizeForBounds(rect(0.0, 0.0, room, 1000.0)).height).clamp(16.0, 96.0);
             let row = (needs + 22.0).max(ROW);
-            field.setFrame(rect(TEXT, y + (row - needs) / 2.0, room, needs));
+            field.setFrame(rect(TEXT - INSIDE, y + (row - needs) / 2.0, room + INSIDE, needs));
             lines.push((["To:", "Cc:", "Bcc:"][n], y, y + row));
             if n == TO {
                 b.cc.setFrame(rect(wide - 104.0, y + 8.0, 40.0, 28.0));
@@ -959,8 +962,8 @@ impl Sheet {
         }
         b.cc.setHidden(shown[CC]);
         b.bcc.setHidden(shown[BCC]);
-        self.from.setFrame(rect(TEXT - 8.0, y + 9.0, (wide - TEXT - 70.0).min(620.0), 26.0));
-        b.signature.setFrameOrigin(NSPoint::new(wide - 46.0, y + 7.0));
+        self.from.setFrame(rect(TEXT - 8.0, y + 9.0, self.from.frame().size.width.min(wide - TEXT - 70.0), 26.0));
+        b.signature.setFrameOrigin(NSPoint::new(wide - 56.0, y + 7.0));
         lines.push(("From:", y, y + ROW));
         y += ROW;
         self.subject.setFrame(rect(SIDE - 2.0, y + 13.0, wide - 2.0 * SIDE, 20.0));
@@ -980,8 +983,9 @@ impl Sheet {
         let end = high - if files.is_empty() { 0.0 } else { FILES };
         self.scroll.setFrame(rect(0.0, y, wide, (end - y).max(60.0)));
         let text = self.text.frame();
-        if (text.size.width - (wide - 2.0 * SIDE)).abs() > 0.5 {
-            self.text.setFrame(rect(SIDE, 12.0, wide - 2.0 * SIDE, text.size.height));
+        let room = wide - 2.0 * (SIDE - INSIDE);
+        if (text.size.width - room).abs() > 0.5 {
+            self.text.setFrame(rect(SIDE - INSIDE, 12.0, room, text.size.height));
             self.desk.setFrameSize(NSSize::new(wide, self.desk.frame().size.height));
             self.lay_quote();
         }
@@ -1131,7 +1135,7 @@ impl Sheet {
         }
         let marker = self.marker.borrow().clone();
         let undo = marker.clone();
-        crate::toast::show("Mail thrown away", Some(("Undo", Box::new(move || if let Some(sheet) = find(&undo) { sheet.come_back() }))), 5.0);
+        crate::toast::show("Draft deleted", Some(("Undo", Box::new(move || if let Some(sheet) = find(&undo) { sheet.come_back() }))), 5.0);
         later(Duration::from_millis(5_300), move || if let Some(sheet) = find(&marker).filter(|sheet| sheet.away.get()) {
             if sheet.written.get() {
                 let (account, marker) = (sheet.account().0, marker.clone());

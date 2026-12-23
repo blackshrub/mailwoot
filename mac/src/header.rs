@@ -22,7 +22,7 @@ const BUTTONS: [(&str, Do, &str); 9] = [
     ("Refresh", Do::Refresh, "arrow.clockwise"),
     ("Compose", Do::Compose, "square.and.pencil"),
     ("Mark as Spam", Do::Deed(Deed::Spam), "exclamationmark.octagon"),
-    ("Mark as Unread", Do::Deed(Deed::Read), "envelope.badge"),
+    ("Mark as Read or Unread", Do::Deed(Deed::Read), "envelope.badge"),
     ("Trash", Do::Deed(Deed::Trash), "trash"),
     ("Reply", Do::Deed(Deed::Reply), "arrowshape.turn.up.left"),
     ("Forward", Do::Deed(Deed::Forward), "arrowshape.turn.up.right"),
@@ -128,13 +128,14 @@ define_class!(
             crate::with_window(|w| w.search(&typed));
         }
 
-        /// Escape empties the field, or leaves it when it is empty. Return and the arrow down go to the list.
+        /// Escape ends the search. Return and the arrow down go to the list.
         #[unsafe(method(control:textView:doCommandBySelector:))]
         fn command(&self, _field: &NSControl, _editor: &NSTextView, command: Sel) -> bool {
             let ours = [sel!(cancelOperation:), sel!(insertNewline:), sel!(moveDown:)].contains(&command);
             if command == sel!(cancelOperation:) && !self.typed().is_empty() {
                 self.search("");
-            } else if ours {
+            }
+            if ours {
                 crate::with_window(|w| {
                     w.window.makeFirstResponder(Some(&w.list));
                 });
@@ -169,7 +170,9 @@ impl Header {
         bar.setDisplayMode(NSToolbarDisplayMode::IconOnly);
         bar.setAllowsUserCustomization(false);
         window.setToolbarStyle(NSWindowToolbarStyle::Unified);
-        window.setToolbar(Some(&bar));
+        if !crate::measure::without("toolbar") {
+            window.setToolbar(Some(&bar));
+        }
         this
     }
 
@@ -186,7 +189,10 @@ impl Header {
         if self.ivars().split.is_some() {
             names.extend([toggle, side, stretch, &own[0], &own[1], &between]);
             names.extend(deeds);
-            names.extend([&*own[8], stretch, &search]);
+            names.extend([&*own[8], stretch]);
+            if !crate::measure::without("search") {
+                names.push(&search);
+            }
         } else {
             names.push(stretch);
             names.extend(deeds);
@@ -235,7 +241,7 @@ impl Header {
         item.setTag(n as isize);
         item.setLabel(name);
         item.setToolTip(Some(name));
-        item.setImage(symbol(icon, &called).as_deref());
+        item.setImage(symbol(icon, &called).filter(|_| !crate::measure::without("symbols")).as_deref());
         item.setBordered(true);
         item.setAutovalidates(false);
         if !matches!(does, Do::Compose | Do::Refresh) {

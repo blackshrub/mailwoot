@@ -7,3 +7,10 @@ exclude = ["race/search"]
 lto = "thin"
 panic = "abort"
 strip = "none"
+
+# The invented pictures are packed in every test, which takes half a minute without this.
+[profile.dev.package.sample]
+opt-level = 3
+
+[profile.dev.package.zlib-rs]
+opt-level = 3

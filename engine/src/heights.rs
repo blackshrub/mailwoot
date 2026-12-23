@@ -4,7 +4,7 @@ use crate::index::{FILES, Row};
 /// A row without a preview, and what each line of it adds.
 const BARE: f64 = 72.0;
 pub const LINE: f64 = 18.0;
-const CARDS: f64 = 40.0;
+const CARDS: f64 = 36.0;
 
 /// Rows with attachment cards are higher, so this counts those before each row.
 #[derive(Default)]
@@ -54,7 +54,7 @@ mod tests {
         for (n, row) in rows.iter().enumerate() {
             assert_eq!(heights.top(n), top);
             assert_eq!(heights.at(top), n);
-            top += if row.flags & FILES != 0 { 166.0 } else { 126.0 };
+            top += if row.flags & FILES != 0 { 162.0 } else { 126.0 };
             assert_eq!(heights.at(top - 0.5), n);
         }
         assert_eq!(heights.top(rows.len()), top);

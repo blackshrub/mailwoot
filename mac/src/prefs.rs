@@ -16,7 +16,7 @@ use objc2_app_kit::{
     NSImage, NSModalResponseOK, NSOpenPanel, NSScrollView, NSScrollerStyle, NSSearchField, NSSearchFieldDelegate, NSSplitViewController, NSSplitViewItem, NSTextField, NSTextFieldDelegate, NSView, NSWindow,
     NSWindowButton, NSWindowCollectionBehavior, NSWindowStyleMask,
 };
-use objc2_foundation::{NSData, NSDate, NSNotification, NSObjectProtocol, NSRect, NSSize, NSString, NSUserDefaults, ns_string};
+use objc2_foundation::{NSData, NSDate, NSLocale, NSNotification, NSObjectProtocol, NSRect, NSSize, NSString, NSUserDefaults, ns_string};
 
 use crate::bar::{Bar, Item};
 use crate::button::{Button, Pick, Style};
@@ -152,6 +152,29 @@ define_class!(
             });
         }
 
+        /// The keyboard starts here, so that opening the window does not start a search.
+        #[unsafe(method(acceptsFirstResponder))]
+        fn accepts_first_responder(&self) -> bool {
+            true
+        }
+
+        #[unsafe(method(keyDown:))]
+        fn key_down(&self, event: &NSEvent) {
+            let by = match event.keyCode() {
+                126 => -1,
+                125 => 1,
+                // SAFETY: hands a key we do not use to the class above.
+                _ => return unsafe { msg_send![super(self), keyDown: event] },
+            };
+            with(|prefs| {
+                let tabs = prefs.tabs();
+                let next = tabs.iter().position(|tab| tab.0 == prefs.tab.get()).map_or(Some(0), |at| at.checked_add_signed(by));
+                if let Some((tab, ..)) = next.and_then(|at| tabs.get(at)) {
+                    prefs.show(*tab, false);
+                }
+            });
+        }
+
         #[unsafe(method(mouseMoved:))]
         fn moved(&self, event: &NSEvent) {
             self.ivars().touch.over(self, self.at(event));
@@ -230,6 +253,7 @@ pub fn open(tab: Tab, account: Option<u16>) {
         }
         if !there {
             prefs.window.center();
+            prefs.window.makeFirstResponder(Some(&prefs.board));
         }
         prefs.window.makeKeyAndOrderFront(None);
     });
@@ -292,6 +316,24 @@ fn names(all: &[&str]) -> Vec<String> {
 /// The number of `now` among the values, or the first one.
 fn among<T: PartialEq>(values: &[T], now: &T) -> usize {
     values.iter().position(|value| value == now).unwrap_or(0)
+}
+
+/// A button as wide as its words, which starts at `x`, or ends there with `ends`.
+fn press(form: &Form, x: f64, y: f64, ends: bool, words: &str, act: impl Fn() + 'static) -> Retained<Button> {
+    let wide = themed(|t| t.side.width(words)).ceil() + 32.0;
+    let area = rect(if ends { x - wide } else { x }, y, wide, 30.0);
+    let button = Button::new(form.page.mtm(), area, None, words, "", Style::Framed, false, act);
+    form.known(words, rect(area.origin.x + 16.0, y + 4.0, wide - 32.0, 22.0));
+    form.add(&button);
+    button
+}
+
+/// Grey words alone on a section.
+fn nothing(form: &mut Form, words: &'static str) {
+    form.row();
+    form.known(words, rect(LEFT, form.y, themed(|t| t.note.width(words)), 24.0));
+    form.paint(rect(LEFT, form.y, WIDE - 2.0 * LEFT, 24.0), move |pen, t, area| _ = pen.text(&t.note, &t.grey, words, area.origin.x, area.origin.y, 24.0, area.size.width));
+    form.y += STEP;
 }
 
 impl Prefs {
@@ -468,7 +510,7 @@ impl Prefs {
         let top = form.y;
         self.list(form, LEFT);
         let end = form.y;
-        let Some(own) = self.chosen() else { return form.say("There is no account yet. Add one on the page Accounts.", 500.0) };
+        let Some(own) = self.chosen() else { return form.say("There is no account yet. Add one on the Accounts page.", 500.0) };
         let mine = now.accounts.get(&own.address).cloned().unwrap_or_default();
         (form.x, form.y) = (HALF + 20.0, top);
         form.paint(rect(HALF, top - 10.0, 1.0, (end - top + 20.0).max(330.0)), |pen, t, area| pen.fill(area, &t.line));
@@ -497,81 +539,58 @@ impl Prefs {
     }
 
     fn labels(&self, form: &mut Form, now: &Settings) {
-        form.head("Labels");
-        let about = form.y;
+        let end = WIDE - LEFT;
         form.say("Manage your list of labels and decide what's shown in your menu list. Removing a label won't remove messages with that label.", 580.0);
         let all = all();
-        let Some(own) = self.chosen() else { return form.say("There is no account yet. Add one on the page Accounts.", 500.0) };
+        let Some(own) = self.chosen() else { return form.say("There is no account yet. Add one on the Accounts page.", 500.0) };
         let addresses: Vec<String> = all.iter().map(|own| own.address.clone()).collect();
         let at = among(&addresses, &own.address);
         let account = own.id;
-        form.add(&Button::new(form.page.mtm(), rect(WIDE - LEFT - 114.0, about, 114.0, 32.0), Some((|i| &i.plus, 16.0)), "New Label", "", Style::Main, false, move || make_label(account)));
-        form.known("New Label", rect(WIDE - LEFT - 114.0, about + 4.0, 114.0, 24.0));
+        press(form, end, 16.0, true, "New Label\u{2026}", move || make_label(account));
+        form.part();
         form.choice("Account:", &all.iter().map(|own| own.name.clone()).collect::<Vec<_>>(), at, move |n| {
             with(|prefs| prefs.account.borrow_mut().clone_from(&addresses[n]));
             again();
         });
         let mut labels = vec![];
         with_mails(|mails| labels = mails.labels(own.id));
-        form.y += 4.0;
-        let (top, high) = (form.y, 46.0 + 40.0 * labels.len().max(3) as f64);
-        form.paint(rect(LEFT, top, WIDE - 2.0 * LEFT, high), |pen, t, area| {
-            pen.border(area, 8.0, &t.line);
-            pen.text(&t.label, &t.grey, "Label Name", area.origin.x + 16.0, area.origin.y + 8.0, 28.0, 200.0);
-            pen.text(&t.label, &t.grey, "Show in menu?", area.origin.x + 260.0, area.origin.y + 8.0, 28.0, 200.0);
-        });
+        form.part();
         if labels.is_empty() {
-            form.paint(rect(LEFT, top + 60.0, 670.0, 40.0), |pen, t, area| _ = pen.text(&t.note, &t.grey, "This account has no labels of your own.", area.origin.x + 16.0, area.origin.y, 40.0, 500.0));
+            return nothing(form, "This account has no labels of your own.");
         }
-        for (n, (number, gmail, name)) in labels.into_iter().enumerate() {
-            let y = top + 42.0 + 40.0 * n as f64;
+        form.row();
+        form.paint(rect(LEFT, form.y, end - LEFT, 24.0), |pen, t, area| {
+            pen.text(&t.note, &t.grey, "Label", area.origin.x, area.origin.y, 24.0, 200.0);
+            pen.text_right(&t.note, &t.grey, "Show in menu", area.origin.x + area.size.width, area.origin.y, 24.0);
+        });
+        form.y += STEP;
+        for (number, gmail, name) in labels {
             let key = (own.address.clone(), gmail);
-            let shown = !now.hidden_labels.contains(&key);
-            form.known(&name, rect(LEFT + 16.0, y + 8.0, 200.0, 24.0));
-            form.paint(rect(LEFT, y, 670.0, 40.0), move |pen, t, area| _ = pen.text(&t.plain_small, &t.text, &name, area.origin.x + 16.0, area.origin.y, 40.0, 230.0));
-            for (x, words, on) in [(LEFT + 260.0, "show", true), (LEFT + 330.0, "hide", false)] {
-                let (pill, key) = (rect(x, y + 9.0, 62.0, 22.0), key.clone());
-                form.paint(pill, move |pen, t, area| {
-                    if shown == on {
-                        pen.round(area, 11.0, &t.down);
-                    }
-                    let used = t.plain_small.width(words);
-                    pen.text(&t.plain_small, if shown == on { &t.text } else { &t.grey }, words, area.origin.x + (62.0 - used) / 2.0, area.origin.y, 22.0, 62.0);
-                });
-                form.hit(pill, 11.0, move || {
-                    set(|settings| {
-                        settings.hidden_labels.retain(|hidden| *hidden != key);
-                        if !on {
-                            settings.hidden_labels.push(key.clone());
-                        }
-                    });
-                    again();
-                });
-            }
-            let edit = rect(LEFT + 540.0, y + 9.0, 62.0, 22.0);
-            form.paint(edit, |pen, t, area| {
-                pen.round(area, 11.0, &t.down);
-                pen.text(&t.plain_small, &t.text, "Edit", area.origin.x + (62.0 - t.plain_small.width("Edit")) / 2.0, area.origin.y, 22.0, 62.0);
-            });
-            form.hit(edit, 11.0, move || rename_label(account, number));
-            form.add(&Button::icon(form.page.mtm(), (LEFT + 634.0, y + 20.0), |i| &i.close, 16.0, "Delete this label", move || delete_label(account, number)));
+            form.row();
+            form.before(&name);
+            form.switch(&format!("Show {name} in the menu"), !now.hidden_labels.contains(&key), move |on| set(|settings| {
+                settings.hidden_labels.retain(|hidden| *hidden != key);
+                if !on {
+                    settings.hidden_labels.push(key.clone());
+                }
+            }));
+            form.add(&Button::icon(form.page.mtm(), (end - 62.0, form.y + 12.0), |i| &i.trash, 16.0, &format!("Delete {name}"), move || delete_label(account, number)));
+            form.add(&Button::icon(form.page.mtm(), (end - 96.0, form.y + 12.0), |i| &i.pencil, 16.0, &format!("Rename {name}"), move || rename_label(account, number)));
+            form.y += STEP;
         }
-        form.y = top + high;
     }
 
     fn accounts(&self, form: &mut Form, now: &Settings) {
         let mtm = form.page.mtm();
         form.y = 14.0;
         self.list(form, 14.0);
-        form.add(&Button::new(mtm, rect(14.0, form.y + 10.0, HALF - 32.0, 36.0), Some((|i| &i.plus, 18.0)), "Add Account", "", Style::Main, false, || {
-            crate::with_window(crate::Window::sign_in);
-        }));
-        form.known("Add Account", rect(110.0, form.y + 16.0, 100.0, 24.0));
+        press(form, 26.0, form.y + 10.0, false, "Add Account\u{2026}", || crate::with_window(crate::Window::sign_in));
         let end = form.y + 60.0;
         let Some(own) = self.chosen() else { return };
         let mine = now.accounts.get(&own.address).cloned().unwrap_or_default();
         (form.x, form.y) = (HALF + 20.0, 28.0);
         form.small("Gmail Account");
+        form.column = 104.0;
         let till = WIDE - LEFT;
         let line = |form: &mut Form, words: &str, value: &str, hint: &str, change: fn(&mut Own, String)| {
             let address = own.address.clone();
@@ -579,14 +598,13 @@ impl Prefs {
         };
         line(form, "Description:", if mine.name.is_empty() { &own.name } else { &mine.name }, "", |own, typed| own.name = typed.trim().into());
         line(form, "Sender Name:", &mine.sender, "The name that others see", |own, typed| own.sender = typed.trim().into());
-        form.y += 6.0;
-        line(form, "When composing, automatically CC:", &mine.cc, "Comma-separated email addresses", |own, typed| own.cc = typed);
-        line(form, "When composing, automatically BCC:", &mine.bcc, "Comma-separated email addresses", |own, typed| own.bcc = typed);
+        line(form, "Always CC:", &mine.cc, "Comma-separated email addresses", |own, typed| own.cc = typed);
+        line(form, "Always BCC:", &mine.bcc, "Comma-separated email addresses", |own, typed| own.bcc = typed);
         form.y += 8.0;
-        let left = form.before("Color");
+        let left = form.before("Color:");
         let color = mine.color.unwrap_or(own.color);
         for (n, one) in COLORS.into_iter().enumerate() {
-            let area = rect(left + 4.0 + (n % 12) as f64 * 29.0, form.y + (n / 12) as f64 * 29.0, 24.0, 24.0);
+            let area = rect(left + (n % 12) as f64 * 29.0, form.y + (n / 12) as f64 * 29.0, 24.0, 24.0);
             form.paint(area, move |pen, t, area| {
                 if one == settings::NO_COLOR {
                     pen.border(area, 12.0, &t.line);
@@ -604,8 +622,9 @@ impl Prefs {
                 again();
             });
         }
-        form.y += 70.0;
-        form.say("A small strip of color will appear on email rows in grouped folders. It can be turned off on the page Appearance.", till - form.x);
+        form.y += 66.0;
+        form.column = 0.0;
+        form.say("A small strip of color will appear on email rows in grouped folders. It can be turned off on the Appearance page.", till - form.x);
         form.y += 8.0;
         form.small("Aliases");
         form.say("Other addresses that this account may write from. Gmail has to know them first, under \"Send mail as\" in its settings.", till - form.x);
@@ -631,7 +650,7 @@ impl Prefs {
         let (id, address) = (own.id, own.address.clone());
         form.add(&Button::new(mtm, rect(x, form.y, 150.0, 34.0), None, "Remove Account\u{2026}", "", Style::Framed, false, move || {
             let gone = address.clone();
-            let text = "Its mail is taken off this Mac, with its colour, names and other settings here. At Gmail everything stays as it is, and you can add the account again.";
+            let text = "Its mail is taken off this Mac, with its color, names and other settings here. At Gmail everything stays as it is, and you can add the account again.";
             crate::ask(&format!("Remove {address}?"), text, &["Remove Account".into()], move |_| {
                 with_mails(|mails| mails.tell(Event::Forget(id)));
                 let gone = gone.clone();
@@ -646,14 +665,11 @@ impl Prefs {
     }
 
     fn shortcuts(&self, form: &mut Form) {
-        form.head("Shortcuts");
-        let top = form.y;
-        form.say("To customize a shortcut, click it in the list below and enter a replacement on your keyboard. Click somewhere else to keep the old one.", 440.0);
-        form.add(&Button::new(form.page.mtm(), rect(WIDE - 40.0 - 160.0, top + 2.0, 160.0, 32.0), None, "Reset to Defaults", "", Style::Framed, false, || {
+        press(form, WIDE - LEFT, 16.0, true, "Reset to Defaults", || {
             set(|settings| settings.keys.clear());
             again();
-        }));
-        form.known("Reset to Defaults", rect(WIDE - 40.0 - 160.0, top + 2.0, 160.0, 32.0));
+        });
+        form.say("To customize a shortcut, click it in the list below and enter a replacement on your keyboard. Click somewhere else to keep the old one.", 560.0);
         let mut group = "";
         for (n, key) in KEYS.iter().enumerate() {
             if key.group != group {
@@ -661,18 +677,18 @@ impl Prefs {
                 form.head(group);
             }
             let (asking, words) = (self.asking.get() == Some(n), keys::words(&key.keys()));
-            let area = rect(LEFT, form.y, WIDE - 2.0 * LEFT, 26.0);
-            form.known(key.name, rect(LEFT + 200.0 - themed(|t| t.side.width(key.name)).min(190.0) + 100.0, form.y + 2.0, themed(|t| t.side.width(key.name)), 22.0));
+            form.row();
+            form.before(key.name);
+            let area = rect(LEFT - 10.0, form.y - 4.0, WIDE - 2.0 * LEFT + 20.0, 32.0);
             form.paint(area, move |pen, t, area| {
-                pen.text_right(&t.side, &t.grey, key.name, area.origin.x + 300.0, area.origin.y, 26.0);
-                let (font, color, words) = if asking { (&t.side, &t.accent, "Type the new keys\u{2026}") } else if words.is_empty() { (&t.side, &t.grey, "None") } else { (&t.chosen, &t.text, &*words) };
-                pen.text(font, color, words, area.origin.x + 330.0, area.origin.y, 26.0, 330.0);
+                let (font, color, words) = if asking { (&t.side, &t.accent, "Type the new keys\u{2026}") } else if words.is_empty() { (&t.side, &t.grey, "None") } else { (&t.side, &t.grey, &*words) };
+                pen.text_right(font, color, words, area.origin.x + area.size.width - 10.0, area.origin.y, 32.0);
             });
-            form.hit(area, 6.0, move || {
+            form.hit(area, 8.0, move || {
                 with(|prefs| prefs.asking.set(Some(n)));
                 DispatchQueue::main().exec_async(move || with(|prefs| prefs.record(n)));
             });
-            form.y += 26.0;
+            form.y += STEP;
         }
     }
 
@@ -713,11 +729,20 @@ impl Prefs {
         } else {
             ("Signature", "Create email signatures to automatically add to the end of your messages. Add a different signature for each account, or use the same one for several accounts.")
         };
-        form.head(&format!("{one}s"));
-        form.say(about, 560.0);
+        form.say(about, 640.0);
+        form.part();
+        let all = if templates { &now.templates } else { &now.signatures };
+        let add = move || {
+            set(|settings| of(settings, templates).push(Text { title: format!("New {one}"), ..Text::default() }));
+            with(|prefs| prefs.text.set(usize::MAX));
+            again();
+        };
+        if all.is_empty() {
+            press(form, WIDE - LEFT, form.y - 3.0, true, &format!("New {one}"), add);
+            return nothing(form, if templates { "No templates yet." } else { "No signatures yet." });
+        }
         form.y += 4.0;
         let top = form.y;
-        let all = if templates { &now.templates } else { &now.signatures };
         let open = self.text.get().min(all.len().saturating_sub(1));
         for (n, text) in all.iter().enumerate() {
             let area = rect(LEFT - 8.0, form.y, HALF - LEFT - 14.0, 54.0);
@@ -737,12 +762,7 @@ impl Prefs {
             });
             form.y += 56.0;
         }
-        form.add(&Button::new(mtm, rect(LEFT - 8.0, form.y + 10.0, HALF - LEFT - 14.0, 36.0), Some((|i| &i.plus, 18.0)), &format!("New {one}"), "", Style::Main, false, move || {
-            set(|settings| of(settings, templates).push(Text { title: format!("New {one}"), ..Text::default() }));
-            with(|prefs| prefs.text.set(usize::MAX));
-            again();
-        }));
-        form.known(&format!("New {one}"), rect(100.0, form.y + 16.0, 120.0, 24.0));
+        press(form, LEFT, form.y + 10.0, false, &format!("New {one}"), add);
         let end = form.y + 60.0;
         // The search builds this page too, out of sight.
         let seen = std::ptr::eq(form.page, &*self.page);
@@ -795,7 +815,7 @@ impl Prefs {
             (|i| &i.underline, "Underline", |e| e.format(Format::Under, &held)),
             (|i| &i.strike, "Strikethrough", |e| e.format(Format::Strike, &held)),
             (|i| &i.clear, "Clear formatting", |e| e.format(Format::Clear, &held)),
-            (|i| &i.square, "Text colour", |e| {
+            (|i| &i.square, "Text color", |e| {
                 e.window().inspect(|window| _ = window.makeFirstResponder(Some(e)));
                 NSColorPanel::sharedColorPanel(e.mtm()).orderFront(None);
             }),
@@ -865,27 +885,30 @@ impl Prefs {
     }
 
     fn blocked(&self, form: &mut Form, now: &Settings) {
-        form.head("Blocked Senders");
-        form.say("Contacts you have blocked in your email will appear here. To unblock them, remove their name from this list.", 640.0);
+        form.say("Contacts you have blocked in your email will appear here. To unblock them, remove their name from this list.", 760.0);
+        form.part();
         let find = self.find.borrow().to_lowercase();
         let mut all: Vec<&(String, u32)> = now.blocked.iter().filter(|(who, _)| who.to_lowercase().contains(&find)).collect();
         all.sort_by_key(|(_, since)| std::cmp::Reverse(*since));
         let (count, ticked) = (now.blocked.len(), self.ticked.borrow().clone());
-        let (top, wide) = (form.y, WIDE - 2.0 * LEFT);
+        if count == 0 {
+            return nothing(form, "You have not blocked anyone.");
+        }
         let shown: Vec<String> = all.iter().map(|(who, _)| who.clone()).collect();
         let every = !shown.is_empty() && shown.iter().all(|who| ticked.contains(who));
-        form.paint(rect(LEFT, top, wide, 46.0 + 40.0 * all.len().max(3) as f64), |pen, t, area| {
-            pen.border(area, 8.0, &t.line);
-            pen.fill(rect(area.origin.x, area.origin.y + 44.0, area.size.width, 1.0), &t.line);
-        });
-        let ring = |form: &Form, y: f64, on: bool, who: Vec<String>| {
-            form.paint(rect(LEFT + 20.0, y, 18.0, 18.0), move |pen, t, area| if on {
-                pen.disc(area, &t.accent);
-                pen.icon(&t.icons.check, area.origin.x + 3.0, area.origin.y + 3.0, 12.0, &t.on_accent);
-            } else {
-                pen.border(area, 9.0, &t.grey);
+        // A ring to tick, and words after it. A click on either does it.
+        let ring = |form: &Form, wide: f64, on: bool, who: Vec<String>, words: String| {
+            form.paint(rect(LEFT, form.y, wide, 24.0), move |pen, t, area| {
+                let ring = rect(area.origin.x, area.origin.y + 3.0, 18.0, 18.0);
+                if on {
+                    pen.disc(ring, &t.accent);
+                    pen.icon(&t.icons.check, ring.origin.x + 3.0, ring.origin.y + 3.0, 12.0, &t.on_accent);
+                } else {
+                    pen.border(ring, 9.0, &t.grey);
+                }
+                pen.text(&t.plain_small, &t.text, &words, area.origin.x + 30.0, area.origin.y, 24.0, area.size.width - 30.0);
             });
-            form.hit(rect(LEFT + 1.0, y - 12.0, if who.len() == 1 && y > top + 40.0 { wide - 2.0 } else { 160.0 }, 40.0), 0.0, move || {
+            form.hit(rect(LEFT - 10.0, form.y - 4.0, wide + 20.0, 32.0), 8.0, move || {
                 with(|prefs| {
                     let mut ticked = prefs.ticked.borrow_mut();
                     who.iter().for_each(|who| if on { _ = ticked.remove(who) } else { _ = ticked.insert(who.clone()) });
@@ -893,21 +916,17 @@ impl Prefs {
                 again();
             });
         };
-        if !shown.is_empty() {
-            ring(form, top + 13.0, every, shown);
-        }
-        let words = if ticked.is_empty() { format!("{count} blocked") } else { format!("{} selected", ticked.len()) };
-        form.paint(rect(LEFT + 50.0, top, 200.0, 44.0), move |pen, t, area| _ = pen.text(&t.label, &t.grey, &words, area.origin.x, area.origin.y, 44.0, 200.0));
+        form.row();
+        ring(form, 140.0, every, shown, if ticked.is_empty() { format!("{count} blocked") } else { format!("{} selected", ticked.len()) });
         if !ticked.is_empty() {
-            form.add(&Button::new(form.page.mtm(), rect(LEFT + 300.0, top + 6.0, 110.0, 32.0), None, "Unblock", "", Style::Main, false, move || {
+            press(form, LEFT + 170.0, form.y - 3.0, false, "Unblock", move || {
                 deed::unblock(&ticked.iter().cloned().collect::<Vec<_>>());
                 with(|prefs| prefs.ticked.borrow_mut().clear());
                 again();
-            }));
+            });
         }
-        form.y = top + 10.0;
         form.x = WIDE - LEFT - 200.0;
-        let field = form.field("", &self.find.borrow(), "Find a contact", WIDE - LEFT - 10.0, |typed| {
+        form.field("", &self.find.borrow(), "Find a contact", WIDE - LEFT, |typed| {
             with(|prefs| *prefs.find.borrow_mut() = typed);
             // The page is built again around the field, which gets the keyboard back.
             DispatchQueue::main().exec_async(|| with(|prefs| {
@@ -918,19 +937,17 @@ impl Prefs {
                 });
             }));
         });
-        put(&field, WIDE - LEFT - 200.0, top + 10.0);
         form.x = LEFT;
-        for (n, (who, _)) in all.iter().enumerate() {
-            let y = top + 46.0 + 40.0 * n as f64;
-            ring(form, y + 11.0, self.ticked.borrow().contains(who), vec![who.clone()]);
-            form.known(who, rect(LEFT + 50.0, y + 8.0, 300.0, 24.0));
-            let who = who.clone();
-            form.paint(rect(LEFT, y, wide, 40.0), move |pen, t, area| {
-                let words = who.strip_prefix('@').map_or_else(|| who.clone(), |domain| format!("Everybody at {domain}"));
-                pen.text(&t.plain_small, &t.text, &words, area.origin.x + 50.0, area.origin.y, 40.0, 600.0);
-            });
+        if all.is_empty() {
+            nothing(form, "Nobody fits these letters.");
         }
-        form.y = top + 46.0 + 40.0 * all.len().max(3) as f64;
+        for (who, _) in all {
+            form.row();
+            form.known(who, rect(LEFT + 30.0, form.y, themed(|t| t.plain_small.width(who)), 24.0));
+            let words = who.strip_prefix('@').map_or_else(|| who.clone(), |domain| format!("Everybody at {domain}"));
+            ring(form, WIDE - 2.0 * LEFT, self.ticked.borrow().contains(who), vec![who.clone()], words);
+            form.y += STEP;
+        }
     }
 }
 
@@ -1096,7 +1113,7 @@ fn appearance(form: &mut Form, now: &Settings) {
         }
     }, |settings, value| settings.theme = value.into());
     form.check("Enable Adaptive Coloring for emails", now.adaptive_color, |on| set(|settings| settings.adaptive_color = on));
-    form.say("Email content takes on the colours of the dark theme, so that white pages do not glare. Without it every message stands on white paper.", 560.0);
+    form.say("Email content takes on the colors of the dark theme, so that white pages do not glare. Without it every message stands on white paper.", 560.0);
 }
 
 fn actions(form: &mut Form, now: &Settings) {
@@ -1112,12 +1129,10 @@ fn actions(form: &mut Form, now: &Settings) {
         for (line, wide, high) in [(20.0, 120.0, 22.0), (48.0, 200.0, 20.0), (74.0, 330.0, 36.0)] {
             pen.fill(rect(x + 86.0, y + line, wide, high), &t.pill);
         }
-        for (n, name) in quick.iter().enumerate() {
-            let disc = rect(x + 304.0 + 39.0 * n as f64, y + 14.0, 30.0, 30.0);
-            pen.disc(disc, &t.field);
-            if let Some(deed) = Deed::named(name) {
-                pen.icon(deed.icon(0)(&t.icons), disc.origin.x + 6.0, disc.origin.y + 6.0, 18.0, &t.grey);
-            }
+        for (n, deed) in quick.iter().rev().filter_map(|name| Deed::named(name)).enumerate() {
+            let disc = rect(x + 421.0 - 39.0 * n as f64, y + 14.0, 30.0, 30.0);
+            pen.disc(disc, &t.white);
+            pen.icon(deed.icon(0)(&t.icons), disc.origin.x + 6.0, disc.origin.y + 6.0, 18.0, &t.grey);
         }
     });
     form.y += 156.0;
@@ -1141,20 +1156,27 @@ fn actions(form: &mut Form, now: &Settings) {
 
 /// The page for coming back later, or the one for sending later.
 fn times(form: &mut Form, (at, day): ([u16; 3], u8), of: fn(&mut Settings) -> (&mut [u16; 3], &mut u8)) {
-    form.head("Times");
+    form.part();
     let midnight = when::midnight(when::now(), 0);
+    // The clock of these fields follows our own setting, not the one of the Mac.
+    let clock = NSLocale::localeWithLocaleIdentifier(&NSString::from_str(if settings::with(|settings| settings.hours_24) { "en_GB" } else { "en_US" }));
     for (n, words) in ["Later today", "Tomorrow", "Next week"].into_iter().enumerate() {
+        form.row();
         form.before(words);
-        let mut x = LEFT + 110.0;
-        if n == 2 {
-            let days = form.menu(rect(x, form.y - 1.0, 100.0, 26.0), "Day of next week", &when::DAYS.map(String::from), day.into(), move |chosen| set(|settings| *of(settings).1 = chosen as u8));
-            x = right(&days) + 10.0;
-        }
-        let date = NSDatePicker::initWithFrame(NSDatePicker::alloc(form.page.mtm()), rect(x, form.y - 1.0, 90.0, 26.0));
+        let date = NSDatePicker::initWithFrame(NSDatePicker::alloc(form.page.mtm()), rect(0.0, 0.0, 90.0, 26.0));
         date.setDatePickerStyle(NSDatePickerStyle::TextFieldAndStepper);
         date.setDatePickerElements(NSDatePickerElementFlags::HourMinute);
+        date.setLocale(Some(&clock));
         date.setDateValue(&NSDate::dateWithTimeIntervalSince1970(f64::from(midnight + u32::from(at[n]) * 60)));
         date.setAccessibilityLabel(Some(&NSString::from_str(words)));
+        date.sizeToFit();
+        let size = date.frame().size;
+        let x = WIDE - LEFT - size.width;
+        put(&date, x, form.y + (24.0 - size.height) / 2.0);
+        if n == 2 {
+            let days = form.menu(rect(0.0, form.y - 1.0, 100.0, 26.0), "Day of next week", &when::DAYS.map(String::from), day.into(), move |chosen| set(|settings| *of(settings).1 = chosen as u8));
+            put(&days, x - 10.0 - days.frame().size.width, form.y - 1.0);
+        }
         form.listen_to(&date, move |from| if let Ok(date) = from.downcast::<NSDatePicker>() {
             let minutes = (date.dateValue().timeIntervalSince1970() as i64 - i64::from(midnight)).div_euclid(60).rem_euclid(1440) as u16;
             set(|settings| of(settings).0[n] = minutes);

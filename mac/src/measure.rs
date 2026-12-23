@@ -115,6 +115,11 @@ pub fn mark(step: &'static str) {
     }
 }
 
+/// Trial only: `--without <part>` leaves a part of macOS out of the window, to see what it costs.
+pub fn without(part: &str) -> bool {
+    std::env::args().skip_while(|a| a != "--without").nth(1).is_some_and(|left_out| left_out == part)
+}
+
 /// With `--log <file>` what happens to the window and to the program, each with its time.
 pub fn log(what: &str) {
     if let Some(path) = crate::option("--log")
@@ -332,8 +337,16 @@ impl Ticker {
                     mark("first picture");
                     // Only the start is measured, many times in a row.
                     if std::env::args().any(|a| a == "--start-only") {
-                        write(&self.ivars().out, &steps());
-                        std::process::exit(0);
+                        // What the start took of the memory shows a moment later.
+                        let out = self.ivars().out.clone();
+                        std::thread::spawn(move || {
+                            std::thread::sleep(std::time::Duration::from_millis(700));
+                            let mb = footprint(std::process::id() as i32).round();
+                            dispatch2::DispatchQueue::main().exec_async(move || {
+                                write(&out, &json!({ "steps": steps(), "mb": mb }));
+                                std::process::exit(0);
+                            });
+                        });
                     }
                     run.period = link.duration();
                     // Accounts that are asked all the time, and otherwise nothing: twice as if looked at and twice as if not.
@@ -458,7 +471,7 @@ impl Ticker {
         let result = json!({
             "search_ms": lists(true, |l| l.1), "search_engine_part_ms": lists(true, |l| l.2), "search_slowest": slowest.map(|s| s.0),
             "change_place_ms": lists(false, |l| l.1),
-            "start_ms": run.start.round(), "start_steps": steps(), "screen_hz": (1.0 / run.period).round(),
+            "start_ms": run.start.round(), "start_steps": steps(), "screen_hz": (1.0 / run.period).round(), "window": size(),
             "click_first_ms": spread(run.near.get(..1).unwrap_or_default()), "click_next_ms": spread(run.near.get(1..).unwrap_or_default()), "click_far_ms": spread(&run.far),
             "scrolling": scrolling, "live_rows": rows(), "memory": run.memory, "cpu_idle_percent": spread(&run.idle.iter().map(|part| part.iter().map(|(_, used)| used).sum()).collect::<Vec<_>>()), "cpu_idle_per_process": run.idle,
         });
@@ -488,6 +501,13 @@ pub fn shoot(window: &NSWindow, path: &str) {
             std::fs::write(path, png.to_vec()).unwrap_or_else(|e| eprintln!("{path}: {e}"));
         }
     }
+}
+
+/// How large the window is. Memory and drawing grow with it, so two runs compare only when it is the same.
+fn size() -> [f64; 2] {
+    let mut size = [0.0; 2];
+    crate::with_window(|w| size = [w.window.frame().size.width, w.window.frame().size.height]);
+    size
 }
 
 fn rows() -> usize {

@@ -132,20 +132,55 @@ fn body(n: usize, from: &str, subject: &str) -> String {
     }
 }
 
+/// Landscapes in 24 colours: a sky, a sun and two hills. Made once, because a mailbox has thousands of them.
+fn pictures() -> &'static [String] {
+    static ALL: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    ALL.get_or_init(|| (0..24).map(|n| base64::Engine::encode(&base64::engine::general_purpose::STANDARD, landscape(n as f32))).collect())
+}
+
+/// A PNG of 560 by 300, which is a box of the newsletter on a sharp screen.
+fn landscape(n: f32) -> Vec<u8> {
+    const WIDE: usize = 560;
+    const HIGH: usize = 300;
+    let color = |turn: f32, light: f32| [0.0, 1.0, 2.0].map(|part| light + (1.0 - light) * 0.55 * (n * 0.262 + turn + part * 2.094).cos());
+    let (sky, far, near) = (color(0.0, 0.72), color(0.7, 0.52), color(1.0, 0.36));
+    let (across, up) = (120.0 + n * 97.0 % 320.0, 90.0 + n * 31.0 % 50.0);
+    let mut above = vec![0; WIDE * 3];
+    let mut rows = Vec::with_capacity(HIGH * (WIDE * 3 + 1));
+    for y in 0..HIGH {
+        let row: Vec<u8> = (0..WIDE).flat_map(|x| {
+            let (x, y) = ((x & !1) as f32, y as f32);
+            // Few steps at the edges keep the file small.
+            let hill = |height: f32, swing: f32, long: f32| ((y - height - swing * (x / long + n).sin() + 0.5).clamp(0.0, 1.0) * 3.0).round() / 3.0;
+            let layers = [([1.0; 3], ((62.5 - (x - across).hypot(y - up)).clamp(0.0, 1.0) * 3.0).round() / 3.5), (far, hill(190.0, 34.0, 95.0)), (near, hill(238.0, 26.0, 70.0))];
+            layers.into_iter().fold(sky, |under, (over, much)| [0, 1, 2].map(|part| under[part] + (over[part] - under[part]) * much)).map(|part| (part.clamp(0.0, 1.0) * 255.0) as u8)
+        }).collect();
+        // Each byte as the difference from the one above it, which is almost always none.
+        rows.push(2);
+        rows.extend(row.iter().zip(&above).map(|(now, above)| now.wrapping_sub(*above)));
+        above = row;
+    }
+    let mut packed = flate2::write::ZlibEncoder::new(vec![], flate2::Compression::best());
+    std::io::Write::write_all(&mut packed, &rows).expect("memory takes everything");
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    let head = [&(WIDE as u32).to_be_bytes()[..], &(HIGH as u32).to_be_bytes(), &[8, 2, 0, 0, 0]].concat();
+    for (kind, bytes) in [(b"IHDR", head), (b"IDAT", packed.finish().expect("memory takes everything")), (b"IEND", vec![])] {
+        let mut sum = flate2::Crc::new();
+        sum.update(kind);
+        sum.update(&bytes);
+        png.extend([&(bytes.len() as u32).to_be_bytes()[..], kind, &bytes, &sum.sum().to_be_bytes()].concat());
+    }
+    png
+}
+
 /// Tables and pictures.
 fn newsletter(n: usize, subject: &str) -> String {
     let mut cells = String::new();
     for k in 0..12 {
-        let hue = mix(n, 20 + k) % 360;
-        let picture = format!(
-            "<svg xmlns='http://www.w3.org/2000/svg' width='560' height='300'><defs><linearGradient id='g'><stop stop-color='hsl({hue},70%,60%)'/>\
-             <stop offset='1' stop-color='hsl({},70%,45%)'/></linearGradient></defs><rect width='560' height='300' fill='url(#g)'/>\
-             <circle cx='{}' cy='150' r='90' fill='white' fill-opacity='.35'/></svg>",
-            (hue + 60) % 360, 100 + mix(n, 40 + k) % 360
-        ).replace('%', "%25").replace('#', "%23").replace('<', "%3C").replace('>', "%3E");
+        let picture = &pictures()[mix(n, 20 + k) % 24];
         cells += &format!(
             "<td width=\"290\" valign=\"top\" style=\"padding:10px\"><img width=\"270\" height=\"145\" style=\"display:block;border-radius:6px\" \
-             src=\"data:image/svg+xml,{picture}\"><h3 style=\"font:600 16px Helvetica;margin:12px 0 4px\">{}</h3><p style=\"font:13px/1.5 Helvetica;\
+             src=\"data:image/png;base64,{picture}\"><h3 style=\"font:600 16px Helvetica;margin:12px 0 4px\">{}</h3><p style=\"font:13px/1.5 Helvetica;\
              color:#555;margin:0\">{}</p><a href=\"https://example.com/{k}\" style=\"display:inline-block;margin-top:10px;background:#d9480f;color:#fff;\
              padding:8px 16px;border-radius:4px;font:600 13px Helvetica;text-decoration:none\">Read</a></td>{}",
             SUBJECTS[mix(n, 60 + k) % SUBJECTS.len()], &PREVIEWS[mix(n, 80 + k) % PREVIEWS.len()][..110],
@@ -157,4 +192,19 @@ fn newsletter(n: usize, subject: &str) -> String {
          cellpadding=\"0\" cellspacing=\"0\"><tr><td colspan=\"2\" style=\"background:#22313f;color:#fff;padding:28px;font:700 26px Georgia\">{}</td></tr>\
          <tr>{cells}</tr></table></td></tr></table>", subject
     )
+}
+
+#[cfg(test)]
+mod tests {
+    /// The app shows no SVG, so the invented pictures have to be of a kind that it does show.
+    #[test]
+    fn pictures_can_be_read() {
+        for picture in super::pictures() {
+            let bytes = engine::page::inside(&format!("data:image/png;base64,{picture}")).expect("base64");
+            assert!(bytes.starts_with(b"\x89PNG") && bytes.len() < 9000, "{} bytes", bytes.len());
+        }
+        if let Ok(folder) = std::env::var("PICTURES") {
+            (0..24).for_each(|n| std::fs::write(format!("{folder}/{n}.png"), super::landscape(n as f32)).unwrap());
+        }
+    }
 }

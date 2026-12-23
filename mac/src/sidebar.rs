@@ -12,7 +12,7 @@ use objc2_app_kit::{NSAutoresizingMaskOptions, NSDragOperation, NSDraggingInfo, 
 use objc2_foundation::{NSArray, NSRect, NSSize, NSString};
 
 use crate::deed::{self, Deed};
-use crate::draw::{Pen, rect, rgb, themed};
+use crate::draw::{Pen, rect, themed};
 use crate::mails::{Counts, Place, START};
 use crate::{settings, tiles};
 use crate::touch::{Touch, fade};
@@ -407,7 +407,7 @@ impl Places {
                     }
                     Item::Account(id) => {
                         let Some(account) = accounts.iter().find(|a| a.id == id) else { continue };
-                        let own = if account.color == settings::NO_COLOR { t.accent.clone() } else { rgb(account.color) };
+                        let own = if account.color == settings::NO_COLOR { t.accent.clone() } else { crate::draw::account(account.color, t.dark) };
                         pen.icon(&t.icons.person, 20.0, y + 7.0, 18.0, &own);
                         pen.text(font, &t.text, &account.name, 46.0, y + 7.5, 17.0, wide - 100.0);
                         count(counts.unread.get(usize::from(id)), y);

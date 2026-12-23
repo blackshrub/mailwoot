@@ -37,6 +37,14 @@ pub fn rgb(hex: u32) -> Color {
     rgba(hex, 1.0)
 }
 
+/// The colour of an account. The dark ones that a person can choose would sink into a dark ground, so there they get lighter.
+pub fn account(hex: u32, dark: bool) -> Color {
+    let part = |shift: u32| f64::from(hex >> shift & 255);
+    let light = (0.299 * part(16) + 0.587 * part(8) + 0.114 * part(0)) / 255.0;
+    let up = if dark { ((0.55 - light) / (1.0 - light)).max(0.0) } else { 0.0 };
+    CGColor::new_srgb((part(16) + (255.0 - part(16)) * up) / 255.0, (part(8) + (255.0 - part(8)) * up) / 255.0, (part(0) + (255.0 - part(0)) * up) / 255.0, 1.0)
+}
+
 pub fn rect(x: f64, y: f64, w: f64, h: f64) -> CGRect {
     CGRect::new(CGPoint::new(x, y), CGSize::new(w, h))
 }

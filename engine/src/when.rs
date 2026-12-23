@@ -80,6 +80,14 @@ pub fn in_mail(time: u32, now: u32) -> String {
     format!("{day}, {}", clock(t.tm_hour, t.tm_min, HOW.load(Relaxed)))
 }
 
+/// "23 December 2026 at 05:53", for words that somebody else reads on another day.
+pub fn in_full(time: u32) -> String {
+    let (t, how) = (local(time), HOW.load(Relaxed));
+    let (month, day, year) = (MONTHS[t.tm_mon as usize], t.tm_mday, t.tm_year + 1900);
+    let date = match how & 3 { 1 => format!("{month} {day}, {year}"), 2 => format!("{year} {month} {day}"), _ => format!("{day} {month} {year}") };
+    format!("{date} at {}", clock(t.tm_hour, t.tm_min, how))
+}
+
 /// What the clock of this Mac is called now, such as "WIB".
 pub fn zone(time: u32) -> String {
     let name = local(time).tm_zone;
@@ -151,6 +159,7 @@ mod tests {
         assert_eq!(both(at(1, 23)), pair("21 Dec", "Yesterday, 23:05"));
         assert_eq!(both(at(2, 9)), pair("20 Dec", "Dec 20, 09:05"));
         assert_eq!(both(at(356, 9)), pair("31/12/25", "December 31, 2025, 09:05"));
+        assert_eq!(in_full(at(1, 23)), "21 December 2026 at 23:05");
         assert_eq!(midnight(now, 0) as i64 + i64::from(offset(now)), 1_797_897_600 / 86_400 * 86_400);
     }
 }

@@ -49,13 +49,15 @@ pub struct RowState {
     /// The part of it under the pointer, if the pointer is on this row.
     over: Cell<Option<usize>>,
     down: Cell<bool>,
+    /// The line under it would touch a coloured ground.
+    bare: Cell<bool>,
 }
 
 /// The parts of a row: its quick buttons from the left, the ring that picks it, and all the rest.
 const RING: usize = 8;
 const REST: usize = 9;
 /// The middles of the four quick buttons, from the right edge.
-const QUICK: [f64; 4] = [136.0, 101.0, 66.0, 31.0];
+const QUICK: [f64; 4] = [144.0, 109.0, 74.0, 39.0];
 /// Between the edges of the list and the coloured ground of a chosen row, and where the words start.
 const EDGE: f64 = 8.0;
 const TEXT: f64 = 70.0;
@@ -67,10 +69,12 @@ thread_local! {
     static KEYS: Cell<bool> = const { Cell::new(true) };
 }
 
-/// The quick buttons that a row has now, with their middles. One that cannot be done has no place in between.
+/// The quick buttons that a row has now, with their middles. They stand together at the right, without a hole for one that cannot be done.
 fn quick(flags: u16, wide: f64) -> Vec<(Deed, f64)> {
     let named = settings::with(|settings| if settings.quick_actions { settings.quick.clone() } else { Default::default() });
-    QUICK.iter().zip(&named).filter_map(|(x, name)| Some((Deed::named(name)?, wide - x))).filter(|(deed, _)| deed.fits(&[0], flags, flags, Some(0))).collect()
+    let deeds: Vec<Deed> = named.iter().filter_map(|name| Deed::named(name)).filter(|deed| deed.fits(&[0], flags, flags, Some(0))).collect();
+    let first = QUICK.len() - deeds.len();
+    deeds.into_iter().zip(&QUICK[first..]).map(|(deed, x)| (deed, wide - x)).collect()
 }
 
 define_class!(
@@ -105,7 +109,7 @@ define_class!(
 
 impl Row {
     fn new(mtm: MainThreadMarker) -> Retained<Self> {
-        let this = Self::alloc(mtm).set_ivars(RowState { n: Cell::new(usize::MAX), line: RefCell::default(), bar: Cell::new(None), marks: RefCell::default(), selected: Cell::new(false), picked: Cell::new(false), over: Cell::new(None), down: Cell::new(false) });
+        let this = Self::alloc(mtm).set_ivars(RowState { n: Cell::new(usize::MAX), line: RefCell::default(), bar: Cell::new(None), marks: RefCell::default(), selected: Cell::new(false), picked: Cell::new(false), over: Cell::new(None), down: Cell::new(false), bare: Cell::new(false) });
         // SAFETY: the usual way to make a view.
         let this: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: rect(0.0, 0.0, WIDTH, ROW)] };
         this.setLayerContentsRedrawPolicy(NSViewLayerContentsRedrawPolicy::OnSetNeedsDisplay);
@@ -142,7 +146,9 @@ fn draw_row(pen: &mut Pen, state: &RowState, size: NSSize) {
             if over.is_some() {
                 pen.round(ground, 12.0, &t.over);
             }
-            pen.fill(rect(text, height - 1.0, wide - text - 2.0 * EDGE, 1.0), &t.line);
+            if !state.bare.get() {
+                pen.fill(rect(text, height - 1.0, wide - text - 2.0 * EDGE, 1.0), &t.line);
+            }
         }
         if pictures {
             let disc = rect(22.0, 12.0, 38.0, 38.0);
@@ -168,7 +174,7 @@ fn draw_row(pen: &mut Pen, state: &RowState, size: NSSize) {
 
         let mut right = wide - 2.0 * EDGE;
         if let Some(color) = state.bar.get().filter(|color| bars && *color != settings::NO_COLOR) {
-            pen.round(rect(right - 3.0, 11.0, 3.0, 18.0), 1.5, &rgb(color));
+            pen.round(rect(right - 3.0, 11.0, 3.0, 18.0), 1.5, &crate::draw::account(color, t.dark));
             right -= 9.0;
         }
         if mail.pinned && over.is_none() {
@@ -548,6 +554,7 @@ impl List {
             row.point(None, false);
         }
         let Some((n, part)) = over else {
+            self.join();
             if was.is_some() {
                 self.setToolTip(None);
             }
@@ -555,9 +562,24 @@ impl List {
         };
         if let Some(row) = self.row(n) {
             row.point(Some(part), down);
+            self.join();
             let flags = row.ivars().line.borrow().flags;
             let hint = quick(flags, 0.0).get(part).map(|(deed, _)| NSString::from_str(deed.name(flags, flags)));
             self.setToolTip(hint.as_deref());
+        }
+    }
+
+    /// Leaves out the lines that would touch the ground of a chosen row or of the one under the pointer.
+    fn join(&self) {
+        let rows = self.ivars().rows.borrow();
+        let lit = |row: &RowState| row.selected.get() || row.picked.get() || row.over.get().is_some();
+        let grounds: Vec<usize> = rows.iter().map(|row| row.ivars()).filter(|row| lit(row)).map(|row| row.n.get()).collect();
+        for row in rows.iter() {
+            let n = row.ivars().n.get();
+            let bare = grounds.contains(&n) || n.checked_add(1).is_some_and(|next| grounds.contains(&next));
+            if row.ivars().bare.replace(bare) != bare {
+                row.setNeedsDisplay(true);
+            }
         }
     }
 
@@ -588,6 +610,7 @@ impl List {
                 row.setNeedsDisplay(true);
             }
         }
+        self.join();
         let count = state.picked.borrow().len();
         crate::with_window(|w| w.reader.picked(count));
     }
@@ -931,6 +954,8 @@ impl List {
             rows[slot].ivars().n.set(usize::MAX);
             rows[slot].setHidden(true);
         }
+        drop(rows);
+        self.join();
         let top = found.heights.top(first);
         rect(0.0, top, wide, found.heights.top(last) - top)
     }
@@ -976,6 +1001,7 @@ impl List {
                 row.setNeedsDisplay(true);
             }
         }
+        self.join();
         crate::with_window(|w| w.reader.open(mail));
     }
 
@@ -986,7 +1012,7 @@ impl List {
         self.choose(next);
     }
 
-    fn reveal(&self, n: usize) {
+    pub fn reveal(&self, n: usize) {
         let (top, bottom) = {
             let found = self.ivars().found.borrow();
             (found.heights.top(n), found.heights.top(n + 1))

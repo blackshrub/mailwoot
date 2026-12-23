@@ -233,11 +233,13 @@ pub struct Form<'a> {
     /// Where the ground of the section starts that is being filled, and whether something stands on it.
     card: Option<f64>,
     filled: bool,
+    /// How far from the left the controls of a line start at least.
+    pub column: f64,
 }
 
 impl<'a> Form<'a> {
     pub fn new(page: &'a Page) -> Self {
-        Self { page, x: LEFT, y: 14.0, card: None, filled: false }
+        Self { page, x: LEFT, y: 14.0, card: None, filled: false, column: 0.0 }
     }
 
     fn mtm(&self) -> MainThreadMarker {
@@ -292,7 +294,7 @@ impl<'a> Form<'a> {
     }
 
     /// One more line on a section, with a thin line above all but the first.
-    fn row(&mut self) {
+    pub fn row(&mut self) {
         if self.card.is_some() && std::mem::replace(&mut self.filled, true) {
             self.paint(rect(self.x, self.y - 6.5, LEFT + self.wide() - self.x, 1.0), |pen, t, area| pen.fill(area, &t.line));
         }
@@ -310,6 +312,12 @@ impl<'a> Form<'a> {
     pub fn head(&mut self, title: &str) {
         self.close();
         self.small(title);
+        self.part();
+    }
+
+    /// A section without a heading.
+    pub fn part(&mut self) {
+        self.close();
         self.card = Some(self.y - 6.0);
         self.filled = false;
         self.y += 7.0;
@@ -339,24 +347,29 @@ impl<'a> Form<'a> {
         self.known(words, area);
         let words = words.to_string();
         self.paint(area, move |pen, t, area| _ = pen.text(&t.plain_small, &t.text, &words, area.origin.x, area.origin.y, 24.0, 600.0));
-        self.x + wide + 8.0
+        self.x + (wide + 8.0).max(self.column)
     }
 
     /// A switch at the end of its line.
     pub fn check(&mut self, words: &str, on: bool, then: impl Fn(bool) + 'static) {
         self.row();
-        let end = self.before(words);
+        self.before(words);
+        self.switch(words, on, then);
+        self.y += STEP;
+    }
+
+    /// The switch of a line, at its end.
+    pub fn switch(&self, words: &str, on: bool, then: impl Fn(bool) + 'static) {
         let button = NSSwitch::new(self.mtm());
         button.setControlSize(NSControlSize::Mini);
         button.sizeToFit();
         let size = button.frame().size;
-        button.setFrame(rect(end, self.y + (24.0 - size.height) / 2.0, size.width, size.height));
+        button.setFrame(rect(self.x + self.wide() - size.width, self.y + (24.0 - size.height) / 2.0, size.width, size.height));
         self.at_right(&button);
         button.setState(if on { NSControlStateValueOn } else { NSControlStateValueOff });
         button.setAccessibilityLabel(Some(&NSString::from_str(words)));
         self.hear(&button, move |from| then(from.downcast::<NSSwitch>().is_ok_and(|button| button.state() == NSControlStateValueOn)));
         self.add(&button);
-        self.y += STEP;
     }
 
     /// One of several, of which only one is on. They belong together because they stand on the same page and tell the same ear.

@@ -78,9 +78,9 @@ impl Deed {
             Spam => "Mark as Spam",
             Read if any & UNREAD != 0 => "Mark as Read",
             Read => "Mark as Unread",
-            Flag if any & FLAGGED != 0 => "Unflag",
+            Flag if all & FLAGGED != 0 => "Unflag",
             Flag => "Flag",
-            Pin if any & PINNED != 0 => "Unpin Thread",
+            Pin if all & PINNED != 0 => "Unpin Thread",
             Pin => "Pin Thread",
             Snooze => "Snooze Thread\u{2026}",
             Move => "Move to Folder\u{2026}",
@@ -92,7 +92,7 @@ impl Deed {
             Original => "Show Original",
             Find => "Find in Thread",
             Popout => "Open in New Window",
-            CopyLink => "Copy Thread Url",
+            CopyLink => "Copy Link to Thread",
         }
     }
 
@@ -268,8 +268,8 @@ pub fn run(deed: Deed, mails: &[u32]) {
         Trash => either(all & TRASH != 0, Action::Inbox, Action::Trash),
         Spam => either(all & SPAM != 0, Action::Inbox, Action::Spam),
         Read => either(any & UNREAD != 0, Action::Read, Action::Unread),
-        Flag => either(any & FLAGGED != 0, Action::Unflag, Action::Flag),
-        Pin => either(any & PINNED != 0, Action::Unpin, Action::Pin),
+        Flag => either(all & FLAGGED != 0, Action::Unflag, Action::Flag),
+        Pin => either(all & PINNED != 0, Action::Unpin, Action::Pin),
         Snooze => {
             let mails = mails.to_vec();
             with_window(|w| moment::ask(&w.window, "Snooze", "Snooze", settings::with(|settings| (settings.snooze, settings.snooze_day)), move |until| act(&mails, Action::Snooze(until))));

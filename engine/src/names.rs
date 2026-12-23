@@ -53,12 +53,10 @@ fn parts(name: &str, address: &str) -> Vec<String> {
 
 /// How a person is called in the list. `short` is for a line with several people, `account` the one the mail is in.
 pub fn shown(name: &str, address: &str, short: bool, account: u16, mine: &[Account]) -> String {
-    if name.is_empty() {
-        return address.into();
-    }
     match mine.iter().find(|own| own.address == address) {
         Some(own) if own.id == account => "Me".into(),
-        Some(own) => format!("{} (Me)", own.name),
+        Some(own) => format!("{} (Me)", if own.name.is_empty() { &own.address } else { &own.name }),
+        None if name.is_empty() => address.into(),
         None if short => {
             let left_out = ["a", "the", "dr.", "mrs.", "mr.", "mx.", "prof.", "ph.d."];
             parts(name, address).into_iter().find(|word| !left_out.contains(&word.to_lowercase().as_str())).unwrap_or_default()

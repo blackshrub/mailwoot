@@ -2,7 +2,7 @@
 # MAIL_SERVER is the name in ~/.ssh/config of the machine that builds the app.
 # Runs on the test Mac for about 2 minutes: how long a start takes, what the app takes after the start, after 60 mails, out of sight and
 # without a window, what happens when it starts itself again without one, and how fast it opens mail and scrolls.
-# With SHORT=1 only the memory with a window, the start without one and the speed, in about a minute.
+# With SHORT=1 only the pictures, the memory with a window, the start without one and the speed, in about two minutes.
 # Invented mail only, in a cache folder of its own. No other app is touched, except that the Finder comes to the front once.
 email() { "$dir/Pulse Mail.app/Contents/MacOS/email" "$@"; }
 until_there() { n=0; while [ ! -f "$1" ] && [ $n -lt $(($2 * 4)) ]; do sleep 0.25; n=$((n + 1)); done; }
@@ -52,16 +52,22 @@ main() {
     open -n "$dir/Pulse Mail.app" --args --data "$dir/data" --measure "$dir/results/start-$i.json" --start-only
     until_there "$dir/results/start-$i.json" 10; sleep 0.5
   done
+  open -n "$dir/Pulse Mail.app" --args --data "$dir/data" --shots "$dir/results/shots"
+  until_there "$dir/results/shots/search.png" 15; sleep 0.5
   if [ -z "$SHORT" ]; then
-    open -n "$dir/Pulse Mail.app" --args --data "$dir/data" --shots "$dir/results/shots"
-    until_there "$dir/results/shots/search.png" 15; sleep 0.5
     # The one without a window takes no notice of the other, so both run at once.
     pass quiet "$dir/data2" --quiet &
   fi
   pass memory "$dir/data" --unseen 3 --again "$dir/results/seen-again.png"
   wait
   again
-  # Nothing else runs while the speed is measured.
+  # Nothing else runs while the speed is measured. What each part of macOS costs the start, in turns, so that all meet the same Mac.
+  for i in 1 2 3 4; do
+    for part in nothing toolbar search sidebar symbols; do
+      open -n "$dir/Pulse Mail.app" --args --data "$dir/data" --measure "$dir/results/parts-$part-$i.json" --start-only --without $part
+      until_there "$dir/results/parts-$part-$i.json" 8; sleep 0.2
+    done
+  done
   open -n "$dir/Pulse Mail.app" --args --data "$dir/data" --measure "$dir/results/speed.json" --short
   until_there "$dir/results/speed.json" 60
   pkill -f "$dir/Pulse Mail.app/Contents/MacOS/email"

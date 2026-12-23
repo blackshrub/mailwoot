@@ -6,4 +6,6 @@ license = "GPL-3.0-only"
 description = "Invented mail to try and measure the app with"
 
 [dependencies]
+base64 = "0.23"
 engine = { path = "../engine" }
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }

@@ -75,7 +75,11 @@ pub struct Window {
     place: Cell<Place>,
     /// The conversation to open as soon as the list with it is there.
     wanted: RefCell<Vec<u32>>,
+    /// The same after a search, without moving the list more than needed.
+    back: RefCell<Vec<u32>>,
     searches: Cell<u64>,
+    /// What was open when the person started to search. `None` while there is no search.
+    before: Cell<Option<Option<u32>>>,
     /// The person is putting a conversation away, so the next one may open.
     acting: Cell<bool>,
 }
@@ -98,6 +102,7 @@ impl Window {
 
     pub fn go(&self, place: Place) {
         self.place.set(place);
+        self.before.set(None);
         self.header.write("");
         with_mails(|mails| {
             self.header.name(&mails.title(place));
@@ -110,8 +115,19 @@ impl Window {
     pub fn search(&self, text: &str) {
         let place = self.place.get();
         if text.trim().is_empty() {
-            with_mails(|mails| self.header.name(&mails.title(place)));
+            // What is open in the results, or else what was open before them, stays chosen in the list.
+            let open = self.before.take().and_then(|before| self.reader.opened().or(before));
+            with_mails(|mails| {
+                self.header.name(&mails.title(place));
+                if let Some((_, all)) = open.and_then(|mail| mails.conversation(mail)) {
+                    *self.back.borrow_mut() = all;
+                }
+            });
         } else {
+            if self.before.get().is_none() {
+                self.before.set(Some(self.reader.opened()));
+            }
+            self.back.take();
             let named = text.split_once("in:").map(|(_, rest)| rest.trim_start().trim_start_matches('"'));
             let named = named.map_or("", |rest| rest.split(['"', ' ', ')']).next().unwrap_or_default());
             self.header.name(&format!("Searching {}", if named.is_empty() && place.account.is_none() { "All" } else { named }));
@@ -202,6 +218,9 @@ impl Window {
         measure::listed(took);
         if let Some(n) = self.list.find(&self.wanted.take()) {
             self.open(n);
+        } else if let Some(n) = self.list.find(&self.back.take()) {
+            self.list.reveal(n);
+            self.list.choose(n);
         }
     }
 }
@@ -873,9 +892,10 @@ fn build(mtm: MainThreadMarker) -> Window {
     let reader = Rc::new(Reader::new(mtm, rect(0.0, 0.0, rest, high), data));
     add(&at_mail, &reader.scroll);
 
+    measure::mark("our views");
     let panes = NSSplitViewController::new(mtm);
     let items = [
-        (NSSplitViewItem::sidebarWithViewController(&side), 200.0, Some(340.0)),
+        (if measure::without("sidebar") { NSSplitViewItem::splitViewItemWithViewController(&side) } else { NSSplitViewItem::sidebarWithViewController(&side) }, 200.0, Some(340.0)),
         (NSSplitViewItem::contentListWithViewController(&middle), 320.0, Some(640.0)),
         (NSSplitViewItem::splitViewItemWithViewController(&right), 340.0, None),
     ];
@@ -889,19 +909,24 @@ fn build(mtm: MainThreadMarker) -> Window {
     }
     let split = panes.splitView();
     window.setContentViewController(Some(&panes));
+    measure::mark("panes");
     let header = Header::new(&window, Some(split.clone()));
+    measure::mark("toolbar");
     // The window takes the size of what it holds, and here it is the other way round.
     window.setFrame_display(area, false);
-    // As wide as the person left them, and the first time as we think best.
+    // As wide as the person left them, and the first time as we think best. A trial starts the same each time, or its figures say nothing.
+    let trial = measure::on() || option("--tour").is_some();
     let kept = "NSSplitView Subview Frames mail";
-    if NSUserDefaults::standardUserDefaults().objectForKey(&NSString::from_str(kept)).is_none() {
+    if trial || NSUserDefaults::standardUserDefaults().objectForKey(&NSString::from_str(kept)).is_none() {
         window.layoutIfNeeded();
         split.setPosition_ofDividerAtIndex(sidebar::WIDTH, 0);
         split.setPosition_ofDividerAtIndex(sidebar::WIDTH + list::WIDTH, 1);
     }
-    split.setAutosaveName(Some(ns_string!("mail")));
-    window.setFrameAutosaveName(ns_string!("mail"));
-    Window { window, header, places, list, reader, place: Cell::new(START), wanted: RefCell::default(), searches: Cell::new(0), acting: Cell::new(false) }
+    if !trial {
+        split.setAutosaveName(Some(ns_string!("mail")));
+        window.setFrameAutosaveName(ns_string!("mail"));
+    }
+    Window { window, header, places, list, reader, place: Cell::new(START), wanted: RefCell::default(), back: RefCell::default(), before: Cell::new(None), searches: Cell::new(0), acting: Cell::new(false) }
 }
 
 /// Pages of this project.
@@ -910,7 +935,28 @@ const PAGES: [(&str, &str); 3] = [
     ("View License", "https://github.com/blackshrub/pulse-mail/blob/main/LICENSE"),
 ];
 
-/// Makes the menu bar. Made again when the accounts or the keys change.
+/// The menu bar after a change of the accounts or the keys. macOS puts entries of its own into it, and would do so once more in a new one.
+fn renew_menu(bar: &NSMenu, accounts: impl Fn() -> Vec<Retained<NSMenuItem>>) {
+    for menu in bar.itemArray().to_vec().iter().filter_map(|holder| holder.submenu()) {
+        let mut at = None;
+        for (n, item) in menu.itemArray().to_vec().iter().enumerate() {
+            let (action, tag) = (item.action(), item.tag() as usize);
+            if action == Some(sel!(deed:)) {
+                deed::ALL.get(tag).inspect(|deed| keys::show(item, keys::of(**deed)));
+            } else if action == Some(sel!(command:)) {
+                keys::KEYS.get(tag).inspect(|key| keys::show(item, key.keys()));
+            } else if action == Some(sel!(goToAccount:)) {
+                at.get_or_insert(n);
+                menu.removeItem(item);
+            }
+        }
+        if let Some(at) = at {
+            accounts().iter().enumerate().for_each(|(n, item)| menu.insertItem_atIndex(item, (at + n) as isize));
+        }
+    }
+}
+
+/// Makes the menu bar, or brings it up to date.
 pub fn menu() {
     use deed::Deed;
     use engine::place::Folder;
@@ -931,6 +977,25 @@ pub fn menu() {
     let app = NSApplication::sharedApplication(mtm);
     let (none, cmd) = (Held::empty(), Held::Command);
     let more = |held: Held| Held::Command | held;
+    let make = |title: &str, action: Option<Sel>| {
+        // SAFETY: every action exists on the delegate or on objects in the responder chain.
+        unsafe { NSMenuItem::initWithTitle_action_keyEquivalent(NSMenuItem::alloc(mtm), &NSString::from_str(title), action, &NSString::new()) }
+    };
+    let accounts = || {
+        let mut names = vec!["All Accounts".to_string()];
+        with_mails(|mails| names.extend(mails.accounts.borrow().iter().map(|own| own.name.clone())));
+        names.iter().enumerate().map(|(n, name)| {
+            let item = make(name, Some(sel!(goToAccount:)));
+            item.setTag(n as isize);
+            if n < 9 {
+                item.setKeyEquivalent(&NSString::from_str(&(n + 1).to_string()));
+            }
+            item
+        }).collect::<Vec<_>>()
+    };
+    if let Some(bar) = app.mainMenu() {
+        return renew_menu(&bar, accounts);
+    }
     let bar = NSMenu::new(mtm);
     let menus = [
         ("Pulse Mail", vec![
@@ -946,7 +1011,7 @@ pub fn menu() {
             Entry::Deed(Deed::Find), Key("Search All Emails", What::Search),
         ]),
         ("View", vec![
-            Key("Previous Message", What::Step(-1)), Key("Next Message", What::Step(1)), Line, Key("Go to All Inbox", What::Go(Folder::Inbox)), Key("Go to Unread", What::Go(Folder::Unread)),
+            Key("Previous Message", What::Step(-1)), Key("Next Message", What::Step(1)), Line, Key("Go to All Inboxes", What::Go(Folder::Inbox)), Key("Go to Unread", What::Go(Folder::Unread)),
             Key("Go to Sent", What::Go(Folder::Sent)), Line, Do("Show Sidebar", sel!(toggleSidebar:), "s", more(Held::Control)), Do("Enter Full Screen", sel!(toggleFullScreen:), "f", more(Held::Control)),
         ]),
         ("Thread", vec![
@@ -960,10 +1025,6 @@ pub fn menu() {
         ]),
         ("Help", vec![Page(0), Page(1)]),
     ];
-    let make = |title: &str, action: Option<Sel>| {
-        // SAFETY: every action exists on the delegate or on objects in the responder chain.
-        unsafe { NSMenuItem::initWithTitle_action_keyEquivalent(NSMenuItem::alloc(mtm), &NSString::from_str(title), action, &NSString::new()) }
-    };
     for (name, entries) in menus {
         let menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str(name));
         for entry in entries {
@@ -1011,16 +1072,7 @@ pub fn menu() {
                     item
                 }
                 Accounts => {
-                    let mut names = vec!["All Accounts".to_string()];
-                    with_mails(|mails| names.extend(mails.accounts.borrow().iter().map(|own| own.name.clone())));
-                    for (n, name) in names.iter().enumerate() {
-                        let item = make(name, Some(sel!(goToAccount:)));
-                        item.setTag(n as isize);
-                        if n < 9 {
-                            item.setKeyEquivalent(&NSString::from_str(&(n + 1).to_string()));
-                        }
-                        menu.addItem(&item);
-                    }
+                    accounts().iter().for_each(|item| menu.addItem(item));
                     continue;
                 }
             };

@@ -9,7 +9,7 @@ use objc2::rc::Retained;
 use objc2::runtime::{ProtocolObject, Sel};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSAccessibility, NSBackingStoreType, NSControl, NSControlTextEditingDelegate, NSEvent, NSFocusRingType, NSFont, NSScrollView, NSScrollerStyle, NSTextField, NSTextFieldDelegate, NSTextView, NSView,
+    NSAccessibility, NSBackingStoreType, NSControl, NSControlTextEditingDelegate, NSEvent, NSFont, NSScrollView, NSScrollerStyle, NSSearchField, NSSearchFieldDelegate, NSTextField, NSTextFieldDelegate, NSTextView, NSView,
     NSWindow, NSWindowStyleMask,
 };
 use objc2_foundation::{NSNotification, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString};
@@ -148,6 +148,8 @@ define_class!(
 
     // SAFETY: the protocol has no extra conditions.
     unsafe impl NSTextFieldDelegate for Choices {}
+    // SAFETY: the protocol has no extra conditions.
+    unsafe impl NSSearchFieldDelegate for Choices {}
 );
 
 impl Choices {
@@ -285,11 +287,9 @@ pub fn open(kind: Kind, mails: &[u32], account: Option<u16>) {
         root.addSubview(&field);
     };
     label(title, rect(20.0, 18.0, WIDE - 40.0, 22.0), 15.0);
-    let field = NSTextField::initWithFrame(NSTextField::alloc(mtm), rect(20.0, 52.0, WIDE - 40.0, 30.0));
-    field.setFont(Some(&NSFont::systemFontOfSize(14.0)));
+    let field = NSSearchField::initWithFrame(NSSearchField::alloc(mtm), rect(20.0, 52.0, WIDE - 40.0, 30.0));
     field.setPlaceholderString(Some(&NSString::from_str("Search, or type a new name")));
     field.setAccessibilityLabel(Some(&NSString::from_str(title)));
-    field.setFocusRingType(NSFocusRingType::None);
     root.addSubview(&field);
     let scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), rect(0.0, 94.0, WIDE, HIGH - 190.0 + 26.0));
     scroll.setHasVerticalScroller(true);

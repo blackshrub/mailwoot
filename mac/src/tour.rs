@@ -134,13 +134,22 @@ fn have(all: &Value, label: &str) -> usize {
     accounts.flat_map(|one| one["mails"].as_array().into_iter().flatten()).filter(|mail| mail["labels"].as_array().is_some_and(|labels| labels.iter().any(|one| one == label))).count()
 }
 
+/// Whether nobody has read the open conversation, as the list shows it.
+fn unread() -> Option<bool> {
+    let mut is = None;
+    with_window(|w| if let Some(mail) = w.list.meant().first() {
+        crate::with_mails(|mails| is = Some(mails.flags(&[*mail]).0 & engine::index::UNREAD != 0));
+    });
+    is
+}
+
 fn sent(all: &Value) -> u64 {
     all.as_array().into_iter().flatten().filter_map(|one| one["sent"].as_u64()).sum()
 }
 
 type Step = (&'static str, fn(), Good, Of);
 
-const STEPS: [Step; 27] = [
+const STEPS: [Step; 28] = [
     ("start", || (), Here(|| { let mut any = false; with_window(|w| any = w.list.len() > 10); any }), Main),
     ("a click opens a mail", || click(1, Held::empty()), Here(|| { let mut open = false; with_window(|w| open = reader::open_in(&w.window).is_some()); open }), Main),
     ("a flag with its key", || command("s"), Gmail(|before, now| have(now, "STARRED") != have(before, "STARRED")), Nothing),
@@ -148,7 +157,9 @@ const STEPS: [Step; 27] = [
     ("trash in the toolbar", || press("Trash"), Gmail(|before, now| have(now, "TRASH") >= have(before, "TRASH") + 3), Main),
     // SAFETY: `undo:` takes any sender or none.
     ("taken back", || _ = unsafe { app().sendAction_to_from(sel!(undo:), None, None) }, Gmail(|before, now| have(now, "TRASH") < have(before, "TRASH")), Nothing),
-    ("unread in the toolbar", || { click(0, Held::empty()); press("Mark as Unread"); }, Gmail(|before, now| have(now, "UNREAD") != have(before, "UNREAD")), Nothing),
+    // Opening a mail marks it as read a moment later, so the button waits for that.
+    ("a read mail is open", || click(0, Held::empty()), Here(|| unread() == Some(false)), Nothing),
+    ("unread in the toolbar", || press("Mark as Read or Unread"), Gmail(|before, now| have(now, "UNREAD") > have(before, "UNREAD") && there(unread) == Some(true)), Main),
     ("reply in the toolbar", || { click(4, Held::empty()); press("Reply"); }, Here(other), Nothing),
     ("words in the reply", || typed("Thank you, this is the tour."), Here(other), Front),
     ("send in the toolbar", || press("Send"), Gmail(|before, now| sent(now) > sent(before)), Main),
@@ -165,7 +176,7 @@ const STEPS: [Step; 27] = [
     ("no labels", shut, Here(|| sheet().is_none()), Nothing),
     ("search", || with_window(|w| { w.header.focus(); w.header.search("invoice"); }), Here(|| { let mut any = false; with_window(|w| any = w.header.typed() == "invoice"); any }), Main),
     ("search ends", || with_window(|w| w.header.search("")), Here(|| { let mut any = false; with_window(|w| any = w.list.len() > 10); any }), Nothing),
-    ("narrow", || with_window(|w| w.window.setContentSize(NSSize::new(960.0, 620.0))), Here(|| true), Main),
+    ("narrow", || with_window(|w| { w.window.makeFirstResponder(Some(&w.list)); w.window.setContentSize(NSSize::new(960.0, 620.0)); }), Here(|| true), Main),
     // SAFETY: `toggleSidebar:` takes any sender or none.
     ("no sidebar", || _ = unsafe { app().sendAction_to_from(sel!(toggleSidebar:), None, None) }, Here(|| true), Main),
     // SAFETY: as above.
