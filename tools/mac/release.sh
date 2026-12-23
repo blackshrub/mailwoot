@@ -15,13 +15,17 @@ main() {
   grep -q '"installed"' "$google" 2>/dev/null || { echo "There is no Google file for a desktop app, neither beside the mail nor in Downloads."; return 1; }
   name=$(security find-identity -v -p codesigning | sed -n 's/.*"\(Developer ID Application: .*\)".*/\1/p' | sort -u)
   [ "$(printf '%s\n' "$name" | grep -c .)" = 1 ] || { echo "This needs exactly one valid Developer ID Application certificate in the keychain."; return 1; }
+  # Its window remembers the ground by this path.
+  disk=/Volumes/Mailwoot; open=
+  [ ! -e "$disk" ] || { echo "A disk called Mailwoot is open. Eject it in Finder and start again."; return 1; }
   dir=$(mktemp -d) || return 1
-  trap 'hdiutil detach "$dir/look" >/dev/null 2>&1; rm -rf "$dir"' EXIT
-  mkdir "$dir/disk" "$dir/look" "$dir/data"
+  trap 'hdiutil detach "$dir/look" >/dev/null 2>&1; [ -z "$open" ] || hdiutil detach "$disk" >/dev/null 2>&1; rm -rf "$dir"' EXIT
+  mkdir "$dir/disk" "$dir/disk/.ground" "$dir/look" "$dir/data" "$dir/tools"
   app="$dir/disk/Mailwoot.app"; dmg="$dir/Mailwoot.dmg"; log="$dir/log"
 
   echo "1/5 Fetching the app"
   ssh -T "$server" "cat /scratch/work/mail_app-out/Mailwoot.tgz" </dev/null | tar -xzf - -C "$dir/disk" && [ -x "$app/Contents/MacOS/email" ] || { echo "The app could not be fetched."; return 1; }
+  ssh -T "$server" "cat /scratch/work/mail_app-out/Disk.tgz" </dev/null | tar -xzf - -C "$dir/tools" && [ -f "$dir/tools/lay.py" ] || { echo "What the disk looks like could not be fetched."; return 1; }
   cp "$google" "$app/Contents/Resources/google.json" && chmod 644 "$app/Contents/Resources/google.json" && xattr -cr "$app" || return 1
 
   echo "2/5 Signing"
@@ -34,7 +38,17 @@ main() {
 
   echo "3/5 Making the disk image"
   ln -s /Applications "$dir/disk/Applications"
-  { hdiutil create -volname Mailwoot -srcfolder "$dir/disk" -fs APFS -format ULMO "$dmg" && codesign --timestamp --sign "$name" "$dmg"; } >"$log" 2>&1 || { cat "$log"; return 1; }
+  cp "$app/Contents/Resources/Mailwoot.icns" "$dir/disk/.VolumeIcon.icns" || return 1
+  # Both sizes of the ground go into one file, so that it is sharp on every screen.
+  { tiffutil -cathidpicheck "$dir/tools/ground.png" "$dir/tools/ground@2x.png" -out "$dir/disk/.ground/ground.tiff" &&
+    hdiutil create -volname Mailwoot -srcfolder "$dir/disk" -fs APFS -format UDRW -size 80m "$dir/open.dmg" && hdiutil attach -nobrowse -noautoopen "$dir/open.dmg" && open=1; } >"$log" 2>&1 || { cat "$log"; return 1; }
+  bookmark=$(osascript -l JavaScript -e "ObjC.import('Foundation'); \$.NSURL.fileURLWithPath('$disk/.ground/ground.tiff').bookmarkDataWithOptionsIncludingResourceValuesForKeysRelativeToURLError(0, \$(), \$(), null).base64EncodedStringWithOptions(0).js" 2>"$log")
+  [ -n "$bookmark" ] || { cat "$log"; echo "macOS gave no bookmark for the ground of the window."; return 1; }
+  # 04 in the ninth place says that the disk has an icon of its own.
+  { python3 "$dir/tools/lay.py" "$disk" "$bookmark" && xattr -wx com.apple.FinderInfo 0000000000000000040000000000000000000000000000000000000000000000 "$disk" &&
+    { hdiutil detach "$disk" || { sleep 3; hdiutil detach -force "$disk"; }; }; } >"$log" 2>&1 || { cat "$log"; return 1; }
+  open=
+  { hdiutil convert "$dir/open.dmg" -format ULMO -o "$dmg" && codesign --timestamp --sign "$name" "$dmg"; } >"$log" 2>&1 || { cat "$log"; return 1; }
 
   echo "4/5 Apple checks it, which takes a few minutes"
   xcrun notarytool submit "$dmg" --keychain-profile "$profile" --wait >"$log" 2>&1
@@ -54,6 +68,8 @@ main() {
   for file in Mailwoot.dmg Mailwoot.zip; do
     ssh -T "$server" "cat >/scratch/work/mail_app-out/$file.new && mv /scratch/work/mail_app-out/$file.new /scratch/work/mail_app-out/$file" <"$dir/$file" || { echo "$file could not be sent."; return 1; }
   done
+  # Whoever makes a release sees what everybody will see. The file in Downloads is the real one.
+  hdiutil detach "$dir/look" >/dev/null 2>&1; cp "$dmg" "$HOME/Downloads/Mailwoot.dmg" && open "$HOME/Downloads/Mailwoot.dmg"
   echo "Done: Mailwoot.dmg is signed, accepted by Apple and on the server. $(($(stat -f %z "$dmg") / 1000)) KB, SHA-256 $(shasum -a 256 "$dmg" | cut -c1-64)"
 }
 main

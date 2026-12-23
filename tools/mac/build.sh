@@ -22,4 +22,6 @@ cp "$root/mac/Info.plist" "$app/Contents/Info.plist"
 cp "$root/mac/Mailwoot.icns" "$root/mac/Assets.car" "$app/Contents/Resources/"
 rm -rf "$out/Mailwoot.icon"; cp -R "$root/mac/Mailwoot.icon" "$out/"
 tar -C "$out" -czf "$out/Mailwoot.tgz" "Mailwoot.app"
+# What the window of Mailwoot.dmg looks like, for tools/mac/release.sh.
+tar -C "$root/tools/mac/disk" -czf "$out/Disk.tgz" lay.py ground.png ground@2x.png
 ls -la "$out/Mailwoot.tgz"
