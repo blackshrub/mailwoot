@@ -8,6 +8,7 @@ use encoding_rs::{Encoding, UTF_8, WINDOWS_1252};
 use serde::Deserialize;
 
 use crate::index::{FILES, Mail};
+use crate::invite;
 use crate::store::{Head, New};
 use crate::compose::{Letter, Origin};
 use crate::text::from_html;
@@ -202,7 +203,7 @@ impl Message<'_> {
         let line = |name: &str| words(self.payload.header(name));
         let answers = line("In-Reply-To");
         let origin = (!answers.is_empty()).then(|| Origin { id: answers, references: line("References"), ..Origin::default() });
-        let letter = Letter { from: line("From"), to: line("To"), cc: line("Cc"), bcc: line("Bcc"), subject: line("Subject"), html: self.html(), files: vec![], origin };
+        let letter = Letter { from: line("From"), to: line("To"), cc: line("Cc"), bcc: line("Bcc"), subject: line("Subject"), html: self.html(), files: vec![], origin, calendar: None };
         (line("Message-ID").trim_matches(['<', '>']).into(), letter)
     }
 
@@ -221,8 +222,10 @@ impl Message<'_> {
         files.map(|part| {
             let beside = part.header("Content-Disposition").trim_start().to_ascii_lowercase().starts_with("attachment");
             let id = part.header("Content-ID").trim().trim_matches(['<', '>']);
+            // Calendars often send an invitation without a name, and a copy that goes on needs one.
+            let nameless = part.filename.is_empty() && part.mime_type.eq_ignore_ascii_case("text/calendar");
             Attached {
-                name: words(&part.filename), kind: part.mime_type.clone(), size: part.body.size,
+                name: if nameless { "invite.ics".into() } else { words(&part.filename) }, kind: part.mime_type.clone(), size: part.body.size,
                 id: if beside { String::new() } else { id.into() }, at: part.body.attachment_id.clone(),
                 here: if part.body.attachment_id.is_empty() { BASE64URL.decode(&*part.body.data).unwrap_or_default() } else { vec![] },
             }
@@ -237,6 +240,21 @@ impl Message<'_> {
         let at = &part.body.attachment_id;
         let picture = if at.is_empty() { Picture::Here(BASE64URL.decode(&*part.body.data).ok()?) } else { Picture::There(at.clone()) };
         Some((part.mime_type.clone(), picture))
+    }
+
+    /// What the mail has for a calendar, or the name under which Gmail keeps that. Neither when it has none that says something.
+    pub fn event(&self) -> (String, String) {
+        let mut parts = vec![];
+        self.payload.all(&mut parts);
+        let Some(part) = ["text/calendar", "application/ics"].iter().find_map(|kind| parts.iter().find(|part| part.mime_type.eq_ignore_ascii_case(kind))) else { return Default::default() };
+        // A whole calendar with the plans of a year is no invitation.
+        if part.body.size > 200_000 {
+            Default::default()
+        } else if part.body.attachment_id.is_empty() {
+            (Some(part.text()).filter(|text| invite::read(text).is_some()).unwrap_or_default(), String::new())
+        } else {
+            (String::new(), part.body.attachment_id.clone())
+        }
     }
 
     /// `flags` and `labels` are what `label_ids` mean in this account.
@@ -267,6 +285,7 @@ impl Message<'_> {
             head: Head { from: line("From"), to: to.join(", "), subject: line("Subject"), preview: preview.join(" "), files: files.join("\n") },
             body: Some(body),
             leave: crate::leave::kept(self.payload.header("List-Unsubscribe"), self.payload.header("List-Unsubscribe-Post")),
+            event: self.event(),
             // The first of these headers is from the mail service itself. Whatever stands below it may have come with the mail.
             unproven: crate::doubt::failed(self.payload.header("Authentication-Results"), self.payload.header("List-Id")),
         })

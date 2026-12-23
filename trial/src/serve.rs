@@ -7,6 +7,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use engine::compose::{File, Letter, kind_of};
 use engine::index::{DRAFT, FLAGGED, INBOX, SENT, SPAM, TRASH, UNREAD};
+use engine::invite::in_greenwich;
 use engine::sync::{Call, Method, Reply};
 use serde_json::json;
 
@@ -102,6 +103,19 @@ impl Server {
                 let letter = Letter { from: from.into(), to: address.clone(), subject: format!("Delivery note {}", at + 1), html, ..Letter::default() };
                 gmail.now = now - (50 - at as i64) * 3_600_000;
                 gmail.arrive(&["INBOX"], &String::from_utf8(letter.raw(&format!("mail-logo{at}.{address}"), (gmail.now / 1000) as u32)).expect("the engine writes text"), None);
+            }
+            // A meeting in three days, and one that does not take place.
+            for (at, (subject, how, title)) in [("Invitation: Spring catalog review", "REQUEST", "Spring catalog review"), ("Canceled: Warehouse walk-through", "CANCEL", "Warehouse walk-through")].into_iter().enumerate().filter(|_| n == 0) {
+                let start = engine::when::midnight((now / 1000) as u32, -3 - at as i32) + 14 * 3600;
+                let calendar = format!(
+                    "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nMETHOD:{how}\r\nBEGIN:VEVENT\r\nUID:meeting-{at}@office.example\r\nSEQUENCE:0\r\nDTSTART:{}\r\nDTEND:{}\r\nSUMMARY:{title}\r\n\
+                     LOCATION:Studio 2\\, second floor\r\nORGANIZER;CN=Hannah Whitlock:mailto:hannah.whitlock@office.example\r\nATTENDEE;CN={address};PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:{address}\r\n\
+                     ATTENDEE;CN=Tomas Lindqvist;PARTSTAT=ACCEPTED:mailto:tomas@office.example\r\nATTENDEE;CN=Priya Raghunathan;PARTSTAT=NEEDS-ACTION:mailto:priya@office.example\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+                    in_greenwich(start), in_greenwich(start + 3600));
+                let html = if at == 0 { "<p>Hello,</p><p>We go through the new catalog page by page. Please bring the label samples.</p><p>Hannah</p>" } else { "<p>Hello,</p><p>The hall is closed that day, so we do not meet.</p><p>Hannah</p>" };
+                let letter = Letter { from: "Hannah Whitlock <hannah.whitlock@office.example>".into(), to: address.clone(), subject: subject.into(), html: html.into(), calendar: Some(calendar), ..Letter::default() };
+                gmail.now = now - (22 + at as i64) * 3_600_000;
+                gmail.arrive(&["INBOX"], &String::from_utf8(letter.raw(&format!("mail-meeting{at}.{address}"), (gmail.now / 1000) as u32)).expect("the engine writes text"), None);
             }
             if n == 0 {
                 let letter = Letter { from: "Harbor Bank <hello@harborbank.example>".into(), to: address.clone(), subject: "Sign in to Harbor Bank".into(), html: "<p>Hello,</p><p>Your verification code is:</p><h1>482 913</h1><p>It is valid for ten minutes.</p>".into(), ..Letter::default() };
@@ -244,6 +258,7 @@ mod tests {
     use engine::google::Google;
     use engine::changes::Action;
     use engine::index::{BACK, FILES, SNOOZED, WAITS};
+    use engine::invite::{Said, Wants};
     use engine::store::Store;
     use engine::words::{ANYWHERE, Words};
     use engine::worker::{Around, Done, Event, Keys, Paper, Request, Tell, Worker};
@@ -342,7 +357,7 @@ mod tests {
         world.pass(120_000);
         let all: Vec<(u32, engine::index::Mail)> = (1..200).filter_map(|id| Some((id, store.mail(id).ok()?))).collect();
         // Sixty in each account, and two false ones. One of these did not come from the place that it names.
-        assert_eq!(all.len(), 126);
+        assert_eq!(all.len(), 128);
         let unproven: Vec<u32> = all.iter().map(|(id, _)| *id).filter(|id| store.is_unproven(*id)).collect();
         assert!(unproven.len() == 1 && store.head(unproven[0]).unwrap().from.contains("harborgoods"));
         assert!(all.iter().any(|(id, _)| store.leave(*id).unwrap().contains("leave@list.example")));
@@ -393,6 +408,45 @@ mod tests {
         assert_eq!((world.told().1.last().unwrap().as_str(), world.server.accounts[1].gmail.sent["ours@mail.example"]), ("sent ours@mail.example", 1));
         let sent = (1..300).find(|id| store.mail(*id).is_ok_and(|mail| mail.flags & SENT != 0) && store.head(*id).unwrap().subject == letter.subject).unwrap();
         assert_eq!(store.head(sent).unwrap().files, "daftar harga.pdf");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Gmail keeps the calendar of an invitation apart. It is there before anybody looks, and the answer reaches the organizer.
+    #[test]
+    fn an_invitation_is_answered() {
+        let (mut world, store, back, dir) = world("invited", Server::shown(1, 5, START), 1);
+        world.pass(120_000);
+        let mail = (1..50).find(|id| store.head(*id).is_ok_and(|head| head.subject.starts_with("Invitation:"))).unwrap();
+        let (calendar, said) = store.event(mail).unwrap();
+        let invite = engine::invite::read(&calendar).unwrap();
+        assert_eq!((invite.wants, invite.title.as_str(), invite.guests.len(), said), (Wants::Answer, "Spring catalog review", 3, Said::Nothing));
+        // The two mails with a calendar are the only ones that have something to show.
+        assert_eq!((1..50).filter(|id| store.event(*id).is_some_and(|event| !event.0.is_empty())).count(), 2);
+
+        // The person says yes and takes it back in time, and then says maybe.
+        let account = store.mail(mail).unwrap().account;
+        let mut answer = |said, marker: &str, back_again: bool| {
+            let letter = invite.letter(("Ratna", "user0@mail.example"), said, (world.now / 1000) as u32);
+            back.send(Event::Said(mail, said)).unwrap();
+            back.send(Event::Write(Paper { account, marker: marker.into(), raw: letter.raw(marker, (world.now / 1000) as u32), thread: None, old: false, remind: 0 }, Some(world.now + 5_000))).unwrap();
+            world.pass(1_000);
+            if back_again {
+                back.send(Event::Away(account, marker.into())).unwrap();
+                back.send(Event::Said(mail, Said::Nothing)).unwrap();
+            }
+            world.pass(30_000);
+            (store.event(mail).unwrap().1, world.server.accounts[0].gmail.sent.contains_key(marker))
+        };
+        assert_eq!(answer(Said::Yes, "yes@mail.example", true), (Said::Nothing, false));
+        assert_eq!(answer(Said::Maybe, "maybe@mail.example", false), (Said::Maybe, true));
+
+        // It is a mail like others, and what is in it is an answer to this meeting.
+        let sent = (1..60).find(|id| store.head(*id).is_ok_and(|head| head.subject == "Tentative: Spring catalog review")).unwrap();
+        assert_eq!(store.head(sent).unwrap().to.replace('"', ""), "Hannah Whitlock <hannah.whitlock@office.example>");
+        world.pass(10_000);
+        let report = engine::invite::read(&store.event(sent).unwrap().0).unwrap();
+        assert!(report.wants == Wants::Report && report.is_same(&invite) && report.start == invite.start);
+        assert_eq!((report.guests[0].address.as_str(), report.guests[0].said), ("user0@mail.example", Said::Maybe));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

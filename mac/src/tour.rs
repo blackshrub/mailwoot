@@ -106,6 +106,22 @@ fn code() -> Option<NSPoint> {
     at
 }
 
+/// Looks for these words and opens the first mail that has them.
+fn first_of(words: &'static str) {
+    with_window(|w| w.header.search(words));
+    std::thread::spawn(|| {
+        std::thread::sleep(Duration::from_millis(400));
+        there(|| click(0, Held::empty()));
+    });
+}
+
+/// The button that accepts the invitation in the open mail.
+fn coming() -> Option<NSPoint> {
+    let mut at = None;
+    reader::with_front(|reader| at = reader.paper.spot(|press| matches!(press, crate::paper::Press::Answer(_, engine::invite::Said::Yes))));
+    at
+}
+
 /// The button that ends the wait for an answer to the open mail.
 fn reminder() -> Option<NSPoint> {
     let mut at = None;
@@ -182,7 +198,7 @@ fn sent(all: &Value) -> u64 {
 
 type Step = (&'static str, fn(), Good, Of);
 
-const STEPS: [Step; 56] = [
+const STEPS: [Step; 59] = [
     ("start", || (), Here(|| { let mut any = false; with_window(|w| any = w.list.len() > 10); any }), Main),
     ("a click opens a mail", || click(1, Held::empty()), Here(|| { let mut open = false; with_window(|w| open = reader::open_in(&w.window).is_some()); open }), Main),
     ("a flag with its key", || command("s"), Gmail(|before, now| have(now, "STARRED") != have(before, "STARRED")), Nothing),
@@ -224,6 +240,9 @@ const STEPS: [Step; 56] = [
     ("the logo of somebody else", || click(0, Held::empty()), Here(|| { let mut warns = false; reader::with_front(|reader| warns = reader.paper.warns()); warns }), Main),
     ("a mail with a code", || { with_window(|w| w.header.search("harbor bank")); std::thread::spawn(|| { std::thread::sleep(Duration::from_millis(400)); there(|| click(0, Held::empty())); }); }, Here(|| code().is_some()), Main),
     ("copy the code", || tap_all(code()), Here(|| copied() == "482913"), Main),
+    ("an invitation", || first_of("spring catalog"), Here(|| coming().is_some()), Main),
+    ("the person comes", || tap_all(coming()), Gmail(|before, now| sent(now) > sent(before)), Main),
+    ("a canceled meeting", || first_of("walk-through"), Here(|| { let mut open = false; reader::with_front(|reader| open = reader.paper.title().starts_with("Canceled")); open && coming().is_none() }), Main),
     ("honest mail again", || with_window(|w| w.header.search("")), Here(|| !crate::blank::is_shown()), Nothing),
     ("an empty place", || with_window(|w| w.places.choose(Place { account: None, folder: Folder::Snoozed })), Here(crate::blank::is_shown), Main),
     ("back in the Inbox", || with_window(|w| w.places.choose(START)), Here(|| !crate::blank::is_shown()), Nothing),

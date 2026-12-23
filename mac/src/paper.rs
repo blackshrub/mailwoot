@@ -4,6 +4,7 @@ use std::rc::Rc;
 
 use engine::guard;
 use engine::changes::Action;
+use engine::invite::Said;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
@@ -13,9 +14,9 @@ use objc2_foundation::{NSPoint, NSRect, NSSize, NSString, NSURL, NSNotification,
 
 use crate::composer::{self, Start};
 use crate::deed::{self, Deed};
-use crate::draw::{Pen, Theme, rect, themed};
+use crate::draw::{Color, Font, Pen, Theme, rect, themed};
 use crate::files::{self, Want};
-use crate::mails::{INBOX_TAG, Letter, Tags, Talk, Warning};
+use crate::mails::{INBOX_TAG, Letter, Meeting, Tags, Talk, Warning};
 use crate::pages::Page;
 use crate::reader;
 use crate::scenes::{self, Spot};
@@ -72,6 +73,8 @@ pub enum Press {
     Block(u32),
     /// The sender of this mail is who they say they are.
     Trust(u32),
+    /// Says to the organizer whether the person comes.
+    Answer(u32, Said),
     /// A file of a mail, by its number there.
     File(u32, usize),
     Save(u32, usize),
@@ -95,6 +98,8 @@ struct Part {
     head: f64,
     /// The part of that which the warning about the sender takes.
     warn: f64,
+    /// And the part that the card of a meeting takes, under the warning.
+    card: f64,
     wide: bool,
 }
 
@@ -151,6 +156,34 @@ fn warned(t: &Theme, warning: &Warning, wide: f64, y: f64) -> (CGRect, Option<CG
     let trust = warning.excused.then(|| rect(SIDE + across - w - 14.0, y + (high - 28.0) / 2.0, w, 28.0));
     (rect(SIDE, y, across, high), trust, room)
 }
+
+/// The leaf of the calendar on the card of a meeting.
+const LEAF: (f64, f64) = (52.0, 56.0);
+const ANSWERS: [(Said, &str, &str); 3] = [(Said::Yes, "Accept", "Accepted"), (Said::Maybe, "Maybe", "Maybe"), (Said::No, "Decline", "Declined")];
+
+/// The card of a meeting: its ground, how many lines its title has, and its buttons. A button keeps its place when its word changes.
+fn booked(t: &Theme, meeting: &Meeting, wide: f64, y: f64) -> (CGRect, usize, Vec<(CGRect, Said)>) {
+    let across = (wide - 2.0 * SIDE).min(560.0);
+    let room = across - LEAF.0 - 48.0;
+    let title = Pen::lines(&t.strong, &meeting.title, room).clamp(1, 3);
+    let lines: usize = meeting.lines.iter().map(|line| Pen::lines(&t.note, line, room).clamp(1, 3)).sum();
+    let text = (20 * (title + lines)) as f64 + 2.0;
+    let mut high = 32.0 + text.max(LEAF.1);
+    let mut buttons = vec![];
+    if meeting.asks {
+        let mut x = SIDE + LEAF.0 + 32.0;
+        for (said, ask, done) in ANSWERS {
+            let w = t.label.width(ask).max(t.label.width(done) + CHECK) + 28.0;
+            buttons.push((rect(x, y + 16.0 + text + 12.0, w, 30.0), said));
+            x += w + 8.0;
+        }
+        high = 16.0 + text + 12.0 + 30.0 + 16.0;
+    }
+    (rect(SIDE, y, across, high), title, buttons)
+}
+
+/// The mark before the answer that was given.
+const CHECK: f64 = 18.0;
 
 /// How much room the names of a mail have beside its time.
 fn room_for_names(t: &Theme, part: &Part, wide: f64) -> f64 {
@@ -582,7 +615,7 @@ impl Paper {
         let newest = if talk.down { 0 } else { last };
         state.chosen.set(None);
         let parts: Vec<_> = talk.mails.into_iter().enumerate()
-            .map(|(at, letter)| Part { open: at == newest || letter.unread, letter, top: 0.0, high: 0.0, page: None, web: None, head: HEAD, warn: 0.0, wide: false })
+            .map(|(at, letter)| Part { open: at == newest || letter.unread, letter, top: 0.0, high: 0.0, page: None, web: None, head: HEAD, warn: 0.0, card: 0.0, wide: false })
             .collect();
         // Up to three closed ones stand under each other.
         state.folded.set(parts.iter().take_while(|part| !part.open).count() > 3);
@@ -592,9 +625,16 @@ impl Paper {
         }
     }
 
+    /// The answer to an invitation shows at once, before it is kept or sent.
+    pub fn say(&self, mail: u32, said: Said) {
+        self.ivars().parts.borrow_mut().iter_mut().filter(|part| part.letter.id == mail).for_each(|part| if let Some(meeting) = &mut part.letter.meeting { meeting.said = said });
+        self.setNeedsDisplay(true);
+    }
+
     /// Whether these are the mails that are on the paper already.
     pub fn has(&self, talk: &Talk) -> bool {
-        self.ivars().parts.borrow().iter().map(|part| (part.letter.id, &part.letter.waits)).eq(talk.mails.iter().map(|letter| (letter.id, &letter.waits)))
+        let seen = |letter: &Letter| (letter.id, letter.waits.clone(), letter.meeting.clone());
+        self.ivars().parts.borrow().iter().map(|part| &part.letter).map(seen).eq(talk.mails.iter().map(seen))
     }
 
     /// The same conversation with a mail more or less. What was open and where the person reads stays as it is, and what is new is open.
@@ -603,7 +643,7 @@ impl Paper {
         let mut old = state.parts.take();
         let parts = talk.mails.into_iter().map(|letter| match old.iter().position(|part| part.letter.id == letter.id) {
             Some(n) => Part { letter, ..old.swap_remove(n) },
-            None => Part { open: true, letter, top: 0.0, high: 0.0, page: None, web: None, head: HEAD, warn: 0.0, wide: false },
+            None => Part { open: true, letter, top: 0.0, high: 0.0, page: None, web: None, head: HEAD, warn: 0.0, card: 0.0, wide: false },
         });
         let parts = parts.collect();
         state.parts.replace(parts);
@@ -743,6 +783,13 @@ impl Paper {
                         press.extend(trust.map(|area| (area, Press::Trust(id))));
                         part.warn = area.size.height + 16.0;
                         part.head += part.warn;
+                    }
+                    part.card = 0.0;
+                    if let Some(meeting) = &part.letter.meeting {
+                        let (area, _, buttons) = booked(t, meeting, wide, y + part.head);
+                        press.extend(buttons.into_iter().map(|(area, said)| (area, Press::Answer(id, said))));
+                        part.card = area.size.height + 16.0;
+                        part.head += part.card;
                     }
                 });
                 if count > 1 {
@@ -922,6 +969,10 @@ impl Paper {
             if let Some(warning) = part.letter.warning.as_ref().filter(|_| part.open) {
                 out += &format!("Warning: {}. {}\n", warning.title, warning.text);
             }
+            if let Some(meeting) = part.letter.meeting.as_ref().filter(|_| part.open) {
+                let said = ANSWERS.iter().find(|one| one.0 == meeting.said).map_or(String::new(), |one| format!(" Your answer: {}.", one.2));
+                out += &format!("{}. {}.{said}\n", meeting.title, meeting.lines.join(". "));
+            }
             match part.page.as_ref().filter(|_| part.open) {
                 Some(page) if !page.scene.runs.is_empty() => {
                     let last = page.scene.runs.len() - 1;
@@ -982,6 +1033,7 @@ impl Paper {
                 let code = state.parts.borrow().iter().find(|part| part.letter.id == mail).and_then(|part| part.letter.code.clone());
                 code.iter().for_each(|code| copy_code(code));
             }
+            Press::Answer(mail, said) => deed::answer(mail, said),
             Press::Unremind(mail) => deed::act(&[mail], engine::changes::Action::Unremind),
             Press::Leave(mail) => deed::run(Deed::Leave, &[mail]),
             Press::Block(mail) => deed::run(Deed::Block, &[mail]),
@@ -1203,7 +1255,7 @@ impl Paper {
                     }
                 }
                 if let Some(warning) = &letter.warning {
-                    let top = y + part.head - part.warn;
+                    let top = y + part.head - part.card - part.warn;
                     let (area, trust, room) = warned(t, warning, wide, top);
                     pen.round(area, 12.0, &t.warn);
                     pen.icon(&t.icons.warning, SIDE + 14.0, top + 12.0, 22.0, if warning.strong { &t.draft } else { &t.flagged });
@@ -1213,6 +1265,40 @@ impl Paper {
                         pen.round(area, 14.0, &t.field);
                         state.touch.draw(pen, t, n, area, 14.0);
                         pen.text(&t.label, &t.grey, TRUST, area.origin.x + 13.0, area.origin.y, area.size.height, area.size.width);
+                    }
+                }
+                if let Some(meeting) = &letter.meeting {
+                    let top = y + part.head - part.card;
+                    let (area, title, buttons) = booked(t, meeting, wide, top);
+                    pen.round(area, 12.0, &t.band);
+                    let leaf = rect(SIDE + 16.0, top + 16.0, LEAF.0, LEAF.1);
+                    pen.round(leaf, 10.0, &t.white);
+                    let middle = |font: &Font, color: &Color, words: &str, y: f64, high: f64| pen.text(font, color, words, leaf.origin.x + (LEAF.0 - font.width(words)) / 2.0, leaf.origin.y + y, high, LEAF.0);
+                    middle(&t.label, if meeting.off { &t.grey } else { &t.draft }, &meeting.month, 5.0, 16.0);
+                    middle(&t.subject, if meeting.off { &t.grey } else { &t.text }, &meeting.day, 21.0, 28.0);
+                    let (x, mut line) = (leaf.origin.x + LEAF.0 + 16.0, top + 16.0);
+                    let room = area.size.width - LEAF.0 - 48.0;
+                    pen.paragraph(&t.strong, if meeting.off { &t.grey } else { &t.text }, &meeting.title, x, line, 20.0, room, 3);
+                    line += 20.0 * title as f64 + 2.0;
+                    for (n, words) in meeting.lines.iter().enumerate() {
+                        // The last line says what has become of it.
+                        let color = if meeting.off && n + 1 == meeting.lines.len() { &t.draft } else if n == 0 && !meeting.off { &t.text } else { &t.grey };
+                        pen.paragraph(&t.note, color, words, x, line, 20.0, room, 3);
+                        line += 20.0 * Pen::lines(&t.note, words, room).clamp(1, 3) as f64;
+                    }
+                    for ((area, said), (_, ask, done)) in buttons.into_iter().zip(ANSWERS) {
+                        let (chosen, middle) = (meeting.said == said, area.origin.x + area.size.width / 2.0);
+                        pen.round(area, 15.0, if chosen { &t.accent } else { &t.white });
+                        if let Some(n) = place(Press::Answer(letter.id, said)) {
+                            state.touch.draw(pen, t, n, area, 15.0);
+                        }
+                        if chosen {
+                            let x = middle - (t.label.width(done) + CHECK) / 2.0;
+                            pen.icon(&t.icons.check, x, area.origin.y + 8.0, 14.0, &t.on_accent);
+                            pen.text(&t.label, &t.on_accent, done, x + CHECK, area.origin.y, 30.0, area.size.width);
+                        } else {
+                            pen.text(&t.label, &t.accent, ask, middle - t.label.width(ask) / 2.0, area.origin.y, 30.0, area.size.width);
+                        }
                     }
                 }
                 pen.text_right(&t.note, &t.grey, &letter.time, corner.reply.origin.x - 16.0, y + 5.0, 20.0);

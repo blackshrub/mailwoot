@@ -1,8 +1,12 @@
 //! Everything that can be done with conversations. The menu bar, the menu under the right button, the keys, the buttons on a row and the ones
 //! over the reader all come here, so each of them says the same words and does the same thing.
+use std::cell::RefCell;
+use std::time::{Duration, Instant};
+
 use engine::changes::Action;
 use engine::compose::is_address;
 use engine::index::{FLAGGED, INBOX, PINNED, SPAM, TRASH, UNREAD, WAITS};
+use engine::invite::Said;
 use engine::leave::{self, Leave};
 use engine::when;
 use engine::worker::{Event, Paper};
@@ -41,16 +45,21 @@ pub enum Deed {
     Find,
     Popout,
     CopyLink,
+    /// The three answers to an invitation.
+    Accept,
+    Maybe,
+    Decline,
 }
 
 use Deed::*;
 
 /// A menu item keeps its place in here as its tag.
-pub const ALL: [Deed; 21] =
-    [Reply, ReplyAll, Forward, Archive, Trash, Spam, Read, Flag, Pin, Snooze, Move, Labels, Block, Leave, Print, Pdf, Original, Find, Popout, CopyLink, Remind];
+pub const ALL: [Deed; 24] =
+    [Reply, ReplyAll, Forward, Archive, Trash, Spam, Read, Flag, Pin, Snooze, Move, Labels, Block, Leave, Print, Pdf, Original, Find, Popout, CopyLink, Remind, Accept, Maybe, Decline];
 
 /// The menu of a conversation. `None` is a line between two groups.
-const MENU: [Option<Deed>; 20] = [
+const MENU: [Option<Deed>; 24] = [
+    Some(Accept), Some(Maybe), Some(Decline), None,
     Some(Reply), Some(ReplyAll), Some(Forward), None, Some(Archive), Some(Trash), Some(Spam), None, Some(Read), Some(Flag), Some(Pin), Some(Snooze), Some(Remind), None, Some(Move),
     Some(Labels), None, Some(Block), Some(Leave), Some(Popout),
 ];
@@ -97,6 +106,9 @@ impl Deed {
             Find => "Find in Thread",
             Popout => "Open in New Window",
             CopyLink => "Copy Link to Thread",
+            Accept => "Accept Invitation",
+            Maybe => "Answer with Maybe",
+            Decline => "Decline Invitation",
         }
     }
 
@@ -124,6 +136,9 @@ impl Deed {
             Pdf => |i| &i.pdf,
             Original => |i| &i.code,
             CopyLink => |i| &i.link,
+            Accept => |i| &i.check,
+            Maybe => |i| &i.today,
+            Decline => |i| &i.close,
         }
     }
 
@@ -158,6 +173,11 @@ impl Deed {
                 let mut mine = any & WAITS != 0;
                 with_mails(|all| mine |= all.is_mine(mails[0]));
                 mine && all & (TRASH | SPAM) == 0
+            }
+            Accept | Maybe | Decline => {
+                let mut asks = false;
+                with_mails(|all| asks = all.asks(mails[0]).is_some());
+                asks
             }
             Labels => account.is_some() && all & (TRASH | SPAM) == 0,
             Move => account.is_some(),
@@ -296,6 +316,13 @@ pub fn run(deed: Deed, mails: &[u32]) {
         Remind => with_window(|w| moment::ask(&w.window, "Remind Me if Nobody Answers", "Remind Me", answer_times(), move |until| act(&[first], Action::Remind(until)))),
         Move => picker::open(picker::Kind::Move, mails, account),
         Labels => picker::open(picker::Kind::Labels, mails, account),
+        Accept | Maybe | Decline => {
+            let mut asked = None;
+            with_mails(|mails| asked = mails.asks(first));
+            if let Some((mail, _)) = asked {
+                answer(mail, match deed { Accept => Said::Yes, Maybe => Said::Maybe, _ => Said::No });
+            }
+        }
         Block => block(first),
         Leave => leave(first),
         Print => crate::print::paper(first),
@@ -414,6 +441,43 @@ fn has_left(mail: u32, said: &str, name: &str) {
     }
     let name = name.to_string();
     toast::show(&format!("{said}. {} still in your Inbox.", if inbox.len() == 1 { "One message is".into() } else { format!("{} messages are", inbox.len()) }), Some(("Archive", Box::new(move || crate::subs::clean(&name, &inbox)))), 10.0);
+}
+
+thread_local! {
+    /// The answer to an invitation that has not left yet: the invitation, the account, the mail, and when it leaves.
+    static ANSWERED: RefCell<Option<(u32, u16, String, Instant)>> = const { RefCell::new(None) };
+}
+
+/// Shows and keeps what the person says to an invitation.
+fn say(mail: u32, said: Said) {
+    reader::all().iter().for_each(|reader| reader.paper.say(mail, said));
+    with_mails(|mails| mails.tell(Event::Said(mail, said)));
+}
+
+/// Tells the organizer whether the person comes. Until it leaves, it can be taken back, and another answer takes its place.
+pub fn answer(mail: u32, said: Said) {
+    let (mut before, mut reply) = (Said::Nothing, None);
+    with_mails(|mails| (before, reply) = (mails.asks(mail).map(|asked| asked.1).unwrap_or_default(), mails.reply(mail, said)));
+    let Some((account, own, letter)) = reply.filter(|_| before != said) else { return };
+    take_answer_back(mail);
+    let wait = settings::with(|settings| settings.undo_send_delay).clamp(0, 60) as u64;
+    let marker = composer::marker(&own);
+    let raw = letter.raw(&marker, when::now());
+    say(mail, said);
+    with_mails(|mails| mails.tell(Event::Write(Paper { account, marker: marker.clone(), raw, thread: None, old: false, remind: 0 }, Some((i64::from(when::now()) + wait as i64) * 1000))));
+    ANSWERED.set(Some((mail, account, marker, Instant::now() + Duration::from_secs(wait))));
+    let what = match said { Said::Yes => "Accepted", Said::Maybe => "Answered with maybe", _ => "Declined" };
+    let undo: toast::Back = ("Undo", Box::new(move || {
+        take_answer_back(mail);
+        say(mail, before);
+    }));
+    toast::show(&format!("{what}. {}", if crate::is_offline() { "The organizer hears it when this Mac is online" } else { "The organizer gets an answer by mail" }), (wait > 0).then_some(undo), wait.max(4) as f64);
+}
+
+fn take_answer_back(mail: u32) {
+    if let Some((_, account, marker, _)) = ANSWERED.take().filter(|(one, .., leaves)| *one == mail && *leaves > Instant::now()) {
+        with_mails(|mails| mails.tell(Event::Away(account, marker)));
+    }
 }
 
 /// Tells the sender in the way that their mail asks for, so the mail stops for every program and not only for this one.

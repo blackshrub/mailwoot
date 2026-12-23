@@ -12,6 +12,7 @@ mod hash;
 pub mod guard;
 pub mod heights;
 pub mod index;
+pub mod invite;
 pub mod leave;
 pub mod line;
 pub mod logo;

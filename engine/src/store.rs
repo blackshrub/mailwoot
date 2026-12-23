@@ -7,6 +7,7 @@ use std::path::Path;
 use flate2::{Compression, read::DeflateDecoder, write::DeflateEncoder};
 use rusqlite::{Connection, OptionalExtension, Result, Transaction, params};
 
+use crate::invite::{self, Said};
 use crate::index::{DRAFT, GONE, INBOX, Index, LIST, Mail, SENT, SPAM, TRASH, UNREAD};
 use crate::people::{People, Person, addresses};
 use crate::text::from_html;
@@ -45,6 +46,8 @@ pub struct New {
     pub body: Option<String>,
     /// How to leave the list that it came from, as `leave::kept` gives it.
     pub leave: String,
+    /// What it has for a calendar, as `invite::read` takes it, or the name under which Gmail keeps that.
+    pub event: (String, String),
     /// The mail service found that it does not come from the place that its sender names.
     pub unproven: bool,
 }
@@ -139,11 +142,14 @@ const TABLES: &str = "
     CREATE TABLE wait (account INTEGER NOT NULL, gmail INTEGER NOT NULL, until INTEGER NOT NULL, PRIMARY KEY (account, gmail)) WITHOUT ROWID;
     -- How to leave the list that a mail came from.
     CREATE TABLE leave (mail INTEGER PRIMARY KEY REFERENCES mails (id) ON DELETE CASCADE, how TEXT NOT NULL);
+    -- Invitations to a meeting, and what the person has said to them, a place in `SAID`. While the calendar is not here, `at` is its name at Gmail.
+    CREATE TABLE events (mail INTEGER PRIMARY KEY REFERENCES mails (id) ON DELETE CASCADE, calendar TEXT NOT NULL, at TEXT NOT NULL, said INTEGER NOT NULL DEFAULT 0);
+    CREATE INDEX absent ON events (mail) WHERE calendar = '';
     -- Mails that do not come from the place that their sender names, as the mail service found.
     CREATE TABLE unproven (mail INTEGER PRIMARY KEY REFERENCES mails (id) ON DELETE CASCADE);
     -- Mails whose words are not safely in the word index yet.
     CREATE TABLE unread_words (mail INTEGER PRIMARY KEY REFERENCES mails (id) ON DELETE CASCADE);
-    PRAGMA user_version = 6;";
+    PRAGMA user_version = 7;";
 
 /// From the first version to the second: mails that are still being written.
 const DRAFTS: &str = "ALTER TABLE outbox ADD COLUMN wish INTEGER NOT NULL DEFAULT 0;
@@ -168,6 +174,15 @@ const LISTS: &str = "UPDATE mails SET flags = flags | 2048 WHERE flags & 16 = 0 
 const WAITING: &str = "ALTER TABLE outbox ADD COLUMN remind INTEGER NOT NULL DEFAULT 0;
     CREATE TABLE wait (account INTEGER NOT NULL, gmail INTEGER NOT NULL, until INTEGER NOT NULL, PRIMARY KEY (account, gmail)) WITHOUT ROWID;
     PRAGMA user_version = 6;";
+
+/// To the seventh: invitations. The ones that are here already are looked for where a mail brought a file for calendars.
+const EVENTS: &str = "CREATE TABLE events (mail INTEGER PRIMARY KEY REFERENCES mails (id) ON DELETE CASCADE, calendar TEXT NOT NULL, at TEXT NOT NULL, said INTEGER NOT NULL DEFAULT 0);
+    CREATE INDEX absent ON events (mail) WHERE calendar = '';
+    INSERT INTO events SELECT mail, '', '', 0 FROM heads WHERE files LIKE '%.ics%';
+    PRAGMA user_version = 7;";
+
+/// As a number in the store.
+const SAID: [Said; 4] = [Said::Nothing, Said::Yes, Said::Maybe, Said::No];
 
 /// The law of the United States gives a sender ten working days to take somebody off a list. Who writes after that did not do it.
 pub const PATIENCE: u32 = 14 * 86_400;
@@ -203,12 +218,13 @@ impl Store {
         db.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON; PRAGMA mmap_size = 268435456;")?;
         match db.pragma_query_value(None, "user_version", |row| row.get(0))? {
             0 => db.execute_batch(&format!("BEGIN; {TABLES} COMMIT;"))?,
-            1 => db.execute_batch(&format!("BEGIN; {DRAFTS} {LATER} {UNPROVEN} {LISTS} {WAITING} COMMIT;"))?,
-            2 => db.execute_batch(&format!("BEGIN; {LATER} {UNPROVEN} {LISTS} {WAITING} COMMIT;"))?,
-            3 => db.execute_batch(&format!("BEGIN; {UNPROVEN} {LISTS} {WAITING} COMMIT;"))?,
-            4 => db.execute_batch(&format!("BEGIN; {LISTS} {WAITING} COMMIT;"))?,
-            5 => db.execute_batch(&format!("BEGIN; {WAITING} COMMIT;"))?,
-            6 => {}
+            1 => db.execute_batch(&format!("BEGIN; {DRAFTS} {LATER} {UNPROVEN} {LISTS} {WAITING} {EVENTS} COMMIT;"))?,
+            2 => db.execute_batch(&format!("BEGIN; {LATER} {UNPROVEN} {LISTS} {WAITING} {EVENTS} COMMIT;"))?,
+            3 => db.execute_batch(&format!("BEGIN; {UNPROVEN} {LISTS} {WAITING} {EVENTS} COMMIT;"))?,
+            4 => db.execute_batch(&format!("BEGIN; {LISTS} {WAITING} {EVENTS} COMMIT;"))?,
+            5 => db.execute_batch(&format!("BEGIN; {WAITING} {EVENTS} COMMIT;"))?,
+            6 => db.execute_batch(&format!("BEGIN; {EVENTS} COMMIT;"))?,
+            7 => {}
             newer => return Err(rusqlite::Error::IntegralValueOutOfRange(0, newer)),
         }
         Ok(Self(db))
@@ -356,6 +372,44 @@ impl Store {
         Ok(senders)
     }
 
+    /// What a mail has for a calendar, and what the person has said to it here. The calendar is empty while it is not on this Mac.
+    pub fn event(&self, mail: u32) -> Option<(String, Said)> {
+        let mut event = self.0.prepare_cached("SELECT calendar, said FROM events WHERE mail = ?").ok()?;
+        let (calendar, said): (_, u8) = event.query_row([mail], |row| Ok((row.get(0)?, row.get(1)?))).ok()?;
+        Some((calendar, *SAID.get(usize::from(said))?))
+    }
+
+    /// Mails since this time whose calendar is still at Gmail.
+    pub(crate) fn absent(&self, since: u32) -> Result<Vec<u32>> {
+        self.0.prepare_cached("SELECT mail FROM events JOIN mails ON id = mail WHERE calendar = '' AND date > ? ORDER BY mail DESC LIMIT 100")?.query_map([since], |row| row.get(0))?.collect()
+    }
+
+    /// The name of the calendar of this mail at Gmail, which may be unknown, if it is not here yet.
+    pub(crate) fn event_at(&self, mail: u32) -> Result<Option<String>> {
+        self.0.prepare_cached("SELECT at FROM events WHERE mail = ? AND calendar = ''")?.query_row([mail], |row| row.get(0)).optional()
+    }
+
+    /// The calendar of this mail came, or its name at Gmail is another one. Without either it has none.
+    pub(crate) fn set_event(&mut self, mail: u32, calendar: &str, at: &str) -> Result<()> {
+        let calendar = Some(calendar).filter(|text| invite::read(text).is_some()).unwrap_or_default();
+        self.step(|step| if calendar.is_empty() && at.is_empty() {
+            step.execute("DELETE FROM events WHERE mail = ?", [mail]).map(|_| ())
+        } else {
+            step.execute("UPDATE events SET calendar = ?, at = ? WHERE mail = ?", params![calendar, at, mail]).map(|_| ())
+        })
+    }
+
+    /// The name is not good any more. The mail itself will say the new one.
+    pub(crate) fn forget_event_at(&mut self, mail: u32) -> Result<()> {
+        self.step(|step| step.execute("UPDATE events SET at = '' WHERE mail = ?", [mail]).map(|_| ()))
+    }
+
+    /// The person answers an invitation, or takes that back.
+    pub fn said(&mut self, mail: u32, said: Said) -> Result<()> {
+        let said = SAID.iter().position(|one| *one == said).unwrap_or(0) as u8;
+        self.step(|step| step.prepare_cached("UPDATE events SET said = ? WHERE mail = ?")?.execute(params![said, mail]).map(|_| ()))
+    }
+
     /// Until when the person waits for an answer to this mail.
     pub fn waits(&self, mail: u32) -> Option<u32> {
         let mut until = self.0.prepare_cached("SELECT until FROM later JOIN mails ON id = mail WHERE mail = ? AND flags & 4096").ok()?;
@@ -476,6 +530,9 @@ pub(crate) fn add(step: &Transaction, new: &mut New) -> Result<bool> {
     if !new.leave.is_empty() {
         step.prepare_cached("INSERT INTO leave VALUES (?, ?)")?.execute(params![m.id, new.leave])?;
     }
+    if new.event != Default::default() {
+        step.prepare_cached("INSERT INTO events (mail, calendar, at) VALUES (?, ?, ?)")?.execute(params![m.id, new.event.0, new.event.1])?;
+    }
     if new.unproven {
         step.prepare_cached("INSERT INTO unproven VALUES (?)")?.execute([m.id])?;
     }
@@ -524,7 +581,7 @@ mod tests {
 
     fn new(gmail: u64, subject: &str, body: &str) -> New {
         let mail = Mail { id: 0, account: 2, thread: u64::MAX - gmail / 2, date: 1000 + (gmail % 100) as u32, flags: INBOX | UNREAD, labels: vec![4, 9] };
-        New { gmail, mail, history: 0, head: Head { subject: subject.into(), from: if gmail < 9 { "Shop <Shop@mail.example>" } else { "" }.into(), ..Head::default() }, body: Some(body.into()), leave: String::new(), unproven: false }
+        New { gmail, mail, history: 0, head: Head { subject: subject.into(), from: if gmail < 9 { "Shop <Shop@mail.example>" } else { "" }.into(), ..Head::default() }, body: Some(body.into()), leave: String::new(), event: Default::default(), unproven: false }
     }
 
     #[test]
@@ -642,7 +699,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("email-older-{}.db", std::process::id()));
         let store = Store::open(&path).unwrap();
         store.0.execute_batch("ALTER TABLE outbox DROP COLUMN wish; ALTER TABLE outbox DROP COLUMN version; ALTER TABLE outbox DROP COLUMN known; ALTER TABLE outbox DROP COLUMN remind; PRAGMA user_version = 1;
-            DROP TABLE later; DROP TABLE leave; DROP TABLE unproven; DROP TABLE wait;
+            DROP TABLE later; DROP TABLE leave; DROP TABLE unproven; DROP TABLE wait; DROP TABLE events;
             INSERT INTO outbox (account, after, marker, raw, thread) VALUES (1, 0, 'old@mail.example', x'41', '');").unwrap();
         drop(store);
         let mut store = Store::open(&path).unwrap();

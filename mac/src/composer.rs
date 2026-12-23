@@ -1086,7 +1086,7 @@ impl Sheet {
         let mut files: Vec<File> = self.files.borrow().iter().filter(|file| file.id.is_empty() || html.contains(&format!("cid:{}", file.id))).cloned().collect();
         files.append(&mut pictures);
         let [to, cc, bcc] = [TO, CC, BCC].map(|n| if self.shown.get()[n] { line(&self.fields[n]) } else { String::new() });
-        let letter = Letter { from: person(name, address), to, cc, bcc, subject: self.subject.stringValue().to_string(), html, files, origin: self.origin.borrow().clone() };
+        let letter = Letter { from: person(name, address), to, cc, bcc, subject: self.subject.stringValue().to_string(), html, files, origin: self.origin.borrow().clone(), calendar: None };
         let marker = self.marker.borrow().clone();
         let raw = letter.raw(&marker, when::now());
         Paper { account: *account, marker, raw, thread: self.thread.get(), old: self.old.get() && !self.written_here.get(), remind: self.remind.get() }

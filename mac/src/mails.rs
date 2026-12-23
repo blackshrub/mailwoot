@@ -21,7 +21,8 @@ use engine::leave::{self, Leave};
 use engine::line::{Line, line};
 use engine::logo::{Logos, Print};
 use engine::names::{picture, shown};
-use engine::compose::Origin;
+use engine::compose::{self, Origin};
+use engine::invite::{self, Guest, Invite, Said, Wants};
 use engine::people::{People, addresses};
 use engine::place::{Folder, first as put_first};
 use engine::query::{Context, marks, search};
@@ -158,6 +159,59 @@ pub struct Letter {
     /// An answer could go to more people than one.
     pub several: bool,
     pub warning: Option<Warning>,
+    pub meeting: Option<Meeting>,
+}
+
+/// A meeting that a mail is about, as its card shows it.
+#[derive(Clone, PartialEq)]
+pub struct Meeting {
+    /// The leaf of the calendar: "Dec" and "26".
+    pub month: String,
+    pub day: String,
+    pub title: String,
+    /// When, where, and who wants what.
+    pub lines: Vec<String>,
+    pub said: Said,
+    /// The person can say whether they come.
+    pub asks: bool,
+    /// It does not take place, or no longer.
+    pub off: bool,
+}
+
+impl Meeting {
+    /// `later` is what mails after this one say about meetings.
+    fn new(invite: &Invite, said: Said, mine: &[&str], later: &[Invite], may: bool) -> Self {
+        let name = |guest: &Guest| if mine.iter().any(|one| one.eq_ignore_ascii_case(&guest.address)) { "You".into() } else if guest.name.is_empty() { guest.address.clone() } else { guest.name.clone() };
+        let (host, now) = (name(&invite.organizer), when::now());
+        let newer = later.iter().find(|one| one.is_same(invite) && matches!(one.wants, Wants::Answer | Wants::Cancel));
+        let off = invite.wants == Wants::Cancel || newer.is_some_and(|one| one.wants == Wants::Cancel);
+        // One that repeats goes on after its first day.
+        let over = invite.end < now && invite.repeats.is_empty();
+        let others = invite.guests.iter().filter(|guest| guest.address != invite.organizer.address && name(guest) != "You").count();
+        let who = match invite.wants {
+            _ if off => if invite.wants == Wants::Cancel { format!("{host} canceled this meeting") } else { "This meeting was canceled in a later mail".into() },
+            Wants::Answer if newer.is_some() => "A later mail changes this invitation".into(),
+            Wants::Answer | Wants::Nothing if over => "This meeting is over".into(),
+            Wants::Answer => match others {
+                0 => format!("{host} invites you"),
+                1 => format!("{host} invites you and one other person"),
+                _ => format!("{host} invites you and {others} others"),
+            },
+            Wants::Report => invite.guests.first().map(|guest| format!("{} {}", name(guest), match guest.said { Said::Yes => "accepted", Said::Maybe => "may come", Said::No => "declined", Said::Nothing => "has not answered yet" })).unwrap_or_default(),
+            _ if invite.organizer.address.is_empty() => String::new(),
+            _ => format!("From {host}"),
+        };
+        let time = if invite.repeats.is_empty() { invite.when() } else { format!("{}. {}", invite.when(), invite.repeats) };
+        let (month, day) = when::leaf(invite.start);
+        let own = invite.me(mine).map(|guest| guest.said).unwrap_or_default();
+        Self {
+            month, day, title: if invite.title.is_empty() { "Meeting".into() } else { invite.title.clone() },
+            lines: [time, invite.place.clone(), who].into_iter().filter(|line| !line.is_empty()).collect(),
+            said: if said == Said::Nothing { own } else { said },
+            asks: may && invite.wants == Wants::Answer && newer.is_none() && !over && !off && !mine.iter().any(|one| one.eq_ignore_ascii_case(&invite.organizer.address)),
+            off,
+        }
+    }
 }
 
 /// Why the sender may be somebody else than it seems.
@@ -516,6 +570,29 @@ impl Mails {
         known.wears(logos, print, &address, &head.subject).filter(|_| !trusted).map(Warning::new)
     }
 
+    /// The names and addresses under which the person writes from this account.
+    fn mine(&self, account: u16) -> Vec<(String, String)> {
+        let own = self.accounts.borrow().iter().find(|own| own.id == account).map(|own| own.address.clone()).unwrap_or_default();
+        settings::with(|settings| [(settings.sender(&own), own.clone())].into_iter().chain(settings.aliases(&own)).collect())
+    }
+
+    /// The invitation in a conversation that the person can answer, with what they have said to it.
+    pub fn asks(&self, mail: u32) -> Option<(u32, Said)> {
+        // Most conversations have no invitation, and then nothing more is read.
+        self.store.conversation(mail).ok()?.iter().any(|(one, _)| self.store.event(one.id).is_some()).then_some(())?;
+        self.talk(mail, false).mails.into_iter().rev().find_map(|letter| letter.meeting.filter(|meeting| meeting.asks).map(|meeting| (letter.id, meeting.said)))
+    }
+
+    /// The mail that tells an organizer whether the person comes, and the account that it leaves from.
+    pub fn reply(&self, mail: u32, said: Said) -> Option<(u16, String, compose::Letter)> {
+        let (invite, account) = (invite::read(&self.store.event(mail)?.0)?, self.store.mail(mail).ok()?.account);
+        let mine = self.mine(account);
+        // The address that was invited answers, or else the one of the account.
+        let (name, address) = mine.iter().find(|own| invite.guests.iter().any(|guest| guest.address.eq_ignore_ascii_case(&own.1))).or(mine.first())?;
+        let name = if name.is_empty() { mine[0].0.as_str() } else { name };
+        Some((account, address.clone(), invite.letter((name, address), said, when::now())))
+    }
+
     /// The conversation of a mail. What lies in Trash or Spam is only in it when the mail itself does, or when `all` of it is wanted.
     pub fn talk(&self, mail: u32, all: bool) -> Talk {
         let (accounts, now) = (self.accounts.borrow(), when::now());
@@ -526,12 +603,27 @@ impl Mails {
         let shown_ones = found.iter().filter(|(one, _)| all || aside(one) == here).count();
         let (images, down) = settings::with(|settings| (settings.autoload_images, settings.newest_first));
         let known = self.known();
+        let events: Vec<_> = found.iter().map(|(one, _)| self.store.event(one.id).and_then(|(calendar, said)| {
+            if calendar.is_empty() {
+                self.tell(Event::Invite(one.id));
+            }
+            Some((one.id, invite::read(&calendar)?, said))
+        })).collect();
         let mut mails: Vec<_> = found.iter().filter(|(one, _)| all || aside(one) == here).map(|(one, head)| {
             let (name, address) = addresses(&head.from).into_iter().next().unwrap_or_default();
             let (letter, disc) = picture(&name, &address);
             let to: Vec<String> = addresses(&head.to).iter().map(|(name, address)| shown(name, address, false, one.account, &accounts)).collect();
             let warning = self.warning(&known, one, &name, &address);
+            let at = events.iter().position(|event| event.as_ref().is_some_and(|event| event.0 == one.id));
+            let meeting = at.and_then(|at| events[at].as_ref().map(|event| (at, event))).map(|(at, (_, invite, said))| {
+                let mine = self.mine(one.account);
+                let mine: Vec<&str> = mine.iter().map(|(_, address)| address.as_str()).collect();
+                let later: Vec<Invite> = events[at + 1..].iter().flatten().map(|event| event.1.clone()).collect();
+                // An answer tells whoever asks that somebody reads here.
+                Meeting::new(invite, *said, &mine, &later, one.flags & (SPAM | TRASH | SENT) == 0 && warning.as_ref().is_none_or(|warning| !warning.strong))
+            });
             Letter {
+                meeting,
                 id: one.id,
                 from: shown(&name, &address, false, one.account, &accounts),
                 address: if name.is_empty() || name.eq_ignore_ascii_case(&address) || one.flags & (SENT | DRAFT) != 0 { String::new() } else { address.clone() },

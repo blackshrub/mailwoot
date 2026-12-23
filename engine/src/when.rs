@@ -98,6 +98,26 @@ pub fn zone(time: u32) -> String {
     unsafe { std::ffi::CStr::from_ptr(name) }.to_string_lossy().into_owned()
 }
 
+/// "14:00".
+pub fn at(time: u32) -> String {
+    let t = local(time);
+    clock(t.tm_hour, t.tm_min, HOW.load(Relaxed))
+}
+
+/// "Friday, December 26", and the year where it is another one.
+pub fn on_which_day(time: u32, now: u32) -> String {
+    let (t, today) = (local(time), local(now));
+    let (week, month, day) = (DAYS[t.tm_wday as usize], MONTHS[t.tm_mon as usize], t.tm_mday);
+    let date = if HOW.load(Relaxed) & 3 == 0 { format!("{week}, {day} {month}") } else { format!("{week}, {month} {day}") };
+    if t.tm_year == today.tm_year { date } else { format!("{date}, {}", t.tm_year + 1900) }
+}
+
+/// The month and the day of a leaf of the calendar: "DEC" would shout, so it is "Dec" and "26".
+pub fn leaf(time: u32) -> (String, String) {
+    let t = local(time);
+    (MONTHS[t.tm_mon as usize][..3].into(), t.tm_mday.to_string())
+}
+
 pub const DAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
 /// By the hands of the clock, also on a day when the clock changes: so many days after today, and minutes after midnight.

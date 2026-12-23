@@ -27,7 +27,9 @@ fn part(raw: &str, files: &mut Vec<Vec<u8>>) -> Value {
     }
     let bytes = STANDARD.decode(body.split_whitespace().collect::<String>()).unwrap_or_else(|_| body.into());
     let how = header(raw, "Content-Disposition");
-    let Some((_, name)) = how.split_once("filename*=UTF-8''") else {
+    // Gmail keeps a calendar apart, also one without a name.
+    let named = how.split_once("filename*=UTF-8''").or((kind == "text/calendar").then_some(("", "")));
+    let Some((_, name)) = named else {
         return json!({ "mimeType": kind, "headers": headers, "body": { "size": bytes.len(), "data": URL_SAFE.encode(bytes) } });
     };
     let mut letters = vec![];

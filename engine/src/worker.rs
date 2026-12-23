@@ -11,12 +11,14 @@ use serde::Deserialize;
 
 use crate::changes::{Action, Undo};
 use crate::google::{Code, Google, Token, form};
+use crate::invite::Said;
 use crate::index::{INBOX, LIST, Mail, SENT, UNREAD};
 use crate::message::{Message, attached, number};
 use crate::outbox::{Post, Written};
 use crate::people::addresses;
 use crate::store::{Account, Store};
 use crate::sync::{Call, Method, News, Reply, Sync};
+use crate::when;
 use crate::words::Words;
 
 pub struct Request {
@@ -66,6 +68,11 @@ pub enum Event {
     Bytes(u32, String, GiveBytes),
     /// The mail as it went over the net.
     Raw(u32, GiveBytes),
+    /// The person looks at an invitation whose calendar is not here yet.
+    Invite(u32),
+    Invited(u32, Reply),
+    /// What the person says to an invitation, for the next time they look at it. The answer itself is a mail like others.
+    Said(u32, Said),
     /// A label of this account: a new one with a name, another name for the one that Gmail calls so, or none any more.
     Label(u16, Option<String>, Option<String>),
     Labelled(u16, Reply),
@@ -187,6 +194,8 @@ pub struct Worker {
     /// Mails that were sent or thrown away since the start. The outbox forgets them, and a late word from their window must not bring one back:
     /// it would go out twice.
     gone: HashSet<(u16, String)>,
+    /// Mails whose calendar was asked for.
+    inviting: HashSet<u32>,
     /// The highest number that an account had which is gone.
     last: u16,
     /// The number of the latest search. Answers to earlier ones count no more.
@@ -261,7 +270,7 @@ fn now() -> i64 {
 impl Worker {
     /// `back` leads to the receiver that `run` gets. Without `google` nothing goes out.
     pub fn new(store: Store, words: Arc<Words>, google: Option<Google>, keys: Keys, around: Around, back: Sender<Event>) -> Result<Self> {
-        let mut this = Self { store, words, fed: 0, google, keys, each: vec![], around, back, online: true, every: FRONT, told: String::new(), undo: None, waiting: BTreeMap::new(), gone: HashSet::new(), search: 0, looking: 0, wondered: 0, doing: Doing::default(), untold: true, counted: (0, u64::MAX), blocked: vec![], quiet: vec![], last: 0 };
+        let mut this = Self { store, words, fed: 0, google, keys, each: vec![], around, back, online: true, every: FRONT, told: String::new(), undo: None, waiting: BTreeMap::new(), gone: HashSet::new(), inviting: HashSet::new(), search: 0, looking: 0, wondered: 0, doing: Doing::default(), untold: true, counted: (0, u64::MAX), blocked: vec![], quiet: vec![], last: 0 };
         if this.words.is_new() {
             this.store.feed_all()?;
         }
@@ -595,6 +604,33 @@ impl Worker {
                 })),
                 Err(_) => give(None),
             },
+            Event::Invite(mail) => {
+                self.inviting.remove(&mail);
+                self.invite(mail)?;
+            }
+            Event::Invited(mail, reply) => {
+                match &reply {
+                    Reply::Answer(200, body) if self.store.event_at(mail)?.is_some_and(|at| at.is_empty()) => {
+                        let (calendar, at) = serde_json::from_slice::<Message>(body).map(|whole| whole.event()).unwrap_or_default();
+                        self.store.set_event(mail, &calendar, &at)?;
+                        if calendar.is_empty() && !at.is_empty() {
+                            self.inviting.remove(&mail);
+                            self.invite(mail)?;
+                        }
+                    }
+                    Reply::Answer(200, body) => self.store.set_event(mail, &String::from_utf8_lossy(&attached(body).unwrap_or_default()), "")?,
+                    // It stays among those that were asked for, so nobody asks again until the person looks at it.
+                    Reply::Answer(400 | 404, _) => self.store.forget_event_at(mail)?,
+                    _ => _ = self.inviting.remove(&mail),
+                }
+                if self.store.event(mail).is_some_and(|event| !event.0.is_empty()) {
+                    self.show_again(mail)?;
+                }
+            }
+            Event::Said(mail, said) => {
+                self.store.said(mail, said)?;
+                self.show_again(mail)?;
+            }
             Event::Label(account, id, name) => {
                 let (method, path) = match (&id, &name) {
                     (None, _) => (Method::Post, "labels".into()),
@@ -695,6 +731,34 @@ impl Worker {
         self.get(account, &path.clone(), Box::new(move |reply| drop(back.send(Event::Found { account, search, before, path, reply }))));
     }
 
+    /// Gmail gives the calendar of an invitation apart from its mail. The ones of the last weeks come before anybody looks.
+    fn invites(&mut self) -> Result<()> {
+        for mail in self.store.absent(when::now().saturating_sub(60 * 86_400))? {
+            if self.inviting.insert(mail) {
+                self.ask_invite(mail)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn invite(&mut self, mail: u32) -> Result<()> {
+        if self.inviting.insert(mail) { self.ask_invite(mail) } else { Ok(()) }
+    }
+
+    fn ask_invite(&self, mail: u32) -> Result<()> {
+        let (Some(at), Ok((account, gmail))) = (self.store.event_at(mail)?, self.store.gmail(mail)) else { return Ok(()) };
+        let path = if at.is_empty() { format!("messages/{gmail:x}?format=full") } else { format!("messages/{gmail:x}/attachments/{at}") };
+        let back = self.back.clone();
+        self.get(account, &path, Box::new(move |reply| drop(back.send(Event::Invited(mail, reply)))));
+        Ok(())
+    }
+
+    /// Something in this mail is new although its flags are not.
+    fn show_again(&self, mail: u32) -> Result<()> {
+        (self.around.tell)(Tell::News(News { changed: vec![self.store.mail(mail)?], ..News::default() }));
+        Ok(())
+    }
+
     /// Reads something at Gmail that has nothing to do with what is kept here.
     fn get(&self, account: u16, path: &str, done: Done) {
         self.call(account, Method::Get, path, None, done);
@@ -759,6 +823,7 @@ impl Worker {
             self.feed()?;
             (self.around.tell)(Tell::News(news));
         }
+        self.invites()?;
         Ok(())
     }
 

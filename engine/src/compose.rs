@@ -42,6 +42,8 @@ pub struct Letter {
     pub html: String,
     pub files: Vec<File>,
     pub origin: Option<Origin>,
+    /// An answer to an invitation, for the organizer's calendar.
+    pub calendar: Option<String>,
 }
 
 impl Origin {
@@ -297,7 +299,11 @@ impl Letter {
             }
         }
         let _ = write!(out, "Content-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n{}--{text}\r\n", base64(plain(&self.html).as_bytes()));
-        let _ = write!(out, "Content-Type: text/html; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n{}--{text}--\r\n", base64(self.html.as_bytes()));
+        let _ = write!(out, "Content-Type: text/html; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n{}--{text}", base64(self.html.as_bytes()));
+        if let Some(calendar) = &self.calendar {
+            let _ = write!(out, "\r\nContent-Type: text/calendar; charset=UTF-8; method=REPLY\r\nContent-Transfer-Encoding: base64\r\n\r\n{}--{text}", base64(calendar.as_bytes()));
+        }
+        out.push_str("--\r\n");
         for (files, mark) in [(&inside, &near), (&beside, &all)] {
             for file in files {
                 let kind = if file.kind.contains('/') { one_line(&file.kind) } else { "application/octet-stream".into() };
