@@ -231,6 +231,8 @@ pub struct Sender {
     /// When the person asked it to stop, or 0, and what came although it had time enough to do so.
     pub left: u32,
     pub still: u32,
+    /// It seems to be a false one. The store cannot know that, so whoever asks fills it in.
+    pub fake: bool,
 }
 
 /// Mails that a search found are fetched after new mail, which has far lower ranks, and before all others.

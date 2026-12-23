@@ -23,10 +23,12 @@ use crate::{measure, reader, settings, with_window};
 enum Good {
     /// Something in our own windows.
     Here(fn() -> bool),
+    /// The same, where servers have to answer first.
+    Late(fn() -> bool),
     /// What Gmail has now, beside what it had before.
     Gmail(fn(&Value, &Value) -> bool),
 }
-use Good::{Gmail, Here};
+use Good::{Gmail, Here, Late};
 
 /// The window that is photographed.
 #[derive(Clone, Copy)]
@@ -120,6 +122,12 @@ fn first_of(words: &'static str) {
     });
 }
 
+/// Presses the main button of the sheet.
+fn answer_first() {
+    // SAFETY: a click by hand comes with nobody too.
+    sheet().and_then(|sheet| sheet.defaultButtonCell()).inspect(|button| unsafe { button.performClick(None) });
+}
+
 /// The button of the open mail that leaves its list.
 fn leaves() -> Option<NSPoint> {
     let mut at = None;
@@ -192,6 +200,17 @@ fn command(letter: &str) {
     }
 }
 
+/// A key without a letter, for whatever has the keys in the main window.
+fn key(code: u16) {
+    with_window(|w| {
+        let none = NSString::new();
+        let event = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+            NSEventType::KeyDown, NSPoint::new(0.0, 0.0), Held::empty(), 0.0, w.window.windowNumber(), None, &none, &none, false, code,
+        );
+        event.inspect(|event| w.window.sendEvent(event));
+    });
+}
+
 pub fn typed(text: &str) {
     if let Some(there) = front().and_then(|window| window.firstResponder()) && there.respondsToSelector(sel!(insertText:)) {
         // SAFETY: it said that it has the method, which takes a string.
@@ -237,7 +256,7 @@ fn sent(all: &Value) -> u64 {
 
 type Step = (&'static str, fn(), Good, Of);
 
-const STEPS: [Step; 75] = [
+const STEPS: [Step; 90] = [
     ("start", || (), Here(|| { let mut any = false; with_window(|w| any = w.list.len() > 10); any }), Main),
     ("a click opens a mail", || click(1, Held::empty()), Here(|| { let mut open = false; with_window(|w| open = reader::open_in(&w.window).is_some()); open }), Main),
     ("a flag with its key", || command("s"), Gmail(|before, now| have(now, "STARRED") != have(before, "STARRED")), Nothing),
@@ -296,10 +315,25 @@ const STEPS: [Step; 75] = [
     ("one of the senders", || choose(""), Here(|| crate::subs::find("Archive").is_some()), Main),
     ("unsubscribe", || choose("Unsubscribe"), Gmail(|before, now| sent(now) > sent(before)), Main),
     ("the mail of a sender that can be left", first_list, Here(|| leaves().is_some()), Main),
-    ("unsubscribe in the mail", || tap_all(leaves()), Gmail(|before, now| { let mut left = false; reader::with_front(|reader| left = reader.paper.has_left()); left && sent(now) > sent(before) }), Main),
+    ("unsubscribe in the mail", || tap_all(leaves()), Late(|| { let mut left = false; reader::with_front(|reader| left = reader.paper.has_left()); left }), Main),
     ("subscriptions again", || with_window(|w| { w.header.search(""); w.places.choose(Place { account: None, folder: Folder::Subscriptions }); }), Here(|| crate::subs::find("Unsubscribe").is_some()), Nothing),
     ("another sender", || choose(""), Here(|| crate::subs::find("Archive").is_some()), Nothing),
     ("clear away", || choose("Archive"), Gmail(|before, now| have(now, "INBOX") < have(before, "INBOX") && have(now, "TRASH") == have(before, "TRASH")), Main),
+    ("everybody again", || with_window(|w| w.header.search("")), Here(|| crate::subs::ring(3).is_some()), Nothing),
+    ("two of them", || { tap_all(crate::subs::ring(0)); tap_all(crate::subs::ring(1)); }, Here(|| crate::subs::picked() == 2 && crate::subs::above("Unsubscribe").is_some()), Main),
+    ("a range of them", || crate::subs::ring(3).into_iter().for_each(|at| tap(at, Held::Shift)), Here(|| crate::subs::picked() == 4), Nothing),
+    ("nobody", || key(53), Here(|| crate::subs::picked() == 0), Main),
+    ("all with the keys", || command("a"), Here(|| crate::subs::picked() > 4 && crate::subs::above("Deselect All").is_some()), Main),
+    ("unsubscribe from all", || tap_all(crate::subs::above("Unsubscribe")), Here(|| sheet().is_some()), Front),
+    ("they are asked", answer_first, Here(|| crate::subs::above("Unsubscribed").is_some() && sheet().is_none()), Main),
+    ("what came of it", || {}, Late(|| crate::subs::above("Done").is_some()), Main),
+    ("who needs the person", || tap_all(crate::subs::above("Needs You")), Here(|| crate::subs::find("Open Page").is_some()), Main),
+    ("block instead", || choose("Block"), Here(|| sheet().is_some()), Front),
+    ("it is blocked", answer_first, Here(|| crate::subs::find("Unblock").is_some()), Main),
+    ("who was left", || tap_all(crate::subs::above("Unsubscribed")), Here(|| crate::subs::ring(1).is_some()), Main),
+    ("who is blocked", || tap_all(crate::subs::above("Blocked")), Here(|| crate::subs::find("Unblock").is_some()), Main),
+    ("not blocked any more", || choose("Unblock"), Here(|| crate::subs::find("Unblock").is_none()), Main),
+    ("the ones that nobody reads", || tap_all(crate::subs::above("Never Read")), Here(crate::subs::is_shown), Main),
     ("the Inbox again", || with_window(|w| { w.header.search(""); w.places.choose(START); }), Here(|| crate::subs::find("").is_none()), Nothing),
     ("a rule for this sender", || { click(6, Held::empty()); crate::deed::run(Deed::Rule, &mails()); }, Here(|| other() && rule(|rule| !rule.from.is_empty() && !rule.on)), Front),
     ("what the rule does", || { prefs::press_on_page("Mark it as read"); prefs::press_on_page("Flag it"); }, Here(|| rule(|rule| rule.read && rule.flag)), Nothing),
@@ -395,10 +429,10 @@ pub fn start(folder: String) {
             let since = Instant::now();
             there(act);
             let mut fine = false;
-            while !fine && since.elapsed() < Duration::from_secs(if matches!(good, Gmail(_)) { 14 } else { 4 }) {
+            while !fine && since.elapsed() < Duration::from_secs(if matches!(good, Here(_)) { 4 } else { 14 }) {
                 std::thread::sleep(Duration::from_millis(60));
                 fine = match good {
-                    Here(good) => there(good),
+                    Here(good) | Late(good) => there(good),
                     Gmail(good) => told(&at).is_some_and(|now| good(&before, &now)),
                 };
             }

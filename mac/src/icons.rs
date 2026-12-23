@@ -95,4 +95,5 @@ icons! {
     templates "preference-templates" "doc.on.doc"  snooze "preference-snoozeoptions" "moon.zzz"  schedule "send-later" "calendar.badge.clock"
     refresh "refresh" "arrow.clockwise"  compose "pencil" "square.and.pencil"  sidebar "square" "sidebar.left"
     blocked "preference-blockedsenders" "hand.raised"  rules "preference-customizeactions" "line.3.horizontal.decrease.circle"  inboxes "inbox" "tray.2"  lists "email" "newspaper"  person "preference-accounts" "person.crop.circle"
+    ring "ring" "circle"  ring_full "ring-full" "checkmark.circle.fill"  ring_some "ring-some" "minus.circle.fill"
 }

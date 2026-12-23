@@ -154,8 +154,15 @@ fn leaving(how: Leaving) -> &'static str {
     match how {
         Leaving::No => "Unsubscribe",
         Leaving::Now => "Unsubscribing\u{2026}",
+        Leaving::Page(false) => "Open Their Page",
+        Leaving::Page(true) => "Mark as Unsubscribed",
         Leaving::Done => "Unsubscribed",
     }
+}
+
+/// Whether the person can press it.
+fn is_open(how: Leaving) -> bool {
+    matches!(how, Leaving::No | Leaving::Page(_))
 }
 
 fn reminder(when: &str) -> String {
@@ -723,13 +730,17 @@ impl Paper {
 
     /// The person leaves a list, or has left it: the mails of that sender say so.
     pub fn leaves(&self) {
+        let mut other = false;
         crate::with_mails(|mails| {
             for part in self.ivars().parts.borrow_mut().iter_mut().filter(|part| part.letter.list.is_some()) {
-                part.letter.list = Some(mails.left(part.letter.id));
+                let now = Some(mails.left(part.letter.id));
+                other |= std::mem::replace(&mut part.letter.list, now) != now;
             }
         });
-        self.place(false);
-        self.setNeedsDisplay(true);
+        if other {
+            self.place(false);
+            self.setNeedsDisplay(true);
+        }
     }
 
     /// Whether these are the mails that are on the paper already.
@@ -870,7 +881,7 @@ impl Paper {
                     press.extend(corner.images.map(|area| (area, Press::Images(id))));
                     press.extend(corner.block.map(|area| (area, Press::Block(id))));
                     // While it goes on, and once it is done, the words are no button.
-                    press.extend(corner.leave.filter(|_| part.letter.list == Some(Leaving::No)).map(|area| (area, Press::Leave(id))));
+                    press.extend(corner.leave.filter(|_| part.letter.list.is_some_and(is_open)).map(|area| (area, Press::Leave(id))));
                     let room = room_for_names(t, part, wide);
                     let long = t.note.width(&part.letter.to);
                     part.head = HEAD;
@@ -1358,14 +1369,14 @@ impl Paper {
                 let corner = corner(t, part, wide, y);
                 let code = letter.code.as_deref().map(copy).unwrap_or_default();
                 let waits = letter.waits.as_deref().map(reminder).unwrap_or_default();
-                for (area, words, wanted) in [(corner.code, &*code, Press::Code(letter.id)), (corner.waits, &waits, Press::Unremind(letter.id)), (corner.images, "Load Images", Press::Images(letter.id)), (corner.block, "Block", Press::Block(letter.id)), (corner.leave, "Unsubscribe", Press::Leave(letter.id))] {
+                for (area, words, wanted) in [(corner.code, &*code, Press::Code(letter.id)), (corner.waits, &waits, Press::Unremind(letter.id)), (corner.images, "Load Images", Press::Images(letter.id)), (corner.block, "Block", Press::Block(letter.id)), (corner.leave, leaving(letter.list.unwrap_or(Leaving::No)), Press::Leave(letter.id))] {
                     if let (Some(area), Some(n)) = (area, place(wanted)) {
                         pen.round(area, 14.0, &t.field);
                         state.touch.draw(pen, t, n, area, 14.0);
                         pen.text(&t.label, &t.accent, words, area.origin.x + 13.0, area.origin.y, area.size.height, area.size.width);
                     }
                 }
-                if let (Some(area), Some(how)) = (corner.leave, letter.list.filter(|how| *how != Leaving::No)) {
+                if let (Some(area), Some(how)) = (corner.leave, letter.list.filter(|how| !is_open(*how))) {
                     pen.text(&t.label, &t.faint, leaving(how), area.origin.x + 13.0, area.origin.y, area.size.height, area.size.width);
                 }
                 if let Some(warning) = &letter.warning {

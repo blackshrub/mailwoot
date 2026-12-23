@@ -17,7 +17,7 @@ use engine::first;
 use engine::google::Google;
 use engine::heights::Heights;
 use engine::index::{BACK, DRAFT, INBOX, Mail, PINNED, Row, SENT, SPAM, TRASH, UNREAD, place_of};
-use engine::leave::{self, Leave};
+use engine::leave::{self, Leave, Stage};
 use engine::line::{Line, line};
 use engine::logo::{Logos, Print};
 use engine::names::{picture, shown};
@@ -57,8 +57,9 @@ pub enum Ask {
     List { number: u64, place: Place, text: String },
     /// The numbers in the sidebar, with those of the folders of the open account.
     Counts { open: Option<u16> },
-    /// From now on it matters who writes through a list, until nothing comes with this. It names who was asked to stop, by which account and when.
-    Senders(Option<Vec<(String, u16, u32)>>),
+    /// From now on it matters who writes through a list, until nothing comes with this. It names who was asked to stop, by which account and when,
+    /// and whom the person trusts.
+    Senders(Option<(Vec<(String, u16, u32)>, Vec<String>)>),
     /// The single mails that fit this search in one account or in all, for whoever wants to know it.
     Fits(String, Option<u16>, Box<dyn FnOnce(Vec<u32>) + Send>),
     /// Everything unread in a place was read.
@@ -184,6 +185,8 @@ pub enum Missing {
 pub enum Leaving {
     No,
     Now,
+    /// Only the person can do the rest, on a page of the sender. With `true` it has been opened.
+    Page(bool),
     Done,
 }
 
@@ -426,8 +429,11 @@ impl Mails {
     /// How far leaving is with whoever wrote this mail, for the address that it came to. A sender who still writes long after that can be told again.
     fn leaving(&self, address: &str, account: u16, date: u32) -> Leaving {
         let who = address.to_lowercase();
-        if crate::deed::is_leaving(&who, Some(account)) {
-            return Leaving::Now;
+        match crate::leaving::stage(&who, Some(account)) {
+            Some(Stage::Waits | Stage::Asks | Stage::Reads) => return Leaving::Now,
+            Some(Stage::Page(_, opened)) => return Leaving::Page(opened),
+            Some(Stage::Left(_)) => return Leaving::Done,
+            Some(Stage::Failed(_)) | None => {}
         }
         let own = self.accounts.borrow().iter().find(|own| own.id == account).map(|own| own.address.clone()).unwrap_or_default();
         if settings::with(|settings| settings.left.iter().any(|(one, to, when)| *one == who && *to == own && date <= when.saturating_add(PATIENCE))) { Leaving::Done } else { Leaving::No }
@@ -470,9 +476,12 @@ impl Mails {
 
     /// Whether the window shows who writes through a list. Then the answer comes now, and again after every change.
     pub fn watch_senders(&self, on: bool) {
+        if on {
+            self.known();
+        }
         let accounts = self.accounts.borrow();
         let left = |(who, own, when): &(String, String, u32)| Some((who.clone(), accounts.iter().find(|one| one.address.eq_ignore_ascii_case(own))?.id, *when));
-        self.send(Ask::Senders(on.then(|| settings::with(|settings| settings.left.iter().filter_map(left).collect()))));
+        self.send(Ask::Senders(on.then(|| settings::with(|settings| (settings.left.iter().filter_map(left).collect(), settings.trusted.clone())))));
     }
 
     /// The mails that a rule would find among those that are here.
@@ -585,18 +594,7 @@ impl Mails {
     }
 
     fn warning(&self, known: &Known, mail: &Mail, name: &str, address: &str) -> Option<Warning> {
-        if mail.flags & (SENT | DRAFT) != 0 {
-            return None;
-        }
-        let failed = self.store.is_unproven(mail.id);
-        // Its owner is known, and still somebody else could write in its name.
-        let trusted = settings::with(|settings| settings.trusted.iter().any(|one| one.eq_ignore_ascii_case(address)));
-        let doubt = match known.doubt(if trusted { "" } else { name }, address, failed) {
-            // What the text shows weighs more than an address that could not be confirmed.
-            None | Some(Doubt::Private { .. }) if !trusted && known.is_stranger(address) => known.shows(&self.body(mail.id), address).or_else(|| known.doubt(name, address, failed)),
-            doubt => doubt,
-        };
-        doubt.map(Warning::new).filter(|warning| !trusted || !warning.excused)
+        odd(&self.store, known, settings::with(|settings| settings.trusted.iter().any(|one| one.eq_ignore_ascii_case(address))), mail, name, address)
     }
 
     /// A mail shows this picture first. From those that the person knows the app learns their logo, and with a stranger it looks whose it is.
@@ -861,7 +859,7 @@ fn work(dir: &Path, asked: &Receiver<Ask>, answer: &Sender<Answer>, gmail: Gmail
                     (list, number, place, text) = (true, n, p, t);
                 }
                 Ask::Counts { open: account } => (counts, open) = (true, account),
-                Ask::Senders(left) => (senders, watched) = (true, left.map(|left| count_senders(dir, left, answer.clone()))),
+                Ask::Senders(left) => (senders, watched) = (true, left.map(|(left, trusted)| count_senders(dir, left, trusted, answer.clone()))),
                 Ask::Fits(text, account, give) => {
                     let now = when::now();
                     give(query::mails(&text, &index, open_words(&mut words, dir)?, &Context { now, offset: when::offset(now), account, place: &|_| None }));
@@ -987,28 +985,59 @@ fn work(dir: &Path, asked: &Receiver<Ask>, answer: &Sender<Answer>, gmail: Gmail
     }
 }
 
+/// What is odd about the sender of a mail. The owner of a trusted address is known, and still somebody else could write in its name.
+fn odd(store: &Store, known: &Known, trusted: bool, mail: &Mail, name: &str, address: &str) -> Option<Warning> {
+    if mail.flags & (SENT | DRAFT) != 0 {
+        return None;
+    }
+    let failed = store.is_unproven(mail.id);
+    let doubt = match known.doubt(if trusted { "" } else { name }, address, failed) {
+        // What the text shows weighs more than an address that could not be confirmed.
+        None | Some(Doubt::Private { .. }) if !trusted && known.is_stranger(address) => {
+            let body = store.body(mail.id).ok().flatten().unwrap_or_default();
+            known.shows(&body, address).or_else(|| known.doubt(name, address, failed))
+        }
+        doubt => doubt,
+    };
+    doubt.map(Warning::new).filter(|warning| !trusted || !warning.excused)
+}
+
 /// Counts who writes through a list, once for every word that comes, until its other end is gone. In a large store that takes a tenth of a
 /// second, the next click must not wait for it, and while mail pours in it takes no more than a third of one processor.
-fn count_senders(dir: &Path, left: Vec<(String, u16, u32)>, answer: Sender<Answer>) -> Sender<()> {
+fn count_senders(dir: &Path, left: Vec<(String, u16, u32)>, trusted: Vec<String>, answer: Sender<Answer>) -> Sender<()> {
     let ((tell, told), file) = (channel(), dir.join("mail.db"));
     std::thread::spawn(move || {
         haste(Haste::Later);
         let Ok(store) = Store::open(&file) else { return };
-        let mut more = told.recv().is_ok();
+        let (mut more, mut fakes, mut tries) = (told.recv().is_ok(), HashMap::<u32, bool>::new(), 0);
         while more {
             _ = told.try_iter().count();
             let since = Instant::now();
             let senders = store.senders(when::now().saturating_sub(90 * 86_400), &left);
+            let known = KNOWN.read().unwrap_or_else(|broken| broken.into_inner()).clone().map(|(_, known)| known);
             let next = told.try_recv();
             // Another one with a newer list of who was left may be at work already.
             if matches!(next, Err(TryRecvError::Disconnected)) {
                 return;
             }
-            if let Ok(senders) = senders {
+            if let Ok(mut senders) = senders {
+                if let Some(known) = &known {
+                    for one in senders.iter_mut().filter(|one| !one.newest.is_empty()) {
+                        let trusts = trusted.iter().any(|own| own.eq_ignore_ascii_case(&one.address));
+                        let is_fake = |mail: &u32| *fakes.entry(*mail).or_insert_with(|| store.mail(*mail).is_ok_and(|mail| odd(&store, known, trusts, &mail, &one.name, &one.address).is_some_and(|warning| warning.strong)));
+                        one.fake = one.newest.iter().any(is_fake);
+                    }
+                }
                 _ = answer.send(Answer::Senders(senders));
                 tell_window();
             }
             std::thread::sleep(since.elapsed() * 2);
+            // Who the person knows is still being read, and before that nobody seems false.
+            if known.is_none() && tries < 20 {
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(200));
+                continue;
+            }
             more = next.is_ok() || told.recv().is_ok();
         }
     });

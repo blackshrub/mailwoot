@@ -1,13 +1,14 @@
 //! Everything that can be done with conversations. The menu bar, the menu under the right button, the keys, the buttons on a row and the ones
 //! over the reader all come here, so each of them says the same words and does the same thing.
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 use engine::changes::Action;
 use engine::compose::is_address;
 use engine::index::{FLAGGED, INBOX, PINNED, SPAM, TRASH, UNREAD, WAITS};
 use engine::invite::Said;
-use engine::leave::{self, Leave};
+use engine::leave::Stage;
 use engine::when;
 use engine::worker::{Event, Paper};
 use objc2::rc::Retained;
@@ -20,7 +21,7 @@ use crate::composer::{self, Start};
 use crate::mails::Missing;
 use crate::draw::themed;
 use crate::settings;
-use crate::{glass, header, moment, picker, reader, toast, with_mails, with_window};
+use crate::{glass, header, leaving, moment, picker, reader, toast, with_mails, with_window};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Deed {
@@ -75,7 +76,7 @@ impl Deed {
 
     /// Works for one conversation and not for several.
     fn single(self) -> bool {
-        !matches!(self, Archive | Trash | Spam | Read | Flag | Pin | Snooze | Move | Labels)
+        !matches!(self, Archive | Trash | Spam | Read | Flag | Pin | Snooze | Move | Labels | Block | Leave)
     }
 
     /// Its words for conversations of which any or all have these flags.
@@ -187,7 +188,7 @@ impl Deed {
             Move => account.is_some(),
             Leave => {
                 let mut list = false;
-                with_mails(|all| list = !all.leave(mails[0]).is_empty());
+                with_mails(|all| list = mails.iter().take(MANY).any(|mail| !all.leave(*mail).is_empty()));
                 list
             }
             _ => true,
@@ -366,9 +367,9 @@ pub fn run(deed: Deed, mails: &[u32]) {
                 answer(mail, match deed { Accept => Said::Yes, Maybe => Said::Maybe, _ => Said::No });
             }
         }
-        Block => block(first),
+        Block => block_senders(mails),
         Rule => rule_from(first),
-        Leave => leave(first),
+        Leave => leave_senders(mails),
         Print => if has_text(&talk_of(first), move || crate::print::paper(first)) { crate::print::paper(first) },
         Pdf => if has_text(&talk_of(first), move || crate::print::pdf(first)) { crate::print::pdf(first) },
         Original => crate::source::open(first),
@@ -384,6 +385,9 @@ pub fn run(deed: Deed, mails: &[u32]) {
         }
     }
 }
+
+/// Of a longer choice no more mails than these are looked at to know whether a command fits.
+const MANY: usize = 300;
 
 /// Anybody can have an address there, so blocking all of it would hit people that the person knows.
 const SHARED: [&str; 14] = [
@@ -401,6 +405,23 @@ pub fn block(mail: u32) {
     }
     let text = "New mail from there goes to Trash without a notification. You can take this back in Settings, under Blocked Senders.";
     crate::ask(&format!("Block {address}?"), text, &buttons, move |n| block_these(vec![if n == 0 { address.clone() } else { format!("@{domain}") }]));
+}
+
+/// Whoever wrote these mails.
+fn block_senders(mails: &[u32]) {
+    let mut who: Vec<(u32, String)> = vec![];
+    with_mails(|all| for mail in mails {
+        if let Some((_, address)) = all.sender(*mail).filter(|(_, address)| is_address(address) && !all.is_mine(*mail)) && !who.iter().any(|(_, one)| *one == address) {
+            who.push((*mail, address));
+        }
+    });
+    if let [(mail, _)] = who[..] { block(mail) } else if who.is_empty() { mails.iter().take(1).for_each(|mail| block(*mail)) } else { block_all(who.into_iter().map(|(_, address)| address).collect()) }
+}
+
+/// Several senders at once, by their addresses.
+pub fn block_all(who: Vec<String>) {
+    let text = "New mail from them goes to Trash without a notification. You can take this back in Settings, under Blocked Senders.";
+    crate::ask(&format!("Block {}?", leaving::many(who.len())), text, &["Block".into()], move |_| block_these(who.clone()));
 }
 
 pub fn block_these(who: Vec<String>) {
@@ -456,22 +477,23 @@ fn tell_quiet() {
     crate::subs::renew();
 }
 
-/// What this sender sends to a list counts as read from now on, and so do these mails, which are all that nobody read. Every mail stays where
-/// it is.
-pub fn auto_read(address: &str, name: &str, unread: Vec<u32>) {
-    settings::change(|settings| settings.quiet.push(address.into()));
+/// What these senders, each with its name, send to a list counts as read from now on, and so do these mails, which are all that nobody read.
+/// Every mail stays where it is.
+pub fn auto_read(who: Vec<(String, String)>, unread: Vec<u32>) {
+    let from = if let [(_, name)] = &who[..] { name.clone() } else { leaving::many(who.len()) };
+    let who: Vec<String> = who.into_iter().map(|(address, _)| address).collect();
+    settings::change(|settings| settings.quiet.extend(who.iter().cloned()));
     tell_quiet();
     let said = match unread.len() {
-        0 => format!("New mail from {name} comes in as read"),
-        n => format!("Marked {} from {name} as read. New mail comes in as read.", many(n)),
+        0 => format!("New mail from {from} comes in as read"),
+        n => format!("Marked {} from {from} as read. New mail comes in as read.", many(n)),
     };
     if !unread.is_empty() {
         let all = unread.clone();
         with_mails(|mails| mails.tell(Event::Act(all, Action::Read)));
     }
-    let who = address.to_string();
     let back = move || {
-        settings::change(|settings| settings.quiet.retain(|one| *one != who));
+        settings::change(|settings| settings.quiet.retain(|one| !who.contains(one)));
         tell_quiet();
         if !unread.is_empty() {
             with_mails(|mails| mails.tell(Event::Act(unread.clone(), Action::Unread)));
@@ -481,56 +503,16 @@ pub fn auto_read(address: &str, name: &str, unread: Vec<u32>) {
 }
 
 /// Their mail counts as unread again when it comes in.
-pub fn count_again(address: &str, name: &str) {
-    settings::change(|settings| settings.quiet.retain(|one| one != address));
+pub fn count_again(who: Vec<(String, String)>) {
+    settings::change(|settings| settings.quiet.retain(|one| !who.iter().any(|(address, _)| address == one)));
     tell_quiet();
-    toast::show(&format!("New mail from {name} comes in as unread again"), None, 5.0);
-}
-
-/// Keeps that this sender was asked to stop, so that the person can see whether they did, and offers to clear away what they sent.
-fn has_left(mail: u32, said: &str, name: &str) {
-    let mut both = None;
-    with_mails(|mails| {
-        let own = mails.about(mail).and_then(|(account, ..)| mails.accounts.borrow().iter().find(|own| own.id == account).map(|own| own.address.clone()));
-        both = mails.sender(mail).map(|(_, address)| address.to_lowercase()).zip(own);
-    });
-    let Some((who, own)) = both else { return toast::show(said, None, 5.0) };
-    // The page knows what lies in the Inbox until it is told that the sender was left.
-    let inbox = crate::subs::inbox(&who);
-    settings::change(|settings| {
-        settings.left.retain(|(one, account, _)| (one, account) != (&who, &own));
-        settings.left.push((who, own, when::now()));
-    });
-    crate::subs::renew();
-    if inbox.is_empty() {
-        return toast::show(said, None, 5.0);
-    }
-    let name = name.to_string();
-    toast::show(&format!("{said}. {} still in your Inbox.", if inbox.len() == 1 { "One message is".into() } else { format!("{} messages are", inbox.len()) }), Some(("Archive", Box::new(move || crate::subs::clean(&name, &inbox)))), 10.0);
+    let from = if let [(_, name)] = &who[..] { name.clone() } else { leaving::many(who.len()) };
+    toast::show(&format!("New mail from {from} comes in as unread again"), None, 5.0);
 }
 
 thread_local! {
     /// The answer to an invitation that has not left yet: the invitation, the account, the mail, and when it leaves.
     static ANSWERED: RefCell<Option<(u32, u16, String, Instant)>> = const { RefCell::new(None) };
-    /// The senders that are being told that the person leaves, with the account that leaves, and have not answered yet.
-    static LEAVING: RefCell<Vec<(String, u16)>> = const { RefCell::new(vec![]) };
-}
-
-/// Whether this account is leaving this sender, or any account is.
-pub fn is_leaving(address: &str, account: Option<u16>) -> bool {
-    LEAVING.with_borrow(|all| all.iter().any(|(one, own)| one == address && account.is_none_or(|account| account == *own)))
-}
-
-/// The buttons say how far it is, where the person has just pressed.
-fn show_leaving(who: &(String, u16), on: bool) {
-    LEAVING.with_borrow_mut(|all| {
-        all.retain(|one| one != who);
-        if on {
-            all.push(who.clone());
-        }
-    });
-    reader::all().iter().for_each(|reader| reader.paper.leaves());
-    crate::subs::renew();
 }
 
 /// Shows and keeps what the person says to an invitation.
@@ -565,69 +547,55 @@ fn take_answer_back(mail: u32) {
     }
 }
 
-/// Tells the sender in the way that their mail asks for, so the mail stops for every program and not only for this one.
-pub fn leave(mail: u32) {
-    let (mut ways, mut name, mut address, mut account) = (vec![], String::new(), String::new(), 0);
-    with_mails(|mails| {
-        ways = mails.leave(mail);
-        (name, address) = mails.sender(mail).unwrap_or_default();
-        account = mails.about(mail).map(|(account, ..)| account).unwrap_or_default();
+/// A sender that seems to be a false one must not learn that somebody reads its mail, so blocking comes first.
+pub fn ask_fake(name: &str, mail: u32, mails: Vec<u32>) {
+    let text = "Unsubscribing would tell them that somebody reads this address. Blocking tells them nothing.";
+    crate::ask(&format!("{name} may be a fake sender"), text, &["Block\u{2026}".into(), "Unsubscribe Anyway".into()], move |n| {
+        let mails = mails.clone();
+        // The first question has to be gone before the next one can come.
+        dispatch2::DispatchQueue::main().exec_async(move || if n == 0 { block(mail) } else { leaving::start(&mails) });
     });
-    let who = (address.to_lowercase(), account);
-    if is_leaving(&who.0, Some(account)) {
-        return;
-    }
-    leave_by(ways, mail, if name.is_empty() { address } else { name }, who);
 }
 
-/// The first of these ways. When the sender does not take it, the next one follows by itself.
-fn leave_by(mut ways: Vec<Leave>, mail: u32, name: String, who: (String, u16)) {
-    if ways.is_empty() {
-        show_leaving(&who, false);
-        let text = if crate::is_offline() { "This Mac is offline. Try again when it is online.".into() } else { format!("{name} did not accept the wish to unsubscribe. Try again later, or block the sender.") };
-        return crate::say("You are still subscribed", &text, None);
+/// Leaves the list of every one of these mails that came through one, each sender once for each account.
+fn leave_senders(mails: &[u32]) {
+    let (mut ones, mut fakes): (Vec<(u32, String, u16)>, Vec<String>) = (vec![], vec![]);
+    with_mails(|all| for mail in mails.iter().filter(|mail| !all.leave(**mail).is_empty()) {
+        let (Some((_, address)), Some((account, ..))) = (all.sender(*mail), all.about(*mail)) else { continue };
+        let who = address.to_lowercase();
+        if fakes.contains(&who) || ones.iter().any(|(_, one, own)| *one == who && *own == account) {
+            continue;
+        }
+        if mails.len() > 1 && all.is_fake(*mail) { fakes.push(who) } else { ones.push((*mail, who, account)) }
+    });
+    let senders: HashSet<&String> = ones.iter().map(|(_, who, _)| who).collect();
+    let mails: Vec<u32> = ones.iter().map(|(mail, ..)| *mail).collect();
+    match (&mails[..], fakes.len()) {
+        // One is not asked about, unless it seems to be a false one.
+        ([mail], 0) => leave(*mail),
+        ([], 0) => {}
+        ([], _) => crate::ask("These senders look fake", "Unsubscribing would tell them that somebody reads this address. Blocking tells them nothing.", &["Block\u{2026}".into()], move |_| {
+            let fakes = fakes.clone();
+            // The first question has to be gone before the next one can come.
+            dispatch2::DispatchQueue::main().exec_async(move || block_all(fakes));
+        }),
+        (_, count) => leaving::ask_first(senders.len(), count, move || leaving::start(&mails)),
     }
-    match ways.remove(0) {
-        Leave::Call(url) => {
-            show_leaving(&who, true);
-            toast::show(&format!("Unsubscribing from {name}\u{2026}"), None, 10.0);
-            let done = move |took: bool| {
-                dispatch2::DispatchQueue::main().exec_async(move || {
-                    if took {
-                        has_left(mail, &format!("Unsubscribed from {name}"), &name);
-                        show_leaving(&who, false);
-                    } else {
-                        toast::hide();
-                        leave_by(ways, mail, name, who);
-                    }
-                });
-            };
-            with_mails(|mails| mails.tell(Event::Leave(url, Box::new(done))));
-        }
-        Leave::Mail { to, subject, text } => {
-            let mut asked = false;
-            with_mails(|mails| {
-                let Some((account, ..)) = mails.about(mail) else { return };
-                let own = mails.accounts.borrow().iter().find(|own| own.id == account).map(|own| own.address.clone()).unwrap_or_default();
-                let marker = composer::marker(&own);
-                let letter = leave::letter(own, to, subject, &text);
-                let raw = letter.raw(&marker, when::now());
-                mails.tell(Event::Write(Paper { account, marker, raw, thread: None, old: false, remind: 0 }, Some(i64::from(when::now()) * 1000)));
-                asked = true;
-            });
-            if !asked {
-                return leave_by(ways, mail, name, who);
-            }
-            has_left(mail, &format!("Asked {name} by mail to take you off the list"), &name);
-            show_leaving(&who, false);
-        }
-        Leave::Page(url) => {
-            show_leaving(&who, false);
-            if !crate::is_offline() && crate::paper::open_page(&url) {
-                toast::show("Finish on the page that opened in your browser", None, 5.0);
-            } else {
-                leave_by(ways, mail, name, who);
-            }
-        }
+}
+
+/// The button of a mail that leaves its list, whatever it says at the moment.
+pub fn leave(mail: u32) {
+    let (mut who, mut name, mut account, mut fake) = (String::new(), String::new(), None, false);
+    with_mails(|mails| {
+        let (said, address) = mails.sender(mail).unwrap_or_default();
+        name = if said.is_empty() { address.clone() } else { said };
+        (who, account, fake) = (address.to_lowercase(), mails.about(mail).map(|(account, ..)| account), mails.is_fake(mail));
+    });
+    match leaving::stage(&who, account) {
+        Some(Stage::Page(_, true)) => leaving::finish(&who, account),
+        Some(Stage::Page(_, false)) => leaving::open(&who, account),
+        Some(Stage::Waits | Stage::Asks | Stage::Reads) => {}
+        _ if fake => ask_fake(&name, mail, vec![mail]),
+        _ => leaving::start(&[mail]),
     }
 }

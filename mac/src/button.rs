@@ -6,9 +6,9 @@ use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_se
 use objc2_app_kit::{NSEvent, NSView};
 use objc2_foundation::{NSPoint, NSRect, NSString};
 
-use crate::draw::{Pen, rect, themed};
+use crate::draw::{Font, Pen, Theme, rect, themed};
 use crate::icons::{Icon, Icons};
-use crate::touch::{Touch, fade};
+use crate::touch::{Touch, come, fade};
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Style {
@@ -29,7 +29,7 @@ pub enum Style {
 pub type Pick = fn(&Icons) -> &Icon;
 
 pub struct State {
-    icon: Option<(Pick, f64)>,
+    icon: Cell<Option<(Pick, f64)>>,
     text: RefCell<String>,
     style: Style,
     act: Box<dyn Fn()>,
@@ -140,7 +140,7 @@ define_class!(
 impl Button {
     #[expect(clippy::too_many_arguments)]
     pub fn new(mtm: MainThreadMarker, frame: NSRect, icon: Option<(Pick, f64)>, text: &str, hint: &str, style: Style, menu: bool, act: impl Fn() + 'static) -> Retained<Self> {
-        let state = State { icon, text: RefCell::new(text.into()), style, act: Box::new(act), touch: Touch::default(), on: Cell::new(false), off: Cell::new(false), menu };
+        let state = State { icon: Cell::new(icon), text: RefCell::new(text.into()), style, act: Box::new(act), touch: Touch::default(), on: Cell::new(false), off: Cell::new(false), menu };
         // SAFETY: the usual way to make a view.
         let this: Retained<Self> = unsafe { msg_send![super(Self::alloc(mtm).set_ivars(state)), initWithFrame: frame] };
         this.setWantsLayer(true);
@@ -175,6 +175,39 @@ impl Button {
         }
     }
 
+    /// Shows another icon of the same size.
+    pub fn shows(&self, icon: Pick) {
+        let state = self.ivars();
+        if let Some((old, size)) = state.icon.get() && !std::ptr::fn_addr_eq(old, icon) {
+            state.icon.set(Some((icon, size)));
+            fade(self);
+        }
+    }
+
+    pub fn words(&self) -> String {
+        self.ivars().text.borrow().clone()
+    }
+
+    fn font<'a>(&self, t: &'a Theme) -> &'a Font {
+        if matches!(self.ivars().style, Style::Main | Style::Full) { &t.answer } else { &t.side }
+    }
+
+    /// So much room its icon and words take, with the usual air beside them.
+    pub fn room(&self) -> f64 {
+        let words = themed(|t| self.font(t).width(&self.words()));
+        (words + 28.0 + self.ivars().icon.get().map_or(0.0, |(_, size)| size + 8.0)).ceil()
+    }
+
+    /// Comes or goes. What stands there already stays as it is.
+    pub fn is_there(&self, there: bool) {
+        if self.isHidden() == there {
+            self.setHidden(!there);
+            if there {
+                come(self);
+            }
+        }
+    }
+
     fn paint(&self, pen: &Pen) {
         let (state, area) = (self.ivars(), self.bounds());
         let (wide, high) = (area.size.width, area.size.height);
@@ -202,14 +235,14 @@ impl Button {
                 Style::Quiet => &t.grey,
             };
             let text = state.text.borrow();
-            let font = if matches!(state.style, Style::Main | Style::Full) { &t.answer } else { &t.side };
+            let font = self.font(t);
             let words = if text.is_empty() { 0.0 } else { font.width(&text) };
             let shows = state.menu && state.style != Style::Bar;
             let arrow = if shows { 12.0 } else { 0.0 };
-            let size = state.icon.map_or(0.0, |(_, size)| size);
+            let size = state.icon.get().map_or(0.0, |(_, size)| size);
             let gap = if size > 0.0 && words > 0.0 { 8.0 } else { 0.0 };
             let mut x = ((wide - size - gap - words - arrow) / 2.0).max(4.0);
-            if let Some((icon, size)) = state.icon {
+            if let Some((icon, size)) = state.icon.get() {
                 pen.icon(icon(&t.icons), x, (high - size) / 2.0, size, color);
                 x += size + gap;
             }

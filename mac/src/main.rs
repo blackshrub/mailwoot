@@ -1,6 +1,7 @@
 //! A mail window for the Mac in one native program.
 mod bar;
 mod blank;
+mod bulk;
 mod button;
 mod composer;
 mod deed;
@@ -15,6 +16,7 @@ mod header;
 mod icons;
 mod import;
 mod keys;
+mod leaving;
 mod list;
 mod measure;
 mod mails;
@@ -47,6 +49,7 @@ mod toast;
 mod touch;
 mod tour;
 mod update;
+mod visit;
 mod welcome;
 
 use std::cell::{Cell, OnceCell, RefCell};
@@ -367,6 +370,7 @@ fn is_doing(doing: Doing) {
     with_window(Window::settle);
     if before.offline && !doing.offline {
         reader::all().iter().for_each(|reader| reader.fetch_again());
+        leaving::go();
     }
 }
 

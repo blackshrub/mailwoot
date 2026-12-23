@@ -93,8 +93,8 @@ pub enum Event {
     StopBringing,
     /// The person no longer wants this account here. At Gmail everything stays as it is.
     Forget(u16),
-    /// Leaves a list with one call. Says whether the sender took it.
-    Leave(String, Box<dyn FnOnce(bool) + Send>),
+    /// Leaves a list with one call. Gives what their server answered, or that the call never left.
+    Leave(String, Done),
     /// The person looks for this in one account or in all. Without a text they no longer do.
     Search(String, Option<u16>),
     Found { account: u16, search: u64, before: usize, path: String, reply: Reply },
@@ -768,11 +768,11 @@ impl Worker {
             }
             Event::Leave(url, give) => {
                 if !self.online || !url.starts_with("https://") {
-                    give(false);
+                    give(Reply::Unsent);
                     return Ok(());
                 }
                 let request = Request { method: Method::Post, url, token: String::new(), kind: "application/x-www-form-urlencoded", body: Some(b"List-Unsubscribe=One-Click".to_vec()) };
-                (self.around.send)(request, Box::new(move |reply| give(matches!(reply, Reply::Answer(200..300, _)))));
+                (self.around.send)(request, give);
             }
             Event::Search(text, account) => {
                 (self.search, self.looking) = (self.search + 1, 0);

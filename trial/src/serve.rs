@@ -30,6 +30,9 @@ pub struct Account {
     pub closed: bool,
 }
 
+/// Where the invented senders keep their pages, on the port that `tools/mac/tour.sh` opens.
+const PAGES: &str = "http://127.0.0.1:48123/leave";
+
 impl Server {
     pub fn new(accounts: u64, mails: u32, now: i64) -> Self {
         let accounts = (0..accounts).map(|n| {
@@ -107,8 +110,19 @@ impl Server {
                 let letter = Letter { from: from.into(), to: address.clone(), subject: subject.into(), html, ..Letter::default() };
                 gmail.now = now - (30 + at as i64) * 3_600_000;
                 let mut raw = String::from_utf8(letter.raw(&format!("mail-false{at}.{address}"), (gmail.now / 1000) as u32)).expect("the engine writes text");
-                raw.insert_str(0, &format!("Authentication-Results: mx.google.com; dmarc={found} (p=NONE sp=NONE dis=NONE) header.from=mail.example\r\n"));
+                raw.insert_str(0, &format!("Authentication-Results: mx.google.com; dmarc={found} (p=NONE sp=NONE dis=NONE) header.from=mail.example\r\nList-Unsubscribe: <mailto:yes@paypa1.example>\r\n"));
                 gmail.arrive(&["INBOX"], &raw, None);
+            }
+            // Lists that are left on a page: one where a press is enough, one that wants a password, and one whose server is gone.
+            let lists = [("Garden Letter <news@garden-letter.example>", format!("<{PAGES}/easy>")), ("Cinema Club <club@cinema.example>", format!("<{PAGES}/closed>")), ("Ticket Office <tickets@gone.example>", "<https://gone.invalid/leave>".into())];
+            for (at, (from, way)) in lists.into_iter().enumerate().filter(|_| n == 0) {
+                for week in 0..3 {
+                    let letter = Letter { from: from.into(), to: address.clone(), subject: format!("News of week {}", 40 + week), html: "<p>Hello,</p><p>Here is what happened this week.</p>".into(), ..Letter::default() };
+                    gmail.now = now - (200 + week * 168 + at as i64) * 3_600_000;
+                    let mut raw = String::from_utf8(letter.raw(&format!("mail-list{at}{week}.{address}"), (gmail.now / 1000) as u32)).expect("the engine writes text");
+                    raw.insert_str(0, &format!("List-Unsubscribe: {way}\r\nList-Unsubscribe-Post: List-Unsubscribe=One-Click\r\n"));
+                    gmail.arrive(&["INBOX"], &raw, None);
+                }
             }
             // A shop that writes with its logo, and somebody who took it.
             for (at, from) in ["Harbor Goods <orders@office.example>", "Harbor Goods <orders@office.example>", "Delivery Desk <desk@parcel-help.example>"].into_iter().enumerate().filter(|_| n == 0) {
@@ -146,6 +160,14 @@ impl Server {
         self.requests += 1;
         let text = String::from_utf8_lossy(body);
         // Not Google's: what a trial with a window looks at, to know that a click has reached Gmail.
+        if let Some(page) = path.strip_prefix("/leave/") {
+            let inside = match page {
+                "easy" => "<h1>Sorry to see you go</h1><p>If you unsubscribe, you will no longer receive our news.</p><form method=post action=/leave/done><button>Unsubscribe</button></form>",
+                "closed" => "<h1>Sign in to change what you get</h1><form><input name=user> <input type=password name=word> <button>Continue</button></form>",
+                _ => "<h1>Done</h1><p>You have been unsubscribed.</p>",
+            };
+            return (200, format!("<!doctype html><title>Garden Letter</title>{inside}").into_bytes());
+        }
         if path == "/told" {
             return (200, json!(self.accounts.iter().map(|account| account.gmail.told()).collect::<Vec<_>>()).to_string().into_bytes());
         }
@@ -385,8 +407,8 @@ mod tests {
         let (mut world, store, back, dir) = world("shown", Server::shown(2, 60, START), 2);
         world.pass(120_000);
         let all: Vec<(u32, engine::index::Mail)> = (1..200).filter_map(|id| Some((id, store.mail(id).ok()?))).collect();
-        // Sixty in each account, two old ones, and two false ones. One of these did not come from the place that it names.
-        assert_eq!(all.len(), 130);
+        // Sixty in each account, the ones that are there to be tried, and nine of lists that are left on a page. One of the two false ones did not come from the place that it names.
+        assert_eq!(all.len(), 139);
         let unproven: Vec<u32> = all.iter().map(|(id, _)| *id).filter(|id| store.is_unproven(*id)).collect();
         assert!(unproven.len() == 1 && store.head(unproven[0]).unwrap().from.contains("harborgoods"));
         assert!(all.iter().any(|(id, _)| store.leave(*id).unwrap().contains("leave@list.example")));
