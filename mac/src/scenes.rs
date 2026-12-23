@@ -112,7 +112,7 @@ fn wider(area: &Rect) -> Vec<Step> {
 }
 
 /// Core Graphics counts upwards, so a picture is turned over around its own middle.
-fn image(to: &CGContext, picture: &CGImage, area: CGRect) {
+pub fn image(to: &CGContext, picture: &CGImage, area: CGRect) {
     CGContext::save_g_state(Some(to));
     CGContext::translate_ctm(Some(to), area.origin.x, area.origin.y + area.size.height);
     CGContext::scale_ctm(Some(to), 1.0, -1.0);

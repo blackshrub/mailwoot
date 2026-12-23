@@ -526,10 +526,7 @@ define_class!(
 
         #[unsafe(method(doFile:))]
         fn do_file(&self, item: &NSMenuItem) {
-            let about = item.representedObject().and_then(|about| about.downcast::<NSString>().ok()).map(|about| about.to_string()).unwrap_or_default();
-            if let Some((mail, n)) = about.split_once(' ').and_then(|(mail, n)| Some((mail.parse().ok()?, n.parse().ok()?))) {
-                files::get(mail, n, FILE_MENU[item.tag() as usize].1);
-            }
+            files::chosen(item);
         }
 
         // The panel of Quick Look asks the view with the keyboard who fills it.
@@ -619,9 +616,6 @@ define_class!(
         }
     }
 );
-
-/// The menu of a file.
-const FILE_MENU: [(&str, Want); 5] = [("Open", Want::Open), ("Quick Look", Want::Look), ("Save to Downloads", Want::Save), ("Save As\u{2026}", Want::SaveAs), ("Save All to Downloads", Want::SaveAll)];
 
 fn open(address: &str) {
     let address = &*guard::whole(&guard::clean(address));
@@ -890,17 +884,7 @@ impl Paper {
         let menu = NSMenu::new(mtm);
         let press = self.pressed(self.at(event)).and_then(|n| self.ivars().press.borrow().get(n).map(|(_, press)| *press));
         if let Some(Press::File(mail, n) | Press::Save(mail, n)) = press {
-            for (tag, name) in FILE_MENU.iter().enumerate() {
-                // SAFETY: the method exists in this class and takes the item, and any object may be kept with one.
-                let item = unsafe {
-                    let item = NSMenuItem::initWithTitle_action_keyEquivalent(NSMenuItem::alloc(mtm), &NSString::from_str(name.0), Some(objc2::sel!(doFile:)), &NSString::new());
-                    item.setRepresentedObject(Some(&NSString::from_str(&format!("{mail} {n}"))));
-                    item
-                };
-                item.setTag(tag as isize);
-                menu.addItem(&item);
-            }
-            return Some(menu);
+            return Some(files::menu(self, mail, n));
         }
         let add = |name: &str, action, about: Option<&str>| {
             // SAFETY: the methods exist in this class and take the sender.
@@ -1012,6 +996,7 @@ impl Paper {
                         let files = filed(t, part, wide, y + part.head);
                         press.extend(files.save.map(|area| (area, Press::SaveAll(id))));
                         press.extend(files.every.map(|area| (area, Press::Files(at))));
+                        files::sees(id, &part.letter.files[..files.cards.len().min(part.letter.files.len())]);
                         for (n, area) in files.cards.into_iter().enumerate() {
                             press.push((rect(area.origin.x + area.size.width - 42.0, area.origin.y + 8.0, 32.0, 32.0), Press::Save(id, n)));
                             press.push((area, Press::File(id, n)));
@@ -1157,9 +1142,14 @@ impl Paper {
         scenes::said(&page, x, y)
     }
 
+    /// Whether this mail is open here.
+    pub fn shows(&self, mail: u32) -> bool {
+        self.ivars().parts.borrow().iter().any(|part| part.open && part.letter.id == mail)
+    }
+
     /// The sizes of the files of this mail are known now, and the words over their cards may take more room.
     pub fn sized(&self, mail: u32) {
-        if self.ivars().parts.borrow().iter().any(|part| part.open && part.letter.id == mail) {
+        if self.shows(mail) {
             self.place(false);
         }
     }
@@ -1602,8 +1592,12 @@ impl Paper {
                     let (icon, color, kind) = of_file(&engine::line::kind(name));
                     let (stage, size) = files::stage(letter.id, file);
                     let CGPoint { x, y } = area.origin;
-                    pen.round(rect(x + 9.0, y + 8.0, 32.0, 32.0), 7.0, &rgb(color));
-                    pen.icon(icon(&t.icons), x + 15.0, y + 14.0, 20.0, &t.on_accent);
+                    if let Some(photo) = files::photo(letter.id, file) {
+                        pen.photo(&photo, rect(x + 9.0, y + 8.0, 32.0, 32.0), 7.0);
+                    } else {
+                        pen.round(rect(x + 9.0, y + 8.0, 32.0, 32.0), 7.0, &rgb(color));
+                        pen.icon(icon(&t.icons), x + 15.0, y + 14.0, 20.0, &t.on_accent);
+                    }
                     let room = area.size.width - 50.0 - 48.0;
                     pen.middle(&t.preview, &t.text, name, x + 50.0, y + 6.0, 18.0, room);
                     let words = files::words(stage, size, &kind);

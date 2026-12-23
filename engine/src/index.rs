@@ -46,7 +46,7 @@ pub struct Filter {
     pub label: Option<u32>,
     pub all: u16,
     pub none: u16,
-    /// What some mail of the conversation has, outside Trash and Spam. A line of a list is bold for an unread mail anywhere in its conversation, so
+    /// One flag that some mail of the conversation has, outside Trash and Spam. A line of a list is bold for an unread mail anywhere in its conversation, so
     /// whatever lists or counts the bold ones has to ask in the same way.
     pub near: u16,
     /// From this second on, and up to but not including the other.
@@ -180,7 +180,6 @@ impl Index {
 
     pub fn select(&self, filter: &Filter) -> Bits {
         let holds: Vec<bool> = self.sets.iter().map(|set| filter.label.is_none_or(|label| set.contains(&label))).collect();
-        let near = if filter.near == 0 { vec![] } else { self.together() };
         let mut found = Bits::new(self.len());
         for (n, flags) in self.flags.iter().enumerate() {
             if flags & filter.none == 0
@@ -188,12 +187,25 @@ impl Index {
                 && filter.account.is_none_or(|account| account == self.account[n])
                 && (filter.since..filter.before).contains(&self.date[n])
                 && (filter.label.is_none() || holds[self.set[n] as usize])
-                && (filter.near == 0 || near[self.thread[n] as usize] & filter.near == filter.near)
             {
                 found.set(n as u32);
             }
         }
-        found
+        if filter.near == 0 { found } else { self.beside(&found, filter.near) }
+    }
+
+    /// What of `found` is in a conversation where some mail outside Trash and Spam has this flag. A step of its own, so that the other places do not
+    /// pay for it.
+    fn beside(&self, found: &Bits, flag: u16) -> Bits {
+        let mut has = vec![false; self.newest.len()];
+        for (n, flags) in self.flags.iter().enumerate() {
+            if flags & (flag | Filter::default().none) == flag {
+                has[self.thread[n] as usize] = true;
+            }
+        }
+        let mut kept = Bits::new(self.len());
+        (0..self.len() as u32).filter(|n| found.has(*n) && has[self.thread[*n as usize] as usize]).for_each(|n| kept.set(n));
+        kept
     }
 
     /// The conversations that have a mail in `found`, the one with the newest mail first. Only mails in `shown` count towards a line:

@@ -26,7 +26,7 @@ def panel(chart, ours, look, x, y):
            f'<text x="{x}" y="{y + 34}" fill="{look["soft"]}" font-size="12">{(chart["unit"] + ", ") if chart["unit"] else ""}{better}</text>']
     for n, (name, value) in enumerate(chart['rows'].items()):
         at, long = y + 46 + n * ROW, max(2.0, value / top * FULL)
-        mine, turn = name == ours, min(4.0, long / 2)
+        mine, turn = name in chart.get('mine', [ours]), min(4.0, long / 2)
         weight = ' font-weight="600"' if mine else ''
         shape = f'M{x + NAME} {at + 7}h{long - turn:.1f}q{turn:.1f} 0 {turn:.1f} {turn:.1f}v{BAR - 2 * turn:.1f}q0 {turn:.1f} -{turn:.1f} {turn:.1f}h-{long - turn:.1f}z'
         text = f'{value:,.0f}' if value >= 1000 or not chart['unit'] else f'{value:g}'
@@ -178,6 +178,28 @@ def waffle(chart, ours, look, wide):
     return frame(wide, rows * (5 * step + 58) + 2, '. '.join(told), look, out)
 
 
+def trust(rows, look, wide):
+    """One square for every 10,000 of what went through a test, and how often it went wrong."""
+    across, step = (62, 9) if wide else (42, 9)
+    out, told, y = [], [], 8
+    for name, count, wrong, what in rows:
+        squares = round(count / 10_000)
+        lines = -(-squares // across)
+        out.append(write(2, y + 14, f'{count:,} {name}', look, 14, bold=True))
+        cells = ''.join(f'M{2 + k % across * step} {y + 26 + k // across * step}h{step - 2}v{step - 2}h-{step - 2}z' for k in range(squares))
+        out.append(f'<path d="{cells}" fill="{look["ours"]}"/>')
+        if wide:
+            out += [write(616, y + 36, f'{wrong}', look, 30, bold=True), write(616 + 20 * len(str(wrong)) + 4, y + 34, what, look, 14)]
+            y += max(26 + lines * step, 44) + 22
+        else:
+            y += 26 + lines * step
+            out += [write(2, y + 28, f'{wrong}', look, 26, bold=True), write(2 + 17 * len(str(wrong)) + 4, y + 27, what, look, 14)]
+            y += 56
+        told.append(f'{count:,} {name}: {wrong} {what}')
+    out += [f'<path d="M2 {y + 1}h{step - 2}v{step - 2}h-{step - 2}z" fill="{look["ours"]}"/>', write(16, y + 9, 'stands for 10,000', look, 13, soft=True)]
+    return frame(wide, y + 18, '. '.join(told), look, out)
+
+
 def apps(rows, look, wide):
     """The engine that each app shows its mail with, and how long that engine takes for one mail."""
     left, lane, row, size = (250, 520, 34, 14) if wide else (4, 316, 48, 14)
@@ -296,7 +318,7 @@ def scroll(rows, look, wide):
 
 data = json.loads((DOCS / 'benchmarks.json').read_text())
 ours, mac = data['ours'], data['mac']
-RACES = ('layout', 'search', 'lists', 'toolbar')
+RACES = ('layout', 'search', 'lists', 'toolbar', 'safety')
 for name in RACES:
     for chart in data[name]:
         ranked = sorted(chart['rows'].values(), reverse=bool(chart.get('more')))
@@ -307,6 +329,7 @@ CHARTS = {
     'race': lambda look, wide: slowed(data['layout'][0], ours, look, wide),
     'lead': lambda look, wide: lead(data, look, wide),
     'mails': lambda look, wide: dots(data['mails'], ours, look, wide, -1, 'mails'),
+    'trust': lambda look, wide: trust(data['trust'], look, wide),
     'waffle': lambda look, wide: waffle(data['layout'][2], ours, look, wide),
     'apps': lambda look, wide: apps(data['apps'], look, wide),
     'keys': lambda look, wide: dots(data['keys'], ours, look, wide, -2, 'keys'),

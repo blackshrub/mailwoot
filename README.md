@@ -76,10 +76,16 @@ If you could press that fast, a blink would be long enough for six mails, 18 fol
 - **0.24 s** from the start to the first picture, with 60,000 mails in 21 accounts
 - **4.7 MB** for the whole program, with its three engines inside
 - **0 servers** of ours between you and Gmail
-- **0 of 65,826 mails** lost or sent twice, and **0 of 355,753 clicks** undone, while the connection swallowed 241,579 answers and the program was killed 26,247 times
-- **3,079,643 broken mails** read without a single crash. The slowest took 38 ms
-- **0 addresses** contacted by the [HTTPLeaks](https://github.com/cure53/HTTPLeaks) page once pictures are off. WebKit by itself went to 93
-- **0 known holes** in the 129 libraries that Mailwoot is made of
+
+### What it had to survive
+
+An invented Gmail swallowed 241,579 answers, and the program was killed 26,247 times in the middle of its work. Afterwards every mail, label and draft had to be as the person wanted it. Then came mails that were broken at random. The slowest of them took 38 ms.
+
+<picture><source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/images/trust-narrow-dark.svg"><source media="(max-width: 600px)" srcset="docs/images/trust-narrow-light.svg"><source media="(prefers-color-scheme: dark)" srcset="docs/images/trust-dark.svg"><img alt="Squares that stand for 10,000 each. 65,826 mails sent: 0 lost or sent twice. 355,753 clicks: 0 undone. 3,079,643 broken mails: 0 crashes." src="docs/images/trust-light.svg" width="896"></picture>
+
+The page on the left is [HTTPLeaks](https://github.com/cure53/HTTPLeaks), made by the security firm Cure53. The 53 addresses are all pictures. The holes were counted by [Trivy](https://github.com/aquasecurity/trivy) in the 129 libraries of Mailwoot and the 528 of Mailspring 2.0.2.
+
+<picture><source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/images/race-safety-narrow-dark.svg"><source media="(max-width: 600px)" srcset="docs/images/race-safety-narrow-light.svg"><source media="(prefers-color-scheme: dark)" srcset="docs/images/race-safety-dark.svg"><img alt="Bar charts. Addresses contacted by a page with 285 ways to give you away: ours with pictures off 0, ours with pictures on 53, WebKit by itself 93. Known holes in the libraries inside: Mailwoot 0, Mailspring 73." src="docs/images/race-safety-light.svg" width="896"></picture>
 
 [Where each of them comes from](docs/benchmarks.md#figures-without-a-rival)
 
@@ -328,7 +334,7 @@ Every change here is judged by a figure, so it is easy to see whether yours is a
 | Building the word index | 13.3 s for 230,000 mails | [`words.rs`](engine/src/words.rs) | Join its files on several cores |
 | Going to another folder | 5.5 ms | [`sidebar.rs`](mac/src/sidebar.rs) | Draw only the lines that changed |
 | Memory of the list index | 6.6 MB for 100,000 mails | [`index.rs`](engine/src/index.rs) | Read it straight from the file |
-| Mails we hand to WebKit | right-to-left text | [`page`](engine/src/page) | Order the words of a line in both directions |
+| Mails we hand to WebKit | right-to-left text, and CSS such as `filter` and `mask` | [`page`](engine/src/page) | Order the words of a line in both directions |
 
 You need no Mac for most of this. The engine, its tests and all races run on Linux too. [CONTRIBUTING.md](CONTRIBUTING.md) shows how to start.
 

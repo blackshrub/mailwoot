@@ -6,13 +6,15 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use block2::RcBlock;
-use dispatch2::DispatchQueue;
+use dispatch2::{DispatchQoS, DispatchQueue, GlobalQueueIdentifier};
 use engine::message::Attached;
 use engine::worker::Event;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
-use objc2::{MainThreadMarker, MainThreadOnly, class, define_class, msg_send};
-use objc2_app_kit::{NSModalResponse, NSModalResponseOK, NSSavePanel, NSWorkspace};
+use objc2::{MainThreadMarker, MainThreadOnly, class, define_class, msg_send, sel};
+use objc2_app_kit::{NSMenu, NSMenuItem, NSModalResponse, NSModalResponseOK, NSSavePanel, NSView, NSWorkspace};
+use objc2_core_foundation::CFRetained;
+use objc2_core_graphics::CGImage;
 use objc2_foundation::{NSArray, NSObject, NSObjectProtocol, NSString, NSURL};
 
 use crate::{settings, toast, with_mails};
@@ -96,6 +98,78 @@ pub fn learn(mail: u32) {
             None => _ = LEARNED.with_borrow_mut(|learned| learned.remove(&mail)),
         });
     }))));
+}
+
+/// Photos up to this size come by themselves when their mail stays open, so that their cards show them.
+const PHOTO: u32 = 4 << 20;
+
+/// The cards of these files are in sight. Whoever only passes by on the way to another mail fetches nothing.
+pub fn sees(mail: u32, names: &[String]) {
+    let is_photo = |name: &String| matches!(&*engine::line::kind(name), "jpg" | "jpeg" | "png" | "gif" | "heic" | "webp" | "tif" | "tiff" | "bmp" | "avif");
+    let new: Vec<usize> = SEEN.with_borrow_mut(|seen| {
+        TOLD.with_borrow(|told| names.iter().enumerate().filter(|(n, name)| is_photo(name) && told.get(&(mail, *n)).is_some_and(|told| (1..=PHOTO).contains(&told.size)) && seen.insert((mail, *n))).map(|(n, _)| n).collect())
+    });
+    if !new.is_empty() {
+        crate::later(300, move || {
+            let stays = crate::reader::all().iter().any(|reader| reader.paper.shows(mail));
+            for n in new {
+                if stays { ahead(mail, n) } else { SEEN.with_borrow_mut(|seen| _ = seen.remove(&(mail, n))) }
+            }
+        });
+    }
+}
+
+/// The photo on the card of a file, once it is here.
+pub fn photo(mail: u32, n: usize) -> Option<CFRetained<CGImage>> {
+    PHOTOS.with_borrow(|photos| photos.get(&(mail, n)).cloned())
+}
+
+/// Brings a photo down to the size of its card, away from the thread of the window.
+fn show_small(mail: u32, n: usize, path: PathBuf) {
+    if !SEEN.with_borrow(|seen| seen.contains(&(mail, n))) || photo(mail, n).is_some() {
+        return;
+    }
+    DispatchQueue::global_queue(GlobalQueueIdentifier::QualityOfService(DispatchQoS::Utility)).exec_async(move || {
+        let Some(small) = std::fs::read(path).ok().and_then(|bytes| crate::pictures::small(&bytes, 96)) else { return };
+        DispatchQueue::main().exec_async(move || {
+            PHOTOS.with_borrow_mut(|photos| {
+                // Each takes about 36 KB. After so many of them the oldest mails are long out of sight.
+                if photos.len() >= 200 {
+                    photos.clear();
+                }
+                photos.insert((mail, n), small);
+            });
+            crate::reader::all().iter().for_each(|reader| reader.paper.file_changed(mail, n));
+        });
+    });
+}
+
+/// The menu of a file.
+const MENU: [(&str, Want); 5] = [("Open", Want::Open), ("Quick Look", Want::Look), ("Save to Downloads", Want::Save), ("Save As\u{2026}", Want::SaveAs), ("Save All to Downloads", Want::SaveAll)];
+
+/// The same under the right button wherever a file has a card. The view has to answer to `doFile:` with `chosen`.
+pub fn menu(view: &NSView, mail: u32, n: usize) -> Retained<NSMenu> {
+    let mtm = view.mtm();
+    let menu = NSMenu::new(mtm);
+    for (tag, (name, _)) in MENU.iter().enumerate() {
+        // SAFETY: the views that ask for this have the method, it takes the item, and any object may be kept with one.
+        let item = unsafe {
+            let item = NSMenuItem::initWithTitle_action_keyEquivalent(NSMenuItem::alloc(mtm), &NSString::from_str(name), Some(sel!(doFile:)), &NSString::new());
+            item.setTarget(Some(view));
+            item.setRepresentedObject(Some(&NSString::from_str(&format!("{mail} {n}"))));
+            item
+        };
+        item.setTag(tag as isize);
+        menu.addItem(&item);
+    }
+    menu
+}
+
+pub fn chosen(item: &NSMenuItem) {
+    let about = item.representedObject().and_then(|about| about.downcast::<NSString>().ok()).map(|about| about.to_string()).unwrap_or_default();
+    if let Some((mail, n)) = about.split_once(' ').and_then(|(mail, n)| Some((mail.parse().ok()?, n.parse().ok()?))) {
+        get(mail, n, MENU[item.tag() as usize].1);
+    }
 }
 
 /// The files that have a card, in the order of their cards.
@@ -224,6 +298,9 @@ thread_local! {
     static TOLD: RefCell<HashMap<(u32, usize), Told>> = RefCell::default();
     /// The mails whose files were asked for their size.
     static LEARNED: RefCell<HashSet<u32>> = RefCell::default();
+    /// The photos that were asked for because their cards were in sight, and the ones that are here.
+    static SEEN: RefCell<HashSet<(u32, usize)>> = RefCell::default();
+    static PHOTOS: RefCell<HashMap<(u32, usize), CFRetained<CGImage>>> = RefCell::default();
     /// Something looks how far they are, as long as one is on its way.
     static FOLLOWS: Cell<bool> = const { Cell::new(false) };
     /// How many files are still to come, the ones that were saved, and why one was not.
@@ -344,6 +421,7 @@ fn here(mail: u32, n: usize, name: &str, bytes: &[u8], want: Want) {
                 return;
             }
             HERE.with_borrow_mut(|here| here.insert((mail, n), path.clone()));
+            show_small(mail, n, path.clone());
             tell(mail, n, |told| {
                 told.size = bytes.len() as u32;
                 // Fetched ahead, while the person has asked to keep it: that one is still on its way.

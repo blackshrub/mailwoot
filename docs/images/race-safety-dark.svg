@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 876 152" role="img" aria-label="A page with 285 ways to give you away: Ours, pictures off 0 addresses contacted, Ours, pictures on 53 addresses contacted, WebKit by itself 93 addresses contacted. Known holes in the libraries inside: Mailwoot 0, Mailspring 73" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif">
+<rect width="100%" height="100%" fill="#0d1117"/>
+<text x="16" y="28" fill="#f0f6fc" font-size="14" font-weight="600">A page with 285 ways to give you away</text>
+<text x="16" y="46" fill="#9198a1" font-size="12">addresses contacted, less is better</text>
+<text x="136" y="75" text-anchor="end" fill="#f0f6fc" font-size="13" font-weight="600">Ours, pictures off</text>
+<path d="M144 65h1.0q1.0 0 1.0 1.0v10.0q0 1.0 -1.0 1.0h-1.0z" fill="#3ba4ff"><title>Ours, pictures off: 0 addresses contacted</title></path>
+<text x="153.0" y="75" fill="#f0f6fc" font-size="13" font-weight="600">0</text>
+<text x="136" y="101" text-anchor="end" fill="#f0f6fc" font-size="13" font-weight="600">Ours, pictures on</text>
+<path d="M144 91h116.8q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-116.8z" fill="#3ba4ff"><title>Ours, pictures on: 53 addresses contacted</title></path>
+<text x="271.8" y="101" fill="#f0f6fc" font-size="13" font-weight="600">53</text>
+<text x="136" y="127" text-anchor="end" fill="#f0f6fc" font-size="13">WebKit by itself</text>
+<path d="M144 117h208.0q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-208.0z" fill="#59626d"><title>WebKit by itself: 93 addresses contacted</title></path>
+<text x="363.0" y="127" fill="#f0f6fc" font-size="13">93</text>
+<text x="446" y="28" fill="#f0f6fc" font-size="14" font-weight="600">Known holes in the libraries inside</text>
+<text x="446" y="46" fill="#9198a1" font-size="12">less is better</text>
+<text x="566" y="75" text-anchor="end" fill="#f0f6fc" font-size="13" font-weight="600">Mailwoot</text>
+<path d="M574 65h1.0q1.0 0 1.0 1.0v10.0q0 1.0 -1.0 1.0h-1.0z" fill="#3ba4ff"><title>Mailwoot: 0 </title></path>
+<text x="583.0" y="75" fill="#f0f6fc" font-size="13" font-weight="600">0</text>
+<text x="566" y="101" text-anchor="end" fill="#f0f6fc" font-size="13">Mailspring</text>
+<path d="M574 91h208.0q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-208.0z" fill="#59626d"><title>Mailspring: 73 </title></path>
+<text x="793.0" y="101" fill="#f0f6fc" font-size="13">73</text>
+</svg>

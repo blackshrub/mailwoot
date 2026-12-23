@@ -31,7 +31,7 @@ SYMBOLS = {
         _kCFAllocatorNull _kCFBooleanTrue _kCFTypeDictionaryKeyCallBacks _kCFTypeDictionaryValueCallBacks''',
     'CoreGraphics': '''
         _CGBitmapContextCreate _CGBitmapContextCreateImage _CGColorCreateSRGB _CGColorSpaceCopyPropertyList _CGColorSpaceCreateDeviceGray
-        _CGColorSpaceCreateDeviceRGB _CGColorSpaceCreateWithName _CGContextAddArcToPoint _CGContextAddCurveToPoint _CGContextAddEllipseInRect
+        _CGColorSpaceCreateDeviceRGB _CGColorSpaceCreateWithName _CGContextAddArc _CGContextBeginPath _CGContextAddArcToPoint _CGContextAddCurveToPoint _CGContextAddEllipseInRect
         _CGContextAddLineToPoint _CGContextAddPath
         _CGContextClip _CGContextClipToMask _CGContextClipToRect _CGContextClosePath _CGContextConcatCTM _CGContextDrawImage
         _CGContextDrawLinearGradient _CGContextDrawTiledImage _CGContextEOClip _CGContextEOFillPath _CGContextFillEllipseInRect _CGContextFillPath _CGContextFillRect

@@ -9,5 +9,14 @@
   "apps": [["Mailwoot", "own engine", 0.37], ["Flectar Mail", "Blitz, own copy", 2.94], ["Mailspring", "Chromium", 3.42], ["KMail", "Chromium", 3.42], ["Apple Mail", "WebKit", 3.67], ["Evolution", "WebKit", 3.67], ["Geary", "WebKit", 3.67], ["Thunderbird", "Gecko", 4.33], ["Hyperbox", "litehtml", 9.65]],
   "mac": {"frames": [["From a key to the new list", 2.9, 4.0, 10.2], ["Another folder", 5.5, 10.9, 16.7], ["The next mail", 15.8, 20.9, 22.3], ["A mail far down the list", 17.4, 23.8, 24.7]], "memory": [["Just started", 38], ["60 mails read", 57], ["Covered or hidden", 54], ["Window closed", 22], ["Window open again", 41]], "most": 85, "blink": [["mails opened", 15.8], ["folders opened", 5.5], ["searches answered", 2.9]], "scroll": [["Reading speed", 1], ["A quick swipe", 1], ["A hard fling", 1], ["Through an open mail", 0], ["The scroller, dragged", 56]]},
   "versions": [["Memory after 60 mails", "MB", [84, 63, 57]], ["The most memory at once", "MB", [143, 75, 85]], ["A click to the next mail", "ms", [19.3, 15.8]], ["Start to first picture", "ms", [277, 239]], ["The middle search", "ms", [1.33, 2.07, 0.04]], ["Slowest 5 % of searches", "ms", [20.5, 4.86, 1.06]], ["Building the index", "s", [40.7, 17.4, 13.3]], ["Index on disk", "MB", [91.0, 54.1, 59.1]]],
+  "trust": [
+    ["mails sent", 65826, 0, "lost or sent twice"],
+    ["clicks", 355753, 0, "undone"],
+    ["broken mails", 3079643, 0, "crashes"]
+  ],
+  "safety": [
+    {"title": "A page with 285 ways to give you away", "unit": "addresses contacted", "mine": ["Ours, pictures on", "Ours, pictures off"], "rows": {"Ours, pictures off": 0, "Ours, pictures on": 53, "WebKit by itself": 93}},
+    {"title": "Known holes in the libraries inside", "unit": "", "rows": {"Mailwoot": 0, "Mailspring": 73}}
+  ],
   "toolbar": [{"title": "From the start to the first picture", "unit": "ms", "rows": {"Ours": 239, "macOS": 277}}, {"title": "Memory after the start", "unit": "MB", "rows": {"Ours": 39, "macOS": 46.5}}]
 }

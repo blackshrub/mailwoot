@@ -18,7 +18,7 @@ use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSAnimatablePropertyContainer, NSAutoresizingMaskOptions, NSDragOperation, NSDraggingContext, NSDraggingItem, NSDraggingSession, NSDraggingSource, NSEvent, NSEventMask, NSEventModifierFlags, NSEventPhase,
-    NSMenu, NSPasteboardItem, NSScrollElasticity, NSScrollView, NSScrollerStyle, NSView, NSViewBoundsDidChangeNotification,
+    NSMenu, NSMenuItem, NSPasteboardItem, NSScrollElasticity, NSScrollView, NSScrollerStyle, NSView, NSViewBoundsDidChangeNotification,
     NSViewFrameDidChangeNotification, NSViewLayerContentsRedrawPolicy, NSWindowOrderingMode,
 };
 use objc2_foundation::{NSArray, NSNotification, NSNotificationCenter, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString};
@@ -182,12 +182,14 @@ impl Row {
 
 /// What VoiceOver says about a row.
 fn words(mail: &Line) -> String {
-    let state = [(mail.unread, "Unread"), (mail.flagged, "Flagged"), (mail.pinned, "Pinned"), (mail.draft, "Draft"), (!mail.files.is_empty(), "Has attachments")];
+    let state = [(mail.unread, "Unread"), (mail.flagged, "Flagged"), (mail.pinned, "Pinned"), (mail.draft, "Draft")];
     let state = state.into_iter().filter(|(on, _)| *on).map(|(_, word)| word.to_string());
     let date = when::in_list(mail.date, when::now());
     let count = mail.count.trim_matches(['(', ')']);
     let count = (!count.is_empty()).then(|| format!("{count} messages"));
-    state.chain([mail.names.clone(), mail.subject.clone(), date]).chain(count).chain([mail.preview.clone()]).filter(|part| !part.is_empty()).collect::<Vec<_>>().join(", ")
+    let names = mail.files.iter().map(|card| &*card.name).collect::<Vec<_>>().join(", ");
+    let files = match mail.filed { 0 => None, 1 => Some(format!("Attachment: {names}")), more => Some(format!("{more} attachments: {names}")) };
+    state.chain([mail.names.clone(), mail.subject.clone(), date]).chain(count).chain(files).chain([mail.preview.clone()]).filter(|part| !part.is_empty()).collect::<Vec<_>>().join(", ")
 }
 
 /// All that a row looks like, so that any thread can draw it.
@@ -667,6 +669,11 @@ define_class!(
             self.menu_at(event)
         }
 
+        #[unsafe(method(doFile:))]
+        fn do_file(&self, item: &NSMenuItem) {
+            files::chosen(item);
+        }
+
         #[unsafe(method(selectAll:))]
         fn select_all(&self, _sender: Option<&AnyObject>) {
             self.select(None);
@@ -708,7 +715,10 @@ impl List {
     }
 
     fn menu_at(&self, event: &NSEvent) -> Option<Retained<NSMenu>> {
-        let (n, _) = self.under(event)?;
+        let (n, part) = self.under(event)?;
+        if let Some(card) = self.card(n, part) {
+            return Some(files::menu(self, card.mail, card.n));
+        }
         // As in the Finder: the picked ones when it is one of them, else this one alone.
         let mails = if self.is_picked(n) { self.meant() } else { vec![self.mail(n)?] };
         Some(deed::menu(self.mtm(), &mails, false))

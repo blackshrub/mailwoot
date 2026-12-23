@@ -395,6 +395,18 @@ impl Pen {
         CGContext::fill_path(Some(&self.0));
     }
 
+    /// The middle of a photo, so large that it fills the area.
+    pub fn photo(&self, photo: &CGImage, area: CGRect, radius: f64) {
+        let (wide, high) = (CGImage::width(Some(photo)) as f64, CGImage::height(Some(photo)) as f64);
+        let scale = (area.size.width / wide.max(1.0)).max(area.size.height / high.max(1.0));
+        let (wide, high) = (wide * scale, high * scale);
+        CGContext::save_g_state(Some(&self.0));
+        self.shape(area, radius);
+        CGContext::clip(Some(&self.0));
+        crate::scenes::image(&self.0, photo, rect(area.origin.x + (area.size.width - wide) / 2.0, area.origin.y + (area.size.height - high) / 2.0, wide, high));
+        CGContext::restore_g_state(Some(&self.0));
+    }
+
     pub fn border(&self, area: CGRect, radius: f64, color: &CGColor) {
         CGContext::set_stroke_color_with_color(Some(&self.0), Some(color));
         CGContext::set_line_width(Some(&self.0), 1.0);

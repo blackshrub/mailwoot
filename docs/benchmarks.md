@@ -238,6 +238,10 @@ Nobody else has been timed at these beside us yet. They come from our own runs.
 
 Run on our server on 23 December 2026, with the engine that the app uses. No other mail app has been through the first three tests yet.
 
+<picture><source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="images/trust-narrow-dark.svg"><source media="(max-width: 600px)" srcset="images/trust-narrow-light.svg"><source media="(prefers-color-scheme: dark)" srcset="images/trust-dark.svg"><img alt="Squares that stand for 10,000 each. 65,826 mails sent: 0 lost or sent twice. 355,753 clicks: 0 undone. 3,079,643 broken mails: 0 crashes." src="images/trust-light.svg" width="896"></picture>
+
+<picture><source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="images/race-safety-narrow-dark.svg"><source media="(max-width: 600px)" srcset="images/race-safety-narrow-light.svg"><source media="(prefers-color-scheme: dark)" srcset="images/race-safety-dark.svg"><img alt="Bar charts. Addresses contacted by a page with 285 ways to give you away: ours with pictures off 0, ours with pictures on 53, WebKit by itself 93. Known holes in the libraries inside: Mailwoot 0, Mailspring 73." src="images/race-safety-light.svg" width="896"></picture>
+
 | Test | Result | How it works |
 | --- | --- | --- |
 | 40,000 invented accounts | No mail lost, none sent twice, no click undone | [trial](../trial/src/main.rs) plays a person who clicks, writes and sends against an invented Gmail. That Gmail loses answers, shows old states, and sometimes says yes without doing it. The program is killed at any moment. 355,753 clicks, 65,826 mails sent, 241,579 answers lost, 26,247 kills. At the end every mail, label and draft has to be as the person wanted it, here and at Gmail |
@@ -247,6 +251,18 @@ Run on our server on 23 December 2026, with the engine that the app uses. No oth
 
 These tests found faults of ours before they came out like this. In 20,000 accounts one label came back after it had been taken off. A mail could make its page endlessly high, and an invitation could
 overflow a number. All three were corrected on the same day, and the figures are from after that.
+
+## The same look, checked on a Mac
+
+The race above compares pictures on Linux, where every engine gets the same fonts. On 23 December 2026 the app itself drew the pages on a MacBook Pro with M4 Pro and macOS 27.2, and WKWebView drew them again beside it. `tools/mac/pages.sh` does both.
+
+| Pages | Half of them differ by less than | Differ by less than 5 % | Same height |
+| --- | --- | --- | --- |
+| 72 mails of the race | 0.61 % of the picture | 66 | 64 |
+| 159 test pages of [Can I Email](https://github.com/hteumeuleu/caniemail) | 1.92 % | 104 | 115 |
+
+Six mails are still further off. Most of those we looked at name a web font such as Open Sans, which WebKit fetches and we do not. The Can I Email pages try one feature of HTML or CSS each. Mailwoot knows which ones it
+cannot draw, such as `filter` and `mask`, and gives such a mail to WebKit, so that nobody sees it wrong. That happens with 72 of the 159 pages.
 
 ## Where we use what the others use
 
