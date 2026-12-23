@@ -94,10 +94,8 @@ const TABLES: &str = "
     -- The person's own labels and Gmail's categories. What has a bit in `flags` is not in here.
     CREATE TABLE labels (id INTEGER PRIMARY KEY, account INTEGER NOT NULL, gmail TEXT NOT NULL, name TEXT NOT NULL, UNIQUE (account, gmail));
     -- Mails at Gmail that are not here yet, or have to be looked at again. The lowest rank comes first.
-    -- `thread` is the conversation, 0 when it is not known or the mail has to be fetched without the others.
-    CREATE TABLE unfetched (account INTEGER NOT NULL, gmail INTEGER NOT NULL, rank INTEGER NOT NULL, thread INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (account, gmail)) WITHOUT ROWID;
+    CREATE TABLE unfetched (account INTEGER NOT NULL, gmail INTEGER NOT NULL, rank INTEGER NOT NULL, PRIMARY KEY (account, gmail)) WITHOUT ROWID;
     CREATE INDEX next_fetch ON unfetched (account, rank);
-    CREATE INDEX talks ON unfetched (account, thread);
     -- What the person changed and Gmail has not confirmed. `mails` already shows it, `server` is what Gmail had, NULL when that is unsure.
     CREATE TABLE changes (
         mail INTEGER NOT NULL REFERENCES mails (id) ON DELETE CASCADE,
@@ -152,7 +150,7 @@ const TABLES: &str = "
     CREATE TABLE unproven (mail INTEGER PRIMARY KEY REFERENCES mails (id) ON DELETE CASCADE);
     -- Mails whose words are not safely in the word index yet.
     CREATE TABLE unread_words (mail INTEGER PRIMARY KEY REFERENCES mails (id) ON DELETE CASCADE);
-    PRAGMA user_version = 8;";
+    PRAGMA user_version = 7;";
 
 /// From the first version to the second: mails that are still being written.
 const DRAFTS: &str = "ALTER TABLE outbox ADD COLUMN wish INTEGER NOT NULL DEFAULT 0;
@@ -184,11 +182,12 @@ const EVENTS: &str = "CREATE TABLE events (mail INTEGER PRIMARY KEY REFERENCES m
     INSERT INTO events SELECT mail, '', '', 0 FROM heads WHERE files LIKE '%.ics%';
     PRAGMA user_version = 7;";
 
-/// To the eighth: whole conversations at once. The list of what is still to come is read again, because it names the conversations.
+/// To the ninth, after the one in bring.rs: whole conversations at once. `thread` is the conversation, 0 when it is not known or the mail has to be
+/// fetched without the others. The list of what is still to come is read again, because it names the conversations.
 const TALKS: &str = "ALTER TABLE unfetched ADD COLUMN thread INTEGER NOT NULL DEFAULT 0;
     CREATE INDEX talks ON unfetched (account, thread);
     UPDATE accounts SET listing = '' WHERE ifnull(listing, '') != 'compare' AND id IN (SELECT account FROM unfetched);
-    PRAGMA user_version = 8;";
+    PRAGMA user_version = 9;";
 
 /// As a number in the store.
 const SAID: [Said; 4] = [Said::Nothing, Said::Yes, Said::Maybe, Said::No];
@@ -225,16 +224,13 @@ impl Store {
     pub fn open(path: &Path) -> Result<Self> {
         let db = Connection::open(path)?;
         db.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON; PRAGMA mmap_size = 268435456;")?;
-        match db.pragma_query_value(None, "user_version", |row| row.get(0))? {
-            0 => db.execute_batch(&format!("BEGIN; {TABLES} {TABLE} COMMIT;"))?,
-            1 => db.execute_batch(&format!("BEGIN; {DRAFTS} {LATER} {UNPROVEN} {LISTS} {WAITING} {EVENTS} {TALKS} {TABLE} COMMIT;"))?,
-            2 => db.execute_batch(&format!("BEGIN; {LATER} {UNPROVEN} {LISTS} {WAITING} {EVENTS} {TALKS} {TABLE} COMMIT;"))?,
-            3 => db.execute_batch(&format!("BEGIN; {UNPROVEN} {LISTS} {WAITING} {EVENTS} {TALKS} {TABLE} COMMIT;"))?,
-            4 => db.execute_batch(&format!("BEGIN; {LISTS} {WAITING} {EVENTS} {TALKS} {TABLE} COMMIT;"))?,
-            5 => db.execute_batch(&format!("BEGIN; {WAITING} {EVENTS} {TALKS} {TABLE} COMMIT;"))?,
-            6 => db.execute_batch(&format!("BEGIN; {EVENTS} {TALKS} {TABLE} COMMIT;"))?,
-            7 => db.execute_batch(&format!("BEGIN; {TABLE} COMMIT;"))?,
-            8 => {}
+        // The steps from each version to the next one.
+        let steps = [TABLES, DRAFTS, LATER, UNPROVEN, LISTS, WAITING, EVENTS, TABLE, TALKS];
+        match db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))? {
+            // What the first one makes has all up to the seventh.
+            0 => db.execute_batch(&format!("BEGIN; {TABLES} {TABLE} {TALKS} COMMIT;"))?,
+            old @ 1..9 => db.execute_batch(&format!("BEGIN; {} COMMIT;", steps[old as usize..].concat()))?,
+            9 => {}
             newer => return Err(rusqlite::Error::IntegralValueOutOfRange(0, newer)),
         }
         Ok(Self(db))
@@ -702,6 +698,22 @@ mod tests {
         store.0.execute_batch("UPDATE mails SET flags = flags & ~2048; INSERT INTO leave SELECT id, '0<mailto:a@b.example>' FROM mails WHERE gmail = 24;").unwrap();
         store.0.execute_batch(LISTS).unwrap();
         assert_eq!(store.senders(0, &[]).unwrap().iter().map(|one| &*one.address).collect::<Vec<_>>(), ["daily@paper.example"]);
+    }
+
+    /// This is the store of everybody who has used the app until now.
+    #[test]
+    fn a_store_of_the_last_version_goes_on() {
+        let path = std::env::temp_dir().join(format!("email-last-{}.db", std::process::id()));
+        let clean = || ["", "-wal", "-shm"].iter().for_each(|end| drop(std::fs::remove_file(format!("{}{end}", path.display()))));
+        clean();
+        let store = Store::open(&path).unwrap();
+        store.0.execute_batch("DROP INDEX talks; ALTER TABLE unfetched DROP COLUMN thread; PRAGMA user_version = 8;
+            INSERT INTO accounts (id, name, address, color) VALUES (1, 'a', 'a@mail.example', 0); INSERT INTO unfetched VALUES (1, 7, 7);").unwrap();
+        drop(store);
+        let mut store = Store::open(&path).unwrap();
+        assert_eq!(store.want(1, &[9], 0).unwrap(), 1);
+        assert_eq!(store.0.query_row("SELECT listing, sum(thread) FROM accounts JOIN unfetched ON account = id", [], |row| Ok((row.get(0)?, row.get(1)?))), Ok((String::new(), 0)));
+        clean();
     }
 
     #[test]
