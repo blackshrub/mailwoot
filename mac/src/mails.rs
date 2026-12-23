@@ -16,7 +16,7 @@ use engine::doubt::{Doubt, Known, Names};
 use engine::first;
 use engine::google::Google;
 use engine::heights::Heights;
-use engine::index::{BACK, DRAFT, INBOX, Mail, PINNED, Row, SENT, SPAM, TRASH, UNREAD, place_of};
+use engine::index::{BACK, DRAFT, GONE, INBOX, Mail, PINNED, Row, SENT, SPAM, TRASH, UNREAD, place_of};
 use engine::leave::{self, Leave, Stage};
 use engine::line::{Line, line};
 use engine::logo::{Logos, Print};
@@ -848,6 +848,8 @@ fn work(dir: &Path, asked: &Receiver<Ask>, answer: &Sender<Answer>, gmail: Gmail
     let mut read = HashSet::new();
     // And the ones among them that stood at the top, because they had been put off.
     let mut risen = HashSet::new();
+    // Conversations whose rows have more to say than before.
+    let mut filled = HashSet::new();
     let (mut stale, mut refreshed, mut up) = (false, Instant::now(), false);
     let events = gmail.as_ref().map(|gmail| gmail.events.clone()).ok_or("the engine starts once")?;
     loop {
@@ -875,6 +877,7 @@ fn work(dir: &Path, asked: &Receiver<Ask>, answer: &Sender<Answer>, gmail: Gmail
                 Ask::Tell(Tell::News(news)) => {
                     news.changed.iter().for_each(|mail| index.put(mail));
                     news.gone.iter().for_each(|mail| index.remove(*mail));
+                    filled.extend(news.filled.iter().filter(|mail| index.flags(**mail) & GONE == 0).map(|mail| index.thread(*mail)));
                     if !news.new.is_empty() {
                         answer.send(Answer::New(news.new))?;
                     }
@@ -956,8 +959,10 @@ fn work(dir: &Path, asked: &Receiver<Ask>, answer: &Sender<Answer>, gmail: Gmail
             if place == START && text.is_empty() {
                 top = rows[..rows.len().min(100)].to_vec();
             }
+            let more = !filled.is_empty() && rows.iter().any(|row| filled.contains(&row.thread));
+            filled.clear();
             // Mail that this list does not show changes nothing in the window.
-            if list || rows != shown {
+            if list || more || rows != shown {
                 shown = rows.clone();
                 let heights = heights(&rows);
                 answer.send(Answer::List(Found { number, place, rows, heights, marks, took: since.elapsed().as_secs_f64() * 1000.0 }))?;

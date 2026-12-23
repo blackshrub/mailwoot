@@ -18,6 +18,11 @@ const PADDING: GeneralPurposeConfig = GeneralPurposeConfig::new().with_decode_pa
 static BASE64URL: LazyLock<Simd> = LazyLock::new(|| Simd::url_safe(PADDING));
 static BASE64: LazyLock<Simd> = LazyLock::new(|| Simd::standard(PADDING));
 
+/// How a mail begins, for its row in the list.
+pub(crate) fn beginning(html: &str) -> String {
+    from_html(html).split_whitespace().take(80).collect::<Vec<_>>().join(" ")
+}
+
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Message<'a> {
@@ -271,9 +276,6 @@ impl Message<'_> {
             .collect();
         let line = |name: &str| words(self.payload.header(name));
         let to: Vec<String> = ["To", "Cc", "Bcc"].map(line).into_iter().filter(|line| !line.is_empty()).collect();
-        let mut preview: Vec<&str> = vec![];
-        let snippet = from_html(if self.snippet.is_empty() { &body } else { &self.snippet });
-        preview.extend(snippet.split_whitespace().take(80));
         Some(New {
             gmail: number(&self.id)?,
             history: self.history_id.parse().unwrap_or(0),
@@ -282,7 +284,7 @@ impl Message<'_> {
                 date: (self.internal_date.parse::<u64>().unwrap_or(0) / 1000).try_into().unwrap_or(u32::MAX),
                 flags: flags | if files.is_empty() { 0 } else { FILES }, labels,
             },
-            head: Head { from: line("From"), to: to.join(", "), subject: line("Subject"), preview: preview.join(" "), files: files.join("\n") },
+            head: Head { from: line("From"), to: to.join(", "), subject: line("Subject"), preview: beginning(if self.snippet.is_empty() { &body } else { &self.snippet }), files: files.join("\n") },
             body: Some(body),
             leave: crate::leave::kept(self.payload.header("List-Unsubscribe"), self.payload.header("List-Unsubscribe-Post")),
             event: self.event(),

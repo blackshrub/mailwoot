@@ -401,12 +401,15 @@ fn run(seed: u64, dir: &Path, trace: bool) -> Report {
     }
     // The text of recent mail is here and that of old mail is not, and each tells of its files.
     let db = rusqlite::Connection::open(&path).unwrap();
-    let mut texts = db.prepare("SELECT gmail, flags & 32 != 0, EXISTS (SELECT 1 FROM bodies WHERE mail = id), (SELECT files FROM heads WHERE mail = id) FROM mails").unwrap();
-    let texts = texts.query_map([], |row| Ok((row.get::<_, i64>(0)?.cast_unsigned(), row.get::<_, bool>(1)?, row.get::<_, bool>(2)?, row.get::<_, String>(3)?))).unwrap();
-    for (id, draft, text, files) in texts.map(Result::unwrap).filter(|one| there.contains_key(&one.0)) {
+    let mut texts = db.prepare("SELECT gmail, flags & 32 != 0, EXISTS (SELECT 1 FROM bodies WHERE mail = id), (SELECT files FROM heads WHERE mail = id), (SELECT preview FROM heads WHERE mail = id) FROM mails").unwrap();
+    let texts = texts.query_map([], |row| Ok((row.get::<_, i64>(0)?.cast_unsigned(), row.get::<_, bool>(1)?, row.get::<_, bool>(2)?, row.get::<_, String>(3)?, row.get::<_, String>(4)?))).unwrap();
+    for (id, draft, text, files, begins) in texts.map(Result::unwrap).filter(|one| there.contains_key(&one.0)) {
         let (young, sure) = (gmail.is_since(id, now - 90 * 86_400_000), gmail.is_since(id, now - 89 * 86_400_000) == gmail.is_since(id, now - 91 * 86_400_000));
         if sure && !draft && text != young || gmail.has_file(id) == files.is_empty() {
             bad.push(format!("{id:x} is young: {young}, has its text: {text}, files: {files:?}"));
+        }
+        if begins.is_empty() && !draft {
+            bad.push(format!("the row of {id:x} does not say how the mail begins"));
         }
     }
     if !phone {
@@ -545,18 +548,21 @@ mod tests {
         screen: i64,
         hundred: i64,
         texts: i64,
+        /// The rows of the first screen say how their mails begin.
+        begins: i64,
         three_minutes: (u64, u64),
         everything: i64,
         refused: u32,
     }
 
-    fn arrival(mails: u32, minutes: i64) -> Arrival {
+    fn arrival(mails: u32, minutes: i64, terse: bool) -> Arrival {
         const DAY: i64 = 86_400_000;
-        let path = std::env::temp_dir().join(format!("arrival-{}-{mails}.db", std::process::id()));
+        let path = std::env::temp_dir().join(format!("arrival-{}-{mails}-{terse}.db", std::process::id()));
         let clean = || ["", "-wal", "-shm"].iter().for_each(|end| _ = std::fs::remove_file(format!("{}{end}", path.display())));
         clean();
         let start = 1_800_000_000_000;
         let mut gmail = Gmail::honest(Random(7), start, "a@mail.example");
+        gmail.habits.terse = terse;
         let mut inbox = vec![];
         for n in 0..mails {
             // Fifty mails a day.
@@ -590,7 +596,8 @@ mod tests {
             }
             let known = store.gmails(1).unwrap();
             let here = |count: usize| inbox.iter().take(count).all(|id| known.contains_key(id));
-            for (time, is_so) in [(&mut out.first, here(1)), (&mut out.screen, here(15)), (&mut out.hundred, here(100)), (&mut out.texts, inbox[..15].iter().all(|id| known.get(id).is_some_and(|mail| store.has_text(*mail))))] {
+            let begins = |id: &u64| known.get(id).is_some_and(|mail| !store.head(*mail).unwrap().preview.is_empty());
+            for (time, is_so) in [(&mut out.begins, inbox[..15].iter().all(begins)), (&mut out.first, here(1)), (&mut out.screen, here(15)), (&mut out.hundred, here(100)), (&mut out.texts, inbox[..15].iter().all(|id| known.get(id).is_some_and(|mail| store.has_text(*mail))))] {
                 if *time == 0 && is_so {
                     *time = now - start;
                 }
@@ -609,10 +616,13 @@ mod tests {
 
     #[test]
     fn the_inbox_of_a_new_account_comes_first() {
-        let new = arrival(4_000, 90);
-        println!("{new:#?}");
-        assert_eq!(new.refused, 0);
-        assert!(new.screen < 2_000 && new.hundred < 5_000 && new.texts < 8_000, "the first minute is for what is looked at");
-        assert_eq!(new.three_minutes.0, 334);
+        for terse in [false, true] {
+            let new = arrival(4_000, 90, terse);
+            println!("terse: {terse}, {new:#?}");
+            assert_eq!(new.refused, 0);
+            assert!(new.screen < 2_000 && new.hundred < 5_000 && new.texts < 8_000, "the first minute is for what is looked at");
+            assert!(new.begins > 0 && new.begins <= if terse { new.texts } else { new.screen }, "a row says how its mail begins");
+            assert_eq!(new.three_minutes.0, 334);
+        }
     }
 }

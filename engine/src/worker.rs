@@ -194,6 +194,8 @@ pub struct Worker {
     store: Store,
     words: Arc<Words>,
     fed: u32,
+    /// Mails before that one whose text came later.
+    late: Vec<u32>,
     google: Option<Google>,
     keys: Keys,
     each: Vec<Own>,
@@ -301,7 +303,7 @@ fn now() -> i64 {
 impl Worker {
     /// `back` leads to the receiver that `run` gets. Without `google` nothing goes out.
     pub fn new(store: Store, words: Arc<Words>, google: Option<Google>, keys: Keys, around: Around, back: Sender<Event>) -> Result<Self> {
-        let mut this = Self { store, words, fed: 0, google, keys, each: vec![], around, back, online: true, every: FRONT, told: String::new(), undo: None, waiting: BTreeMap::new(), gone: HashSet::new(), inviting: HashSet::new(), rules: vec![], search: 0, looking: 0, wondered: 0, doing: Doing::default(), untold: true, counted: (0, u64::MAX), blocked: vec![], quiet: vec![], last: 0, old: Old::default() };
+        let mut this = Self { store, words, fed: 0, late: vec![], google, keys, each: vec![], around, back, online: true, every: FRONT, told: String::new(), undo: None, waiting: BTreeMap::new(), gone: HashSet::new(), inviting: HashSet::new(), rules: vec![], search: 0, looking: 0, wondered: 0, doing: Doing::default(), untold: true, counted: (0, u64::MAX), blocked: vec![], quiet: vec![], last: 0, old: Old::default() };
         if this.words.is_new() {
             this.store.feed_all()?;
         }
@@ -667,6 +669,7 @@ impl Worker {
                 if let Some(message) = &mail
                     && let Some(id) = self.store.complete(account, gmail, message)?
                 {
+                    self.late.push(id);
                     self.feed()?;
                     self.show_again(id)?;
                 }
@@ -850,7 +853,7 @@ impl Worker {
 
     /// Something in this mail is new although its flags are not.
     fn show_again(&self, mail: u32) -> Result<()> {
-        (self.around.tell)(Tell::News(News { changed: vec![self.store.mail(mail)?], ..News::default() }));
+        (self.around.tell)(Tell::News(News { changed: vec![self.store.mail(mail)?], filled: vec![mail], ..News::default() }));
         Ok(())
     }
 
@@ -882,6 +885,7 @@ impl Worker {
         own.next = 0;
         own.sync.answer(&mut self.store, number, reply, now)?;
         let mut news = std::mem::take(&mut own.sync.news);
+        self.late.extend(&news.filled);
         let since = own.since;
         let is_news = |mail: &Mail| mail.flags & (INBOX | UNREAD | SENT) == INBOX | UNREAD && i64::from(mail.date) * 1000 >= since;
         for (whose, action, need) in [(&self.blocked, Action::Trash, INBOX), (&self.quiet, Action::Read, LIST | UNREAD)] {
@@ -929,7 +933,7 @@ impl Worker {
         if news.labels {
             (self.around.tell)(Tell::Labels);
         }
-        if !news.changed.is_empty() || !news.gone.is_empty() {
+        if !news.changed.is_empty() || !news.filled.is_empty() || !news.gone.is_empty() {
             self.feed()?;
             (self.around.tell)(Tell::News(news));
         }
@@ -975,7 +979,11 @@ impl Worker {
             if !kept.is_empty() {
                 self.store.fed(kept)?;
             }
-            Ok(self.store.feed(&self.words, &mut self.fed, 1000)? > 0)
+            let late = std::mem::take(&mut self.late);
+            for mail in late.iter().filter(|mail| **mail <= self.fed) {
+                self.store.feed(&self.words, &mut (mail - 1), 1)?;
+            }
+            Ok(self.store.feed(&self.words, &mut self.fed, 1000)? > 0 || !late.is_empty())
         })
     }
 

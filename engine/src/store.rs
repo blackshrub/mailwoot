@@ -10,7 +10,7 @@ use rusqlite::{Connection, OptionalExtension, Result, Transaction, TransactionBe
 use crate::bring::TABLE;
 use crate::invite::{self, Said};
 use crate::changes::by_gmail;
-use crate::message::Message;
+use crate::message::{Message, beginning};
 use crate::index::{DRAFT, FILES, GONE, INBOX, Index, LIST, Mail, SENT, SPAM, TRASH, UNREAD};
 use crate::people::{People, Person, addresses};
 use crate::text::from_html;
@@ -196,6 +196,13 @@ const HEADS: &str = "ALTER TABLE unfetched ADD COLUMN files INTEGER NOT NULL DEF
     UPDATE accounts SET listing = '' WHERE ifnull(listing, '') != 'compare' AND id IN (SELECT account FROM unfetched);
     PRAGMA user_version = 10;";
 
+/// To the eleventh: old mail whose row says nothing of its text comes whole once, after everything else and the newest first. 2305843009213693952
+/// is `LAST`. What is here with its text gets its first words from that, before this.
+const BLANK: &str = "INSERT OR IGNORE INTO unfetched (account, gmail, rank, thread, files)
+        SELECT account, gmail, 2305843009213693952 + 4294967295 - date, thread, 0 FROM mails JOIN heads ON mail = id
+        WHERE preview = '' AND NOT EXISTS (SELECT 1 FROM bodies WHERE bodies.mail = id);
+    PRAGMA user_version = 11;";
+
 /// The text of a mail stays on this Mac for so long, in seconds. Older mail is listed and can be searched like any other, and its text is fetched
 /// when somebody opens it, because nobody wants their disk full of mail that they no longer read.
 pub const RECENT: u32 = 90 * 86_400;
@@ -249,15 +256,33 @@ impl Store {
         }
         db.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON; PRAGMA mmap_size = 268435456;")?;
         // The steps from each version to the next one.
-        let steps = [TABLES, DRAFTS, LATER, UNPROVEN, LISTS, WAITING, EVENTS, TABLE, TALKS, HEADS];
+        let steps = [TABLES, DRAFTS, LATER, UNPROVEN, LISTS, WAITING, EVENTS, TABLE, TALKS, HEADS, BLANK];
         match version {
             // What the first one makes has all up to the seventh.
-            0 => db.execute_batch(&format!("BEGIN; {TABLES} {TABLE} {TALKS} {HEADS} COMMIT;"))?,
-            old @ 1..10 => db.execute_batch(&format!("BEGIN; {} COMMIT;", steps[old as usize..].concat()))?,
-            10 => {}
+            0 => db.execute_batch(&format!("BEGIN; {TABLES} {TABLE} {TALKS} {HEADS} {BLANK} COMMIT;"))?,
+            old @ 1..11 => {
+                let mut store = Self(db);
+                store.begin_rows()?;
+                store.0.execute_batch(&format!("BEGIN; {} COMMIT;", steps[old as usize..].concat()))?;
+                return Ok(store);
+            }
+            11 => {}
             newer => return Err(rusqlite::Error::IntegralValueOutOfRange(0, newer)),
         }
         Ok(Self(db))
+    }
+
+    /// Takes the first words of a mail from its text where its row has none.
+    fn begin_rows(&mut self) -> Result<()> {
+        self.step(|step| {
+            let blank = step.prepare("SELECT mail FROM heads JOIN bodies USING (mail) WHERE preview = ''")?.query_map([], |row| row.get(0))?.collect::<Result<Vec<u32>>>()?;
+            let (mut text, mut head) = (step.prepare("SELECT packed FROM bodies WHERE mail = ?")?, step.prepare("UPDATE heads SET preview = ? WHERE mail = ?")?);
+            for mail in blank {
+                let begins = text.query_row([mail], |row| Ok(beginning(&unpack(row.get_ref(0)?.as_blob()?))))?;
+                head.execute(params![begins, mail])?;
+            }
+            Ok(())
+        })
     }
 
     /// How many mails of all accounts are still to be fetched, how many are here, and whether Gmail has yet to name more of them. Mails of which
@@ -644,18 +669,23 @@ pub(crate) fn add(step: &Transaction, new: &mut New) -> Result<bool> {
     Ok(true)
 }
 
-/// The text and the files of a mail that only had its head here. Says no when it was whole.
+/// The text and the files of a mail that only had its head here, and its first words when Gmail did not send them with the head. Says no when all
+/// of it was here.
 pub(crate) fn fill(step: &Transaction, id: u32, new: &New) -> Result<bool> {
+    let begins = !new.head.preview.is_empty() && step.prepare_cached("UPDATE heads SET preview = ? WHERE mail = ? AND preview = ''")?.execute(params![new.head.preview, id])? > 0;
+    if begins {
+        step.prepare_cached("INSERT OR IGNORE INTO unread_words VALUES (?)")?.execute([id])?;
+    }
     let Some(text) = &new.body else {
         // Of an old mail that came whole only the names of its files stay.
         if !new.head.files.is_empty() {
             step.prepare_cached("UPDATE heads SET files = ? WHERE mail = ?")?.execute(params![new.head.files, id])?;
             step.prepare_cached("UPDATE mails SET flags = flags | ? WHERE id = ?")?.execute(params![FILES, id])?;
         }
-        return Ok(false);
+        return Ok(begins);
     };
     if step.prepare_cached("INSERT INTO bodies VALUES (?, ?) ON CONFLICT DO NOTHING")?.execute(params![id, pack(text)])? == 0 {
-        return Ok(false);
+        return Ok(begins);
     }
     step.prepare_cached("UPDATE heads SET files = ? WHERE mail = ?")?.execute(params![new.head.files, id])?;
     step.prepare_cached("UPDATE mails SET flags = (flags & ~?1) | ?2 WHERE id = ?3")?.execute(params![FILES, new.mail.flags & FILES, id])?;
@@ -852,6 +882,43 @@ mod tests {
         store.shrink(true).unwrap();
         assert!(size(&store) * 5 < before && store.body(id).unwrap().is_some());
         clean();
+    }
+
+    /// The head of a mail can come without its first words, and before its text. Then the row was blank for good, and a search did not find the text.
+    #[test]
+    fn a_text_that_comes_late_fills_the_row_and_the_search() {
+        let dir = std::env::temp_dir().join(format!("store-late-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("mail.db");
+        let mut store = Store::open(&path).unwrap();
+        let mut mails: Vec<New> = (1..=4).map(|n| New { body: None, ..new(n, "Plan", "") }).collect();
+        store.add(&mut mails).unwrap();
+        let words = Words::open(&dir.join("words")).unwrap();
+        let mut after = 0;
+        assert_eq!(store.feed(&words, &mut after, 9).unwrap(), 4);
+        let id = mails[1].mail.id;
+        let mut whole = new(2, "Plan", "<p>Your delivery is ready.</p>");
+        whole.head.preview = "Your delivery is ready.".into();
+        assert!(store.step(|step| fill(step, id, &whole)).unwrap());
+        assert_eq!(store.head(id).unwrap().preview, whole.head.preview);
+        store.feed(&words, &mut (id - 1), 1).unwrap();
+        let mut found = Bits::new(9);
+        words.find("ready", true, words::ANYWHERE, &mut found);
+        assert_eq!(found.count(), 1);
+        // Of old mail only the first words stay.
+        let old = New { body: None, ..whole };
+        let id = mails[2].mail.id;
+        assert!(store.step(|step| fill(step, id, &old)).unwrap() && !store.step(|step| fill(step, id, &old)).unwrap());
+        assert!(!store.has_text(id) && store.head(id).unwrap().preview == "Your delivery is ready.");
+        // A store with blank rows mends itself: from the text that is here, or by fetching the mail.
+        store.0.execute_batch("UPDATE heads SET preview = ''; PRAGMA user_version = 10;").unwrap();
+        drop(store);
+        let store = Store::open(&path).unwrap();
+        assert_eq!(store.head(mails[1].mail.id).unwrap().preview, "Your delivery is ready.");
+        let waits = store.0.prepare("SELECT gmail FROM unfetched WHERE rank > ? ORDER BY rank").unwrap().query_map([crate::sync::LAST], |row| row.get::<_, i64>(0)).unwrap().collect::<Result<Vec<_>>>().unwrap();
+        assert_eq!(waits, [4, 3, 1]);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// Counting who writes through a list opens the store beside the engine. A click at that moment was lost.

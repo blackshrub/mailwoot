@@ -66,6 +66,8 @@ pub struct News {
     pub changed: Vec<Mail>,
     /// The ones among them that were not here before.
     pub new: Vec<u32>,
+    /// The ones whose text, or how it begins, came after their head.
+    pub filled: Vec<u32>,
     pub gone: Vec<u32>,
     pub told: Vec<Told>,
     pub posts: Vec<Post>,
@@ -115,6 +117,8 @@ const SOON: i64 = 40;
 /// First comes the head of every mail, which is all that a list shows and a third of the price. The text of a mail that keeps it here has the rank
 /// of its head and this. Whoever opens the mail before gets it at once.
 pub(crate) const TEXT: i64 = 1 << 60;
+/// An old mail whose head came without its first words is fetched whole for them, after everything else.
+pub(crate) const LAST: i64 = 1 << 61;
 /// After all mails are listed, the old ones that have files are. This stands before the page where that goes on.
 const FILED: &str = "files:";
 /// What is asked of a mail whose text stays at Gmail.
@@ -373,7 +377,7 @@ impl Sync {
         let mut first = waiting(i64::MIN)?;
         // The texts of the last weeks come before the heads of old mail.
         if let Some((_, head, ..)) = first && (SCREENS + 1..TEXT).contains(&head) {
-            first = waiting(TEXT)?.filter(|(_, rank, ..)| if head < edge { *rank <= TEXT + SOON } else { *rank < i64::MAX }).or(first);
+            first = waiting(TEXT)?.filter(|(_, rank, ..)| if head < edge { *rank <= TEXT + SOON } else { *rank < LAST }).or(first);
         }
         if first.is_none() && self.open.is_empty() {
             let until = self.pass.due.min(checked);
@@ -959,7 +963,9 @@ impl Sync {
                 news.new.push(new.mail.id);
                 news.changed.push(new.mail.clone());
             } else {
-                store::fill(step, new.mail.id, &new)?;
+                if store::fill(step, new.mail.id, &new)? {
+                    news.filled.push(new.mail.id);
+                }
                 if let Some(mut mail) = by_id(step, new.mail.id)? {
                     known = mail.truth(step, &message.label_ids, new.history, due, &mut news.told)?;
                     if known {
@@ -972,6 +978,8 @@ impl Sync {
                 fetched(step, account, gmail)?;
                 if stays && !whole && !step.prepare_cached("SELECT EXISTS (SELECT 1 FROM bodies WHERE mail = ?)")?.query_row([new.mail.id], |row| row.get(0))? {
                     fetch(step, account, gmail, TEXT + rank.max(0), thread.cast_unsigned())?;
+                } else if !stays && !whole && new.head.preview.is_empty() {
+                    fetch(step, account, gmail, LAST + rank.max(0), thread.cast_unsigned())?;
                 }
             }
             let after: i64 = step.prepare_cached("SELECT count(*) FROM labels WHERE account = ? AND name = ''")?.query_row([account], |row| row.get(0))?;

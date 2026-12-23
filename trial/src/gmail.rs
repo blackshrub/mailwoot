@@ -76,6 +76,8 @@ pub struct Habits {
     pub lies: u64,
     /// The list of mails forgets its page numbers.
     forgets: bool,
+    /// The head of a mail comes without its first words, which Gmail's description of `format=metadata` does not promise.
+    pub terse: bool,
     /// Gmail never lets a call change the labels of this mail.
     pub fixed: u64,
 }
@@ -134,14 +136,14 @@ impl Gmail {
     pub fn new(mut r: Random, now: i64) -> Self {
         let habits = Habits {
             lag: *r.of(&[0, 0, 300, 5_000, 20_000]), early: r.chance(50), drops: r.chance(50), two: r.chance(50), page: *r.of(&[1, 2, 3, 100]), strict: r.chance(50),
-            lies: *r.of(&[0, 0, 20]), forgets: r.chance(20), fixed: 0,
+            lies: *r.of(&[0, 0, 20]), forgets: r.chance(20), terse: r.chance(50), fixed: 0,
         };
         Self { r, now, address: String::new(), habits, mails: BTreeMap::new(), records: vec![], drafts: BTreeMap::new(), own: OWN.map(|id| (id.into(), id.to_lowercase())).into(), sent: HashMap::new(), said: HashMap::new(), next: 0x18f0_0000_0000, history: 1000, oldest: 0, lied: HashMap::new(), asked: VecDeque::new() }
     }
 
     /// Without surprises, for trials of what is around the engine.
     pub fn honest(r: Random, now: i64, address: &str) -> Self {
-        let habits = Habits { lag: 0, early: false, drops: true, two: false, page: 500, strict: false, lies: 0, forgets: false, fixed: 0 };
+        let habits = Habits { lag: 0, early: false, drops: true, two: false, page: 500, strict: false, lies: 0, forgets: false, terse: false, fixed: 0 };
         Self { habits, address: address.into(), ..Self::new(r, now) }
     }
 
@@ -280,6 +282,9 @@ impl Gmail {
         let mut mail = self.all_of(id);
         if !whole && let Some(payload) = mail["payload"].as_object_mut() {
             payload.retain(|name, _| ["mimeType", "headers"].contains(&name.as_str()));
+            if self.habits.terse && let Some(mail) = mail.as_object_mut() {
+                mail.remove("snippet");
+            }
         }
         mail
     }

@@ -1122,6 +1122,14 @@ impl List {
         n < found.rows.len() && (found.heights.top(n)..found.heights.top(n + 1)).contains(&y)
     }
 
+    /// How the mails begin whose rows are on the screen, for the tour.
+    pub fn beginnings(&self) -> Vec<String> {
+        let seen = self.visibleRect();
+        let rows = self.ivars().rows.borrow();
+        let on = |row: &&Retained<Row>| !row.isHidden() && row.frame().origin.y < seen.origin.y + seen.size.height && row.frame().origin.y + row.frame().size.height > seen.origin.y;
+        rows.iter().filter(on).map(|row| row.ivars().line.borrow().preview.clone()).collect()
+    }
+
     /// The middle of a row, for the tour.
     pub fn middle(&self, n: usize) -> NSPoint {
         let found = self.ivars().found.borrow();
