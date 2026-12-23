@@ -43,6 +43,8 @@ const CARD_WIDE: f64 = 230.0;
 const GAP: f64 = 12.0;
 /// The words over several cards.
 const FILES: f64 = 34.0;
+/// So many lines of cards stand over the text. The rest comes when the person asks, because the text has to stay in sight.
+const ROWS: usize = 2;
 /// Narrower than this, what can be done with a list is only in the menu.
 const ROOMY: f64 = 640.0;
 
@@ -82,6 +84,8 @@ pub enum Press {
     File(u32, usize),
     Save(u32, usize),
     SaveAll(u32),
+    /// Shows every file of a mail, or only the first ones.
+    Files(usize),
     /// Takes one of the labels off.
     Unlabel(usize),
     AddLabel,
@@ -101,9 +105,13 @@ struct Part {
     head: f64,
     /// The part of that which the warning about the sender takes.
     warn: f64,
-    /// And the part that the card of a meeting takes, under the warning.
+    /// The part that the card of a meeting takes, under the warning.
     card: f64,
+    /// And the part that its files take, right over the text.
+    files: f64,
     wide: bool,
+    /// All files are shown, however many there are.
+    every: bool,
 }
 
 impl Part {
@@ -248,16 +256,41 @@ fn room_for_names(t: &Theme, part: &Part, wide: f64) -> f64 {
     (corner(t, part, wide, 0.0).reply.origin.x - 16.0 - t.note.width(&part.letter.time) - 16.0 - SIDE - 56.0).max(40.0)
 }
 
-/// Where the cards of so many files lie under the text.
-fn cards(count: usize, wide: f64, y: f64) -> (Vec<CGRect>, f64) {
-    if count == 0 {
-        return (vec![], 0.0);
-    }
+/// The files of a mail, which stand over its text: the words and buttons above several of them, and the cards that are shown.
+struct Filed {
+    save: Option<CGRect>,
+    /// There are more than fit in the first lines.
+    every: Option<CGRect>,
+    cards: Vec<CGRect>,
+    high: f64,
+}
+
+fn count_of(files: usize) -> String {
+    format!("{files} attachments")
+}
+
+fn every(all: bool) -> &'static str {
+    if all { "Show Fewer" } else { "Show All" }
+}
+
+fn filed(t: &Theme, part: &Part, wide: f64, y: f64) -> Filed {
+    let count = part.letter.files.len();
     let (room, top) = (wide - 2.0 * SIDE, if count > 1 { FILES } else { 0.0 });
     let across = (((room + GAP) / (CARD_WIDE + GAP)) as usize).max(1);
     let one = ((room + GAP) / across as f64 - GAP).min(320.0);
-    let cards = (0..count).map(|n| rect(SIDE + (n % across) as f64 * (one + GAP), y + 20.0 + top + (n / across) as f64 * (CARD + GAP), one, CARD)).collect();
-    (cards, 20.0 + top + count.div_ceil(across) as f64 * (CARD + GAP) - GAP)
+    let shown = if part.every { count } else { count.min(across * ROWS) };
+    let mut x = SIDE + t.label.width(&count_of(count)) + 8.0;
+    let mut button = |words: &str| {
+        let w = t.label.width(words) + 16.0;
+        x += w + 4.0;
+        rect(x - w - 4.0, y - 4.0, w, 26.0)
+    };
+    Filed {
+        save: (count > 1).then(|| button(SAVE_ALL)),
+        every: (count > across * ROWS).then(|| button(every(part.every))),
+        cards: (0..shown).map(|n| rect(SIDE + (n % across) as f64 * (one + GAP), y + top + (n / across) as f64 * (CARD + GAP), one, CARD)).collect(),
+        high: top + shown.div_ceil(across) as f64 * (CARD + GAP) - GAP,
+    }
 }
 
 #[derive(Default)]
@@ -298,6 +331,7 @@ pub struct State {
 }
 
 /// The words of the button for a sender who only looks like a false one.
+const SAVE_ALL: &str = "Save All";
 const TRUST: &str = "Trust Sender";
 const BLOCK: &str = "Block\u{2026}";
 
@@ -643,6 +677,14 @@ impl Paper {
         !parts.is_empty() && parts.iter().filter(|part| part.open).all(|part| part.letter.missing.is_none() && part.page.is_some())
     }
 
+    /// For trials: whether the files of an open mail stand over its text, and how many of them are shown.
+    pub fn files_first(&self) -> Option<usize> {
+        let (parts, press) = (self.ivars().parts.borrow(), self.ivars().press.borrow());
+        let part = parts.iter().find(|part| part.open && !part.letter.files.is_empty())?;
+        let cards: Vec<_> = press.iter().filter(|(_, press)| matches!(press, Press::File(mail, _) if *mail == part.letter.id)).map(|(area, _)| area).collect();
+        cards.iter().all(|area| area.origin.y > part.top + HEAD - 10.0 && area.origin.y + area.size.height < part.text_top()).then_some(cards.len())
+    }
+
     /// Whether a mail says that its list was left.
     pub fn has_left(&self) -> bool {
         self.ivars().parts.borrow().iter().any(|part| part.letter.list == Some(Leaving::Done))
@@ -732,7 +774,7 @@ impl Paper {
         let newest = if talk.down { 0 } else { last };
         state.chosen.set(None);
         let parts: Vec<_> = talk.mails.into_iter().enumerate()
-            .map(|(at, letter)| Part { open: at == newest || letter.unread, letter, top: 0.0, high: 0.0, page: None, web: None, head: HEAD, warn: 0.0, card: 0.0, wide: false })
+            .map(|(at, letter)| Part { open: at == newest || letter.unread, letter, top: 0.0, high: 0.0, page: None, web: None, head: HEAD, warn: 0.0, card: 0.0, files: 0.0, wide: false, every: false })
             .collect();
         // Up to three closed ones stand under each other.
         state.folded.set(parts.iter().take_while(|part| !part.open).count() > 3);
@@ -775,7 +817,7 @@ impl Paper {
         let mut old = state.parts.take();
         let parts = talk.mails.into_iter().map(|letter| match old.iter().position(|part| part.letter.id == letter.id) {
             Some(n) => Part { letter, ..old.swap_remove(n) },
-            None => Part { open: true, letter, top: 0.0, high: 0.0, page: None, web: None, head: HEAD, warn: 0.0, card: 0.0, wide: false },
+            None => Part { open: true, letter, top: 0.0, high: 0.0, page: None, web: None, head: HEAD, warn: 0.0, card: 0.0, files: 0.0, wide: false, every: false },
         });
         let parts = parts.collect();
         state.parts.replace(parts);
@@ -925,6 +967,18 @@ impl Paper {
                         part.card = area.size.height + 16.0;
                         part.head += part.card;
                     }
+                    part.files = 0.0;
+                    if !part.letter.files.is_empty() {
+                        let files = filed(t, part, wide, y + part.head);
+                        press.extend(files.save.map(|area| (area, Press::SaveAll(id))));
+                        press.extend(files.every.map(|area| (area, Press::Files(at))));
+                        for (n, area) in files.cards.into_iter().enumerate() {
+                            press.push((rect(area.origin.x + area.size.width - 42.0, area.origin.y + 8.0, 32.0, 32.0), Press::Save(id, n)));
+                            press.push((area, Press::File(id, n)));
+                        }
+                        part.files = files.high + 24.0;
+                        part.head += part.files;
+                    }
                 });
                 if count > 1 {
                     press.push((rect(SIDE - 8.0, y - 8.0, wide - 2.0 * SIDE - 90.0, 56.0), Press::Toggle(at)));
@@ -936,15 +990,7 @@ impl Paper {
                     press.extend(again.map(|area| (area, Press::Again(id))));
                     high
                 }));
-                let (areas, high) = cards(part.letter.files.len(), wide, y + part.head + text);
-                if areas.len() > 1 {
-                    press.push((rect(wide - SIDE - 90.0, y + part.head + text + 18.0, 90.0, 26.0), Press::SaveAll(id)));
-                }
-                for (n, area) in areas.into_iter().enumerate() {
-                    press.push((rect(area.origin.x + area.size.width - 42.0, area.origin.y + 8.0, 32.0, 32.0), Press::Save(id, n)));
-                    press.push((area, Press::File(id, n)));
-                }
-                part.high = part.head + text + high;
+                part.high = part.head + text;
                 y += part.high + 30.0;
             }
             state.foot.set(press.len());
@@ -1157,6 +1203,14 @@ impl Paper {
             Press::Again(_) => {
                 fade(self);
                 reader::of(self, |reader| reader.fetch_again());
+            }
+            Press::Files(at) => {
+                {
+                    let mut parts = state.parts.borrow_mut();
+                    parts[at].every = !parts[at].every;
+                }
+                fade(self);
+                self.place(false);
             }
             Press::To(at) => {
                 {
@@ -1401,7 +1455,7 @@ impl Paper {
                     pen.text(&t.label, &t.faint, leaving(how), area.origin.x + 13.0, area.origin.y, area.size.height, area.size.width);
                 }
                 if let Some(warning) = &letter.warning {
-                    let top = y + part.head - part.card - part.warn;
+                    let top = y + part.head - part.files - part.card - part.warn;
                     let Warned { area, block, trust, room } = warned(t, warning, wide, top);
                     pen.round(area, 12.0, &t.warn);
                     pen.icon(&t.icons.warning, SIDE + 14.0, top + 12.0, 22.0, if warning.strong { &t.draft } else { &t.flagged });
@@ -1415,7 +1469,7 @@ impl Paper {
                     }
                 }
                 if let Some(meeting) = &letter.meeting {
-                    let top = y + part.head - part.card;
+                    let top = y + part.head - part.files - part.card;
                     let (area, title, buttons) = booked(t, meeting, wide, top);
                     pen.round(area, 12.0, &t.band);
                     let leaf = rect(SIDE + 16.0, top + 16.0, LEAF.0, LEAF.1);
@@ -1467,12 +1521,14 @@ impl Paper {
                     }
                     None => _ = pen.text(&t.note, &t.grey, &letter.to, left, y + 21.0, 20.0, room),
                 }
-                let count = letter.files.len();
-                if count > 1 && let Some(n) = place(Press::SaveAll(letter.id)) {
+                for (wanted, words) in [(Press::SaveAll(letter.id), SAVE_ALL), (Press::Files(at), every(part.every))] {
+                    let Some(n) = place(wanted) else { continue };
                     let area = press[n].0;
-                    pen.text(&t.label, &t.grey, &format!("{count} attachments"), SIDE, area.origin.y, area.size.height, 200.0);
-                    state.touch.draw(pen, t, n, area, 6.0);
-                    pen.text_right(&t.label, &t.accent, "Save All", right - 12.0, area.origin.y, area.size.height);
+                    if wanted == Press::SaveAll(letter.id) {
+                        pen.text(&t.label, &t.grey, &count_of(letter.files.len()), SIDE, area.origin.y, area.size.height, 200.0);
+                    }
+                    state.touch.draw(pen, t, n, area, 13.0);
+                    pen.text(&t.label, &t.accent, words, area.origin.x + 8.0, area.origin.y, area.size.height, area.size.width);
                 }
                 for (file, name) in letter.files.iter().enumerate() {
                     let (Some(card), Some(save)) = (place(Press::File(letter.id, file)), place(Press::Save(letter.id, file))) else { continue };

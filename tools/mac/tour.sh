@@ -13,10 +13,14 @@ main() {
   codesign --force -s - "$app" 2>/dev/null
   echo "{\"installed\":{\"client_id\":\"trial\",\"client_secret\":\"trial\",\"auth_uri\":\"$at/auth\",\"token_uri\":\"$at/token\",\"api_uri\":\"$at\"}}" >"$dir/data/google.json"
   echo '{"user0@mail.example":"key-0","user1@mail.example":"key-1","user2@mail.example":"key-2"}' >"$dir/keys.json"
+  # A round that was stopped in the middle leaves its invented Gmail behind, and that one would answer this round until it ends.
+  pkill -f "48123:127.0.0.1:48123"
+  ssh -T "$server" "pkill -f 'trial serve 4812[3]'" </dev/null
   ssh -T -o ExitOnForwardFailure=yes -L 48123:127.0.0.1:48123 "$server" "timeout 280 $kit/target-server/release/trial serve 48123 3 60 shown" </dev/null >"$dir/gmail.txt" 2>&1 &
   gmail=$!; n=0
   while ! grep -q ready "$dir/gmail.txt" && [ $n -lt 40 ]; do sleep 0.25; n=$((n + 1)); done
   echo "The mail window now works by itself for about two minutes. Please leave the Mac alone until it says Done."
+  grep -q ready "$dir/gmail.txt" || { echo "The invented Gmail did not start: $(tail -1 "$dir/gmail.txt")"; kill $gmail 2>/dev/null; return 1; }
   start=$(date +%s)
   defaults delete com.mailwoot.trial 2>/dev/null
   open -n --stdout "$dir/results/notes.txt" --stderr "$dir/results/notes.txt" "$app" --args --data "$dir/data" --keys "$dir/keys.json" --tour "$dir/results"

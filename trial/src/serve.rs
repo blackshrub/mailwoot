@@ -145,6 +145,11 @@ impl Server {
                 gmail.arrive(&["INBOX"], &String::from_utf8(letter.raw(&format!("mail-meeting{at}.{address}"), (gmail.now / 1000) as u32)).expect("the engine writes text"), None);
             }
             if n == 0 {
+                // So many files that they do not all stand over the text at once.
+                let files = (1..=14).map(|at| format!("Table {at:02}.jpg")).map(|name| File { bytes: format!("This is {name}, an invented file.\n").into_bytes(), name, kind: "image/jpeg".into(), id: String::new() }).collect();
+                let letter = Letter { from: "Nora Fields <nora@photo-studio.example>".into(), to: address.clone(), subject: "Photos for the winter menu".into(), html: "<p>Hello,</p><p>Here are the fourteen photos. Numbers four and nine are my own choice for the cover.</p><p>Nora</p>".into(), files, ..Letter::default() };
+                gmail.now = now - 21 * 3_600_000;
+                gmail.arrive(&["INBOX"], &String::from_utf8(letter.raw(&format!("mail-photos.{address}"), (gmail.now / 1000) as u32)).expect("the engine writes text"), None);
                 let letter = Letter { from: "Harbor Bank <hello@harborbank.example>".into(), to: address.clone(), subject: "Sign in to Harbor Bank".into(), html: "<p>Hello,</p><p>Your verification code is:</p><h1>482 913</h1><p>It is valid for ten minutes.</p>".into(), ..Letter::default() };
                 gmail.now = now - 20 * 3_600_000;
                 gmail.arrive(&["INBOX"], &String::from_utf8(letter.raw(&format!("mail-code.{address}"), (gmail.now / 1000) as u32)).expect("the engine writes text"), None);
@@ -408,7 +413,7 @@ mod tests {
         world.pass(120_000);
         let all: Vec<(u32, engine::index::Mail)> = (1..200).filter_map(|id| Some((id, store.mail(id).ok()?))).collect();
         // Sixty in each account, the ones that are there to be tried, and nine of lists that are left on a page. One of the two false ones did not come from the place that it names.
-        assert_eq!(all.len(), 139);
+        assert_eq!(all.len(), 140);
         let unproven: Vec<u32> = all.iter().map(|(id, _)| *id).filter(|id| store.is_unproven(*id)).collect();
         assert!(unproven.len() == 1 && store.head(unproven[0]).unwrap().from.contains("harborgoods"));
         assert!(all.iter().any(|(id, _)| store.leave(*id).unwrap().contains("leave@list.example")));

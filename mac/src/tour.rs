@@ -142,6 +142,20 @@ fn blocks() -> Option<NSPoint> {
     at
 }
 
+/// How many files of the open mail are shown over its text.
+fn files() -> usize {
+    let mut shown = None;
+    reader::with_front(|reader| shown = reader.paper.files_first());
+    shown.unwrap_or(0)
+}
+
+/// The button that shows all files of the open mail.
+fn more_files() -> Option<NSPoint> {
+    let mut at = None;
+    reader::with_front(|reader| at = reader.paper.spot(|press| matches!(press, crate::paper::Press::Files(_))));
+    at
+}
+
 /// The button that asks for the text of the open mail once more.
 fn again() -> Option<NSPoint> {
     let mut at = None;
@@ -263,7 +277,7 @@ fn sent(all: &Value) -> u64 {
 
 type Step = (&'static str, fn(), Good, Of);
 
-const STEPS: [Step; 92] = [
+const STEPS: [Step; 94] = [
     ("start", || (), Here(|| { let mut any = false; with_window(|w| any = w.list.len() > 10); any }), Main),
     ("a click opens a mail", || click(1, Held::empty()), Here(|| { let mut open = false; with_window(|w| open = reader::open_in(&w.window).is_some()); open }), Main),
     ("a flag with its key", || command("s"), Gmail(|before, now| have(now, "STARRED") != have(before, "STARRED")), Nothing),
@@ -303,10 +317,12 @@ const STEPS: [Step; 92] = [
     ("block a false sender", || tap_all(blocks()), Here(|| sheet().is_some()), Front),
     ("not blocked", shut, Here(|| sheet().is_none()), Nothing),
     ("a borrowed address", || { with_window(|w| w.header.search("new bank details")); std::thread::spawn(|| { std::thread::sleep(Duration::from_millis(400)); there(|| click(0, Held::empty())); }); }, Here(|| { let mut warns = false; reader::with_front(|reader| warns = reader.paper.warns()); warns }), Main),
-    ("two mails with a logo", || { with_window(|w| w.header.search("delivery note")); std::thread::spawn(|| [2, 1].into_iter().for_each(|row| { std::thread::sleep(Duration::from_millis(500)); there(move || click(row, Held::empty())); })); }, Here(|| { let mut open = false; reader::with_front(|reader| open = reader.paper.title().starts_with("Delivery note 2")); open }), Nothing),
+    ("two mails with a logo", || { with_window(|w| w.header.search("delivery note ready")); std::thread::spawn(|| [2, 1].into_iter().for_each(|row| { std::thread::sleep(Duration::from_millis(500)); there(move || click(row, Held::empty())); })); }, Here(|| { let mut open = false; reader::with_front(|reader| open = reader.paper.title().starts_with("Delivery note 2")); open }), Nothing),
     ("the logo of somebody else", || click(0, Held::empty()), Here(|| { let mut warns = false; reader::with_front(|reader| warns = reader.paper.warns()); warns }), Main),
     ("a mail with a code", || { with_window(|w| w.header.search("harbor bank")); std::thread::spawn(|| { std::thread::sleep(Duration::from_millis(400)); there(|| click(0, Held::empty())); }); }, Here(|| code().is_some()), Main),
     ("copy the code", || tap_all(code()), Here(|| copied() == "482913"), Main),
+    ("files over the text", || first_of("winter menu"), Here(|| (1..14).contains(&files()) && more_files().is_some()), Main),
+    ("all of the files", || tap_all(more_files()), Here(|| files() == 14), Main),
     ("an invitation", || first_of("spring catalog"), Here(|| coming().is_some()), Main),
     ("the person comes", || tap_all(coming()), Gmail(|before, now| sent(now) > sent(before)), Main),
     ("a canceled meeting", || first_of("walk-through"), Here(|| { let mut open = false; reader::with_front(|reader| open = reader.paper.title().starts_with("Canceled")); open && coming().is_none() }), Main),
