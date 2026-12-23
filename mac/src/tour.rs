@@ -44,7 +44,7 @@ fn app() -> Retained<NSApplication> {
     NSApplication::sharedApplication(MainThreadMarker::new().expect("steps run on the main thread"))
 }
 
-fn front() -> Option<Retained<NSWindow>> {
+pub fn front() -> Option<Retained<NSWindow>> {
     app().keyWindow()
 }
 
@@ -61,20 +61,20 @@ fn chosen() -> usize {
     count
 }
 
-fn mails() -> Vec<u32> {
+pub fn mails() -> Vec<u32> {
     let mut mails = vec![];
     with_window(|w| mails = w.list.meant());
     mails
 }
 
-fn sheet() -> Option<Retained<NSWindow>> {
+pub fn sheet() -> Option<Retained<NSWindow>> {
     let mut sheet = None;
     with_window(|w| sheet = w.window.attachedSheet());
     sheet
 }
 
 /// Presses a button of the toolbar of the window in front.
-fn press(name: &str) {
+pub fn press(name: &str) {
     let items = front().and_then(|window| window.toolbar()).map(|bar| bar.items().to_vec()).unwrap_or_default();
     let item = items.into_iter().find(|item: &Retained<NSToolbarItem>| item.label().to_string() == name && item.isEnabled());
     if let Some(item) = item && let Some(action) = item.action() {
@@ -84,7 +84,7 @@ fn press(name: &str) {
 }
 
 /// A click on a row, as the mouse makes it.
-fn click(row: usize, held: Held) {
+pub fn click(row: usize, held: Held) {
     with_window(|w| {
         let at = w.list.convertPoint_toView(w.list.middle(row), None);
         for kind in [NSEventType::LeftMouseDown, NSEventType::LeftMouseUp] {
@@ -108,7 +108,7 @@ fn command(letter: &str) {
     }
 }
 
-fn typed(text: &str) {
+pub fn typed(text: &str) {
     if let Some(there) = front().and_then(|window| window.firstResponder()) && there.respondsToSelector(sel!(insertText:)) {
         // SAFETY: it said that it has the method, which takes a string.
         let () = unsafe { msg_send![&there, insertText: &*NSString::from_str(text)] };
@@ -202,7 +202,7 @@ fn told(from: &str) -> Option<Value> {
 }
 
 /// Does it on the main thread and waits for it.
-fn there<T: Send + 'static>(act: impl FnOnce() -> T + Send + 'static) -> T {
+pub fn there<T: Send + 'static>(act: impl FnOnce() -> T + Send + 'static) -> T {
     let (tell, hear) = mpsc::channel();
     DispatchQueue::main().exec_async(move || _ = tell.send(act()));
     hear.recv().expect("the main thread goes on")

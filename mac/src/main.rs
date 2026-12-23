@@ -3,6 +3,7 @@ mod bar;
 mod button;
 mod composer;
 mod deed;
+mod demo;
 mod draw;
 mod editor;
 mod files;
@@ -271,7 +272,10 @@ fn take_answer(wait: Duration) -> bool {
             with_window(|w| w.places.fit());
             menu();
             prefs::renew();
-            notify::allow();
+            // The question of macOS would lie over the video.
+            if !demo::on() {
+                notify::allow();
+            }
         }
         Some(Answer::Labels) => {
             with_mails(Mails::forget_labels);

@@ -192,7 +192,7 @@ impl Mails {
         }
         let door = google.door(&random, net::sha256).map_err(|e| e.to_string())?;
         let page = NSURL::URLWithString(&NSString::from_str(&door.page)).ok_or("The address of Google's page is not valid.")?;
-        if !NSWorkspace::sharedWorkspace().openURL(&page) {
+        if !crate::demo::browser(&format!("{}&hl=en", door.page)).unwrap_or_else(|| NSWorkspace::sharedWorkspace().openURL(&page)) {
             return Err("The browser did not open.".into());
         }
         self.signing_in.set(Some(Instant::now()));

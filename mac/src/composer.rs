@@ -485,6 +485,16 @@ pub fn write_to(link: &str) {
     sheet.place();
 }
 
+/// Puts the cursor into the text of the window that was opened last, for the demo.
+pub fn into_text() {
+    OPEN.with_borrow(|all| if let Some(sheet) = all.last() { _ = sheet.window.makeFirstResponder(Some(&sheet.text)) });
+}
+
+/// Whether a window to write in is on the screen.
+pub fn busy_window() -> bool {
+    OPEN.with_borrow(|all| all.iter().any(|sheet| sheet.window.isVisible()))
+}
+
 /// Opens a window to write in.
 pub fn open(start: Start) {
     let Some(mtm) = MainThreadMarker::new() else { return };

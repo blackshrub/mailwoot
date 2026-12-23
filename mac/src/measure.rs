@@ -248,6 +248,9 @@ pub fn start(mtm: MainThreadMarker) {
     if let Some(folder) = crate::option("--tour") {
         crate::tour::start(folder);
     }
+    if let Some(folder) = crate::option("--demo") {
+        crate::demo::start(folder);
+    }
     if let Some(out) = crate::option("--memory") {
         memory(out);
     }
