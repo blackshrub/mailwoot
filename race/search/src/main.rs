@@ -47,6 +47,7 @@ fn main() {
     match engine {
         "own" => own_index(&mails, &queries, dir),
         "sentences" => sentences(&mails, dir),
+        "phrases" => phrases(&mails, dir),
         "fts5" => for (name, detail, prefix) in [("FTS5", "none", ""), ("FTS5 with prefixes", "none", "1 2 3")] { fts5(name, detail, prefix, &mails, &queries, dir) },
         "tantivy" => tantivy(&mails, &queries, dir),
         // For the race in C++, one mail a line.
@@ -78,7 +79,12 @@ fn own_index(mails: &[corpus::Mail], queries: &[String], dir: &str) {
 
 /// Everything that the app does for a search while a person types sentences, key by key: the mails with the words and the ones that mean the same.
 fn sentences(mails: &[corpus::Mail], dir: &str) {
-    use engine::query::{Context, search};
+    use engine::query::{Context, Sure, search};
+    let long = std::time::Duration::MAX;
+    let read = |mail: u32, body: bool| {
+        let m = &mails[mail as usize];
+        if body { vec![(8, m.body.clone())] } else { vec![(1, m.from.clone()), (2, m.to.clone()), (4, m.subject.clone())] }
+    };
     let path = Path::new(dir).join("sentences");
     let _ = std::fs::remove_dir_all(&path);
     let words = Words::open(&path).unwrap();
@@ -93,12 +99,70 @@ fn sentences(mails: &[corpus::Mail], dir: &str) {
     let typed = ["kuitansi hotel bali tahun lalu", "invoice for the flight in march", "tagihan listrik bulan lalu", "salary contract 2025", "the meeting schedule of last week", "garansi mobil", "money and travel insurance"];
     let queries: Vec<String> = typed.iter().flat_map(|w| (1..=w.len()).filter(|&n| !w[..n].ends_with(' ')).map(|n| w[..n].to_string())).collect();
     let context = Context { now, offset: &|_| 7 * 3600, account: None, place: &|_| None };
-    report("sentences", &queries, 0.0, disk(path.to_str().unwrap()), |q| search(q, &mut index, &words, &context).map_or(0, |hits| hits.rows.len()));
+    report("sentences", &queries, 0.0, disk(path.to_str().unwrap()), |q| search(q, &mut index, &words, &context, &mut Sure::default(), &read, long).map_or(0, |hits| hits.rows.len()));
     let plain: Vec<String> = queries.iter().map(|q| format!("({q})")).collect();
-    report("only the words", &plain, 0.0, disk(path.to_str().unwrap()), |q| search(q, &mut index, &words, &context).map_or(0, |hits| hits.rows.len()));
+    report("only the words", &plain, 0.0, disk(path.to_str().unwrap()), |q| search(q, &mut index, &words, &context, &mut Sure::default(), &read, long).map_or(0, |hits| hits.rows.len()));
     for sentence in typed {
-        let hits = search(sentence, &mut index, &words, &context).unwrap();
+        let hits = search(sentence, &mut index, &words, &context, &mut Sure::default(), &read, long).unwrap();
         println!("{sentence}: {} with the words, then {:?}", hits.alike.as_ref().map_or(hits.rows.len(), |a| a.0), hits.alike.map(|(from, said)| (hits.rows.len() - from, said)));
+    }
+}
+
+/// Two words between quotes that stand together in some mail, typed key by key, over a store of the app that has the text of every mail: until the
+/// list shows what is sure, and until all mails with these words were compared.
+fn phrases(mails: &[corpus::Mail], dir: &str) {
+    use engine::{query::{Context, Sure, search}, store::Store};
+    use std::time::Duration;
+    let path = Path::new(dir).join("phrases");
+    let _ = std::fs::remove_dir_all(&path);
+    std::fs::create_dir_all(&path).unwrap();
+    let (words, file) = (Words::open(&path.join("words")).unwrap(), path.join("mail.db"));
+    let store = Store::open(&file).unwrap();
+    let mut index = Index::default();
+    let now = 1_797_897_600;
+    let mut db = rusqlite::Connection::open(&file).unwrap();
+    // As newsletters are made: far more code than words.
+    let letter = |text: &str| text.split_whitespace().collect::<Vec<_>>().chunks(12).map(|line| format!(
+        "<tr><td style=\"font-family:Arial,sans-serif;font-size:14px;line-height:20px;color:#333333;padding:0 24px\"><p style=\"margin:0 0 12px\">{}</p></td></tr>\n", line.join(" "),
+    )).collect::<String>();
+    let all = db.transaction().unwrap();
+    for (n, m) in mails.iter().enumerate() {
+        let date = now - (mails.len() - n) as u32 * 600;
+        index.put(&Mail { id: n as u32, account: (n % 21) as u16, thread: (n / 3) as u64, date, flags: INBOX, labels: vec![] });
+        all.prepare_cached("INSERT INTO mails (id, account, gmail, thread, date, flags, labels) VALUES (?1, ?2, ?1, ?3, ?4, ?5, x'')").unwrap().execute((n as i64, (n % 21) as i64, (n / 3) as i64, date, INBOX)).unwrap();
+        all.prepare_cached("INSERT INTO heads VALUES (?, ?, ?, ?, '', '')").unwrap().execute((n as i64, &m.from, &m.to, &m.subject)).unwrap();
+        all.prepare_cached("INSERT INTO bodies VALUES (?, ?)").unwrap().execute((n as i64, engine::store::pack(&letter(&m.body)))).unwrap();
+        all.prepare_cached("INSERT INTO unread_words VALUES (?)").unwrap().execute([n as i64]).unwrap();
+    }
+    all.commit().unwrap();
+    let (mut after, t) = (0, Instant::now());
+    words.fill(|_| store.feed(&words, &mut after, 1000).map(|count| count > 0)).unwrap();
+    words.flush().unwrap();
+    println!("the words of {} mails read from the store in {:.0} ms", mails.len(), ms(t));
+    let pairs: Vec<String> = (0..12).filter_map(|n| {
+        let mut two = mails[mails.len() * (n + 1) / 14].body.split_whitespace().skip(20 + n * 3).filter(|word| word.chars().all(char::is_alphanumeric));
+        Some(format!("\"{} {}\"", two.next()?, two.next()?))
+    }).collect();
+    let keys: Vec<String> = pairs.iter().flat_map(|w| (2..=w.len()).filter(|&n| w.is_char_boundary(n) && !w[..n].ends_with(' ')).map(|n| w[..n].to_string())).collect();
+    let context = Context { now, offset: &|_| 7 * 3600, account: None, place: &|_| None };
+    let read = |mail, body| store.read(mail, body).unwrap();
+    let bare: Vec<String> = keys.iter().map(|q| q.replace('"', "")).collect();
+    let first = Duration::from_millis(4);
+    report("the words, any order", &bare, 0.0, disk(path.to_str().unwrap()), |q| search(q, &mut index, &words, &context, &mut Sure::default(), &read, first).map_or(0, |hits| hits.rows.len()));
+    report("phrase, first answer", &keys, 0.0, disk(path.to_str().unwrap()), |q| search(q, &mut index, &words, &context, &mut Sure::default(), &read, first).map_or(0, |hits| hits.rows.len()));
+    // From the last key on, as the app does it: the answers after the first come by themselves.
+    let looked = std::cell::Cell::new(0);
+    let read = |mail, body: bool| { looked.set(looked.get() + usize::from(body)); store.read(mail, body).unwrap() };
+    for pair in &pairs {
+        let (mut sure, t, mut parts, mut shown) = (Sure::default(), Instant::now(), 0, 0.0);
+        looked.set(0);
+        let found = loop {
+            let hits = search(pair, &mut index, &words, &context, &mut sure, &read, if parts == 0 { first } else { Duration::from_millis(25) }).unwrap();
+            parts += 1;
+            if shown == 0.0 && !hits.rows.is_empty() { shown = ms(t); }
+            if !hits.is_left { break hits.rows.len(); }
+        };
+        println!("{pair}: {found} conversations, the newest after {shown:.1} ms, all after {:.0} ms, {} texts read", ms(t), looked.get());
     }
 }
 

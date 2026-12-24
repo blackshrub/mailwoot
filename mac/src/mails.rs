@@ -27,7 +27,7 @@ use engine::compose::{self, Origin};
 use engine::invite::{self, Guest, Invite, Said, Wants};
 use engine::people::{People, addresses, groups};
 use engine::place::{Folder, first as put_first};
-use engine::query::{self, Context, Hits, search};
+use engine::query::{self, Context, Hits, Sure, search};
 use engine::store::{Account, Head, PATIENCE, Store};
 use engine::{Haste, haste, text, when};
 use engine::words::Words;
@@ -892,6 +892,12 @@ pub const FIRST: &str = "first";
 /// While mail streams in, the window gets a new picture at most this often.
 const PAUSE: Duration = Duration::from_millis(500);
 
+/// Mails are compared with a phrase for so long before the list shows what is sure, and then in parts, so that the next key never waits.
+const FIRST_LOOK: Duration = Duration::from_millis(4);
+const NEXT_LOOK: Duration = Duration::from_millis(25);
+/// The list grows at most this often.
+const GROWS: Duration = Duration::from_millis(100);
+
 /// What the thread that asks Gmail starts with.
 struct Gmail {
     ask: Sender<Ask>,
@@ -917,9 +923,14 @@ fn work(dir: &Path, asked: &Receiver<Ask>, answer: &Sender<Answer>, gmail: Gmail
     // Conversations whose rows have more to say than before.
     let mut filled = HashSet::new();
     let (mut stale, mut refreshed, mut up) = (false, Instant::now(), false);
+    // What the search knows for sure, what its service found that is not here yet, and whether mails are left to compare or the window still waits.
+    let (mut sure, mut awaited) = (Sure::default(), vec![]);
+    let (mut is_left, mut owed, mut grown) = (false, false, Instant::now());
     let events = gmail.as_ref().map(|gmail| gmail.events.clone()).ok_or("the engine starts once")?;
     loop {
-        let next = if stale { asked.recv_timeout(PAUSE.saturating_sub(refreshed.elapsed())) } else { asked.recv().map_err(|_| RecvTimeoutError::Disconnected) };
+        let next = if is_left {
+            asked.try_recv().map_err(|none| if none == TryRecvError::Empty { RecvTimeoutError::Timeout } else { RecvTimeoutError::Disconnected })
+        } else if stale { asked.recv_timeout(PAUSE.saturating_sub(refreshed.elapsed())) } else { asked.recv().map_err(|_| RecvTimeoutError::Disconnected) };
         if matches!(next, Err(RecvTimeoutError::Disconnected)) {
             return Ok(());
         }
@@ -938,18 +949,24 @@ fn work(dir: &Path, asked: &Receiver<Ask>, answer: &Sender<Answer>, gmail: Gmail
                         read.clear();
                         risen.clear();
                     }
+                    if t != text {
+                        sure.forget_told();
+                        awaited.clear();
+                    }
                     (list, number, place, text) = (true, n, p, t);
                 }
                 Ask::Counts => counts = true,
                 Ask::Senders(left) => (senders, watched) = (true, left.map(|(left, trusted)| count_senders(dir, left, trusted, answer.clone()))),
                 Ask::Fits(text, account, give) => {
                     let now = when::now();
-                    give(query::mails(&text, &index, open_words(&mut words, dir)?, &Context { now, offset: &when::offset, account, place: &|_| None }));
+                    let context = Context { now, offset: &when::offset, account, place: &|_| None };
+                    give(query::mails(&text, &index, open_words(&mut words, dir)?, &context, &|mail, body| store.read(mail, body).unwrap_or_default()));
                 }
                 Ask::Gmail => up = true,
                 Ask::Tell(Tell::News(news)) => {
                     news.changed.iter().for_each(|mail| index.put(mail));
                     news.gone.iter().for_each(|mail| index.remove(*mail));
+                    sure.forget(&news.filled);
                     filled.extend(news.filled.iter().filter(|mail| index.flags(**mail) & GONE == 0).map(|mail| index.thread(*mail)));
                     if !news.new.is_empty() {
                         answer.send(Answer::New(news.new))?;
@@ -978,6 +995,10 @@ fn work(dir: &Path, asked: &Receiver<Ask>, answer: &Sender<Answer>, gmail: Gmail
                     mails.iter().for_each(|mail| index.put(mail));
                     answer.send(Answer::New(mails.iter().map(|mail| mail.id).collect()))?;
                     (list, counts) = (true, true);
+                }
+                Ask::Tell(Tell::Fits { text: t, account, mails, means }) => if t == text {
+                    awaited.extend(mails.into_iter().map(|mail| (account, mail, means)));
+                    list = true;
                 }
                 Ask::Tell(Tell::Unsent(marker, why)) => answer.send(Answer::Unsent(marker, why))?,
                 Ask::Tell(Tell::Sent(marker)) => answer.send(Answer::Sent(marker))?,
@@ -1015,14 +1036,29 @@ fn work(dir: &Path, asked: &Receiver<Ask>, answer: &Sender<Answer>, gmail: Gmail
         }
         let refresh = stale && refreshed.elapsed() >= PAUSE;
         let today = when::midnight(when::now(), 0);
-        if list || refresh {
+        if list || refresh || is_left {
             let since = Instant::now();
+            // What is here with its text is judged here. Of the others the service knows more.
+            let mut trouble = None;
+            awaited.retain(|(account, mail, means)| !list && !refresh || match store.here(*account, *mail) {
+                Ok(None) => true,
+                Ok(Some(mail)) => {
+                    if !store.has_text(mail) {
+                        sure.tell(mail, *means);
+                    }
+                    false
+                }
+                Err(e) => { trouble = Some(e); false }
+            });
+            if let Some(trouble) = trouble {
+                return Err(trouble.into());
+            }
             let context = Context {
                 now: when::now(), offset: &when::offset, account: place.account,
                 place: &|name| Folder::named(name).map(|folder| folder.filter(place.account, today)),
             };
-            let hits = if text.is_empty() { None } else { search(&text, &mut index, open_words(&mut words, dir)?, &context) };
-            let Hits { mut rows, mut alike, marks } = hits.unwrap_or_else(|| Hits { rows: index.place(&place.folder.filter(place.account, today)), ..Hits::default() });
+            let hits = if text.is_empty() { None } else { search(&text, &mut index, open_words(&mut words, dir)?, &context, &mut sure, &|mail, body| store.read(mail, body).unwrap_or_default(), if is_left { NEXT_LOOK } else { FIRST_LOOK }) };
+            let Hits { mut rows, mut alike, marks, is_left: left } = hits.unwrap_or_else(|| Hits { rows: index.place(&place.folder.filter(place.account, today)), ..Hits::default() });
             // As in Edison, a mail that was just read stays among the unread ones until the person leaves the list.
             for row in shown.iter().filter(|row| read.contains(&row.thread)) {
                 if place_of(*row, &rows).is_none() {
@@ -1043,8 +1079,12 @@ fn work(dir: &Path, asked: &Receiver<Ask>, answer: &Sender<Answer>, gmail: Gmail
             }
             let more = !filled.is_empty() && rows.iter().any(|row| filled.contains(&row.thread));
             filled.clear();
-            // Mail that this list does not show changes nothing in the window.
-            if list || more || rows != shown {
+            is_left = left;
+            owed |= list || more;
+            // As long as nothing is sure, the window says that it is still looking. Mail that this list does not show changes nothing in it.
+            let is_early = is_left && (rows.is_empty() || !list && grown.elapsed() < GROWS);
+            if !is_early && (owed || rows != shown) {
+                (owed, grown) = (false, Instant::now());
                 shown = rows.clone();
                 let heights = heights(&rows).parted(alike.as_ref().map(|(from, _)| *from));
                 answer.send(Answer::List(Found { number, place, rows, heights, marks, alike, took: since.elapsed().as_secs_f64() * 1000.0 }))?;

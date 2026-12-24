@@ -44,6 +44,10 @@ impl Asked {
                     out.push_str(match *parts { FROM => "from:", TO => "to:", _ => "" });
                     out.push_str(word);
                 }
+                Query::Phrase { typed, parts, .. } => {
+                    out.push_str(match *parts { FROM => "from:", TO => "to:", _ => "" });
+                    out.push_str(&format!("\"{typed}\""));
+                }
                 Query::Flag { flag, .. } => out.push_str(match *flag { UNREAD => "is:unread", FILES => "has:attachment", FLAGGED => "is:starred", _ => "in:sent" }),
                 Query::Since(at) => drop(write!(out, "after:{at}")),
                 Query::Before(at) => drop(write!(out, "before:{at}")),

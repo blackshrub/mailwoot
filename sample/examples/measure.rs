@@ -7,7 +7,7 @@ use engine::index::{Filter, INBOX, UNREAD};
 use engine::line::line;
 use engine::people::addresses;
 use engine::place::Folder;
-use engine::query::{Context, search};
+use engine::query::{Context, Sure, search};
 use engine::store::{Account, Store};
 use engine::words::Words;
 use sample::corpus;
@@ -96,10 +96,11 @@ fn main() {
         format!("{} {} {}", l[2], l[30], l[300]), format!("from:hannah {}", l[9]), "invoice december".into(), format!("is:unread {}", l[25])];
     let place = |_: &str| None;
     let context = Context { now, offset: &|_| 25_200, account: None, place: &place };
+    let read = |mail, body| store.read(mail, body).unwrap_or_default();
     let (mut times, mut worst) = (vec![], (0.0, String::new(), 0));
     for typed in whole.iter().flat_map(|w| (1..=w.len()).map(move |n| &w[..n])) {
         let mut found = 0;
-        let mut t: Vec<f64> = (0..5).map(|_| { let t = Instant::now(); found = search(typed, &mut index, &words, &context).map_or(0, |r| r.rows.len()); ms(t) }).collect();
+        let mut t: Vec<f64> = (0..5).map(|_| { let t = Instant::now(); found = search(typed, &mut index, &words, &context, &mut Sure::default(), &read, std::time::Duration::from_millis(4)).map_or(0, |r| r.rows.len()); ms(t) }).collect();
         t.sort_by(f64::total_cmp);
         if t[2] > worst.0 { worst = (t[2], typed.to_string(), found); }
         times.push(t[2]);

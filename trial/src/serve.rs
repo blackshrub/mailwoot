@@ -421,7 +421,7 @@ mod tests {
                     Tell::Trouble(text) | Tell::Disk(text) => rest.push(text),
                     Tell::NotSignedIn(why) => rest.push(format!("not signed in: {why}")),
                     Tell::NotJoined(address, why) => rest.push(format!("not joined {address}: {why:?}")),
-                    Tell::SignedIn(_) | Tell::Doing(_) | Tell::Face(..) => {}
+                    Tell::SignedIn(_) | Tell::Doing(_) | Tell::Face(..) | Tell::Fits { .. } => {}
                 }
             }
             (mails, rest)
@@ -931,10 +931,14 @@ mod tests {
         back.send(Event::Search("langka".into(), None)).unwrap();
         world.pass(3_000);
         assert!(here(old) && !here(alike));
+        // The window hears which mails fit, because the text of an old one is not here.
+        let told = world.told.clone();
+        let fits = |typed: &str, id, by_meaning| told.borrow().iter().any(|tell| matches!(tell, Tell::Fits { text, mails, means, .. } if text == typed && mails.contains(&id) && *means == by_meaning));
+        assert!(fits("langka", old, false));
         // One that means the same is looked for after the word itself.
         back.send(Event::Search("kuitansi".into(), None)).unwrap();
         world.pass(3_000);
-        assert!(here(alike));
+        assert!(here(alike) && fits("kuitansi", alike, true));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

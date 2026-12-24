@@ -1,15 +1,23 @@
 //! Reads what a person types into the search field, with the words Edison knows: `from:` `to:` `subject:` `in:` `is:` `has:` `before:`
 //! `since:` (or `after:`), AND, OR, brackets and quotes. As there, OR binds more tightly than AND, and a word also finds longer ones.
+//!
+//! The word index tells which mails have a word, and not where. So a phrase takes the mails that have all of its words from there, and their texts
+//! tell in which of them the words stand together. That goes from the newest mail to the oldest and stops when its time is over: the list shows what is
+//! sure by then, and grows.
 use crate::bits::Bits;
 use crate::index::{DRAFT, FILES, FLAGGED, Filter, GONE, Index, Row, SENT, SPAM, UNREAD};
 use crate::ask;
 use crate::words::{self, Words};
+use std::collections::{HashMap, hash_map::Entry};
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Query {
     All(Vec<Query>),
     Any(Vec<Query>),
     Word { word: String, whole: bool, parts: u8 },
+    /// Words that stand together in this order. `typed` is how the person wrote them, and only the last one may go on when it is not `whole`.
+    Phrase { words: Vec<String>, typed: String, whole: bool, parts: u8 },
     Flag { flag: u16, set: bool },
     In(String),
     Since(u32),
@@ -222,47 +230,188 @@ pub fn days(year: i64, month: i64, day: i64) -> i64 {
     century * 146_097 + of_400 * 365 + of_400 / 4 - of_400 / 100 + in_year - 719_468
 }
 
-/// shortcut: the words of a quoted phrase or an address are found in any order. Compare with the text of the mail once the reader marks hits.
+/// One word, or several that stand together: what is between quotes, an address, the signs of a Chinese word.
 fn words(text: &str, parts: u8, whole: bool) -> Option<Query> {
-    let mut list = vec![];
-    words::split(text, |word| list.push(Query::Word { word: word.into(), whole: true, parts }));
-    if let Some(Query::Word { whole: last, .. }) = list.last_mut() {
-        *last = whole;
+    let mut words = vec![];
+    words::split(text, |word| words.push(word.to_string()));
+    if words.len() > 1 {
+        let typed = text.split(|c: char| c.is_whitespace() || c.is_control()).filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" ");
+        return Some(Query::Phrase { words, typed, whole, parts });
     }
-    join(list, Query::All)
+    words.pop().map(|word| Query::Word { word, whole, parts })
 }
 
-fn find(query: &Query, index: &Index, words: &Words, context: &Context) -> Bits {
-    look(query, words, index.len(), &|filter| index.select(&filter), context.place)
+/// The texts of a mail with the part that each belongs to: with `false` the ones of its head, with `true` what it says.
+pub type Read<'a> = &'a dyn Fn(u32, bool) -> Vec<(u8, String)>;
+
+/// Whether the words stand in the text one after the other. Of a longer phrase the first 64 words count.
+fn stands(text: &str, phrase: &[String], whole: bool) -> bool {
+    let phrase = &phrase[..phrase.len().min(64)];
+    let Some((last, before)) = phrase.split_last() else { return false };
+    // Bit n says that the words up to number n stand right before this place.
+    let (mut open, mut found) = (0_u64, false);
+    words::split(text, |word| {
+        if !found {
+            let here = before.iter().enumerate().fold(0, |all, (n, one)| all | u64::from(one == word) << n);
+            let ends = if whole { word == last } else { word.starts_with(last.as_str()) };
+            open = (open << 1 | 1) & (here | u64::from(ends) << before.len());
+            found = open >> before.len() & 1 == 1;
+        }
+    });
+    found
 }
 
-/// The mails below `len` that have these words. Whatever else the query asks for finds nothing.
-pub fn in_words(query: &Query, words: &Words, len: usize) -> Bits {
-    look(query, words, len, &|_| Bits::new(len), &|_| None)
+/// Which mails were compared with a phrase, and whether they have it.
+type Compared = (Query, HashMap<u32, bool>);
+
+/// What a search knows beyond the word index. It stays while the person goes on with the same search.
+#[derive(Default)]
+pub struct Sure {
+    compared: Vec<Compared>,
+    /// Mails whose text is not here, of which the mail service says that they fit, and the ones that fit what the sentence means.
+    told: Vec<u32>,
+    close: Vec<u32>,
 }
 
-fn look(query: &Query, words: &Words, len: usize, filter: &dyn Fn(Filter) -> Bits, place: &dyn Fn(&str) -> Option<Filter>) -> Bits {
+impl Sure {
+    /// The mail service found this one, by the words or by what they mean.
+    pub fn tell(&mut self, mail: u32, means: bool) {
+        if means { self.close.push(mail) } else { self.told.push(mail) }
+    }
+
+    /// Another search begins.
+    pub fn forget_told(&mut self) {
+        self.told.clear();
+        self.close.clear();
+    }
+
+    /// These mails have another text now.
+    pub fn forget(&mut self, mails: &[u32]) {
+        self.compared.iter_mut().for_each(|(_, known)| mails.iter().for_each(|mail| _ = known.remove(mail)));
+    }
+
+    /// Reads the mails that have all words of a phrase, newest first, until `time` is over. Says whether some are left.
+    fn compare(&mut self, find: &Find, query: &Query, mails: impl FnOnce(&Bits) -> Vec<u32>, read: Read, time: Duration) -> bool {
+        let since = Instant::now();
+        let mut phrases = vec![];
+        phrases_of(query, &mut phrases);
+        let mut before = std::mem::take(&mut self.compared);
+        for phrase in &phrases {
+            let same = before.iter().position(|(one, _)| one == *phrase).map(|at| before.swap_remove(at));
+            // Whoever types on asks for less with each key, so what did not fit before does not fit now.
+            self.compared.push(same.unwrap_or_else(|| {
+                let without = before.iter().find(|(one, _)| goes_on(one, phrase)).map(|(_, known)| known.iter().filter(|(_, has)| !**has).map(|(mail, _)| (*mail, false)).collect());
+                ((*phrase).clone(), without.unwrap_or_default())
+            }));
+        }
+        if phrases.is_empty() {
+            return false;
+        }
+        let mut each: Vec<(Bits, &mut Compared)> = self.compared.iter_mut().map(|one| (find.look(&one.0), one)).collect();
+        for mail in mails(&find.look(query)) {
+            for (_, (phrase, known)) in each.iter_mut().filter(|(own, _)| own.has(mail)) {
+                if let Entry::Vacant(new) = known.entry(mail) {
+                    new.insert(has(phrase, mail, read));
+                    if since.elapsed() >= time {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+}
+
+/// Whether a phrase is an earlier one with more behind it, so that it only stands where that one does.
+fn goes_on(earlier: &Query, phrase: &Query) -> bool {
+    let (Query::Phrase { words: old, whole: false, parts, .. }, Query::Phrase { words: new, parts: same, .. }) = (earlier, phrase) else { return false };
+    let Some((last, before)) = old.split_last() else { return false };
+    parts == same && new.len() <= 64 && new.starts_with(before) && new.get(before.len()).is_some_and(|word| word.starts_with(last.as_str()))
+}
+
+fn has(phrase: &Query, mail: u32, read: Read) -> bool {
+    let Query::Phrase { words, whole, parts, .. } = phrase else { return false };
+    let any = |body: bool| read(mail, body).iter().any(|(part, text)| part & parts != 0 && stands(text, words, *whole));
+    any(false) || parts & words::BODY != 0 && any(true)
+}
+
+fn phrases_of<'a>(query: &'a Query, phrases: &mut Vec<&'a Query>) {
     match query {
-        Query::All(parts) | Query::Any(parts) => {
-            let mut found = parts.iter().map(|part| look(part, words, len, filter, place));
-            let first = found.next().unwrap_or_default();
-            let and = matches!(query, Query::All(_));
-            found.fold(first, |mut all, one| {
-                if and { all.and(&one) } else { all.or(&one) }
-                all
-            })
-        }
-        Query::Word { word, whole, parts } => {
-            let mut found = Bits::new(len);
-            words.find(word, *whole, *parts, &mut found);
-            found
-        }
-        Query::Flag { flag, set: true } => filter(Filter { all: *flag, none: GONE, ..Filter::default() }),
-        Query::Flag { flag, set: false } => filter(Filter { none: GONE | *flag, ..Filter::default() }),
-        Query::In(name) => place(name).map_or_else(|| Bits::new(len), filter),
-        Query::Since(since) => filter(Filter { since: *since, none: GONE, ..Filter::default() }),
-        Query::Before(before) => filter(Filter { before: *before, none: GONE, ..Filter::default() }),
+        Query::All(parts) | Query::Any(parts) => parts.iter().for_each(|part| phrases_of(part, phrases)),
+        Query::Phrase { .. } if !phrases.contains(&query) => phrases.push(query),
+        _ => {}
     }
+}
+
+/// Where mails are looked up.
+struct Find<'a> {
+    words: &'a Words,
+    len: usize,
+    filter: &'a dyn Fn(Filter) -> Bits,
+    place: &'a dyn Fn(&str) -> Option<Filter>,
+    /// Without it a phrase finds every mail that has its words, in any order.
+    sure: Option<&'a Sure>,
+}
+
+impl Find<'_> {
+    fn look(&self, query: &Query) -> Bits {
+        match query {
+            Query::All(parts) | Query::Any(parts) => {
+                let mut found = parts.iter().map(|part| self.look(part));
+                let first = found.next().unwrap_or_default();
+                let and = matches!(query, Query::All(_));
+                found.fold(first, |mut all, one| {
+                    if and { all.and(&one) } else { all.or(&one) }
+                    all
+                })
+            }
+            Query::Word { word, whole, parts } => {
+                let mut found = Bits::new(self.len);
+                self.words.find(word, *whole, *parts, &mut found);
+                self.told(&mut found);
+                found
+            }
+            Query::Phrase { words, whole, parts, .. } => {
+                let mut found = Bits::new(self.len);
+                if let Some(sure) = self.sure {
+                    let known = sure.compared.iter().find(|(phrase, _)| phrase == query);
+                    known.into_iter().flat_map(|(_, known)| known).filter(|(_, has)| **has).for_each(|(mail, _)| found.set(*mail));
+                    self.told(&mut found);
+                    return found;
+                }
+                for (n, word) in words.iter().enumerate() {
+                    let mut one = Bits::new(self.len);
+                    self.words.find(word, *whole || n + 1 < words.len(), *parts, &mut one);
+                    if n == 0 { found = one } else { found.and(&one) }
+                }
+                found
+            }
+            Query::Flag { flag, set: true } => (self.filter)(Filter { all: *flag, none: GONE, ..Filter::default() }),
+            Query::Flag { flag, set: false } => (self.filter)(Filter { none: GONE | *flag, ..Filter::default() }),
+            Query::In(name) => (self.place)(name).map_or_else(|| Bits::new(self.len), self.filter),
+            Query::Since(since) => (self.filter)(Filter { since: *since, none: GONE, ..Filter::default() }),
+            Query::Before(before) => (self.filter)(Filter { before: *before, none: GONE, ..Filter::default() }),
+        }
+    }
+
+    fn told(&self, found: &mut Bits) {
+        self.sure.iter().flat_map(|sure| &sure.told).for_each(|mail| found.set(*mail));
+    }
+}
+
+fn find(query: &Query, index: &Index, words: &Words, context: &Context, sure: Option<&Sure>) -> Bits {
+    Find { words, len: index.len(), filter: &|filter| index.select(&filter), place: context.place, sure }.look(query)
+}
+
+/// The ones among these mails that have the words of a query. Whatever else it asks for finds nothing.
+pub fn in_words(query: &Query, words: &Words, mails: &[u32], read: Read) -> Vec<u32> {
+    let len = mails.iter().max().map_or(0, |last| *last as usize + 1);
+    let mut find = Find { words, len, filter: &|_| Bits::new(len), place: &|_| None, sure: None };
+    let mut sure = Sure::default();
+    sure.compare(&find, query, |found| mails.iter().copied().filter(|mail| found.has(*mail)).collect(), read, Duration::MAX);
+    find.sure = Some(&sure);
+    let found = find.look(query);
+    mails.iter().copied().filter(|mail| found.has(*mail)).collect()
 }
 
 /// The words to mark in subject and preview, each as the beginning of a word there. One with a space after it is only marked as a whole word.
@@ -271,6 +420,9 @@ fn marks(query: &Query, exact: bool, marked: &mut Vec<String>) {
         Query::All(parts) | Query::Any(parts) => parts.iter().for_each(|part| marks(part, exact, marked)),
         Query::Word { word, parts, whole } if parts & (words::SUBJECT | words::BODY) != 0 && !marked.contains(word) => {
             marked.push(if *whole && exact { format!("{word} ") } else { word.clone() });
+        }
+        Query::Phrase { words, parts, .. } if parts & (words::SUBJECT | words::BODY) != 0 => {
+            words.iter().for_each(|word| if !marked.contains(word) { marked.push(word.clone()) });
         }
         _ => {}
     }
@@ -291,6 +443,8 @@ pub struct Hits {
     pub alike: Option<(usize, String)>,
     /// The words to mark in subject and preview.
     pub marks: Vec<String>,
+    /// Some mails have all words of a phrase and were not compared with it yet. The same search again goes on with them.
+    pub is_left: bool,
 }
 
 /// A search that is written as a sentence, among `len` mails. Senders and receivers are only taken for such when there is mail with them.
@@ -305,8 +459,8 @@ pub fn asked(text: &str, len: usize, words: &Words, context: &Context) -> Option
 /// The mails that a sentence is about. When none has everything, and it says at least three things, one of them may be missing.
 fn about(asked: &ask::Asked, index: &Index, words: &Words, context: &Context, shown: &Bits) -> Bits {
     let mut must = shown.clone();
-    asked.must.iter().for_each(|one| must.and(&find(one, index, words, context)));
-    let each: Vec<Bits> = asked.about.iter().map(|one| find(one, index, words, context)).collect();
+    asked.must.iter().for_each(|one| must.and(&find(one, index, words, context, None)));
+    let each: Vec<Bits> = asked.about.iter().map(|one| find(one, index, words, context, None)).collect();
     let without = |out: usize| {
         let mut all = must.clone();
         each.iter().enumerate().filter(|(n, _)| *n != out).for_each(|(_, one)| all.and(one));
@@ -320,17 +474,23 @@ fn about(asked: &ask::Asked, index: &Index, words: &Words, context: &Context, sh
 }
 
 /// The conversations that fit what was typed, and under them the ones that fit what it means. `None` when there is nothing to look for yet. Trash
-/// and Spam are left out unless the person names a place.
-pub fn search(text: &str, index: &mut Index, words: &Words, context: &Context) -> Option<Hits> {
+/// and Spam are left out unless the person names a place. Phrases are compared with the texts of the mails for as long as `time` says.
+pub fn search(text: &str, index: &mut Index, words: &Words, context: &Context, sure: &mut Sure, read: Read, time: Duration) -> Option<Hits> {
     let query = parse(text, context)?;
     let none = if names_a_place(&query) { GONE } else { Filter::default().none };
     let shown = index.select(&Filter { none, account: context.account, ..Filter::default() });
-    let mut found = find(&query, index, words, context);
+    index.sort();
+    let is_left = {
+        let find = Find { words, len: index.len(), filter: &|filter| index.select(&filter), place: context.place, sure: None };
+        sure.compare(&find, &query, |found| index.newest(|mail| found.has(mail) && shown.has(mail)), read, time)
+    };
+    let mut found = find(&query, index, words, context, Some(sure));
     found.and(&shown);
-    let mut hits = Hits { rows: index.rows(&found, &shown), ..Hits::default() };
+    let mut hits = Hits { rows: index.rows(&found, &shown), is_left, ..Hits::default() };
     marks(&query, false, &mut hits.marks);
     if let Some(asked) = asked(text, index.len(), words, context) {
-        let close = about(&asked, index, words, context, &shown);
+        let mut close = about(&asked, index, words, context, &shown);
+        sure.close.iter().filter(|mail| shown.has(**mail)).for_each(|mail| close.set(*mail));
         let mut there = Bits::new(index.len());
         hits.rows.iter().for_each(|row| there.set(row.thread));
         let from = hits.rows.len();
@@ -346,11 +506,14 @@ pub fn search(text: &str, index: &mut Index, words: &Words, context: &Context) -
 }
 
 /// The single mails from others that fit, the ones in Trash too. For a rule, which has to do with mails and not with conversations.
-pub fn mails(text: &str, index: &Index, words: &Words, context: &Context) -> Vec<u32> {
+pub fn mails(text: &str, index: &Index, words: &Words, context: &Context, read: Read) -> Vec<u32> {
     let Some(query) = parse(text, context) else { return vec![] };
-    let mut found = find(&query, index, words, context);
-    found.and(&index.select(&Filter { none: GONE | SPAM | SENT | DRAFT, account: context.account, ..Filter::default() }));
-    (0..index.len() as u32).filter(|mail| found.has(*mail)).collect()
+    let shown = index.select(&Filter { none: GONE | SPAM | SENT | DRAFT, account: context.account, ..Filter::default() });
+    let all = |found: &Bits| (0..index.len() as u32).filter(|mail| found.has(*mail) && shown.has(*mail)).collect();
+    let mut sure = Sure::default();
+    let find = Find { words, len: index.len(), filter: &|filter| index.select(&filter), place: context.place, sure: None };
+    sure.compare(&find, &query, all, read, Duration::MAX);
+    all(&Find { sure: Some(&sure), ..find }.look(&query))
 }
 
 #[cfg(test)]
@@ -366,6 +529,7 @@ mod tests {
                 Query::All(p) => list(p, " & "),
                 Query::Any(p) => list(p, " | "),
                 Query::Word { word, whole, parts } => format!("{word}{}{}", if *whole { "" } else { "*" }, if *parts == 15 { String::new() } else { format!("@{parts}") }),
+                Query::Phrase { words, whole, parts, .. } => format!("\"{}\"{}{}", words.join(" "), if *whole { "" } else { "*" }, if *parts == 15 { String::new() } else { format!("@{parts}") }),
                 Query::Flag { flag, set } => format!("{}{flag}", if *set { '+' } else { '-' }),
                 Query::In(name) => format!("in {name}"),
                 Query::Since(t) => format!(">={t}"),
@@ -382,8 +546,8 @@ mod tests {
             ("invoice glass", "(invoice* & glass*)"),
             ("a OR b c", "((a* | b*) & c*)"),
             ("a and (b or c)", "(a* & (b* | c*))"),
-            ("from:budi@mail.example", "(budi@1 & mail@1 & example*@1)"),
-            ("FROM: budi to:\"Shop Book\"", "(budi*@1 & (shop@2 & book*@2))"),
+            ("from:budi@mail.example", "\"budi mail example\"*@1"),
+            ("FROM: budi to:\"Shop Book\"", "(budi*@1 & \"shop book\"*@2)"),
             ("subject:stock", "stock@4"),
             ("is:unread has:attachment is:unstarred", "(+1 & +4 & -2)"),
             ("in:\"Kerja Besar\" x", "(in Kerja Besar & x*)"),
@@ -399,7 +563,8 @@ mod tests {
             ("budi from:", "budi*"),
             ("(budi", "budi*"),
             ("budi) shop", "(budi* & shop*)"),
-            ("\"two word", "(two & word*)"),
+            ("\"two word", "\"two word\"*"),
+            ("subject:\"two words\"", "\"two words\"@4"),
             ("a or", "a*"),
             ("or", "or*"),
             ("before:someday", "nothing"),
@@ -428,7 +593,7 @@ mod tests {
         }
         let context = Context { now, offset: &|_| 7 * 3600, account: None, place: &|_| None };
         let mut look = |text: &str| {
-            let hits = search(text, &mut index, &words, &context).unwrap();
+            let hits = search(text, &mut index, &words, &context, &mut Sure::default(), &|_, _| vec![], Duration::MAX).unwrap();
             (hits.rows.iter().map(|row| row.mail).collect::<Vec<_>>(), hits.alike.map(|(from, _)| from), hits.marks)
         };
         // Whoever typed the very words of a mail finds it first, and then the receipts of last year.
@@ -493,7 +658,7 @@ mod tests {
         }
         let place = |name: &str| (name == "trash").then(|| Filter { all: TRASH, none: GONE, ..Filter::default() });
         let context = Context { now: 86_400, offset: &|_| 0, account: None, place: &place };
-        let mut look = |text: &str| search(text, &mut index, &words, &context).map(|hits| hits.rows.iter().map(|r| r.mail).collect::<Vec<_>>());
+        let mut look = |text: &str| search(text, &mut index, &words, &context, &mut Sure::default(), &|_, _| vec![], Duration::MAX).map(|hits| hits.rows.iter().map(|r| r.mail).collect::<Vec<_>>());
         for (text, want) in [
             ("glass", vec![0]), ("stock", vec![1, 0]), ("stock from:budi", vec![0]), ("meeting or box", vec![2, 1]), ("budi (meeting OR glass)", vec![2, 0]),
             ("is:unread", vec![0]), ("is:read stock", vec![1]), ("has:attachment", vec![1]), ("in:trash glass", vec![3]), ("in:trash", vec![3]),
@@ -506,9 +671,76 @@ mod tests {
         index.put(&Mail { id: 9, account: 1, thread: 0, date: 900, flags: INBOX, labels: vec![] });
         words.add(9, &[(words::SUBJECT, "glass")]);
         for (account, want) in [(None, vec![9, 0]), (Some(1), vec![9]), (Some(2), vec![])] {
-            let rows = search("glass", &mut index, &words, &Context { account, ..context }).unwrap().rows;
+            let rows = search("glass", &mut index, &words, &Context { account, ..context }, &mut Sure::default(), &|_, _| vec![], Duration::MAX).unwrap().rows;
             assert_eq!(rows.iter().map(|r| r.mail).collect::<Vec<_>>(), want);
         }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+    #[test]
+    fn a_phrase_stands_as_it_is_written() {
+        use crate::index::Mail;
+        let is = |text: &str, phrase: &[&str], whole| stands(text, &phrase.iter().map(|word| word.to_string()).collect::<Vec<_>>(), whole);
+        assert!(is("The Pump-Caps are here", &["pump", "caps"], true) && is("pump pump caps", &["pump", "caps"], true) && is("a a b a a c", &["a", "a", "c"], true));
+        assert!(is("pump capsules", &["pump", "caps"], false) && !is("pump capsules", &["pump", "caps"], true) && !is("caps for the pump", &["pump", "caps"], false));
+
+        let dir = std::env::temp_dir().join(format!("phrase-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let words = Words::open(&dir).unwrap();
+        let mut index = Index::default();
+        let mails = [
+            ("Anna <anna@shop.example>", "Order", "New pump caps came in"), ("Budi <budi@mail.example>", "Order", "The caps for the pump are here"),
+            ("Budi <budi@mail.example>", "Pump caps", "See the picture"), ("Mail <example@anna.shop>", "Caps", "One pump"), ("Budi <budi@mail.example>", "\u{4f1a}\u{8b70}\u{8cc7}\u{6599}", "\u{8cc7}\u{4f1a}"),
+        ];
+        let put = |index: &mut Index, n: usize| index.put(&Mail { id: n as u32, account: 0, thread: n as u64, date: 100 + n as u32, flags: 0, labels: vec![] });
+        for (n, (from, subject, body)) in mails.into_iter().enumerate() {
+            put(&mut index, n);
+            words.add(n as u32, &[(words::FROM, from), (words::SUBJECT, subject), (words::BODY, body)]);
+        }
+        let read = |mail: u32, body: bool| {
+            let (from, subject, text) = mails[mail as usize];
+            if body { vec![(words::BODY, text.into())] } else { vec![(words::FROM, from.into()), (words::SUBJECT, subject.into())] }
+        };
+        let context = Context { now: 86_400, offset: &|_| 0, account: None, place: &|_| None };
+        let rows = |hits: Hits| hits.rows.iter().map(|row| row.mail).collect::<Vec<_>>();
+        for (text, want) in [
+            ("pump caps", vec![3, 2, 1, 0]), ("\"pump caps\"", vec![2, 0]), ("\"pump ca", vec![2, 0]), ("\"caps pump\"", vec![]), ("subject:\"pump caps\"", vec![2]),
+            ("\"pump caps\" from:anna", vec![0]), ("\"pump caps\" or picture or here", vec![2, 1, 0]), ("\"pump caps\" or \"for the pump\"", vec![2, 1, 0]),
+            ("from:anna@shop.example", vec![0]), ("anna@shop", vec![3, 0]), ("\u{8cc7}\u{6599}", vec![4]), ("\u{6599}\u{8cc7}", vec![]),
+        ] {
+            assert_eq!(rows(search(text, &mut index, &words, &context, &mut Sure::default(), &read, Duration::MAX).unwrap()), want, "{text}");
+            assert_eq!(super::mails(text, &index, &words, &context, &read), want.into_iter().rev().collect::<Vec<_>>(), "{text}");
+        }
+
+        // Without time it looks at one mail, says that others are left, and goes on with those.
+        let (mut sure, seen) = (Sure::default(), std::cell::RefCell::new(vec![]));
+        let looks = |mail: u32, body: bool| {
+            if !body {
+                seen.borrow_mut().push(mail);
+            }
+            read(mail, body)
+        };
+        for (want, left) in [(vec![], true), (vec![2], true), (vec![2], true), (vec![2, 0], true), (vec![2, 0], false)] {
+            let hits = search("\"pump caps\"", &mut index, &words, &context, &mut sure, &looks, Duration::ZERO).unwrap();
+            assert_eq!((hits.is_left, rows(hits)), (left, want));
+        }
+        assert_eq!(*seen.borrow(), [3, 2, 1, 0]);
+
+        // Whoever types on asks only the mails that may still fit.
+        for (text, want, asked) in [("\"pump c", vec![2, 0], vec![3, 2, 1, 0]), ("\"pump ca", vec![2, 0], vec![2, 0]), ("\"pump caps c", vec![0], vec![2, 0])] {
+            seen.borrow_mut().clear();
+            assert_eq!(rows(search(text, &mut index, &words, &context, &mut sure, &looks, Duration::MAX).unwrap()), want, "{text}");
+            assert_eq!(*seen.borrow(), asked, "{text}");
+        }
+        search("\"pump caps\"", &mut index, &words, &context, &mut sure, &looks, Duration::MAX).unwrap();
+        seen.borrow_mut().clear();
+
+        // A mail whose text is not here is found because its service says so, and only where everything else fits too.
+        put(&mut index, 9);
+        sure.tell(9, false);
+        for (text, want) in [("\"pump caps\"", vec![9, 2, 0]), ("\"pump caps\" is:unread", vec![])] {
+            assert_eq!(rows(search(text, &mut index, &words, &context, &mut sure, &looks, Duration::MAX).unwrap()), want, "{text}");
+        }
+        assert!(seen.borrow().is_empty());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -657,24 +657,37 @@ impl Store {
 
     /// Hands up to `count` mails that are waiting to the word index and says how many there were.
     pub fn feed(&self, words: &Words, after: &mut u32, count: usize) -> Result<usize> {
-        let mut waiting = self.0.prepare_cached(
-            "SELECT w.mail, h.sender, h.recipients, h.subject, h.files, b.packed, h.preview FROM unread_words w JOIN heads h USING (mail) LEFT JOIN bodies b USING (mail)
-             WHERE w.mail > ? ORDER BY w.mail LIMIT ?",
-        )?;
+        let mut waiting = self.0.prepare_cached("SELECT mail FROM unread_words WHERE mail > ? ORDER BY mail LIMIT ?")?;
         let mut rows = waiting.query(params![*after, count as i64])?;
         let mut done = 0;
         while let Some(row) = rows.next()? {
-            let text = |n: usize| row.get_ref(n).and_then(|t| Ok(t.as_str()?));
-            // Old mail has only its first words here. Gmail searches the rest.
-            let body = match row.get_ref(5)?.as_blob_or_null()? {
-                Some(packed) => from_html(&unpack(packed)),
-                None => text(6)?.into(),
-            };
             *after = row.get(0)?;
-            words.add(*after, &[(words::FROM, text(1)?), (words::TO, text(2)?), (words::SUBJECT, text(3)?), (words::BODY, text(4)?), (words::BODY, &body)]);
+            let texts = [self.read(*after, false)?, self.read(*after, true)?].concat();
+            words.add(*after, &texts.iter().map(|(part, text)| (*part, text.as_str())).collect::<Vec<_>>());
             done += 1;
         }
         Ok(done)
+    }
+
+    /// The texts of a mail with the part that each belongs to: with `false` the ones of its head, with `true` what it says. Whatever a search finds,
+    /// it finds in these.
+    pub fn read(&self, mail: u32, body: bool) -> Result<Vec<(u8, String)>> {
+        if !body {
+            return self.0.prepare_cached("SELECT sender, recipients, subject, files FROM heads WHERE mail = ?")?.query_row([mail], |row| {
+                Ok(vec![(words::FROM, row.get(0)?), (words::TO, row.get(1)?), (words::SUBJECT, row.get(2)?), (words::BODY, row.get(3)?)])
+            });
+        }
+        // Old mail has only its first words here. Gmail searches the rest.
+        let text = match self.body(mail)? {
+            Some(html) => from_html(&html),
+            None => self.0.prepare_cached("SELECT preview FROM heads WHERE mail = ?")?.query_row([mail], |row| row.get(0))?,
+        };
+        Ok(vec![(words::BODY, text)])
+    }
+
+    /// The number of a mail that is here, by the one that its service gave it.
+    pub fn here(&self, account: u16, gmail: u64) -> Result<Option<u32>> {
+        self.0.prepare_cached("SELECT id FROM mails WHERE account = ? AND gmail = ?")?.query_row(params![account, gmail.cast_signed()], |row| row.get(0)).optional()
     }
 
     /// The word index starts from nothing, so all mails wait for it again.
@@ -795,7 +808,7 @@ pub(crate) fn numbers(bytes: &[u8]) -> Vec<u32> {
     bytes.as_chunks().0.iter().map(|n| u32::from_le_bytes(*n)).collect()
 }
 
-fn pack(text: &str) -> Vec<u8> {
+pub fn pack(text: &str) -> Vec<u8> {
     let mut packed = DeflateEncoder::new(vec![], Compression::new(6));
     packed.write_all(text.as_bytes()).and_then(|()| packed.finish()).expect("writing to memory cannot fail")
 }

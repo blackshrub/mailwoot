@@ -1833,7 +1833,7 @@ fn write_keys(query: &Query, place: &mut Option<String>, text: &mut String) -> b
             }
             return true;
         }
-        Query::Word { word, parts, .. } => {
+        Query::Word { word, parts, .. } | Query::Phrase { typed: word, parts, .. } => {
             let name = match *parts { words::FROM => "FROM", words::TO => "TO", words::SUBJECT => "SUBJECT", _ => "TEXT" };
             if !word.is_ascii() {
                 text.push_str(&format!("{name} {{{}}}\r\n\0{word} ", word.len()));

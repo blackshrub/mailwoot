@@ -170,6 +170,8 @@ pub enum Tell {
     /// The same for an address with a password or at Microsoft.
     NotJoined(String, WhyNot),
     Doing(Doing),
+    /// The service found these for a search, which may be mails that are still to come. With `means` they fit what the sentence means.
+    Fits { text: String, account: u16, mails: Vec<u64>, means: bool },
     /// In words for the person.
     Trouble(String),
     /// The disk failed. What was told before may be wrong.
@@ -271,6 +273,8 @@ pub struct Worker {
     untold: bool,
     /// The path of a second search, for what a sentence means. Every account is asked for it after the words themselves.
     further: Option<String>,
+    /// What the latest search asks for, as the person typed it.
+    sought: String,
     counted: (i64, u64),
     blocked: Vec<(String, u32)>,
     quiet: Vec<(String, u32)>,
@@ -361,7 +365,7 @@ fn now() -> i64 {
 impl Worker {
     /// `back` leads to the receiver that `run` gets. Without `google` nothing goes out.
     pub fn new(store: Store, words: Arc<Words>, google: Option<Google>, keys: Keys, around: Around, back: Sender<Event>) -> Result<Self> {
-        let mut this = Self { store, words, fed: 0, late: vec![], google, config: None, joining: 0, keys, each: vec![], around, back, online: true, every: FRONT, told: String::new(), undo: None, waiting: BTreeMap::new(), gone: HashSet::new(), inviting: HashSet::new(), rules: vec![], search: 0, looking: 0, wondered: 0, doing: Doing::default(), untold: true, counted: (0, u64::MAX), blocked: vec![], quiet: vec![], last: 0, old: Old::default(), further: None };
+        let mut this = Self { store, words, fed: 0, late: vec![], google, config: None, joining: 0, keys, each: vec![], around, back, online: true, every: FRONT, told: String::new(), undo: None, waiting: BTreeMap::new(), gone: HashSet::new(), inviting: HashSet::new(), rules: vec![], search: 0, looking: 0, wondered: 0, doing: Doing::default(), untold: true, counted: (0, u64::MAX), blocked: vec![], quiet: vec![], last: 0, old: Old::default(), further: None, sought: String::new() };
         if this.words.is_new() {
             this.store.feed_all()?;
         }
@@ -1051,6 +1055,7 @@ impl Worker {
             }
             Event::Search(text, account) => {
                 (self.search, self.looking) = (self.search + 1, 0);
+                self.sought.clone_from(&text);
                 // Told in any case, because whoever asked takes it for going on until then.
                 self.untold = true;
                 self.store.calm()?;
@@ -1074,6 +1079,10 @@ impl Worker {
                     own.next = 0;
                 }
                 let before = before + mails.len();
+                let means = self.further.as_ref().is_some_and(|further| path.starts_with(further));
+                if !mails.is_empty() {
+                    (self.around.tell)(Tell::Fits { text: self.sought.clone(), account, mails, means });
+                }
                 if let Some(page) = found.next_page_token.filter(|_| before < MOST_FOUND) {
                     let path = path.split("&pageToken").next().unwrap_or_default();
                     self.look(account, before, format!("{path}&pageToken={page}"));
@@ -1201,7 +1210,7 @@ impl Worker {
             self.feed()?;
         }
         for (rule, mails) in rules {
-            let fits = rule.fits(&self.words, &mails);
+            let fits = rule.fits(&self.words, &mails, &|mail, body| self.store.read(mail, body).unwrap_or_default());
             for mail in self.carry_out(&fits, &rule)?.0 {
                 news.changed.retain(|one| one.id != mail.id);
                 news.changed.push(mail);

@@ -216,15 +216,24 @@ impl Index {
         kept
     }
 
-    /// The conversations that have a mail in `found`, the one with the newest mail first. Only mails in `shown` count towards a line:
-    /// for a place those are all mails outside Trash and Spam, for Trash itself only the ones in it.
-    pub fn rows(&mut self, found: &Bits, shown: &Bits) -> Vec<Row> {
+    pub(crate) fn sort(&mut self) {
         if self.unsorted {
             let date = &self.date;
             // The order is nearly right already, which is when this sort is quick.
             self.order.sort_by_key(|id| (date[*id as usize], *id));
             self.unsorted = false;
         }
+    }
+
+    /// The mails that are wanted, newest first. The index has to be sorted.
+    pub(crate) fn newest(&self, wanted: impl Fn(u32) -> bool) -> Vec<u32> {
+        self.order.iter().rev().copied().filter(|id| wanted(*id)).collect()
+    }
+
+    /// The conversations that have a mail in `found`, the one with the newest mail first. Only mails in `shown` count towards a line:
+    /// for a place those are all mails outside Trash and Spam, for Trash itself only the ones in it.
+    pub fn rows(&mut self, found: &Bits, shown: &Bits) -> Vec<Row> {
+        self.sort();
         const WANTED: u32 = u32::MAX - 1;
         let mut line = vec![NONE; self.newest.len()];
         for id in &self.order {
