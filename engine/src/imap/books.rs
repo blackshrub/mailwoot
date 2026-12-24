@@ -2,7 +2,6 @@
 //! engine knows mails with labels, and this is where the one becomes the other.
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
-use std::time::Duration;
 
 use graviola::hashing::{Hash, HashContext, Sha256};
 use rusqlite::{Connection, OptionalExtension, Result, params};
@@ -228,9 +227,9 @@ impl Books {
 
     fn try_open(file: &Path, now: i64) -> Result<Self> {
         let db = Connection::open(file)?;
-        db.busy_timeout(Duration::from_secs(10))?;
         db.set_prepared_statement_cache_capacity(64);
-        db.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA cache_size = -2000; PRAGMA temp_store = MEMORY;
+        // In words, because rusqlite's `busy_timeout` needs a newer SQLite than macOS 14 and 15 have.
+        db.execute_batch("PRAGMA busy_timeout = 10000; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA cache_size = -2000; PRAGMA temp_store = MEMORY;
             CREATE TABLE IF NOT EXISTS facts (name TEXT PRIMARY KEY, value INTEGER NOT NULL) WITHOUT ROWID;
             CREATE TABLE IF NOT EXISTS folders (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, between_ TEXT NOT NULL, role INTEGER NOT NULL, validity INTEGER NOT NULL DEFAULT 0, next INTEGER NOT NULL DEFAULT 0, low INTEGER NOT NULL DEFAULT 0, modseq INTEGER NOT NULL DEFAULT 0);
             CREATE TABLE IF NOT EXISTS mails (n INTEGER PRIMARY KEY AUTOINCREMENT, id INTEGER NOT NULL UNIQUE, mark INTEGER NOT NULL, thread INTEGER NOT NULL, date INTEGER NOT NULL);

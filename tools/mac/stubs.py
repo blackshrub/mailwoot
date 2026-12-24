@@ -8,11 +8,11 @@ import os
 import sys
 root = sys.argv[1]
 FRAMEWORKS = dict.fromkeys('ImageIO CoreFoundation CoreGraphics QuartzCore CoreText IOSurface CoreVideo CoreImage CoreData CloudKit Security '
-                           'JavaScriptCore WebKit Quartz UserNotifications UniformTypeIdentifiers Carbon Metal IOKit Network'.split(), 'A')
+                           'JavaScriptCore WebKit Quartz UserNotifications UniformTypeIdentifiers Carbon Metal IOKit Network ServiceManagement'.split(), 'A')
 FRAMEWORKS.update(AppKit='C', Foundation='C')
 libs = {'usr/lib/libSystem.tbd': '/usr/lib/libSystem.B.dylib', 'usr/lib/libobjc.tbd': '/usr/lib/libobjc.A.dylib',
         'usr/lib/libiconv.tbd': '/usr/lib/libiconv.2.dylib', 'usr/lib/libc++.tbd': '/usr/lib/libc++.1.dylib',
-        'usr/lib/libsqlite3.tbd': '/usr/lib/libsqlite3.dylib'}
+        'usr/lib/libsqlite3.tbd': '/usr/lib/libsqlite3.dylib', 'usr/lib/libresolv.tbd': '/usr/lib/libresolv.9.dylib'}
 SYMBOLS = {
     'AppKit': '''
         _NSAccessibilityPostNotificationWithUserInfo _NSAppearanceNameAqua _NSAppearanceNameDarkAqua _NSApplicationDidHideNotification
@@ -26,7 +26,7 @@ SYMBOLS = {
         _NSWindowDidChangeOcclusionStateNotification _NSWindowDidDeminiaturizeNotification _NSWindowDidMiniaturizeNotification
         _NSWindowDidResignKeyNotification _NSWindowDidResignMainNotification _NSWindowWillCloseNotification''',
     'CoreFoundation': '''
-        _CFAttributedStringCreate _CFDataCreate _CFDictionaryCreate _CFLocaleCreate _CFNumberCreate _CFRelease _CFRetain
+        _CFArrayCreate _CFAttributedStringCreate _CFDataCreate _CFDictionaryCreate _CFEqual _CFLocaleCreate _CFNumberCreate _CFRelease _CFRetain
         _CFStringCreateWithBytes _CFStringCreateWithBytesNoCopy _CFStringGetHyphenationLocationBeforeIndex _CFStringIsHyphenationAvailableForLocale
         _kCFAllocatorNull _kCFBooleanTrue _kCFTypeDictionaryKeyCallBacks _kCFTypeDictionaryValueCallBacks''',
     'CoreGraphics': '''
@@ -48,7 +48,7 @@ SYMBOLS = {
         _CTTypesetterCreateLine _CTTypesetterCreateWithAttributedString _CTTypesetterSuggestLineBreak _kCTFontAttributeName
         _kCTForegroundColorFromContextAttributeName _kCTKernAttributeName''',
     'Foundation': '''
-        _NSRunLoopCommonModes''',
+        _NSPointInRect _NSRunLoopCommonModes''',
     'IOSurface': '''
         _IOSurfaceCreate _IOSurfaceGetBaseAddress _IOSurfaceGetBytesPerRow _IOSurfaceLock _IOSurfaceSetValue _IOSurfaceUnlock
         _kIOSurfaceBytesPerElement _kIOSurfaceColorSpace _kIOSurfaceHeight _kIOSurfacePixelFormat _kIOSurfaceWidth''',
@@ -59,7 +59,7 @@ SYMBOLS = {
     'Network': '''
         _nw_path_get_status _nw_path_monitor_create _nw_path_monitor_set_queue _nw_path_monitor_set_update_handler _nw_path_monitor_start''',
     'Security': '''
-        _SecCertificateCreateWithData _SecCodeCheckValidity _SecCodeCopyDesignatedRequirement _SecCodeCopySelf _SecItemAdd _SecItemCopyMatching _SecItemUpdate
+        _SecCertificateCreateWithData _SecCodeCheckValidity _SecCodeCopyDesignatedRequirement _SecCodeCopySelf _SecItemAdd _SecItemCopyMatching _SecItemDelete _SecItemUpdate
         _SecKeyCreateWithData _SecKeyVerifySignature _SecPolicyCreateSSL _SecRequirementCreateWithString _SecStaticCodeCheckValidity
         _SecStaticCodeCreateWithPath _SecTrustCreateWithCertificates _SecTrustEvaluateWithError _kSecAttrKeyClass _kSecAttrKeyClassPublic _kSecAttrKeyType _kSecAttrKeyTypeECSECPrimeRandom
         _kSecAttrService _kSecClass _kSecClassGenericPassword _kSecKeyAlgorithmECDSASignatureMessageX962SHA256 _kSecReturnData
@@ -69,27 +69,30 @@ SYMBOLS = {
         __NSGetExecutablePath __Unwind_Backtrace __Unwind_GetDataRelBase __Unwind_GetIP __Unwind_GetIPInfo
         __Unwind_GetLanguageSpecificData __Unwind_GetRegionStart __Unwind_GetTextRelBase __Unwind_Resume __Unwind_SetGR __Unwind_SetIP
         ___error ___sincos_stret ___sincosf_stret __dispatch_main_q __dyld_get_image_header __dyld_get_image_name __dyld_get_image_vmaddr_slide
-        __dyld_image_count __exit __tlv_atexit __tlv_bootstrap _abort _accept _access _atan2 _bind _bzero _calloc _cbrtf _chdir _chroot
+        __dyld_image_count __exit __tlv_atexit __tlv_bootstrap _abort _accept _access _acos _acosf _atan2 _atan2f _bind _bzero _calloc _cbrtf _chdir _chmod _chroot
         _clock_gettime _close _closedir _confstr _connect _cos _cosf _dirfd _dispatch_after_f _dispatch_async_f _dispatch_get_global_queue
         _dispatch_release _dispatch_retain _dispatch_semaphore_create _dispatch_semaphore_signal _dispatch_semaphore_wait _dispatch_sync_f
         _dispatch_time _dlopen _dlsym _dup _dup2 _environ _execvp _exit _exp _expf _fcntl _fdopendir _flock _fmod _fmodf _fork _free
-        _freeaddrinfo _fstat _gai_strerror _getaddrinfo _getcwd _getentropy _getenv _getpid _getsockname _hypot _hypotf _ioctl _kill
+        _freeaddrinfo _fstat _ftruncate _gai_strerror _getaddrinfo _getcwd _getentropy _getenv _getpid _getsockname _getsockopt _hypot _hypotf _ioctl _kill
         _listen _localtime_r _log _lseek _lstat _malloc _malloc_zone_pressure_relief _memcmp _memcpy _memmove _memset _memset_pattern16
         _mkdir _mktime _mmap _mprotect _munmap _nanosleep _open _openat _opendir _pause _pipe _poll _posix_memalign _posix_spawn
         _posix_spawn_file_actions_adddup2 _posix_spawn_file_actions_addinherit_np _posix_spawn_file_actions_destroy
         _posix_spawn_file_actions_init _posix_spawnattr_destroy _posix_spawnattr_init _posix_spawnattr_setflags _posix_spawnattr_setpgroup
-        _posix_spawnattr_setsigdefault _posix_spawnp _pow _powf _proc_pid_rusage _proc_pidinfo _pthread_attr_destroy _pthread_attr_init
+        _posix_spawnattr_setsigdefault _posix_spawnp _pow _powf _pread _proc_pid_rusage _proc_pidinfo _pthread_attr_destroy _pthread_attr_init
         _pthread_attr_setstacksize _pthread_create _pthread_detach _pthread_get_stackaddr_np _pthread_get_stacksize_np _pthread_join
         _pthread_main_np _pthread_mutex_destroy _pthread_mutex_init _pthread_mutex_lock _pthread_mutex_trylock _pthread_mutex_unlock
         _pthread_mutexattr_destroy _pthread_mutexattr_init _pthread_mutexattr_settype _pthread_self _pthread_set_qos_class_self_np
-        _pthread_setname_np _pthread_threadid_np _read _readdir _realloc _recv _rename _renamex_np _sched_yield _send _setgid _setgroups
-        _setpgid _setsid _setsockopt _setuid _setxattr _sigaction _sigaddset _sigaltstack _sigemptyset _signal _sinf _socket _stat
+        _pthread_setname_np _pthread_threadid_np _pwrite _read _readdir _realloc _recv _rename _renamex_np _sched_yield _send _setgid _setgroups
+        _setpgid _setsid _setsockopt _setuid _setxattr _sigaction _sigaddset _sigaltstack _sigemptyset _signal _sinf _socket _socketpair _stat _statvfs
         _strerror_r _strlen _sysconf _sysctlbyname _tan _unlink _unlinkat _waitpid _write _writev''',
     'libobjc': '''
         _class_addIvar _class_addMethod _class_addProtocol _class_getInstanceVariable _class_getName _class_isMetaClass _ivar_getOffset
         _objc_alloc _objc_allocateClassPair _objc_autoreleaseReturnValue _objc_copyWeak _objc_destroyWeak _objc_getClass _objc_getProtocol
         _objc_initWeak _objc_loadWeakRetained _objc_msgSend _objc_msgSendSuper _objc_registerClassPair _objc_release _objc_retain
         _objc_retainAutoreleasedReturnValue _object_getClass _sel_getName _sel_registerName''',
+    'libresolv': '''
+        _res_9_query''',
+    # Only names that macOS 14 has too. With a newer one, such as `sqlite3_set_clientdata` of SQLite 3.44, the app would not open there.
     'libsqlite3': '''
         _sqlite3_bind_blob64 _sqlite3_bind_int64 _sqlite3_bind_null _sqlite3_bind_parameter_count _sqlite3_bind_text64
         _sqlite3_bind_zeroblob64 _sqlite3_busy_timeout _sqlite3_changes64 _sqlite3_clear_bindings _sqlite3_close _sqlite3_column_blob
