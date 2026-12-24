@@ -4,11 +4,11 @@ use super::html::{Dom, Tag};
 use super::style::number;
 
 /// Properties that change what is seen, in the order of the alphabet and without `-webkit-`. The place of a name is its bit.
-const NAMES: [&str; 53] = [
+const NAMES: [&str; 51] = [
     "all", "animation", "animation-name", "aspect-ratio", "backdrop-filter", "background-blend-mode", "background-clip", "background-origin", "border-image", "border-image-source", "box-decoration-break",
-    "box-reflect", "caption-side", "clip-path", "color-scheme", "column-count", "column-width", "columns", "content", "content-visibility", "empty-cells", "filter", "font-kerning", "font-size-adjust",
+    "box-reflect", "clip-path", "color-scheme", "column-count", "column-width", "columns", "content", "content-visibility", "empty-cells", "filter", "font-kerning", "font-size-adjust",
     "font-stretch", "font-variant", "font-variant-caps", "line-clamp",
-    "list-style-image", "mask", "mask-image", "mix-blend-mode", "perspective", "rotate", "scale", "shape-outside", "tab-size", "text-align-last", "text-emphasis",
+    "list-style-image", "mask", "mask-image", "mix-blend-mode", "perspective", "rotate", "scale", "shape-outside", "text-align-last", "text-emphasis",
     "text-emphasis-style", "text-fill-color", "text-justify", "text-stroke", "text-stroke-width", "text-underline-position", "text-wrap",
     "text-wrap-style", "transform", "translate", "unicode-bidi", "white-space-collapse", "writing-mode", "zoom",
 ];

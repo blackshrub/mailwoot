@@ -12,13 +12,37 @@ pub enum Fit {
     Size(Len, Len),
 }
 
+/// Where a run of colours goes.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Way {
+    /// In degrees, clockwise from upwards.
+    Turned(f32),
+    Corner { right: bool, down: bool },
+}
+impl Way {
+    /// The degrees in a box of this size. On the way to a corner, the two corners beside it have the colour of the middle.
+    pub fn degrees(self, wide: f32, high: f32) -> f32 {
+        let (right, down) = match self {
+            Way::Turned(way) => return way,
+            Way::Corner { right, down } => (right, down),
+        };
+        let off = high.atan2(wide).to_degrees();
+        match (right, down) {
+            (true, false) => off,
+            (true, true) => 180.0 - off,
+            (false, true) => 180.0 + off,
+            (false, false) => 360.0 - off,
+        }
+    }
+}
+
 #[derive(Clone, PartialEq, Debug)]
 pub enum Kind {
     None,
     /// The address, as the mail writes it.
     Picture(String),
-    /// The direction in degrees, clockwise from upwards, and the colours with their places from 0 to 1.
-    Run(f32, Vec<(f32, Color)>),
+    /// The colours have their places from 0 to 1.
+    Run(Way, Vec<(f32, Color)>),
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -170,22 +194,18 @@ impl Ground {
         let mut stops = parts(inside, b',');
         let degrees = |text: &str| text.strip_suffix("deg")?.trim().parse::<f32>().ok().filter(|value| value.is_finite());
         let first = *stops.first()?;
-        let mut way = 180.0;
+        let mut way = Way::Turned(180.0);
         if let Some(turned) = degrees(first) {
-            way = turned;
+            way = Way::Turned(turned);
             stops.remove(0);
         } else if let Some(to) = first.strip_prefix("to ") {
             let has = |side: &str| to.contains(side);
-            // shortcut: a corner is taken as 45 degrees, which is exact only for a square.
             way = match (has("top"), has("right"), has("bottom"), has("left")) {
-                (true, true, ..) => 45.0,
-                (_, true, true, _) => 135.0,
-                (_, _, true, true) => 225.0,
-                (true, _, _, true) => 315.0,
-                (true, ..) => 0.0,
-                (_, true, ..) => 90.0,
-                (_, _, _, true) => 270.0,
-                _ => 180.0,
+                (true, false, false, false) => Way::Turned(0.0),
+                (false, true, false, false) => Way::Turned(90.0),
+                (false, false, false, true) => Way::Turned(270.0),
+                (up, right, down, left) if up != down && right != left => Way::Corner { right, down },
+                _ => Way::Turned(180.0),
             };
             stops.remove(0);
         }

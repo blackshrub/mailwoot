@@ -243,6 +243,13 @@ fn strange(c: char) -> bool {
     matches!(c, '\u{590}'..='\u{8ff}' | '\u{900}'..='\u{109f}' | '\u{1780}'..='\u{17ff}' | '\u{fb1d}'..='\u{fdff}' | '\u{fe70}'..='\u{fefc}')
 }
 
+/// A line that may go on with the next word.
+struct Open {
+    kind: usize,
+    item: usize,
+    end: f32,
+}
+
 struct Walk<'a, 'b> {
     scene: Scene,
     sheet: &'a Sheet<'b>,
@@ -316,7 +323,7 @@ impl Walk<'_, '_> {
         {
             let what = match &ground.kind {
                 Kind::None => None,
-                Kind::Run(way, colors) => Some(What::Colors(*way, colors.iter().map(|(at, color)| (*at, faint(*color, opacity))).collect())),
+                Kind::Run(way, colors) => Some(What::Colors(way.degrees(area.w, area.h), colors.iter().map(|(at, color)| (*at, faint(*color, opacity))).collect())),
                 Kind::Picture(address) => {
                     let picture = self.address(|scene| &mut scene.pictures, address);
                     let own = self.sizes.get(&self.scene.pictures[picture as usize]).copied().unwrap_or((0.0, 0.0));
@@ -482,23 +489,39 @@ impl Walk<'_, '_> {
     }
 
     /// How far `position: relative` moves an element from its place.
-    fn moved(&self, s: &Style) -> (f32, f32) {
+    fn moved(&self, page: &Page, n: u32, s: &Style) -> (f32, f32) {
         let Some(rare) = s.rare.checked_sub(1).map(|at| &self.sheet.more.rares[at as usize]).filter(|rare| rare.moves) else { return (0.0, 0.0) };
-        // shortcut: a part of the width of the box around it is not worked out, because no mail was seen with it.
-        let [top, right, bottom, left] = rare.at.map(Len::fixed);
+        let mut room = (0.0, None);
+        if rare.at.iter().any(|len| matches!(len, Len::Mix(..))) {
+            // Parts are counted from the inside of the block around it, and those of the height only when it has a height of its own.
+            let mut up = page.d.nodes[n as usize].parent;
+            while up != NONE && page.s[up as usize].display == Display::Inline {
+                up = page.d.nodes[up as usize].parent;
+            }
+            if up != NONE {
+                let (of, r) = (page.s[up as usize], page.r[up as usize]);
+                let side = |side: usize| of.pad[side].or0(r.w) + of.b(side);
+                room = ((r.w - side(1) - side(3)).max(0.0), of.h.fixed().map(|_| (r.h - side(0) - side(2)).max(0.0)));
+            }
+        }
+        let far = |side: usize| match rare.at[side] {
+            Len::Mix(..) => if side % 2 == 1 { rare.at[side].px(room.0) } else { rare.at[side].px(room.1?) },
+            len => len.fixed(),
+        };
+        let [top, right, bottom, left] = std::array::from_fn(far);
         (left.or(right.map(|x| -x)).unwrap_or(0.0), top.or(bottom.map(|y| -y)).unwrap_or(0.0))
     }
 
-    /// The lines along a word. Those of the words before it on the same line go on, so that there is no seam.
-    fn stripes(&mut self, page: &mut Page, frag: &super::layout::Frag, (left, base): (f32, f32), opacity: f32, over: bool, open: &mut [Option<(usize, f32)>; 3]) {
+    /// The lines of this set along a word, and before them those behind it. Those of the words before it on the same line go on, so that there is no seam.
+    #[expect(clippy::too_many_arguments)]
+    fn stripes(&mut self, page: &mut Page, frag: &super::layout::Frag, set: u32, (left, base): (f32, f32), opacity: f32, over: bool, open: &mut Vec<Open>) {
         let own = page.s[frag.node as usize];
-        let lines = own.lines.checked_sub(1).map_or([None; 3], |at| self.sheet.more.lines[at as usize]);
+        let sheet = self.sheet;
+        let Some(lines) = set.checked_sub(1).map(|at| &sheet.more.lines[at as usize]) else { return };
+        self.stripes(page, frag, lines.behind, (left, base), opacity, over, open);
         // Browsers draw the line through the words after them, and the two others before them.
         for at in if over { &[1][..] } else { &[0, 2] } {
-            let Some(line) = lines[*at] else {
-                open[*at] = None;
-                continue;
-            };
+            let Some(line) = lines.own[*at] else { continue };
             let of = page.s[line.node as usize];
             // Where the letters of the element that asked for the line stand.
             let base = self.dot(base - page.shift(frag.node) + page.shift(line.node));
@@ -510,11 +533,11 @@ impl Walk<'_, '_> {
                 1 => base - up / 3.0,
                 _ => base - up,
             };
-            let begun = open[*at].filter(|(item, end)| {
-                let item = &self.scene.items[*item];
-                (end - left).abs() < 0.05 && item.area.y == y && item.area.h == thick && matches!(item.what, What::Stripe(color, how, _) if (color, how) == (faint(line.color, opacity), line.how))
+            let begun = open.iter().position(|one| {
+                let item = &self.scene.items[one.item];
+                one.kind == *at && (one.end - left).abs() < 0.05 && item.area.y == y && item.area.h == thick && matches!(item.what, What::Stripe(color, how, _) if (color, how) == (faint(line.color, opacity), line.how))
             });
-            let item = begun.map_or(self.scene.items.len(), |(item, _)| item);
+            let item = begun.map_or(self.scene.items.len(), |one| open[one].item);
             if begun.is_none() {
                 self.scene.items.push(Item { area: Rect { x: left, y, w: 0.0, h: thick }, round: SQUARE, role: Role::Letter, what: What::Stripe(faint(line.color, opacity), line.how, vec![]) });
             }
@@ -530,13 +553,17 @@ impl Walk<'_, '_> {
             if let What::Stripe(_, _, all) = &mut to.what {
                 all.extend(holes.into_iter().map(|(a, b)| (from + a - thick, from + b + thick)));
             }
-            open[*at] = Some((item, left + frag.w));
+            let now = Open { kind: *at, item, end: left + frag.w };
+            match begun {
+                Some(one) => open[one] = now,
+                None => open.push(now),
+            }
         }
     }
 
     fn node(&mut self, page: &mut Page, n: u32, (x, y): (f32, f32), link: u32, opacity: f32) {
         let s = page.s[n as usize];
-        let (dx, dy) = self.moved(&s);
+        let (dx, dy) = self.moved(page, n, &s);
         let (x, y) = (x + dx, y + dy);
         let opacity = opacity * s.opacity.clamp(0.0, 1.0);
         let tag = page.d.nodes[n as usize].tag;
@@ -567,9 +594,9 @@ impl Walk<'_, '_> {
                     }
                 }
             }
-            // The words over a table stand outside its frame.
-            let over = if matches!(s.display, Display::Table | Display::InlineTable) { page.over.get(&n).copied().unwrap_or(0.0) } else { 0.0 };
-            self.ground(&s, ax, ay + over, r.w, r.h - over, opacity);
+            // The words over and under a table stand outside its frame.
+            let (over, under) = if matches!(s.display, Display::Table | Display::InlineTable) { page.beside.get(&n).copied().unwrap_or_default() } else { (0.0, 0.0) };
+            self.ground(&s, ax, ay + over, r.w, r.h - over - under, opacity);
         }
         let (cx, cy) = match s.display {
             _ if table => (x, y),
@@ -586,7 +613,7 @@ impl Walk<'_, '_> {
             let area = Rect { x: ax, y: ay, w: r.w, h: r.h };
             self.scene.items.push(Item { area: shrunk(&area, edge), round: within(&round(s.radius, tall, r.w, r.h), edge), role: Role::Ground, what: What::Cut });
         }
-        let mut stripes = [None; 3];
+        let mut stripes = vec![];
         let mut next = page.head[n as usize].0;
         while next != NONE {
             let frag = page.frags[next as usize];
@@ -597,7 +624,7 @@ impl Walk<'_, '_> {
                 let mut at = frag.node;
                 while at != n && at != NONE {
                     if page.d.nodes[at as usize].tag != Tag::Text {
-                        let (dx, dy) = self.moved(&page.s[at as usize]);
+                        let (dx, dy) = self.moved(page, at, &page.s[at as usize]);
                         (cx, cy) = (cx + dx, cy + dy);
                         opacity *= page.s[at as usize].opacity.clamp(0.0, 1.0);
                     }
@@ -664,11 +691,15 @@ impl Walk<'_, '_> {
                 }
             }
             if own.lines > 0 {
-                self.stripes(page, &frag, (left, base), opacity, false, &mut stripes);
+                self.stripes(page, &frag, own.lines, (left, base), opacity, false, &mut stripes);
             }
             self.put(area, Role::Letter, What::Text(run));
             if own.lines > 0 {
-                self.stripes(page, &frag, (left, base), opacity, true, &mut stripes);
+                self.stripes(page, &frag, own.lines, (left, base), opacity, true, &mut stripes);
+                // Lines that did not go on with this word have ended.
+                stripes.retain(|one: &Open| one.end == left + frag.w);
+            } else {
+                stripes.clear();
             }
         }
         let mut kid = page.d.nodes[n as usize].first;

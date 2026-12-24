@@ -103,8 +103,8 @@ pub struct Page<'a, 'f> {
     still: Vec<u32>,
     /// Where the letters of the first line of a block stand.
     begin: Vec<f32>,
-    /// How high the captions over a table are.
-    pub over: HashMap<u32, f32, FixedState>,
+    /// How high the captions over and under a table are.
+    pub beside: HashMap<u32, (f32, f32), FixedState>,
     /// The columns of tables that were measured and are not laid out yet.
     ready: HashMap<u32, (Grid, Vec<Col>, f32), FixedState>,
     /// Whether something in it is better drawn by a browser.
@@ -139,13 +139,19 @@ fn closing(it: &[Item]) -> (usize, f32) {
 }
 /// What a cell asks for that wants no width at all: it is as narrow as its longest word, and still counts as one with a width.
 const LEAST: f32 = 0.001;
-/// Marks a space that is a tab, which reaches to the next multiple of eight spaces.
+/// Marks a space that is a tab.
 const TAB: f32 = -8.0;
-fn tab(x: f32, space: f32) -> f32 {
-    let stop = 8.0 * space;
-    let left = stop - x % stop;
-    if stop <= 0.0 { 0.0 } else if left < space / 2.0 { left + stop } else { left }
+/// Whether white space is written as a sign in this text, such as `&#9;` or `&#13;`. It counts like any other white space.
+fn has_blank(t: &str) -> bool {
+    memchr::memmem::find_iter(t.as_bytes(), b"&#").any(|at| {
+        let sign = &t[at + 2..];
+        let (sign, base) = sign.strip_prefix(['x', 'X']).map_or((sign, 10), |sign| (sign, 16));
+        let end = sign.bytes().take_while(u8::is_ascii_hexdigit).count();
+        matches!(u32::from_str_radix(&sign[..end], base), Ok(9 | 10 | 12 | 13 | 32))
+    }) || t.contains("&Tab;")
+        || t.contains("&NewLine;")
 }
+
 pub type Sizes = HashMap<String, (f32, f32), FixedState>;
 
 fn join(a: f32, b: f32) -> f32 {
@@ -235,7 +241,7 @@ impl<'a, 'f> Page<'a, 'f> {
             seams: HashMap::default(),
             still: vec![],
             begin: vec![f32::NAN; n],
-            over: HashMap::default(),
+            beside: HashMap::default(),
             ready: HashMap::default(),
             unsure: false,
         };
@@ -969,8 +975,17 @@ impl<'a, 'f> Page<'a, 'f> {
         // A line may also break between a picture and the word that touches it.
         let mut split = *space || out.last().is_some_and(|item| matches!(item.kind, Kind::Box));
         let mut at_start = true;
+        let mut signs = memchr::memchr(b'&', t.as_bytes()).is_some();
+        let read;
+        let t = if signs && has_blank(t) {
+            let mut all = String::with_capacity(t.len());
+            decode(t, &mut all);
+            (signs, read) = (false, all);
+            &*read
+        } else {
+            t
+        };
         let bytes = t.as_bytes();
-        let signs = memchr::memchr(b'&', bytes).is_some();
         let mut i = 0;
         while i < bytes.len() {
             let c = bytes[i];
@@ -1171,7 +1186,7 @@ impl<'a, 'f> Page<'a, 'f> {
                     Kind::Space => {
                         let own = self.st(t.node).white;
                         if t.up == TAB {
-                            it[j].w = tab(x, t.down);
+                            it[j].w = self.tab(t.node, x);
                         }
                         if !any && !matches!(own, White::Pre | White::PreWrap) {
                             it[j].w = 0.0;
@@ -1588,6 +1603,19 @@ impl<'a, 'f> Page<'a, 'f> {
         }
         dy
     }
+    /// How far a tab at `x` goes. A stop that is nearer than half the figure 0 is passed over, as CSS wants it.
+    fn tab(&mut self, n: u32, x: f32) -> f32 {
+        let s = *self.st(n);
+        let f = self.fonts.find(s.family, s.bold, s.italic, s.size);
+        let k = s.size / self.fonts.faces[f].upem;
+        let stop = if s.tab < 0.0 { -s.tab } else { s.tab * self.fonts.space(f) * k };
+        if stop <= 0.0 {
+            return s.spacing;
+        }
+        let left = stop - x % stop;
+        left + s.spacing + if left < self.fonts.width(f, "0") * k / 2.0 { stop } else { 0.0 }
+    }
+
     /// Half the height of the letter x.
     fn half(&mut self, s: &Style) -> f32 {
         let f = self.fonts.find(s.family, s.bold, s.italic, s.size);
@@ -1674,7 +1702,7 @@ impl<'a, 'f> Page<'a, 'f> {
                             Kind::Space => {
                                 let mut t = *t;
                                 if t.up == TAB {
-                                    t.w = tab(line, t.down);
+                                    t.w = self.tab(t.node, line);
                                 }
                                 line += t.w;
                                 trail = if self.st(t.node).white == White::Pre { 0.0 } else { t.w };
@@ -2146,16 +2174,7 @@ impl<'a, 'f> Page<'a, 'f> {
             x += c.w + gx;
         }
         xs.push(x);
-        let mut top = 0.0;
-        for c in &g.captions {
-            let h = self.any(*c, (w, w), &mut Floats::default(), 0.0, 0.0, None);
-            self.r[*c as usize].x = 0.0;
-            self.r[*c as usize].y = top;
-            top += h;
-        }
-        if top > 0.0 {
-            self.over.insert(n, top);
-        }
+        let top = self.captions(&g, w, false, 0.0);
         let mut hs: Vec<f32> = g.rows.iter().map(|r| self.st(*r).h.fixed().unwrap_or(0.0)).collect();
         // How high each cell is by what it holds, and by what it asks for as well.
         let mut need = Vec::with_capacity(g.cells.len());
@@ -2273,9 +2292,28 @@ impl<'a, 'f> Page<'a, 'f> {
             Some(base) if *base > 0.0 => ys[0] + base,
             _ => g.cells.iter().zip(&need).filter(|(k, _)| k.y == 0).map(|(k, (need, _))| ys[0] + self.tail[k.node as usize] + need - self.frame(k.node, room)[2]).fold(f32::NAN, f32::max),
         };
+        let under = self.captions(&g, w, true, h);
+        if top + under > 0.0 {
+            self.beside.insert(n, (top, under));
+        }
         self.r[n as usize].w = w;
-        self.r[n as usize].h = h;
-        h
+        self.r[n as usize].h = h + under;
+        h + under
+    }
+
+    /// Places the captions over or under a table from `y` on, and tells how high they are together.
+    fn captions(&mut self, g: &Grid, w: f32, under: bool, y: f32) -> f32 {
+        let mut high = 0.0;
+        for c in &g.captions {
+            let s = *self.st(*c);
+            if s.under == under {
+                let edge = |side: usize| s.margin[side].or0(w);
+                let h = self.any(*c, ((w - edge(1) - edge(3)).max(0.0), w), &mut Floats::default(), 0.0, 0.0, None);
+                (self.r[*c as usize].x, self.r[*c as usize].y) = (edge(3), y + high + edge(0));
+                high += edge(0) + h + edge(2);
+            }
+        }
+        high
     }
 
     fn flex(&mut self, n: u32, w: f32, x0: f32, y0: f32, height: Option<f32>) -> f32 {

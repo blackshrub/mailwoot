@@ -185,6 +185,8 @@ pub struct Style {
     pub spacing: f32,
     /// What each space gets besides its own width.
     pub apart: f32,
+    /// How far a tab goes: a number of spaces, or points as a negative number.
+    pub tab: f32,
     pub indent: Len,
     pub collapse: bool,
     pub gaps: (f32, f32),
@@ -199,6 +201,8 @@ pub struct Style {
     pub hyphens: u8,
     pub unseen: bool,
     pub rtl: bool,
+    /// Whether the words that belong to a table stand under it.
+    pub under: bool,
 }
 pub const ROOT: Style = Style {
     display: Display::Block,
@@ -258,6 +262,7 @@ pub const ROOT: Style = Style {
     word: 4,
     spacing: 0.0,
     apart: 0.0,
+    tab: 8.0,
     indent: Len::Px(0.0),
     collapse: false,
     gaps: (0.0, 0.0),
@@ -268,6 +273,7 @@ pub const ROOT: Style = Style {
     hyphens: 0,
     unseen: false,
     rtl: false,
+    under: false,
 };
 impl Style {
     pub fn apart(&self) -> bool {
@@ -297,6 +303,7 @@ impl Style {
             word: self.word,
             spacing: self.spacing,
             apart: self.apart,
+            tab: self.tab,
             indent: self.indent,
             collapse: self.collapse,
             gaps: self.gaps,
@@ -307,6 +314,7 @@ impl Style {
             hyphens: self.hyphens,
             unseen: self.unseen,
             rtl: self.rtl,
+            under: self.under,
             ..ROOT
         }
     }
@@ -322,6 +330,13 @@ pub struct Line {
     /// The letters of the element that asked for it, and that element.
     pub size: f32,
     pub node: u32,
+}
+/// The lines along the words of an element: under, through and over them.
+#[derive(Default)]
+pub struct Lines {
+    pub own: [Option<Line>; 3],
+    /// Lines of elements around it that show beside its own, as a place in `More::lines` counted from 1.
+    pub behind: u32,
 }
 /// What few elements have.
 #[derive(Clone, Debug)]
@@ -347,8 +362,7 @@ impl Default for Rare {
 pub struct More {
     pub grounds: Vec<Ground>,
     pub rares: Vec<Rare>,
-    /// Under, through and over the words.
-    pub lines: Vec<[Option<Line>; 3]>,
+    pub lines: Vec<Lines>,
     pub glows: Vec<Vec<Shadow>>,
     /// Whether any element moves from its place.
     pub moves: bool,
@@ -1206,7 +1220,7 @@ fn side(x: &str) -> Option<usize> {
 }
 /// Whether children get it from their parent without being told.
 fn passes_on(n: &str) -> bool {
-    n.starts_with("font") || n.starts_with("list-style") || matches!(n, "color" | "line-height" | "letter-spacing" | "word-spacing" | "text-align" | "text-transform" | "text-indent" | "text-shadow" | "text-underline-offset" | "white-space" | "direction" | "visibility" | "border-collapse" | "border-spacing" | "word-wrap" | "overflow-wrap" | "word-break")
+    n.starts_with("font") || n.starts_with("list-style") || matches!(n, "color" | "line-height" | "letter-spacing" | "word-spacing" | "text-align" | "text-transform" | "text-indent" | "text-shadow" | "text-underline-offset" | "white-space" | "direction" | "visibility" | "border-collapse" | "border-spacing" | "word-wrap" | "overflow-wrap" | "word-break" | "tab-size" | "caption-side")
 }
 /// Gives an element what another one has in this property.
 fn copy(s: &mut Style, of: &Style, n: &str) {
@@ -1246,6 +1260,8 @@ fn copy(s: &mut Style, of: &Style, n: &str) {
         "text-transform" => same!(upper),
         "letter-spacing" => same!(spacing),
         "word-spacing" => same!(apart),
+        "tab-size" => same!(tab),
+        "caption-side" => same!(under),
         "text-indent" => same!(indent),
         "text-shadow" => same!(glow),
         "border-collapse" => same!(collapse),
@@ -1689,6 +1705,8 @@ fn apply(s: &mut Style, up: &Style, d: &Decl, vw: View, odd: &mut Odd, more: &mu
         }
         "text-indent" => set!(indent, cut_top(v, b' ').find_map(|word| len(word, em, vw)).filter(|len| *len != Len::Auto)),
         "word-spacing" => set!(apart, if eq(v, "normal") { Some(0.0) } else { len(v, em, vw).and_then(|len| len.px(em)) }),
+        "tab-size" => set!(tab, v.parse().ok().or_else(|| len(v, em, vw).and_then(Len::fixed).map(|far| -far)).filter(|_| !v.starts_with('-'))),
+        "caption-side" => set!(under, if eq(v, "bottom") { Some(true) } else { eq(v, "top").then_some(false) }),
         "letter-spacing" => set!(spacing, if eq(v, "normal") { Some(0.0) } else { len(v, em, vw).and_then(Len::fixed) }),
         "border-collapse" => set!(collapse, Some(eq(v, "collapse"))),
         "border-spacing" => {
@@ -2109,15 +2127,24 @@ pub fn styles<'a>(d: &Dom<'a>, sheet: &mut Sheet<'a>, vw: f32) -> Vec<Style> {
             s.lines = 0;
         }
         if more.own.on.contains(&true) {
-            // shortcut: a second line of the same kind takes the place of the first, although browsers draw both.
-            let mut all = s.lines.checked_sub(1).map_or([None; 3], |at| more.lines[at as usize]);
+            let set = |at: u32| at.checked_sub(1).map(|at| &more.lines[at as usize]);
+            let (mut all, mut behind) = set(s.lines).map_or(([None; 3], 0), |lines| (lines.own, lines.behind));
+            let mut hidden = [None; 3];
             let Own { on, how, color, thick, gap } = more.own;
             let how = how.unwrap_or(Stroke::Solid);
             strange |= how == Stroke::Wavy;
-            for (line, _) in all.iter_mut().zip(on).filter(|(_, on)| *on) {
-                *line = Some(Line { color: color.unwrap_or(s.color), how, thick, gap, size: s.size, node: n });
+            for ((line, before), _) in all.iter_mut().zip(&mut hidden).zip(on).filter(|(_, on)| *on) {
+                let new = Line { color: color.unwrap_or(s.color), how, thick, gap, size: s.size, node: n };
+                // A second line on the same place covers the first one, unless it has holes.
+                let old = line.replace(new).filter(|old: &Line| how != Stroke::Solid || (old.thick, old.gap, old.size) != (thick, gap, s.size));
+                *before = old;
             }
-            more.lines.push(all);
+            // No mail means more than a few of them on one word.
+            if hidden.iter().any(Option::is_some) && std::iter::successors(set(behind), |lines| set(lines.behind)).count() < 3 {
+                more.lines.push(Lines { own: hidden, behind });
+                behind = more.lines.len() as u32;
+            }
+            more.lines.push(Lines { own: all, behind });
             s.lines = more.lines.len() as u32;
         }
         if s.display != Display::None {
@@ -2218,7 +2245,10 @@ fn usual(d: &Dom, n: u32, s: &mut Style, up: &Style, own: &mut Own, link: &mut C
         Blockquote | Figure => s.margin = [Len::Px(em), Len::Px(40.0), Len::Px(em), Len::Px(40.0)],
         Dd => s.margin[3] = Len::Px(40.0),
         B | Strong => (s.bold, s.thin) = (!up.thin, false),
-        Caption => (s.align, s.center) = (Align::Center, Some(Align::Center)),
+        Caption => {
+            (s.align, s.center) = (Align::Center, Some(Align::Center));
+            s.under |= a("align").or_else(|| a("valign")).is_some_and(|side| eq(side, "bottom"));
+        }
         I | Em | Cite | Var | Dfn | Address => s.italic = true,
         U | Ins => own.on[0] = true,
         S | Strike | Del => own.on[1] = true,

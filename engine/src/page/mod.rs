@@ -357,6 +357,59 @@ mod tests {
     }
 
     #[test]
+    fn colours_reach_a_corner_by_the_shape_of_the_box() {
+        for (to, want) in [("top right", 14.04), ("bottom right", 165.96), ("left bottom", 194.04), ("top left", 345.96)] {
+            let page = scene(&format!("<div style='height:50px;background:linear-gradient(to {to}, #000, #fff)'>a</div>"), &[]);
+            assert!(matches!(&page.items[0].what, scene::What::Colors(way, _) if (way - want).abs() < 0.01), "{to}: {:?}", page.items[0].what);
+        }
+    }
+
+    #[test]
+    fn a_part_of_the_box_around_it_moves_an_element() {
+        let at = |html: &str| { let run = &scene(html, &[]).runs[0]; (run.x, run.base) };
+        let (x, base) = at("<div>a</div>");
+        assert_eq!(at("<div style='position:relative;left:10%'>a</div>"), (x + 20.0, base));
+        assert_eq!(at("<div style='position:relative;right:10%'>a</div>"), (x - 20.0, base));
+        // Half of a height counts only where the box around it has one of its own.
+        assert_eq!(at("<div style='height:100px'><div style='position:relative;top:50%'>a</div></div>"), (x, base + 50.0));
+        assert_eq!(at("<div><div style='position:relative;top:50%'>a</div></div>"), (x, base));
+    }
+
+    #[test]
+    fn an_element_adds_its_line_to_the_one_around_it() {
+        let lines = |html: &str| scene(html, &[]).items.iter().filter(|item| !matches!(item.what, scene::What::Text(_))).count();
+        assert_eq!(lines("<p><u>a</u></p>"), 1);
+        assert_eq!(lines("<p><u>a <s>b</s></u></p>"), 2);
+        assert_eq!(lines("<p><u style='text-decoration-color:red'>a <u style='text-decoration-color:blue'>b</u></u></p>"), 2);
+    }
+
+    #[test]
+    fn a_caption_stands_over_or_under_its_table() {
+        for (html, under) in [("<caption>c</caption>", false), ("<caption align=bottom>c</caption>", true), ("<caption style='caption-side:bottom'>c</caption>", true)] {
+            let page = scene(&format!("<table>{html}<tr><td>a</table>"), &[]);
+            let base = |word: &str| page.runs.iter().find(|run| &page.text[run.text.0 as usize..run.text.1 as usize] == word).unwrap().base;
+            assert_eq!(base("c") > base("a"), under, "{html}");
+        }
+    }
+
+    #[test]
+    fn a_tab_goes_to_the_next_stop() {
+        let x = |style: &str, text: &str| scene(&format!("<pre style='{style}'>{text}</pre>"), &[]).runs.last().unwrap().x;
+        let four = x("tab-size:4", "\ta");
+        assert!(four > 0.0);
+        assert_eq!((x("tab-size:2", "\ta") * 2.0, x("", "\ta"), x("tab-size:4", "&#9;a")), (four, four * 2.0, four));
+        assert_eq!((x("tab-size:30px", "\ta"), x("tab-size:4", "b\ta")), (30.0, four));
+    }
+
+    /// Programs write the end of a line as `&#13;`, and no letter has a form for that.
+    #[test]
+    fn white_space_written_as_a_sign_is_white_space() {
+        let page = scene("<p>a&#13;&#10;b&#9;&Tab;c</p>", &[]);
+        assert_eq!(page.copy((0, 0), (page.runs.len() - 1, usize::MAX)), "a b c");
+        assert!(!page.text.contains(['\t', '\r', '\n']));
+    }
+
+    #[test]
     fn a_quote_written_for_html_does_not_end_a_rule() {
         let run = &scene("<p style='font-family:&quot;Open Sans&quot;,Georgia,serif;color:#ff0000'>a</p>", &[]).runs[0];
         assert_eq!((run.family, run.color), (7, [255, 0, 0, 255]));
