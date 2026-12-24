@@ -197,7 +197,7 @@ Not every line goes down each time. The first build of version 0.1.2 took 66 MB 
 
 In its last step the index lost 9 MB and is built in 2.3 seconds instead of 13.3, because eight threads now share the work. Its middle search went from 0.04 to 0.05 ms, which is within what one run differs from the next. The first four come from the Mac, the others from the index on our server.
 
-These are the figures of version 0.1.2, which measured itself on 24 December 2026. The one to download is 0.1.3. It changed how updates arrive and not how mail is drawn, and the report has [its three runs](docs/benchmarks.md#version-013-three-runs) with the figures of 0.1.1. Both ran with the look of macOS 27, in a window of 1728 x 1084 points, without a connection to Gmail. [How they were taken](docs/benchmarks.md#on-a-mac)
+These are the figures of version 0.1.2, which measured itself on 24 December 2026. The one to download is 0.1.4. Updates arrive in another way since then and a fault in the sidebar is gone, and the report has [every run since](docs/benchmarks.md#versions-013-and-014) with the figures of 0.1.1. Both ran with the look of macOS 27, in a window of 1728 x 1084 points, without a connection to Gmail. [How they were taken](docs/benchmarks.md#on-a-mac)
 
 ## The engine in your mail app
 
