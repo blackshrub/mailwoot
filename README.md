@@ -197,7 +197,7 @@ Not every line goes down each time. The first build of version 0.1.2 took 66 MB 
 
 In its last step the index lost 9 MB and is built in 2.3 seconds instead of 13.3, because eight threads now share the work. Its middle search went from 0.04 to 0.05 ms, which is within what one run differs from the next. The first four come from the Mac, the others from the index on our server.
 
-These are the figures of version 0.1.2, which measured itself on 24 December 2026. The one to download is 0.1.5, which shows drafts at once, and the report has [every run since](docs/benchmarks.md#versions-013-to-015) with the figures of 0.1.1. Both ran with the look of macOS 27, in a window of 1728 x 1084 points, without a connection to Gmail. [How they were taken](docs/benchmarks.md#on-a-mac)
+These are the figures of version 0.1.2, which measured itself on 24 December 2026. The one to download is 0.1.6. In a race of four turns each it opened a folder in 10.4 ms, where 0.1.5 took 12.4. The report has [that race and every run since](docs/benchmarks.md#versions-013-to-016), with the figures of 0.1.1. Both ran with the look of macOS 27, in a window of 1728 x 1084 points, without a connection to Gmail. [How they were taken](docs/benchmarks.md#on-a-mac)
 
 ## The engine in your mail app
 
@@ -343,10 +343,11 @@ New versions come by themselves. Mailwoot looks for one when you open it, and pu
 
 ## What comes next
 
-**A first draft of your answer, written on your Mac.** Press Draft Reply and change what you like. No AI company reads your mail, because the model runs on your own Mac. There is no account to make, no key to paste and no MCP server. It is in the app as an early version. On our Mac it has written answers in English and German with Apple's model. We have not tried Qwen on a Mac yet.
+**A first draft of your answer, written on your Mac.** Press Draft Reply and change what you like. No AI company reads your mail, because the model runs on your own Mac. There is no account to make, no key to paste and no MCP server. It is in the app as an early version. On our Mac it has written answers in English, German and French with Apple's model, and in Indonesian with Qwen. Read each draft before you send it, because a small model can still get something wrong.
 
-- Apple Intelligence comes first. Where Apple's model knows the language of the mail, there is nothing to download.
-- Mailwoot notices the language by itself. If Apple's model does not know it, you can download Qwen once, an open model of 1.3 or 2.7 GB.
+- Type a few words, such as "3 pm is fine, bring the samples", and the draft turns them into sentences in the language of the mail.
+- Where Apple Intelligence is on and knows that language, there is nothing to download.
+- Qwen knows more languages and keeps closer to your notes. It is an open model of 1.3 or 2.7 GB that you download once, and then it writes all your drafts.
 - It writes drafts and never sends one by itself. Until you use it, it downloads nothing and takes no memory.
 
 **Also on the way:** Outlook and Microsoft 365, and copying a verification code from the notification. So are the race against whole apps and a smaller start.
