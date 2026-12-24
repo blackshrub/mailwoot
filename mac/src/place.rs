@@ -94,8 +94,7 @@ pub fn clean(mtm: MainThreadMarker, dir: &Path) {
     };
     let mut good = true;
     if what == "all" {
-        // Trials have the keys in a file of their own.
-        good = crate::option("--keys").is_some() || crate::net::forget();
+        good = crate::net::forget();
         for one in std::fs::read_dir(dir).into_iter().flatten().flatten().filter(|one| one.file_name() != "lock" && one.file_name() != CLEAN) {
             good &= drop(&one.file_name());
         }

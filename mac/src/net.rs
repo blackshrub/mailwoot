@@ -168,6 +168,9 @@ const NOT_THERE: i32 = -25300;
 /// version, because macOS goes by the signature. An entry of a copy with another signature, such as one built from source, brings up the question
 /// each time it is read. So it is asked once: after that the entry is made anew and belongs to this signature.
 pub fn keys() -> Option<Keys> {
+    if is_trial() {
+        return Some(KNOWN.lock().unwrap_or_else(PoisonError::into_inner).clone().unwrap_or_default());
+    }
     let (code, mut keys) = without_question(read);
     if code != 0 && code != NOT_THERE {
         keys = read().1;
@@ -175,6 +178,12 @@ pub fn keys() -> Option<Keys> {
     }
     KNOWN.lock().unwrap_or_else(PoisonError::into_inner).clone_from(&keys);
     keys
+}
+
+/// A copy with a folder of its own for the mail never touches the Keychain: the entry there is the one of the person's own Mailwoot. macOS would ask
+/// about each start of such a copy, and whoever says yes hands it their accounts.
+fn is_trial() -> bool {
+    crate::option("--data").is_some()
 }
 
 /// The keys as this program has read or written them last, so that it never asks for them a second time.
@@ -228,14 +237,14 @@ fn read() -> (i32, Option<Keys>) {
 
 /// Adds these to the ones that are kept already, and takes those out that are empty. Says no when macOS did not take them.
 pub fn keep(more: &Keys) -> bool {
-    let (code, found) = without_question(read);
+    let (code, found) = if is_trial() { (0, keys()) } else { without_question(read) };
     let is_ours = code == 0 || code == NOT_THERE;
     let known = || KNOWN.lock().unwrap_or_else(PoisonError::into_inner).clone();
     // Never over keys that could not be read: every one of them would mean signing in again.
     let Some(mut keys) = (if is_ours { found } else { known().or_else(keys) }) else { return false };
     keys.extend(more.clone());
     keys.retain(|_, key| !key.is_empty());
-    let done = if is_ours { change(&keys) || add(&keys) } else { renew(&keys) };
+    let done = is_trial() || if is_ours { change(&keys) || add(&keys) } else { renew(&keys) };
     *KNOWN.lock().unwrap_or_else(PoisonError::into_inner) = Some(keys);
     done
 }
@@ -253,6 +262,9 @@ fn add(keys: &Keys) -> bool {
 
 /// Takes every key out, for whoever wants to start as new. Says no when macOS kept them.
 pub fn forget() -> bool {
+    if is_trial() {
+        return true;
+    }
     let (names, values) = entry();
     // SAFETY: the entry holds what its names say.
     matches!(unsafe { SecItemDelete(&NSDictionary::from_retained_objects(&names, &values)) }, 0 | NOT_THERE)

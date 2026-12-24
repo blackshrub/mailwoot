@@ -1237,7 +1237,7 @@ fn ask_gmail(dir: &Path, words: Arc<Words>, gmail: &Gmail) {
     let ask = gmail.ask.clone();
     let tell = move |tell| drop(ask.send(Ask::Tell(tell)));
     let mut google = google(dir);
-    // Trials have the keys in a file and never touch the Keychain.
+    // A trial that needs keys has them in a file.
     let trial = crate::option("--keys");
     let keys = match &trial {
         Some(file) => std::fs::read(file).ok().and_then(|keys| serde_json::from_slice(&keys).ok()),

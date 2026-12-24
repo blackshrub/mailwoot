@@ -69,6 +69,9 @@ main() {
   open -n "$dir/Mailwoot.app" --args --data "$dir/data" --measure "$dir/results/speed.json" --short
   until_there "$dir/results/speed.json" 60
   pkill -f "$dir/Mailwoot.app/Contents/MacOS/email"
+  # A trial has invented mail and must never bring up a question about the sign-in of the person.
+  log show --last 5m --predicate 'process == "securityd" AND eventMessage CONTAINS "displaying keychain prompt"' 2>/dev/null | grep -c 'com.mailwoot' >"$dir/results/asked.txt"
+  [ "$(cat "$dir/results/asked.txt")" = 0 ] || echo "FAILED: macOS asked about the Keychain $(cat "$dir/results/asked.txt") times."
   crash=$(find "$HOME/Library/Logs/DiagnosticReports" -name 'email-*.ips' -mmin -5 2>/dev/null | tail -1)
   [ -z "$crash" ] || cp "$crash" "$dir/results/stopped.ips"
   COPYFILE_DISABLE=1 tar -czf - -C "$dir" results | ssh -T "${MAIL_SERVER:-build-server}" "cat >/scratch/work/mail_app-results/incoming && mv /scratch/work/mail_app-results/incoming /scratch/work/mail_app-results/memory-\$(date +%H%M%S).tgz" || { echo "The results could not be sent."; return 1; }
