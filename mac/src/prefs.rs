@@ -13,7 +13,7 @@ use objc2::runtime::ProtocolObject;
 use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
     NSAccessibility, NSAutoresizingMaskOptions as Fit, NSBackingStoreType, NSColor, NSColorPanel, NSControlStateValueOff, NSControlTextEditingDelegate, NSDatePicker, NSDatePickerElementFlags, NSDatePickerStyle, NSEvent,
-    NSFont, NSImage, NSModalResponseOK, NSOpenPanel, NSScrollView, NSScrollerStyle, NSSearchField, NSSearchFieldDelegate, NSSplitViewController, NSSplitViewItem, NSSwitch, NSTextField, NSTextFieldDelegate, NSView, NSWindow,
+    NSFont, NSImage, NSModalResponseOK, NSOpenPanel, NSProgressIndicator, NSProgressIndicatorStyle, NSScrollView, NSScrollerStyle, NSSearchField, NSSearchFieldDelegate, NSSplitViewController, NSSplitViewItem, NSSwitch, NSTextField, NSTextFieldDelegate, NSView, NSWindow,
     NSWindowButton, NSWindowCollectionBehavior, NSWindowStyleMask, NSWorkspace,
 };
 use objc2_foundation::{NSData, NSDate, NSLocale, NSNotification, NSObjectProtocol, NSRect, NSSize, NSString, NSURL, NSUserDefaults, ns_string};
@@ -116,6 +116,8 @@ struct Prefs {
 
 thread_local! {
     static OPEN: RefCell<Option<Rc<Prefs>>> = const { RefCell::new(None) };
+    /// How far the model for drafts is, while its page is shown.
+    static COMING: RefCell<Option<Retained<NSProgressIndicator>>> = const { RefCell::new(None) };
 }
 
 fn with(f: impl FnOnce(&Rc<Prefs>)) {
@@ -1343,7 +1345,43 @@ fn updates(form: &mut Form, now: &Settings) {
     form.y += STEP;
 }
 
-/// Something about the next version is known now.
+/// The model that writes drafts of answers: whether it is here, and how to get it or be rid of it.
+fn drafts(form: &mut Form) {
+    use crate::drafts::{self, State};
+    if !drafts::can() {
+        return;
+    }
+    form.head("Drafts of Answers");
+    form.row();
+    let state = drafts::state();
+    let (words, button, act): (String, _, fn()) = match state {
+        State::Missing => ("Let a language model on this Mac write drafts".into(), "Download", drafts::get),
+        State::Coming(_) => (format!("Getting the model, {}", drafts::size()), "Stop", drafts::stop),
+        State::Here => (format!("The model is on this Mac and takes {}", drafts::size()), "Delete", drafts::remove),
+        State::Failed(_) => ("The model is not here yet".into(), "Try Again", drafts::get),
+    };
+    let ends = form.before(&words);
+    let button = press(form, WIDE - LEFT, form.y - 3.0, true, button, act);
+    if let State::Coming(part) = state {
+        let bar = NSProgressIndicator::new(form.page.mtm());
+        bar.setStyle(NSProgressIndicatorStyle::Bar);
+        bar.setIndeterminate(false);
+        bar.setDoubleValue(part as f64);
+        bar.setFrame(rect(ends + 12.0, form.y + 4.0, (button.frame().origin.x - ends - 28.0).max(40.0), 16.0));
+        form.add(&bar);
+        COMING.set(Some(bar));
+    }
+    form.y += STEP;
+    let about = format!("Press Draft in an answer, and it writes one from the mail and from the notes that you have typed. The model is downloaded once, {} large, and runs on this Mac: no mail leaves it. You send each answer yourself.", drafts::size());
+    form.say(if let State::Failed(why) = state { why } else { &about }, WIDE - 2.0 * LEFT);
+}
+
+/// So many of a hundred parts of the model are here.
+pub fn model_comes(part: u64) {
+    COMING.with_borrow(|bar| if let Some(bar) = bar { bar.setDoubleValue(part as f64) });
+}
+
+/// Something about the next version, or about the model for drafts, is known now.
 pub fn updated() {
     with(|prefs| if prefs.tab.get() == Tab::General { again() });
 }
@@ -1381,6 +1419,7 @@ fn general(form: &mut Form, now: &Settings) {
     form.check("Display conversations in descending chronological order", now.newest_first, |on| set(|settings| settings.newest_first = on));
     form.check("Allow system text replacement when typing", now.autocorrect, |on| set(|settings| settings.autocorrect = on));
     form.check("Check messages for spelling", now.spellcheck, |on| set(|settings| settings.spellcheck = on));
+    drafts(form);
     form.head("Attachments");
     form.check("Open containing folder after downloading attachments", now.open_folder_after_download, |on| set(|settings| settings.open_folder_after_download = on));
     form.check("When dragging files into the composer, always add as an attachment", now.drop_as_attachment, |on| set(|settings| settings.drop_as_attachment = on));

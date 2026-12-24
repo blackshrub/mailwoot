@@ -194,7 +194,7 @@ pub fn check() {
             // Without a window nobody is disturbed.
             let mut seen = false;
             with_window(|_| seen = true);
-            if ready && !seen && quiet::on() && !crate::composer::busy() && install() {
+            if ready && !seen && quiet::on() && !crate::composer::busy() && !crate::drafts::is_coming() && install() {
                 quiet::start_over(true);
             }
         });

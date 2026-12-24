@@ -347,7 +347,7 @@ fn logos() {
     crate::faced(&|_| true);
 }
 
-const STEPS: [Step; 117] = [
+const STEPS: [Step; 122] = [
     ("start", || (), Here(|| { let mut any = false; with_window(|w| any = w.list.len() > 10); any }), Main),
     ("logos beside those who have one", logos, Here(|| crate::faces::face("harbor.goods@post.example", true).is_some() && crate::faces::face("harbor.goods@post.example", false).is_none()), Main),
     ("each row says how its mail begins", || (), Here(|| { let mut all = false; with_window(|w| { let rows = w.list.beginnings(); all = rows.len() > 3 && rows.iter().all(|row| !row.is_empty()); }); all }), Main),
@@ -374,6 +374,11 @@ const STEPS: [Step; 117] = [
     ("not yet", shut, Here(|| sheet().is_none()), Nothing),
     ("a reminder", || crate::deed::act(&mails(), engine::changes::Action::Remind(crate::deed::answer_times()[1].2)), Here(|| reminder().is_some()), Main),
     ("no reminder", || tap_all(reminder()), Here(|| reminder().is_none()), Nothing),
+    ("an answer with notes", || { crate::drafts::stand_in(); if let Some(mail) = mails().first() { composer::open(Start::Answer(*mail, false)) } typed("thursday 3pm ok"); }, Here(|| composer::in_front().0.contains("3pm")), Front),
+    ("the model writes", || press("Draft"), Here(|| composer::in_front().1), Front),
+    ("the draft is there", || (), Late(|| { let (text, writes) = composer::in_front(); !writes && text.contains("See you then.") }), Front),
+    ("the notes come back", || _ = unsafe { app().sendAction_to_from(sel!(undo:), None, None) }, Here(|| composer::in_front().0.contains("3pm")), Nothing),
+    ("the answer goes away", || press("Delete"), Here(|| !other()), Nothing),
     ("a new mail", || composer::open(Start::New), Here(other), Nothing),
     ("somebody to write to", || typed("somebody@mail.example, "), Here(other), Front),
     ("the new mail goes away", || press("Delete"), Here(|| !other()), Front),

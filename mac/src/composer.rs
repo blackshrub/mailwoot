@@ -5,6 +5,7 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use block2::RcBlock;
@@ -14,7 +15,7 @@ use engine::message::Attached;
 use engine::page::layout::Sizes;
 use engine::page::scene::Scene;
 use engine::people::{People, addresses};
-use engine::rich::{self, Line, List, Piece, Side};
+use engine::rich::{self, Line, List, Look, Piece, Side};
 use engine::when;
 use engine::worker::{Event, Paper};
 use objc2::rc::Retained;
@@ -29,6 +30,7 @@ use objc2_foundation::{NSArray, NSData, NSInteger, NSNotification, NSObjectProto
 
 use crate::bar::{Bar, Item};
 use crate::button::{Button, Style};
+use crate::drafts::{self, State};
 use crate::draw::{Pen, rect, themed};
 use crate::editor::{Editor, Format, Given, hex};
 use crate::pages::Page;
@@ -57,6 +59,8 @@ const INSIDE: f64 = 5.0;
 const PAUSE: Duration = Duration::from_secs(10);
 /// Gmail takes no more than this in one mail.
 const MOST: usize = 25 << 20;
+/// The button that lets the model write.
+const DRAFT: (&str, &str, &str) = ("Draft", "Write a draft of this answer. What you have typed are its notes.", "wand.and.stars");
 pub const FONTS: [&str; 9] = ["Sans Serif", "Arial", "Courier New", "Georgia", "Helvetica Neue", "Tahoma", "Times New Roman", "Trebuchet MS", "Verdana"];
 pub const SIZES: [u16; 8] = [10, 12, 14, 16, 18, 22, 26, 32];
 
@@ -116,6 +120,8 @@ pub struct Sheet {
     later: Cell<Option<i64>>,
     /// When the person wants to hear that nobody answered, in seconds since 1970. 0 for not.
     remind: Cell<u32>,
+    /// While the model writes: what stops it, and the text that stood here before.
+    drafting: RefCell<Option<(Arc<AtomicBool>, Vec<Line>)>>,
 }
 
 struct Buttons {
@@ -436,6 +442,18 @@ fn fill(field: &NSTokenField, people: &str) {
     unsafe { field.setObjectValue(Some(&NSArray::from_retained_slice(&all))) };
 }
 
+/// Text of the model as lines that can be edited.
+fn plain(text: &str) -> Vec<Line> {
+    text.lines().map(|line| Line { pieces: if line.trim().is_empty() { vec![] } else { vec![Piece::Text(line.trim().into(), Look::default())] }, ..Line::default() }).collect()
+}
+
+/// The model wrote more for the answer with this marker, or has ended. One that was stopped is not listened to any more.
+pub fn drafted(marker: &str, job: &Arc<AtomicBool>, text: &str, end: Option<Result<String, &'static str>>) {
+    if let Some(sheet) = find(marker) && sheet.drafting.borrow().as_ref().is_some_and(|(mine, _)| Arc::ptr_eq(mine, job)) {
+        sheet.drafted(text, end);
+    }
+}
+
 fn random() -> String {
     let mut random = [0_u8; 16];
     // SAFETY: the system fills as many bytes as it is told.
@@ -608,12 +626,11 @@ impl Sheet {
             mtm, window, fields, from, subject, scroll, desk, text, buttons: OnceCell::new(), bar: OnceCell::new(), shown: Cell::new([true, true, false]), accounts, account: Cell::new(0),
             marker: RefCell::default(), thread: Cell::new(None), origin: RefCell::default(), old: Cell::new(false), files: RefCell::default(), quote: RefCell::default(),
             page: RefCell::default(), quoted: Cell::new(0), people: OnceCell::new(), version: Cell::new(0), saved: Cell::new(0), written: Cell::new(false), written_here: Cell::new(false),
-            waiting: Cell::new(0), due: Cell::new(None), away: Cell::new(false), signed: RefCell::default(), typed: RefCell::default(), lines: RefCell::default(), leaves: Cell::new(0), later: Cell::new(None), remind: Cell::new(0),
+            waiting: Cell::new(0), due: Cell::new(None), away: Cell::new(false), signed: RefCell::default(), typed: RefCell::default(), lines: RefCell::default(), leaves: Cell::new(0), later: Cell::new(None), remind: Cell::new(0), drafting: RefCell::default(),
         });
         *ground.ivars().borrow_mut() = Rc::downgrade(&this);
         *this.desk.ivars().borrow_mut() = Rc::downgrade(&this);
         this.make_buttons(&ground);
-        this.make_bar();
         // The text view calls these while it changes, so each looks for the window again and holds nothing.
         let (one, two, three) = (Rc::downgrade(&this), Rc::downgrade(&this), Rc::downgrade(&this));
         this.text.ivars().changed.replace(Some(Box::new(move || if let Some(sheet) = one.upgrade() { sheet.touched() })));
@@ -625,7 +642,7 @@ impl Sheet {
     }
 
     /// Apple keeps the bottom of a window free of what matters, because a window often stands half below the screen.
-    fn make_bar(self: &Rc<Self>) {
+    fn make_bar(self: &Rc<Self>, is_answer: bool) {
         let act = |f: fn(&Self)| -> Rc<dyn Fn()> {
             let weak = Rc::downgrade(self);
             Rc::new(move || if let Some(sheet) = weak.upgrade() { f(&sheet) })
@@ -634,7 +651,7 @@ impl Sheet {
         let templates = move |menu: &NSMenu| if let Some(sheet) = weak.upgrade() { sheet.templates(menu) };
         let weak = Rc::downgrade(self);
         let reminds = move |menu: &NSMenu| if let Some(sheet) = weak.upgrade() { sheet.reminds(menu) };
-        let items = vec![
+        let mut items = vec![
             Item::Stretch,
             Item::Press("Delete", "Delete this draft", "trash", act(Self::delete)),
             Item::Space,
@@ -646,7 +663,12 @@ impl Sheet {
             Item::Press("Send Later", "Send later", "clock", act(Self::ask_later)),
             Item::Main("Send", "Send (\u{2318}\u{21a9})", "paperplane.fill", act(|s| s.send(None))),
         ];
-        self.bar.set(Bar::new(&self.window, "writing", items)).ok();
+        let drafts = is_answer && drafts::can();
+        if drafts {
+            items.insert(1, Item::Press(DRAFT.0, DRAFT.1, DRAFT.2, act(Self::draft)));
+            items.insert(2, Item::Space);
+        }
+        self.bar.set(Bar::new(&self.window, if drafts { "answering" } else { "writing" }, items)).ok();
     }
 
     fn make_buttons(self: &Rc<Self>, ground: &NSView) {
@@ -722,6 +744,7 @@ impl Sheet {
 
     /// Puts what there is so far into the window, and asks Gmail for the rest.
     fn begin(self: &Rc<Self>, start: Start) {
+        self.make_bar(matches!(start, Start::Answer(..)));
         let mine: Vec<String> = self.accounts.iter().map(|(_, _, address)| address.clone()).collect();
         let mut place = None;
         with_window(|w| place = w.place().account);
@@ -1071,7 +1094,7 @@ impl Sheet {
         let version = self.version.get() + 1;
         self.version.set(version);
         let marker = self.marker.borrow().clone();
-        later(PAUSE, move || if let Some(sheet) = find(&marker).filter(|sheet| sheet.version.get() == version && !sheet.away.get()) {
+        later(PAUSE, move || if let Some(sheet) = find(&marker).filter(|sheet| sheet.version.get() == version && !sheet.away.get() && sheet.drafting.borrow().is_none()) {
             sheet.save();
         });
         self.show_look();
@@ -1108,8 +1131,78 @@ impl Sheet {
         self.saved.set(self.version.get());
     }
 
+    /// Lets the model on this Mac write the answer, from the mail and from what the person has typed. A second press stops it.
+    fn draft(&self) {
+        if let Some((stop, _)) = &*self.drafting.borrow() {
+            return stop.store(true, Ordering::Relaxed);
+        }
+        match drafts::state() {
+            State::Here => {}
+            State::Coming(part) => return self.tell("The model is still on its way", &format!("{part}% of {} is here. You can go on writing and close this window. Mailwoot tells you when it is ready.", drafts::size())),
+            State::Missing | State::Failed(_) => {
+                let words = format!(
+                    "Mailwoot gets a language model once, {} large. It runs on this Mac, so no mail leaves it. The draft uses the mail that you answer and what you have typed as notes. You read it, change it, and send it yourself.\n\nYou can delete the model again in Settings.",
+                    drafts::size()
+                );
+                return self.ask("Write drafts of answers on this Mac?", &words, Some(("Download", Box::new(|_| drafts::get()))));
+            }
+        }
+        let mut about = None;
+        with_mails(|mails| about = mails.about(self.quoted.get()));
+        let Some((.., origin, html)) = about else { return };
+        let before = self.text.read();
+        let notes: Vec<String> = before.iter().map(|line| line.pieces.iter().filter_map(|piece| if let Piece::Text(text, _) = piece { Some(&**text) } else { None }).collect()).collect();
+        let (_, name, address) = self.account();
+        let me = if name.trim().is_empty() || name.contains('@') { address.split('@').next().unwrap_or(address) } else { name };
+        let from = addresses(&origin.from).into_iter().next().map(|(name, address)| if name.is_empty() { address } else { name }).unwrap_or_default();
+        let ask = engine::draft::ask(me, &from, &engine::text::from_html(&html), &notes.join("\n"));
+        self.text.setEditable(false);
+        *self.drafting.borrow_mut() = Some((drafts::write(self.marker.borrow().clone(), ask, me.into()), before));
+        self.window.setSubtitle(ns_string!("Writing a draft on this Mac\u{2026}"));
+        if let Some(bar) = self.bar.get() {
+            bar.change(&self.window, DRAFT.0, "Stop writing", "stop.fill");
+        }
+        crate::toast::speak(&self.text, "Writing a draft");
+    }
+
+    /// Puts the text back as it was before the model began, and gives it to the person again.
+    fn undraft(&self) {
+        let Some((stop, before)) = self.drafting.take() else { return };
+        stop.store(true, Ordering::Relaxed);
+        self.text.write(&before, &self.source());
+        self.text.setEditable(true);
+        self.fit();
+        self.tell_remind();
+        if let Some(bar) = self.bar.get() {
+            bar.change(&self.window, DRAFT.0, DRAFT.1, DRAFT.2);
+        }
+    }
+
+    fn drafted(&self, text: &str, end: Option<Result<String, &'static str>>) {
+        let Some(end) = end else {
+            self.text.write(&plain(text), &|_| None);
+            return self.fit();
+        };
+        // The whole draft goes in as one change, so that one Undo brings the notes back.
+        self.undraft();
+        match end {
+            Ok(text) if !text.is_empty() => {
+                // SAFETY: nobody is named as the sender.
+                unsafe { self.text.selectAll(None) };
+                self.text.insert(&plain(&text), &|_| None);
+                self.fit();
+                crate::toast::speak(&self.text, "The draft is ready");
+            }
+            // Stopped before the first word.
+            Ok(_) => {}
+            Err(why) => self.tell("There is no draft this time", why),
+        }
+    }
+
     /// Keeps the draft. One that was scheduled still leaves at its time.
     fn save(&self) {
+        // What the model writes just now is no text of the person yet.
+        self.undraft();
         if self.waiting.get() == 0 && self.version.get() != self.saved.get() && !self.is_blank() {
             self.write(self.later.get().filter(|when| *when > milliseconds()));
         }
@@ -1136,6 +1229,7 @@ impl Sheet {
     }
 
     fn close(&self) {
+        self.undraft();
         self.window.makeFirstResponder(None);
         if self.waiting.get() > 0 && self.version.get() == self.saved.get() {
             return self.forget();
@@ -1156,6 +1250,7 @@ impl Sheet {
     }
 
     fn delete(&self) {
+        self.undraft();
         self.away.set(true);
         self.window.orderOut(None);
         if self.is_blank() && !self.written.get() {
@@ -1201,6 +1296,9 @@ impl Sheet {
 
     /// Sends the mail now, or at a time. Asks first when something seems to be missing.
     fn send(&self, after: Option<i64>) {
+        if self.drafting.borrow().is_some() {
+            return self.tell("The draft is not finished", "Wait until it is written, or stop it. Read it before you send it.");
+        }
         // Leaving a field turns what was typed into a recipient.
         self.window.makeFirstResponder(None);
         if self.waiting.get() > 0 {
@@ -1515,6 +1613,12 @@ impl Sheet {
 /// The names of the pictures in quoted mails.
 pub fn seen() -> HashSet<String> {
     OPEN.with_borrow(|all| all.iter().flat_map(|sheet| sheet.page.borrow().iter().flat_map(|page| page.pictures(sheet.quoted.get()).to_vec()).collect::<Vec<_>>()).collect())
+}
+
+/// For the tour: the text of the window in front, and whether the model writes in it.
+pub fn in_front() -> (String, bool) {
+    let sheet = OPEN.with_borrow(|all| all.iter().find(|sheet| sheet.window.isKeyWindow()).cloned());
+    sheet.map_or_else(Default::default, |sheet| (sheet.text.string().to_string(), sheet.drafting.borrow().is_some()))
 }
 
 /// Pictures of a mail have come, which may stand in a quote.

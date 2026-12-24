@@ -106,6 +106,15 @@ impl Bar {
         this
     }
 
+    /// Another symbol and other words under the pointer for a button that does something else for a while.
+    pub fn change(&self, window: &NSWindow, name: &str, hint: &str, icon: &str) {
+        let Some(bar) = window.toolbar() else { return };
+        for item in bar.items().to_vec().iter().filter(|item| item.itemIdentifier().to_string() == name) {
+            item.setToolTip(Some(&NSString::from_str(hint)));
+            item.setImage(symbol(icon, hint).as_deref());
+        }
+    }
+
     fn names(&self) -> Retained<NSArray<NSToolbarItemIdentifier>> {
         NSArray::from_retained_slice(&self.ivars().iter().map(Item::name).collect::<Vec<_>>())
     }

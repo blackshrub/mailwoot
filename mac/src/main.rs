@@ -6,6 +6,7 @@ mod button;
 mod composer;
 mod deed;
 mod demo;
+mod drafts;
 mod draw;
 mod editor;
 mod faces;
@@ -840,6 +841,7 @@ define_class!(
         /// A new version takes its place now, because nothing runs that it could disturb.
         #[unsafe(method(applicationWillTerminate:))]
         fn ends(&self, _note: &NSNotification) {
+            drafts::leave();
             update::install();
             if RESTARTS.get() {
                 quiet::start_over(false);
@@ -1650,6 +1652,10 @@ fn main() {
         let mails = Mails::open(dir.into(), START).expect("the new folder can be opened");
         while !matches!(mails.answered(Duration::from_secs(60)), Some(Answer::Counts(_)) | None) {}
         return;
+    }
+    // Trial only: how fast the model for drafts is on this Mac.
+    if let Some(mails) = option("--draft-race") {
+        return drafts::race(&mails);
     }
     if let Some(from) = option("--pages") {
         gallery::run(MainThreadMarker::new().expect("main runs on the main thread"), from.into(), option("--out").unwrap_or_default().into());
