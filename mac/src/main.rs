@@ -305,8 +305,8 @@ impl Window {
         }
     }
 
-    /// Hangs the panes where the settings want them, and shows them as large as they say.
-    fn arrange(&self) {
+    /// Hangs the panes where the settings want them, and shows them as large as they say. Says whether they stand somewhere else now.
+    fn arrange(&self) -> bool {
         let page = subs::view();
         let mut of_mail: Vec<&NSView> = vec![&self.reader.scroll];
         of_mail.extend(page.as_deref());
@@ -315,13 +315,15 @@ impl Window {
             self.list.clear();
             self.reader.stop_seeking();
         }
-        if self.panes.fit(&of_mail) {
+        let moved = self.panes.fit(&of_mail);
+        if moved {
             self.reader.stand();
         }
         [self.places.enclosingScrollView(), self.list.enclosingScrollView()].into_iter().flatten().for_each(|scroll| panes::enlarge(&scroll));
         reader::all().iter().for_each(|reader| panes::enlarge(&reader.scroll));
         composer::enlarge();
         subs::enlarge();
+        moved
     }
 
     /// Brings the window up, with the conversation of a mail if there is one to open.
@@ -1309,22 +1311,28 @@ pub fn settle() {
     with_mails(Mails::dress);
     menu();
     with_window(|w| {
-        w.arrange();
+        let moved = w.arrange();
         w.places.fit();
         // The heights of the rows may be others now.
         let (place, typed) = (w.place(), w.header.typed());
         with_mails(|mails| {
-            // The rows are others now, and what is open stays open.
-            if APART.replace(settings::is_apart()) != settings::is_apart()
-                && let Some((_, all)) = w.reader.opened().and_then(|mail| mails.conversation(mail))
-            {
-                *w.back.borrow_mut() = all;
-            }
             if typed.trim().is_empty() {
                 w.header.name(&mails.title(place));
             }
+            if APART.replace(settings::is_apart()) == settings::is_apart() {
+                return mails.list_again(place, typed.trim());
+            }
+            // The rows are others now, and what is open stays open.
+            if let Some((_, all)) = w.reader.opened().and_then(|mail| mails.conversation(mail)) {
+                *w.back.borrow_mut() = all;
+            }
             mails.list(place, typed.trim());
         });
+        // The list has another height beside, over or under the mail.
+        if moved && let Some(n) = w.list.chosen() {
+            w.list.redraw();
+            w.list.reveal(n);
+        }
     });
     redraw();
 }

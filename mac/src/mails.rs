@@ -524,6 +524,11 @@ impl Mails {
     /// Returns at once. The answer comes through `answered`.
     pub fn list(&self, place: Place, text: &str) {
         self.number.set(self.number.get() + 1);
+        self.list_again(place, text);
+    }
+
+    /// The same list as the last one, whose rows may look different now. What is open and what is on the screen stay.
+    pub fn list_again(&self, place: Place, text: &str) {
         self.send(Ask::List { number: self.number.get(), place, text: text.into() });
     }
 

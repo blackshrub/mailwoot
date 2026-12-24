@@ -8,7 +8,7 @@ use objc2::runtime::AnyObject;
 use objc2::{MainThreadMarker, MainThreadOnly, msg_send};
 use objc2_app_kit::{
     NSAutoresizingMaskOptions as Fit, NSClipView, NSScrollView, NSSplitView, NSSplitViewController, NSSplitViewDividerStyle, NSSplitViewItem, NSTitlebarSeparatorStyle,
-    NSView, NSViewController, NSViewFrameDidChangeNotification,
+    NSView, NSViewBoundsDidChangeNotification, NSViewController, NSViewFrameDidChangeNotification,
 };
 use objc2_foundation::{NSNotification, NSNotificationCenter, NSPoint, NSSize, NSString, NSUserDefaults};
 
@@ -188,22 +188,29 @@ pub fn enlarge(scroll: &NSScrollView) {
     scroll.setMaxMagnification(1.4);
     scroll.setMagnification(to);
     let clip = scroll.contentView();
-    fill(&clip);
     if first {
-        // A pane that gets another width in the same moment as another size would keep what is inside as wide as it was at 100 %.
-        // SAFETY: the name is one of AppKit, the object is the view that posts it, the note lives for the call, and all of it is on the main thread.
-        let kept: Retained<AnyObject> = unsafe {
-            let block = RcBlock::new(|note: NonNull<NSNotification>| {
-                if let Some(clip) = note.as_ref().object().and_then(|clip| clip.downcast::<NSClipView>().ok()) {
-                    fill(&clip);
-                }
-            });
-            let queue: Option<&AnyObject> = None;
-            msg_send![&NSNotificationCenter::defaultCenter(), addObserverForName: NSViewFrameDidChangeNotification, object: &*clip, queue: queue, usingBlock: &*block]
-        };
-        // It is one for each scroll view, and does nothing any more once that is gone.
-        std::mem::forget(kept);
+        // From here on only we say how wide the inside is. When a pane gets another width, macOS first tells the new frame, while the bounds still are
+        // those of 100 %, and then the bounds. Whoever listens to the frame alone keeps the inside too narrow.
+        if let Some(inside) = clip.documentView() {
+            inside.setAutoresizingMask(inside.autoresizingMask() & !Fit::ViewWidthSizable);
+        }
+        clip.setPostsBoundsChangedNotifications(true);
+        // SAFETY: the names are of AppKit, the object is the view that posts them, the note lives for the call, and all of it is on the main thread.
+        for change in unsafe { [NSViewFrameDidChangeNotification, NSViewBoundsDidChangeNotification] } {
+            let kept: Retained<AnyObject> = unsafe {
+                let block = RcBlock::new(|note: NonNull<NSNotification>| {
+                    if let Some(clip) = note.as_ref().object().and_then(|clip| clip.downcast::<NSClipView>().ok()) {
+                        fill(&clip);
+                    }
+                });
+                let queue: Option<&AnyObject> = None;
+                msg_send![&NSNotificationCenter::defaultCenter(), addObserverForName: change, object: &*clip, queue: queue, usingBlock: &*block]
+            };
+            // They are two for each scroll view, and do nothing any more once that is gone.
+            std::mem::forget(kept);
+        }
     }
+    fill(&clip);
 }
 
 /// What is inside is as wide as its pane shows. macOS alone leaves it as wide as it was.

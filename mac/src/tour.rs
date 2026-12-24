@@ -550,10 +550,10 @@ const STEPS: [Step; 153] = [
     ("no servers are found", || crate::welcome::refused("ana@studionorte.example", &Why::Unknown), Here(crate::welcome::is_open), Front),
     ("an address at Google", || crate::welcome::refused("ana@gmail.com", &Why::Google), Here(crate::welcome::is_open), Front),
     ("another address at Microsoft", || crate::welcome::refused("ana@outlook.com", &Why::Microsoft), Here(crate::welcome::is_open), Front),
-    ("the mail under the list", || { crate::welcome::done(); pane("bottom"); click(2, Held::empty()); }, Here(|| stand(|list, mail, away| !away && list.size.width > 700.0 && mail.origin.y + mail.size.height <= list.origin.y + 2.0)), Main),
-    ("a larger interface", || prefs::choose(|settings| settings.zoom = 130), Here(|| { let mut is = false; with_window(|w| is = w.list.enclosingScrollView().is_some_and(|scroll| (w.list.frame().size.width * 1.3 - scroll.frame().size.width).abs() < 20.0)); is }), Main),
-    ("a smaller interface", || { prefs::choose(|settings| (settings.zoom, settings.reading_pane) = (80, "right".into())); click(3, Held::empty()); }, Here(|| stand(|list, mail, away| !away && mail.origin.x >= list.origin.x + list.size.width - 2.0)), Main),
-    ("the mail over the list", || { prefs::choose(|settings| settings.zoom = 100); pane("off"); }, Here(|| veiled() && stand(|list, mail, away| !away && (list.size.width - mail.size.width).abs() < 2.0)), Main),
+    ("the mail under the list", || { crate::welcome::done(); pane("bottom"); click(2, Held::empty()); }, Here(|| is_open(2) && stand(|list, mail, away| !away && list.size.width > 700.0 && mail.origin.y + mail.size.height <= list.origin.y + 2.0)), Main),
+    ("a larger interface", || prefs::choose(|settings| settings.zoom = 130), Here(|| is_open(2) && fills(1.3)), Main),
+    ("a smaller interface", || { prefs::choose(|settings| (settings.zoom, settings.reading_pane) = (80, "right".into())); click(3, Held::empty()); }, Here(|| is_open(3) && fills(0.8) && stand(|list, mail, away| !away && mail.origin.x >= list.origin.x + list.size.width - 2.0)), Main),
+    ("the mail over the list", || { prefs::choose(|settings| settings.zoom = 100); pane("off"); }, Here(|| is_open(3) && fills(1.0) && veiled() && stand(|list, mail, away| !away && (list.size.width - mail.size.width).abs() < 2.0)), Main),
     ("back to the list", || { with_window(|w| _ = w.window.makeFirstResponder(Some(&w.list))); key(53); }, Here(|| !veiled() && stand(|_, _, away| away)), Main),
     ("an arrow only marks", || key(125), Here(|| chosen() == 1 && stand(|_, _, away| away)), Nothing),
     ("return opens it", || key(36), Here(|| stand(|_, _, away| !away)), Main),
@@ -622,6 +622,26 @@ fn rows() -> usize {
 fn veiled() -> bool {
     let mut is = false;
     with_window(|w| is = w.list.enclosingScrollView().is_some_and(|scroll| scroll.alphaValue() < 0.5));
+    is
+}
+
+/// Whether the mail of this row is open, and has been since before the list was asked for again.
+fn is_open(row: usize) -> bool {
+    let mut is = false;
+    with_window(|w| is = w.list.chosen() == Some(row) && w.reader.opened().is_some());
+    is
+}
+
+/// Whether the rows reach the edge of the list, with the interface shown so large.
+fn fills(zoom: f64) -> bool {
+    let mut is = false;
+    with_window(|w| if let Some(scroll) = w.list.enclosingScrollView() {
+        let (clip, own) = (scroll.contentView(), w.list.frame().size.width);
+        is = (own * zoom - scroll.frame().size.width).abs() < 20.0;
+        if !is {
+            eprintln!("the list is {own} wide in a pane of {} at {}, which shows {}", clip.frame().size.width, scroll.magnification(), clip.bounds().size.width);
+        }
+    });
     is
 }
 

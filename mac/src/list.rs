@@ -617,6 +617,17 @@ define_class!(
             unsafe { msg_send![super(self), prepareContentInRect: ready] }
         }
 
+        /// The rows are as wide as the list, whoever made it wider or narrower.
+        #[unsafe(method(setFrameSize:))]
+        fn set_size(&self, size: NSSize) {
+            let was = self.wide();
+            // SAFETY: the method of the class above takes the same size.
+            let () = unsafe { msg_send![super(self), setFrameSize: size] };
+            if was != size.width {
+                self.lay_out();
+            }
+        }
+
         #[unsafe(method(scrolled:))]
         fn scrolled(&self, _note: &NSNotification) {
             self.lay_out();
@@ -1364,6 +1375,11 @@ impl List {
     pub fn middle(&self, n: usize) -> NSPoint {
         let found = self.ivars().found.borrow();
         NSPoint::new(self.wide() / 2.0, (found.heights.top(n) + found.heights.end(n)) / 2.0)
+    }
+
+    /// The row that is marked, whose mail is open where one is.
+    pub fn chosen(&self) -> Option<usize> {
+        self.ivars().selected.get()
     }
 
     pub fn len(&self) -> usize {
