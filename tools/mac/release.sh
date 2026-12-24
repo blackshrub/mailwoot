@@ -19,8 +19,8 @@ main() {
   done
   [ -n "$profile" ] || { echo "Set MAC_NOTARY_PROFILE to the name of a saved notarytool profile."; return 1; }
   grep -q '"installed"' "$google" 2>/dev/null || { echo "There is no Google file for a desktop app, neither beside the mail nor in Downloads."; return 1; }
-  name=$(security find-identity -v -p codesigning | sed -n 's/.*"\(Developer ID Application: .*\)".*/\1/p' | sort -u)
-  [ "$(printf '%s\n' "$name" | grep -c .)" = 1 ] || { echo "This needs exactly one valid Developer ID Application certificate in the keychain."; return 1; }
+  name=$(security find-identity -v -p codesigning | sed -n 's/.*"\(Developer ID Application: .*\)".*/\1/p' | grep -F "${MAC_SIGNER:-}" | sort -u)
+  [ "$(printf '%s\n' "$name" | grep -c .)" = 1 ] || { echo "This needs exactly one valid Developer ID Application certificate in the keychain. With several, set MAC_SIGNER to a part of the name of the right one."; return 1; }
   # Its window remembers the ground by this path.
   disk=/Volumes/Mailwoot; open=
   # The disk of the last round is often still open, because this script opens it at its end.

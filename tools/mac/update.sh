@@ -27,8 +27,8 @@ judge() {
 }
 main() {
   server=${MAIL_SERVER:-build-server}; bad=0; dir="$HOME/Library/Caches/$trial/update"
-  id=$(security find-identity -v -p codesigning | sed -n 's/.*"\(Developer ID Application: .*\)".*/\1/p' | sort -u)
-  [ "$(printf '%s\n' "$id" | grep -c .)" = 1 ] || { echo "This needs exactly one valid Developer ID Application certificate in the keychain."; return 1; }
+  id=$(security find-identity -v -p codesigning | sed -n 's/.*"\(Developer ID Application: .*\)".*/\1/p' | grep -F "${MAC_SIGNER:-}" | sort -u)
+  [ "$(printf '%s\n' "$id" | grep -c .)" = 1 ] || { echo "This needs exactly one valid Developer ID Application certificate in the keychain. With several, set MAC_SIGNER to a part of the name of the right one."; return 1; }
   rm -rf "$dir" && mkdir -p "$dir/results" "$dir/old" "$dir/new" || return 1
   ssh -T "$server" "cat /scratch/work/mail_app-out/Mailwoot.zip" </dev/null >"$dir/signed.zip" && ditto -x -k "$dir/signed.zip" "$dir/old" || { echo "The signed app could not be fetched."; return 1; }
   now=$(version "$dir/old/Mailwoot.app"); next="${now%.*}.$((${now##*.} + 1))"
