@@ -17,6 +17,7 @@ pub mod guard;
 pub mod heights;
 pub mod imap;
 pub mod index;
+pub mod inside;
 pub mod invite;
 pub mod leave;
 pub mod line;

@@ -607,7 +607,10 @@ fn wide(blocks: Blocks, most: usize) -> Vec<Wide> {
             });
         }
     });
-    done.into_inner().expect("no thread panics while it holds this")
+    // In the same order each time, whichever thread was the first.
+    let mut all = done.into_inner().expect("no thread panics while it holds this");
+    all.sort_unstable_by_key(|(start, _)| *start);
+    all
 }
 
 /// Makes a file that is either whole or not there.
@@ -775,7 +778,17 @@ impl Segment {
     }
 }
 
-fn merge(parts: &[Blocks], path: &Path) -> io::Result<()> {
+/// Which mails stay. A mail that came after the look into the store has a higher number, and stays too.
+struct Kept<'a>(&'a Bits, u32);
+
+impl Kept<'_> {
+    fn has(&self, entry: u32) -> bool {
+        entry >> 4 >= self.1 || self.0.has(entry >> 4)
+    }
+}
+
+/// Makes one file of several. With `kept` it leaves out the words of all other mails.
+fn merge(parts: &[Blocks], path: &Path, kept: Option<&Kept>) -> io::Result<()> {
     keep(path, |file| {
         let mut out = Writer::new(BufWriter::with_capacity(1 << 18, file));
         let mut parts: Vec<Cursor> = parts.iter().map(|part| part.from(0)).collect();
@@ -791,14 +804,17 @@ fn merge(parts: &[Blocks], path: &Path) -> io::Result<()> {
                 }
             }
             word.clone_from(&parts[same[0]].word);
-            if let [only] = same[..] {
+            if let ([only], None) = (&same[..], kept) {
+                let only = *only;
                 // A word of one file only is taken over as it is.
                 out.word(&word, parts[only].list)?;
             } else {
                 entries.clear();
-                same.iter().for_each(|n| unpack(parts[*n].list, |entry| entries.push(entry)));
-                pack(&mut entries, &mut packed);
-                out.word(&word, &packed)?;
+                same.iter().for_each(|n| unpack(parts[*n].list, |entry| if kept.is_none_or(|kept| kept.has(entry)) { entries.push(entry) }));
+                if !entries.is_empty() {
+                    pack(&mut entries, &mut packed);
+                    out.word(&word, &packed)?;
+                }
             }
             // From the back, so that the numbers of the others still hold when one is through.
             for n in same.iter().rev() {
@@ -831,7 +847,11 @@ pub struct Words {
     dir: PathBuf,
     state: RwLock<State>,
     writing: Mutex<()>,
+    cleaning: Mutex<()>,
 }
+
+/// Lies beside the word files for as long as they may have words of mails that are gone.
+const UNCLEAN: &str = "unclean";
 
 impl Words {
     pub fn open(dir: &Path) -> io::Result<Self> {
@@ -846,7 +866,7 @@ impl Words {
                     Some(file) => files.push(file),
                     None => fs::remove_file(path)?,
                 },
-                None if name.ends_with(".part") => fs::remove_file(path)?,
+                None if name.ends_with(".part") || name.ends_with(".clean") => fs::remove_file(path)?,
                 None => {}
             }
         }
@@ -862,7 +882,7 @@ impl Words {
             }
         }
         let state = State { files: kept, next: end.map_or(0, |end| end + 1), ..State::default() };
-        Ok(Self { dir: dir.into(), state: RwLock::new(state), writing: Mutex::default() })
+        Ok(Self { dir: dir.into(), state: RwLock::new(state), writing: Mutex::default(), cleaning: Mutex::default() })
     }
 
     /// Adds parts of one mail. They count as kept only once `flush` returns their number. Adding the same again does no harm.
@@ -941,7 +961,7 @@ impl Words {
             if !nothing {
                 parts.push(Layout::of(&packed)?.blocks(&packed));
             }
-            merge(&parts, &path)?;
+            merge(&parts, &path, None)?;
         }
         let file = Arc::new(Segment::open(path, span)?.expect("it was just written"));
         {
@@ -954,6 +974,45 @@ impl Words {
             fs::remove_file(&old.path)?;
         }
         Ok(closing.mails.clone())
+    }
+
+    /// Many mails are about to go. Until `clean` has run to its end, the words say after each start that they are not clean.
+    pub fn soil(&self) -> io::Result<()> {
+        File::create(self.dir.join(UNCLEAN)).map(drop)
+    }
+
+    pub fn is_unclean(&self) -> bool {
+        self.dir.join(UNCLEAN).exists()
+    }
+
+    /// Writes the files again without the words of mails that are not in `kept`. Those from number `next` on are newer than that and stay. A search
+    /// and new mail go on meanwhile, because the long part of it works on files that nobody changes, and only the exchange at the end takes the lock.
+    pub fn clean(&self, kept: &Bits, next: u32) -> io::Result<()> {
+        let _one_at_a_time = self.cleaning.lock().expect("no thread panics while it holds this");
+        self.soil()?;
+        self.flush()?;
+        loop {
+            let files = self.state.read().expect("no thread panics while it holds this").files.clone();
+            let (Some(first), Some(last)) = (files.first(), files.last()) else { break };
+            let span = (first.span.0, last.span.1);
+            let (path, clean) = (self.dir.join(format!("{}-{}.words", span.0, span.1)), self.dir.join("all.clean"));
+            merge(&files.iter().map(|file| file.layout.blocks(&file.map)).collect::<Vec<_>>(), &clean, Some(&Kept(kept, next)))?;
+            let _writing = self.writing.lock().expect("no thread panics while it holds this");
+            let mut state = self.state.write().expect("no thread panics while it holds this");
+            if state.files.len() < files.len() || !files.iter().zip(&state.files).all(|(a, b)| Arc::ptr_eq(a, b)) {
+                // New mail was joined with one of these files, so that one would be lost.
+                continue;
+            }
+            fs::rename(&clean, &path)?;
+            let file = Arc::new(Segment::open(path.clone(), span)?.expect("it was just written"));
+            state.files.splice(..files.len(), [file]);
+            drop(state);
+            for old in files.iter().filter(|old| old.path != path) {
+                fs::remove_file(&old.path)?;
+            }
+            break;
+        }
+        fs::remove_file(self.dir.join(UNCLEAN))
     }
 
     /// Marks every mail with a word that is `word`, or only starts like it, in one of `parts`.
@@ -1120,6 +1179,95 @@ mod tests {
         }
     }
 
+    /// Mails come in and are looked for while the words of others are taken out, against an index that never had them.
+    #[test]
+    fn a_removed_account_leaves_no_words() {
+        let dir = std::env::temp_dir().join(format!("words-clean-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let text = |n: u32| format!("all{} w{} x{} {}", n % 7, n * 7919 % 5_000, n % 90, if n % 3 == 0 { format!("secret{n}") } else { format!("open{n}") });
+        const OLD: u32 = 30_000;
+        const ALL: u32 = 36_000;
+        let (words, never) = (Words::open(&dir.join("a")).unwrap(), Words::open(&dir.join("b")).unwrap());
+        for n in 0..OLD {
+            words.add(n, &[(SUBJECT, &text(n))]);
+            if n % 9_000 == 0 {
+                words.flush().unwrap();
+            }
+        }
+        let mut kept = Bits::new(OLD as usize);
+        (0..OLD).filter(|n| n % 3 != 0).for_each(|n| kept.set(n));
+        words.soil().unwrap();
+        thread::scope(|scope| {
+            scope.spawn(|| words.clean(&kept, OLD).unwrap());
+            for n in OLD..ALL {
+                words.add(n, &[(SUBJECT, &text(n))]);
+                if n % 500 == 0 {
+                    words.flush().unwrap();
+                    let mut found = Bits::new(ALL as usize);
+                    words.find(&format!("open{}", n - n % 3 - 2), true, ANYWHERE, &mut found);
+                    assert_eq!(found.count(), 1);
+                }
+            }
+        });
+        words.flush().unwrap();
+        (0..ALL).filter(|n| *n >= OLD || kept.has(*n)).for_each(|n| never.add(n, &[(SUBJECT, &text(n))]));
+        never.flush().unwrap();
+        for words in [words, Words::open(&dir.join("a")).unwrap()] {
+            assert!(!words.is_unclean());
+            for look in ["all3", "w", "w77", "x5", "secret", "secret3", "secret30003", "open", "open1", "o"] {
+                for whole in [false, true] {
+                    let (mut a, mut b) = (Bits::new(ALL as usize), Bits::new(ALL as usize));
+                    words.find(look, whole, ANYWHERE, &mut a);
+                    never.find(look, whole, ANYWHERE, &mut b);
+                    assert_eq!(a, b, "{look}");
+                }
+            }
+        }
+        // Joined into one file each, both are the same to the last byte: as if those mails had never been here.
+        let words = Words::open(&dir.join("a")).unwrap();
+        let file = |words: &Words| {
+            words.clean(&kept, OLD).unwrap();
+            let files: Vec<PathBuf> = fs::read_dir(&words.dir).unwrap().map(|file| file.unwrap().path()).collect();
+            assert_eq!(files.len(), 1, "{files:?}");
+            fs::read(&files[0]).unwrap()
+        };
+        assert!(file(&words) == file(&never));
+        // The last account goes, and then comes another one.
+        never.clean(&Bits::default(), ALL).unwrap();
+        never.add(ALL, &[(BODY, "again")]);
+        never.flush().unwrap();
+        let never = Words::open(&dir.join("b")).unwrap();
+        let mut found = Bits::new(ALL as usize + 1);
+        never.find("a", false, ANYWHERE, &mut found);
+        assert_eq!((found.count(), found.has(ALL), never.is_unclean()), (1, true, false));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    #[ignore = "a measurement"]
+    fn how_long_the_words_of_an_account_take_to_go() {
+        let dir = std::env::temp_dir().join(format!("words-long-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let (words, all) = (Words::open(&dir).unwrap(), 230_000u32);
+        let mut n = 0;
+        words.fill(|_| {
+            for _ in 0..1000 {
+                // Few words are in many mails, and many are in few.
+                let body: String = (0..120u64).map(|k| { let h = (u64::from(n) * 120 + k).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 40; format!("w{} ", (1u64 << (h % 18)) + h / 18 % (1u64 << (h % 18))) }).collect();
+                words.add(n, &[(BODY, &body)]);
+                n += 1;
+            }
+            Ok::<_, io::Error>(n < all)
+        }).unwrap();
+        words.flush().unwrap();
+        let size = || fs::read_dir(&dir).unwrap().map(|file| file.unwrap().metadata().unwrap().len()).sum::<u64>() as f64 / 1e6;
+        let (before, started, mut kept) = (size(), std::time::Instant::now(), Bits::new(all as usize));
+        (0..all / 3).for_each(|n| kept.set(n));
+        words.clean(&kept, all).unwrap();
+        println!("{all} mails: {before:.1} MB before, {:.1} MB without two thirds of them, in {:.0} ms", size(), started.elapsed().as_secs_f64() * 1000.0);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn marks_the_beginnings_of_words() {
         let find = |text: &str, marks: &[&str]| marked(text, &marks.iter().map(|m| m.to_string()).collect::<Vec<_>>());
@@ -1144,6 +1292,7 @@ mod tests {
         // The joined file is there, one of its parts still too, and a third file was only half written.
         fs::rename(dir.join("copy"), dir.join("0-0.words")).unwrap();
         fs::write(dir.join("2-2.part"), "half").unwrap();
+        fs::write(dir.join("all.clean"), "not in its place yet").unwrap();
         let words = Words::open(&dir).unwrap();
         assert_eq!(fs::read_dir(&dir).unwrap().map(|f| f.unwrap().file_name()).collect::<Vec<_>>(), ["0-1.words"]);
         assert_eq!(words.state.read().unwrap().next, 2);
