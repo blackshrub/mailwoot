@@ -1,7 +1,7 @@
 //! Keeps the app up to date by itself, without a word: it asks the website for the newest version, fetches it, and puts it in the place of this
 //! one while nobody looks, which is when the app starts itself again without a window, or when it ends. macOS checks that the new app carries the
 //! same signature as this one, so what the website says needs no trust.
-use std::cell::{OnceCell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::ffi::{CString, c_char, c_int, c_uint};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -13,6 +13,7 @@ use std::time::Duration;
 use dispatch2::{DispatchQueue, DispatchTime};
 use engine::sync::{Method, Reply};
 use engine::update::{is_it, is_newer, offer};
+use engine::when::now;
 use engine::worker::Request;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
@@ -23,9 +24,11 @@ use crate::{net, option, quiet, settings, with_mails, with_window};
 
 const ADDRESS: &str = "https://mailwoot.com/update.json";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
-/// After the start, when everything that matters is done.
-const FIRST: Duration = Duration::from_secs(20);
+/// After the start, when everything that matters is done, and before somebody who only looks at one mail is gone again.
+const FIRST: Duration = Duration::from_secs(5);
 const AGAIN: Duration = Duration::from_secs(6 * 3600);
+/// So many seconds an answer of the website holds. Whoever opens Mailwoot or comes back to it after that has it asked again.
+const FRESH: u32 = 600;
 
 #[link(name = "Security", kind = "framework")]
 unsafe extern "C" {
@@ -41,7 +44,7 @@ unsafe extern "C" {
     fn renamex_np(from: *const c_char, to: *const c_char, flags: c_uint) -> c_int;
 }
 
-#[derive(Clone, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub enum State {
     #[default]
     Idle,
@@ -55,6 +58,8 @@ pub enum State {
 
 thread_local! {
     static NOW: RefCell<State> = const { RefCell::new(State::Idle) };
+    /// When the website was asked last, by the clock on the wall, because the other one stands still while the Mac sleeps.
+    static ASKED: Cell<Option<u32>> = const { Cell::new(None) };
     static OBSTACLE: OnceCell<Option<&'static str>> = const { OnceCell::new() };
 }
 
@@ -179,17 +184,26 @@ pub fn watch() {
     later(option("--updates").map_or(FIRST, |_| Duration::from_secs(2)));
 }
 
+/// The person opened Mailwoot or came back to it. The first time belongs to `watch`, so that the start has nothing to wait for.
+pub fn opened() {
+    if ASKED.get().is_some_and(|last| last.abs_diff(now()) >= FRESH) && settings::with(|settings| settings.auto_update) {
+        check();
+    }
+}
+
 /// Asks the website, and gets the new version if there is one.
 pub fn check() {
     if obstacle().is_some() || matches!(state(), State::Asking | State::Loading(_) | State::Ready(_)) {
         return;
     }
+    ASKED.set(Some(now()));
     set(State::Asking);
     let dir = folder();
     std::thread::spawn(move || {
         let state = fetch(&dir).map_or_else(State::Failed, |version| version.map_or(State::Newest, State::Ready));
         DispatchQueue::main().exec_async(move || {
             let ready = matches!(state, State::Ready(_));
+            crate::measure::log(&format!("update: {state:?}"));
             set(state);
             // Without a window nobody is disturbed.
             let mut seen = false;

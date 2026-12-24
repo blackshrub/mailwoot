@@ -932,6 +932,7 @@ define_class!(
         #[unsafe(method(applicationDidBecomeActive:))]
         fn to_front(&self, _note: &NSNotification) {
             front();
+            update::opened();
         }
 
         #[unsafe(method(applicationDidResignActive:))]
