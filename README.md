@@ -197,7 +197,7 @@ Not every line goes down each time. The first build of version 0.1.2 took 66 MB 
 
 In its last step the index lost 9 MB and is built in 2.3 seconds instead of 13.3, because eight threads now share the work. Its middle search went from 0.04 to 0.05 ms, which is within what one run differs from the next. The first four come from the Mac, the others from the index on our server.
 
-These are the figures of version 0.1.2, which measured itself on 24 December 2026. The one to download is 0.1.4. Updates arrive in another way since then and a fault in the sidebar is gone, and the report has [every run since](docs/benchmarks.md#versions-013-and-014) with the figures of 0.1.1. Both ran with the look of macOS 27, in a window of 1728 x 1084 points, without a connection to Gmail. [How they were taken](docs/benchmarks.md#on-a-mac)
+These are the figures of version 0.1.2, which measured itself on 24 December 2026. The one to download is 0.1.5, which shows drafts at once, and the report has [every run since](docs/benchmarks.md#versions-013-to-015) with the figures of 0.1.1. Both ran with the look of macOS 27, in a window of 1728 x 1084 points, without a connection to Gmail. [How they were taken](docs/benchmarks.md#on-a-mac)
 
 ## The engine in your mail app
 
@@ -324,6 +324,8 @@ New versions come by themselves. Mailwoot looks for one when you open it, and pu
 - Writing, answering one person or everybody, and forwarding, with suggestions for recipients, files, pictures and templates
 - Signatures written as they will look, or as HTML with a preview beside it
 - Attachments above the text, where you see them before you read. Photos show on their cards, one click opens a file, and another saves them all
+- Drafts that stand in the list as soon as you close them, also without a network. They are marked in red, with Edit and Delete beside them
+- Mail that was not sent stays in sight: a red button in the sidebar opens it with all you wrote, and says why it did not go
 - Drafts that are saved while you type, sending later, a moment to take a sent mail back, and a reminder when nobody answers
 - A verification code copied with one click, and Accept, Maybe or Decline on an invitation to a meeting
 - Labels, pinning, and putting a mail off until later
