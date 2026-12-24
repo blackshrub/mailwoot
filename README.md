@@ -29,7 +29,7 @@
   <img src="docs/images/numbers-light.webp" width="896" alt="Mailwoot is first in 10 of 10 metrics raced, 9 times as fast as Chromium at laying out a mail, 500 times as fast as SQLite full-text search for each key, and takes 22 MB of memory with its window closed.">
 </picture>
 
-**Mailwoot is a Gmail app for the Mac, and every part of it lives by a number.** We time it, rebuild it and time it again. Then it races what other mail apps use for the same job, on the same mails and the same machine. So far that makes ten metrics and ten first places.
+**Mailwoot is a native mail app for the Mac, for Gmail, iCloud, Yahoo, Fastmail and other IMAP mail, and every part of it lives by a number.** We time it, rebuild it and time it again. Then it races what other mail apps use for the same job, on the same mails and the same machine. So far that makes ten metrics and ten first places.
 
 Eight of the ten mail apps [below](#what-other-mail-apps-are-built-on) show your mail in a web browser engine. Mailwoot is written in Rust on AppKit, and it draws your mail, finds it and lists it with engines we wrote for mail and nothing else. It also [warns you](#it-tells-you-when-a-sender-pretends) when a sender is not who they say they are.
 
@@ -75,7 +75,7 @@ If you could press that fast, a blink would be long enough for six mails, 18 fol
 - **250,000 senders** checked in one second, on one core. Each takes 0.004 ms
 - **0.24 s** from the start to the first picture, with 60,000 mails in 21 accounts
 - **4.7 MB** for the whole program, with its three engines inside
-- **0 servers** of ours between you and Gmail
+- **0 servers** of ours between you and your mail service
 
 ### What it had to survive
 
@@ -101,7 +101,7 @@ The page on the left is [HTTPLeaks](https://github.com/cure53/HTTPLeaks), made b
 | **A borrowed name** | "PT Bank Central Asia Tbk" or a person you write to, at the address of a stranger |
 | **A borrowed logo** | The picture at the top is labelled with the name of a company that the mail does not come from |
 | **A name that shows another address** | "ceo@yourbank.example", sent from somewhere else |
-| **A borrowed address** | Gmail checked the sender (DMARC), and could not confirm it |
+| **A borrowed address** | Your mail service checked the sender (DMARC), and could not confirm it |
 
 **It learns who is who from your own mail.** Nobody can keep a list of every company, and your school was never on one. Mailwoot starts with a short list and then goes by your mail: after about ten mails from one place it knows who that is, and it tells you when somebody else uses that name. Ten mails from a look-alike do not make it a real one.
 
@@ -136,9 +136,9 @@ Nothing is hidden, sorted into another tab or thrown away unless you say so.
 | **Results before your finger is up** | A key takes 0.04 ms in 230,000 mails, and you see every mail that fits. |
 | **Newsletters as they were designed** | All 125 test mails look as they do in WebKit, the engine behind Apple Mail. |
 | **One inbox for 21 accounts** | Unread, Spam, Trash and Sent work across all of them too. |
-| **Old mail without the download** | Search also asks Gmail for the mail that is not on your Mac. |
-| **A warning when a sender pretends** | The app compares each one with your own mail and with what Gmail found. |
-| **Mail that stays yours** | There is no server of ours. Your mail is on your Mac and at Gmail. |
+| **Old mail without the download** | Search also asks your mail service for the mail that is not on your Mac. |
+| **A warning when a sender pretends** | The app compares each one with your own mail and with what your mail service found. |
+| **Mail that stays yours** | There is no server of ours. Your mail is on your Mac and at your mail service. |
 | **Numbers you can check** | Every race is in this repository. Run it on your own machine. |
 
 ## On a Mac
@@ -299,7 +299,8 @@ One race is still ahead: **whole apps on one Mac, memory included**, against App
 
 ## What works today
 
-- All your Gmail accounts in one list, with Unread, Spam, Trash and Sent across all of them
+- Gmail, iCloud, Yahoo, Fastmail, GMX and other mail over IMAP and SMTP. You type the address and the password, and Mailwoot finds the servers. IMAP is new here: it was tested against a mail server that we made up to fail in every way, so [tell us](https://github.com/blackshrub/mailwoot/issues) when yours does something else
+- All your accounts in one list, with Unread, Spam, Trash and Sent across all of them
 - Whole conversations, with the pictures of the mail
 - Writing, answering one person or everybody, and forwarding, with suggestions for recipients, files, pictures and templates
 - Signatures written as they will look, or as HTML with a preview beside it
@@ -311,7 +312,7 @@ One race is still ahead: **whole apps on one Mac, memory included**, against App
 - [Every subscription on one page](#fewer-newsletters-and-you-decide-which), and Auto-Read for the ones that you want to keep
 - Swipe to archive, flag, mark as read or throw away, and undo
 - Rules for new mail. Each one shows how many of your mails fit before you turn it on, and can do the same with those
-- Search on your Mac and in the old mail that is still only at Gmail
+- Search on your Mac and in the old mail that is still only at your mail service
 - Keyboard shortcuts that you can change, with ⌘K for the search, notifications of macOS, a dark theme and a Settings window
 - The look of macOS 27: its toolbar, sidebar, glass and accent colour
 
@@ -323,7 +324,7 @@ One race is still ahead: **whole apps on one Mac, memory included**, against App
 - Mailwoot will notice the language by itself. If Apple's model does not know it, you can download Qwen once, an open model of 1.3 or 2.7 GB.
 - It writes drafts and never sends one by itself. Until you use it, it downloads nothing and takes no memory.
 
-**Also on the way:** Outlook, iCloud, Yahoo and other mail over IMAP, copying a verification code from the notification or the mail, a warning when a stranger shows the logo of a company you know, a reminder when nobody answers, calendar invitations, and bringing in mail from other apps. So are the race against whole apps, a smaller start, and the first download.
+**Also on the way:** Outlook and Microsoft 365, copying a verification code from the notification or the mail, a warning when a stranger shows the logo of a company you know, a reminder when nobody answers, calendar invitations, and bringing in mail from other apps. So are the race against whole apps, a smaller start, and the first download.
 
 ## Take a number and make it smaller
 

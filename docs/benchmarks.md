@@ -268,7 +268,7 @@ cannot draw, such as `filter` and `mask`, and gives such a mail to WebKit, so th
 
 - **Mail store.** SQLite holds accounts, drafts, labels and the outbox, as in most of the apps above. Its transactions keep this data whole when the app or the Mac stops half way.
 - **Language.** Rust, like Nimbra, Penguin Mail and Flectar Mail.
-- **Reach.** Gmail on a Mac only. Every app above handles more kinds of accounts, and most of them run on Linux or Windows too.
+- **Reach.** Gmail and IMAP, on a Mac only. Outlook is not there yet. Most apps above handle more kinds of accounts, and most of them run on Linux or Windows too.
 
 ## Run it yourself
 
