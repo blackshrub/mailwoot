@@ -78,7 +78,7 @@ pub fn mails() -> Vec<u32> {
 pub fn sheet() -> Option<Retained<NSWindow>> {
     let mut sheet = None;
     with_window(|w| sheet = w.window.attachedSheet());
-    sheet
+    sheet.or_else(|| app().windows().to_vec().iter().filter(|window| window.isVisible()).find_map(|window| window.attachedSheet()))
 }
 
 /// Presses a button of the toolbar of the window in front.
@@ -347,7 +347,7 @@ pub fn typed(text: &str) {
 
 fn shut() {
     if let Some(sheet) = sheet() {
-        with_window(|w| w.window.endSheet(&sheet));
+        sheet.sheetParent().inspect(|window| window.endSheet(&sheet));
     } else if other() {
         front().inspect(|window| window.performClose(None));
     }
@@ -403,7 +403,7 @@ fn logos() {
     crate::faced(&|_| true);
 }
 
-const STEPS: [Step; 178] = [
+const STEPS: [Step; 180] = [
     ("start", || (), Here(|| { let mut any = false; with_window(|w| any = w.list.len() > 10); any }), Main),
     ("logos beside those who have one", logos, Here(|| crate::faces::face("harbor.goods@post.example", true).is_some() && crate::faces::face("harbor.goods@post.example", false).is_none()), Main),
     ("each row says how its mail begins", || (), Here(|| { let mut all = false; with_window(|w| { let rows = w.list.beginnings(); all = rows.len() > 3 && rows.iter().all(|row| !row.is_empty()); }); all }), Main),
@@ -506,10 +506,12 @@ const STEPS: [Step; 178] = [
     ("it is gone at Gmail too", || (), Gmail(|before, now| have(now, "DRAFT") < have(before, "DRAFT")), Nothing),
     ("an answer that Gmail refuses", || { press("Reply"); typed("Everything stands on refused.example."); }, Here(|| composer::in_front().0.contains("refused.example")), Nothing),
     ("it was not sent", || press("Send"), Late(|| sheet().is_some()), Front),
-    ("the word about it is gone", shut, Here(|| sheet().is_none()), Nothing),
+    ("the word about it is gone", shut, Here(|| sheet().is_none() && composer::in_front().0.contains("refused.example")), Front),
+    ("the window is closed", shut, Here(|| !other()), Nothing),
     ("a button for what was not sent", || (), Late(|| foot().is_some()), Main),
     ("the same in the dark", || theme("dark"), Here(|| crate::draw::themed(|t| t.dark)), Main),
-    ("it opens again", || { theme("light"); with_window(|w| w.foot.press()); }, Here(|| composer::in_front().0.contains("refused.example")), Front),
+    ("it opens again", || { theme("light"); with_window(|w| w.foot.press()); }, Here(|| sheet().is_some()), Front),
+    ("with everything in it", shut, Here(|| sheet().is_none() && composer::in_front().0.contains("refused.example")), Front),
     ("it is thrown away", || press("Delete"), Late(|| !other() && foot().is_none()), Main),
     ("only unread has a number", || with_window(|w| { w.header.search(""); w.places.choose(UNREAD); }), Late(numbers), Main),
     ("all inboxes again", || with_window(|w| w.places.choose(START)), Here(|| { let mut back = false; with_window(|w| back = w.place() == START); back }), Nothing),

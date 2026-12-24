@@ -602,7 +602,8 @@ pub fn open_unsent(one: &Unsent) {
         Some(sheet) => sheet.window.makeKeyAndOrderFront(None),
         None => open(Start::Unsent(one.id)),
     }
-    if let Some(sheet) = find(&one.marker).filter(|_| one.stuck) {
+    // The word about it can still stand there from the first time.
+    if let Some(sheet) = find(&one.marker).filter(|sheet| one.stuck && sheet.window.attachedSheet().is_none()) {
         let (title, why) = reason(one.draft, &one.why);
         sheet.tell(title, &why);
     }

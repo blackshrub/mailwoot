@@ -309,8 +309,11 @@ impl Look {
         let (mut x, right) = (self.start(), self.size.width - 2.0 * EDGE);
         // Right under the words, also where those need less room than there is.
         let words = &self.line.preview;
-        let used = if self.lines > 1 && words.len() < 160 && t.preview.width(words) <= right - x { u8::from(!words.is_empty()) } else { self.lines };
-        let top = if self.wide { 50.0 } else { 65.0 + LINE * f64::from(used) };
+        let (most, room) = (usize::from(self.lines), right - x);
+        // Measured only where a line can be left over.
+        let short = most > 1 && words.len() < 400 && t.preview.width(words) <= room * (most - 1) as f64;
+        let used = if words.is_empty() { 0 } else if short { Pen::lines(&t.preview, words, room).min(most) } else { most };
+        let top = if self.wide { 50.0 } else { 65.0 + LINE * used as f64 };
         if self.wide {
             x += NAMES + GAP;
         }

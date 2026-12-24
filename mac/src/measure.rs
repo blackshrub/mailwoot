@@ -580,6 +580,11 @@ pub fn shoot(window: &NSWindow, path: &str) {
             let view = window.contentView();
             let bitmap = view.as_ref().and_then(|view| view.bitmapImageRepForCachingDisplayInRect(view.bounds()));
             let (Some(view), Some(bitmap)) = (view, bitmap) else { return eprintln!("the picture of the window is empty") };
+            // Dark words would not show on nothing.
+            let (data, long) = (bitmap.bitmapData(), (bitmap.bytesPerRow() * bitmap.pixelsHigh()).max(0) as usize);
+            if !data.is_null() {
+                data.write_bytes(255, long);
+            }
             view.cacheDisplayInRect_toBitmapImageRep(view.bounds(), &bitmap);
             return save(&bitmap, path);
         };
