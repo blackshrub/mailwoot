@@ -7,6 +7,10 @@
   </picture>
 </p>
 
+<p align="center"><a href="https://github.com/blackshrub/mailwoot/releases/latest/download/Mailwoot.dmg"><img src="docs/images/download.svg" width="220" height="52" alt="Download Mailwoot for Mac"></a></p>
+
+<p align="center">Free, 6 MB, for Macs with Apple silicon (M1 or newer) and macOS 14 or newer. <a href="#install-it">How to install it</a></p>
+
 <h3 align="center">Raced in ten metrics. First in all ten.</h3>
 
 <p align="center"><a href="#the-scoreboard">The scoreboard</a> &nbsp;·&nbsp; <a href="#what-stands-behind-the-line-at-the-top">What stands behind the line, and the race still ahead</a></p>
@@ -33,7 +37,7 @@
 
 Eight of the ten mail apps [below](#what-other-mail-apps-are-built-on) show your mail in a web browser engine. Mailwoot is written in Rust on AppKit, and it draws your mail, finds it and lists it with engines we wrote for mail and nothing else. It also [warns you](#it-tells-you-when-a-sender-pretends) when a sender is not who they say they are.
 
-It is young. It reads, writes, sorts and searches your mail today. There is no download yet. The first one will be for Macs with Apple silicon and macOS 14 or newer. Until then you can [build it and try it with invented mail](CONTRIBUTING.md).
+It is young. It reads, writes, sorts and searches your mail today. You can [download it](https://github.com/blackshrub/mailwoot/releases/latest/download/Mailwoot.dmg), or [build it and try it with invented mail](CONTRIBUTING.md).
 
 ## The scoreboard
 
@@ -297,6 +301,15 @@ It stands on [ten metrics and ten first places](#the-scoreboard), all of them ra
 
 One race is still ahead: **whole apps on one Mac, memory included**, against Apple Mail, Mimestream, Edison Mail, Flectar Mail and Hyperbox. Until it has been run, the figures under [On a Mac](#on-a-mac) are ours alone, and say nothing about the memory or the speed of another app. If one of them beats us, you will read it here.
 
+## Install it
+
+1. Open [Mailwoot.dmg](https://github.com/blackshrub/mailwoot/releases/latest/download/Mailwoot.dmg) and drag Mailwoot to Applications. Apple has checked it, so macOS opens it without a warning.
+2. Open Mailwoot and add your account. For Gmail you sign in on Google's own page. For iCloud, Yahoo and Fastmail you use an app password from your mail service.
+
+New versions come by themselves. Mailwoot looks for one when you open it, and puts it in place when you quit or while its window is closed. You never need to download it again.
+
+**Google is still reviewing Mailwoot.** Until that is done, Google shows a warning when you add a Gmail account, and only the first 100 accounts can be added. Mail from other services is not affected.
+
 ## What works today
 
 - Gmail, iCloud, Yahoo, Fastmail, GMX and other mail over IMAP and SMTP. You type the address and the password, and Mailwoot finds the servers. IMAP is new here: it was tested against a mail server that we made up to fail in every way, so [tell us](https://github.com/blackshrub/mailwoot/issues) when yours does something else
@@ -323,13 +336,13 @@ One race is still ahead: **whole apps on one Mac, memory included**, against App
 
 ## What comes next
 
-**A first draft of your answer, written on your Mac.** You will press Draft Reply and change what you like. No AI company will read your mail, because the model runs on your own Mac. There is no account to make, no key to paste and no MCP server. This is what we work on next, and it is not in the app yet.
+**A first draft of your answer, written on your Mac.** Press Draft Reply and change what you like. No AI company reads your mail, because the model runs on your own Mac. There is no account to make, no key to paste and no MCP server. It is in the app as an early version. On our Mac it has written answers in English and German with Apple's model. We have not tried Qwen on a Mac yet.
 
 - Apple Intelligence comes first. Where Apple's model knows the language of the mail, there is nothing to download.
-- Mailwoot will notice the language by itself. If Apple's model does not know it, you can download Qwen once, an open model of 1.3 or 2.7 GB.
+- Mailwoot notices the language by itself. If Apple's model does not know it, you can download Qwen once, an open model of 1.3 or 2.7 GB.
 - It writes drafts and never sends one by itself. Until you use it, it downloads nothing and takes no memory.
 
-**Also on the way:** Outlook and Microsoft 365, and copying a verification code from the notification. So are the race against whole apps, a smaller start, and the first download.
+**Also on the way:** Outlook and Microsoft 365, and copying a verification code from the notification. So are the race against whole apps and a smaller start.
 
 ## Take a number and make it smaller
 

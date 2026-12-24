@@ -19,7 +19,7 @@
 <meta name="twitter:card" content="summary_large_image">
 <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#0d1420" media="(prefers-color-scheme: dark)">
-<script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"WebSite","@id":"https://mailwoot.com/#site","name":"Mailwoot","url":"https://mailwoot.com/"},{"@type":"SoftwareApplication","@id":"https://mailwoot.com/#app","name":"Mailwoot","url":"https://mailwoot.com/","description":"A native mail app for Mac, open source and without Electron. Gmail, iCloud, Yahoo and other IMAP accounts in one window, results while you type, and a warning when a sender is not real.","applicationCategory":"CommunicationApplication","operatingSystem":"macOS 14 or newer","processorRequirements":"Apple silicon","image":"https://mailwoot.com/logo-512.png","screenshot":"https://mailwoot.com/img/window.webp","license":"https://www.gnu.org/licenses/gpl-3.0.html","sameAs":"https://github.com/blackshrub/mailwoot"},{"@type":"SoftwareSourceCode","name":"Mailwoot","codeRepository":"https://github.com/blackshrub/mailwoot","programmingLanguage":"Rust","targetProduct":{"@id":"https://mailwoot.com/#app"},"license":"https://www.gnu.org/licenses/gpl-3.0.html"}]}</script>
+<script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"WebSite","@id":"https://mailwoot.com/#site","name":"Mailwoot","url":"https://mailwoot.com/"},{"@type":"SoftwareApplication","@id":"https://mailwoot.com/#app","name":"Mailwoot","url":"https://mailwoot.com/","description":"A native mail app for Mac, open source and without Electron. Gmail, iCloud, Yahoo and other IMAP accounts in one window, results while you type, and a warning when a sender is not real.","applicationCategory":"CommunicationApplication","operatingSystem":"macOS 14 or newer","processorRequirements":"Apple silicon","softwareVersion":"0.1.0","downloadUrl":"https://github.com/blackshrub/mailwoot/releases/latest/download/Mailwoot.dmg","image":"https://mailwoot.com/logo-512.png","screenshot":"https://mailwoot.com/img/window.webp","license":"https://www.gnu.org/licenses/gpl-3.0.html","sameAs":"https://github.com/blackshrub/mailwoot"},{"@type":"SoftwareSourceCode","name":"Mailwoot","codeRepository":"https://github.com/blackshrub/mailwoot","programmingLanguage":"Rust","targetProduct":{"@id":"https://mailwoot.com/#app"},"license":"https://www.gnu.org/licenses/gpl-3.0.html"}]}</script>
 <link rel="preload" href="/funnel.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/style.css">
 </head>
@@ -33,8 +33,9 @@
 <div class="in say">
 <h1>The Fastest &amp; Most <span>Resource-Efficient</span> macOS Mail Client Ever Made</h1>
 <p>Mailwoot is an open source mail app for the Mac, for Gmail, iCloud, Yahoo and other IMAP mail. It is native, written in Rust, with no Electron inside. Its engines were raced in ten metrics and came first in all ten. It puts all your accounts in one window, and warns you when a sender is not who they say they are.</p>
-<a class="go" href="https://github.com/blackshrub/mailwoot">See the code on GitHub</a>
-<p class="small">There is no download yet. The first one will be for Macs with Apple silicon and macOS 14 or newer. <a href="#numbers">What we raced, and the race still ahead</a></p>
+<a class="go" href="https://github.com/blackshrub/mailwoot/releases/latest/download/Mailwoot.dmg">Download for Mac</a>
+<p class="small">Free, 6 MB, for Macs with Apple silicon (M1 or newer) and macOS 14 or newer.</p>
+<p class="small"><a href="#google">Why Google shows a warning for now</a><br><a href="#numbers">What we raced, and the race still ahead</a></p>
 </div>
 </header>
 <svg class="edge" viewBox="0 0 1440 250" preserveAspectRatio="none" aria-hidden="true"><path d="M0 0H1440C1330 6 1246 46 1176 76L812 226Q720 262 628 226L264 76C194 46 110 6 0 0Z"/></svg>
@@ -355,13 +356,13 @@
 
 <section class="next" id="next">
 <div class="in">
-<p class="when">Coming next, not in the app yet</p>
+<p class="when">In the app now, as an early version</p>
 <h2>A first draft of your answer, written on your Mac</h2>
-<p class="lead">You will press Draft Reply, and change what you like. No AI company will read your mail, because the model runs on the Mac in front of you. Mailwoot will write drafts and never send one by itself.</p>
+<p class="lead">Press Draft Reply, and change what you like. No AI company reads your mail, because the model runs on the Mac in front of you. Mailwoot writes drafts and never sends one by itself. On our Mac it has written answers in English and German with Apple’s model. We have not tried Qwen on a Mac yet.</p>
 <dl class="catch">
-<div><dt>Nothing to connect</dt><dd>No account with an AI service, no key to paste and no MCP server. It will work without internet too.</dd></div>
+<div><dt>Nothing to connect</dt><dd>No account with an AI service, no key to paste and no MCP server.</dd></div>
 <div><dt>Apple Intelligence first</dt><dd>Where Apple’s model knows the language of the mail, macOS already has all that is needed.</dd></div>
-<div><dt>Qwen for other languages</dt><dd>Mailwoot will notice the language by itself. If Apple’s model does not know it, you can download Qwen, an open model of 1.3 or 2.7 GB, once.</dd></div>
+<div><dt>Qwen for other languages</dt><dd>Mailwoot notices the language by itself. If Apple’s model does not know it, you can download Qwen, an open model of 1.3 or 2.7 GB, once.</dd></div>
 <div><dt>Yours to leave out</dt><dd>Until you use it, it downloads nothing and takes no memory.</dd></div>
 </dl>
 <div class="also">
@@ -378,10 +379,11 @@
 <div class="in">
 <h2>What Mailwoot does with your mail</h2>
 <dl>
-<dt>Signing in to Google</dt><dd>You add an account on Google's own page in your browser. Mailwoot never sees your password.</dd>
+<dt id="google">Signing in to Google</dt><dd>You add an account on Google's own page in your browser. Mailwoot never sees your password. Google is still reviewing Mailwoot. Until that is done, its page shows a warning, and only the first 100 Gmail accounts can be added. Mail from other services is not affected.</dd>
 <dt>Signing in elsewhere</dt><dd>You type the address and its password, or an app password where the service wants one, as iCloud and Yahoo do. Mailwoot finds the servers and keeps the password in the macOS Keychain.</dd>
 <dt>What it asks Google for</dt><dd>Permission to read, write, sort and send mail. It needs that to show and search your mail, and to answer, label or trash it when you say so. It can put mail in the Trash, but it has no permission to delete it for good.</dd>
 <dt>Where your mail is</dt><dd>On your Mac, and at your mail service as before. Mailwoot has no server of its own, so we cannot see your mail.</dd>
+<dt>New versions</dt><dd>They come by themselves. Mailwoot looks for one when you open it, and puts it in place when you quit or while its window is closed.</dd>
 <dt>Taking it back</dt><dd>Remove Mailwoot under the connections of your Google account, or withdraw the app password at your other mail service, and it can no longer reach your mail.</dd>
 </dl>
 <p><a href="/privacy/">Read the privacy policy</a></p>

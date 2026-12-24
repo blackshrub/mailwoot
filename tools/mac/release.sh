@@ -36,7 +36,10 @@ main() {
   ssh -T "$server" "cat /scratch/work/mail_app-out/Disk.tgz" </dev/null | tar -xzf - -C "$dir/tools" && [ -f "$dir/tools/lay.py" ] || { echo "What the disk looks like could not be fetched."; return 1; }
   ssh -T "$server" "cat /scratch/work/mail_app-out/apple.swift" </dev/null >"$dir/tools/apple.swift" && mkdir "$app/Contents/Helpers" &&
     xcrun swiftc -O -target arm64-apple-macos26.0 "$dir/tools/apple.swift" -o "$app/Contents/Helpers/apple" >"$log" 2>&1 || { cat "$log"; echo "The program for the model of macOS could not be built. It needs Xcode 26 or newer."; return 1; }
-  cp "$google" "$app/Contents/Resources/google.json" && chmod 644 "$app/Contents/Resources/google.json" && xattr -cr "$app" || return 1
+  # Only what signing in needs goes out to people. The name of the project, for one, is nobody's business.
+  python3 -c 'import json, sys
+own = json.load(open(sys.argv[1]))["installed"]
+json.dump({"installed": {name: own[name] for name in ("client_id", "client_secret", "auth_uri", "token_uri")}}, open(sys.argv[2], "w"))' "$google" "$app/Contents/Resources/google.json" && chmod 644 "$app/Contents/Resources/google.json" && xattr -cr "$app" || return 1
 
   echo "2/5 Signing"
   # Without this macOS does not even ask the person whether the photos in Contacts may be used.

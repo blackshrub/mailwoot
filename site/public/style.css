@@ -179,6 +179,8 @@ footer p { max-width: 38rem }
 @media (max-width: 600px) {
   .in, .words { width: calc(100% - 40px) }
   .top nav { gap: 18px }
+  /* It is at the foot of the page too, and there is no room for three beside the name. */
+  .top nav a:nth-child(4) { display: none }
   .shot { padding: 16px 16px 0 }
   .pair { grid-template-columns: 1fr; gap: 10px }
   .pair button { min-height: 84px }
