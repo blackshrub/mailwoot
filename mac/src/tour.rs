@@ -401,7 +401,7 @@ fn logos() {
     crate::faced(&|_| true);
 }
 
-const STEPS: [Step; 155] = [
+const STEPS: [Step; 159] = [
     ("start", || (), Here(|| { let mut any = false; with_window(|w| any = w.list.len() > 10); any }), Main),
     ("logos beside those who have one", logos, Here(|| crate::faces::face("harbor.goods@post.example", true).is_some() && crate::faces::face("harbor.goods@post.example", false).is_none()), Main),
     ("each row says how its mail begins", || (), Here(|| { let mut all = false; with_window(|w| { let rows = w.list.beginnings(); all = rows.len() > 3 && rows.iter().all(|row| !row.is_empty()); }); all }), Main),
@@ -580,6 +580,10 @@ const STEPS: [Step; 155] = [
     ("the mail with the photo", || click(0, Held::empty()), Here(|| { let mut open = false; reader::with_front(|reader| open = reader.paper.title() == "Papers for the marina"); open }), Main),
     ("no search any more", || with_window(|w| w.header.search("")), Here(|| { let mut any = false; with_window(|w| any = w.list.len() > 10); any }), Nothing),
     ("dark", || { theme("dark"); click(5, Held::empty()); }, Here(|| crate::draw::themed(|t| t.dark)), Main),
+    ("a new version comes while it opens", || { theme("light"); crate::update::say_comes("0.2.0", 60.0); }, Here(|| crate::toast::window().is_some()), Main),
+    ("the new version is here", || crate::update::say_here("0.2.0"), Here(|| crate::toast::window().is_some()), Main),
+    ("a new version is ready", || { crate::offer("0.2.0"); crate::update::say_ready("0.2.0"); }, Here(|| crate::toast::window().is_some()), Main),
+    ("a new version is ready in the dark", || { theme("dark"); crate::update::say_ready("0.2.0"); }, Here(|| crate::draw::themed(|t| t.dark)), Main),
 ];
 
 /// Whether the first row says that a file has the words of the search.

@@ -231,6 +231,7 @@ impl Button {
             let full = state.style == Style::Full;
             if full {
                 pen.round(area, high / 2.0, if state.off.get() { &t.grey } else { &t.accent });
+                state.touch.draw(pen, t, 0, area, high / 2.0);
             } else {
                 if state.on.get() {
                     pen.round(area, high / 2.0, &t.selected);

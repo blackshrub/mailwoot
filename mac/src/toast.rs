@@ -179,6 +179,11 @@ fn is_held() -> bool {
     !NSApplication::sharedApplication(mtm).isActive() || window().is_some_and(|panel| NSPointInRect(NSEvent::mouseLocation(), panel.frame()))
 }
 
+/// Goes up with each one that comes or goes, so whoever remembers it knows whether theirs is still there.
+pub fn turn() -> u32 {
+    TURN.get()
+}
+
 /// The one that is there now.
 pub fn window() -> Option<Retained<NSPanel>> {
     NOW.with_borrow(Clone::clone)
@@ -198,7 +203,7 @@ pub fn speak(from: &NSView, text: &str) {
     unsafe { NSAccessibilityPostNotificationWithUserInfo((from as *const NSView).cast(), Retained::as_ptr(&NSString::from_str("AXAnnouncementRequested")), about) };
 }
 
-fn press() {
+pub fn press() {
     if let Some((_, act)) = BACK.take() {
         hide();
         act();

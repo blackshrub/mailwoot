@@ -16,7 +16,7 @@ use crate::{measure, option, with_mails, with_window};
 /// So long after the last window was closed. Whoever comes back sooner finds everything as it was.
 const PATIENCE: Duration = Duration::from_secs(120);
 /// Google's page is given up after this.
-const SIGNING_IN: Duration = Duration::from_secs(900);
+pub const SIGNING_IN: Duration = Duration::from_secs(900);
 
 unsafe extern "C" {
     static environ: *const *mut c_char;
@@ -74,6 +74,9 @@ pub fn start_over(quiet: bool) {
     let mut words: Vec<String> = quiet.then(|| "--quiet".into()).into_iter().collect();
     for name in ["--data", "--keys", "--log", "--leave", "--updates"] {
         words.extend(option(name).into_iter().flat_map(|value| [name.to_string(), value]));
+    }
+    if !quiet {
+        words.extend(crate::update::along());
     }
     let Ok(path) = std::env::current_exe().map(|path| path.into_os_string().into_vec()) else { return };
     let words: Vec<_> = std::iter::once(path).chain(words.into_iter().map(String::into_bytes)).filter_map(|word| CString::new(word).ok()).collect();

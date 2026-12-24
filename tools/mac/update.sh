@@ -1,6 +1,7 @@
 #!/bin/sh
 # Runs on a Mac with a "Developer ID Application" certificate, for about a minute: does a signed Mailwoot put a newer signed one in its own place?
-# Once when the person quits, and once when the window is closed and another app is in front. After that a wrongly signed one, which has to be refused.
+# Once while the window opens, once when the person presses the toast, once when they quit, and once when the window is closed and another app is in
+# front. After that a wrongly signed one, which has to be refused.
 # MAIL_SERVER is the name in ~/.ssh/config of the machine that builds the app. Both copies are signed here, so this can run before
 # tools/mac/release.sh. They carry the name of a trial and use invented mail and an entry of their own in the Keychain, so the real Mailwoot, its mail and
 # its sign-in are not touched.
@@ -44,8 +45,22 @@ main() {
   offer
   echo "A test window opens and closes by itself a few times. Please leave the Mac alone for a minute."
 
+  # The window opens, and a moment later it is the new version, without a hand. The first number in each line of the log is the time in milliseconds.
+  begin opened
+  if hear "$log" "update: $now became $next" 30; then
+    took=$(awk '/ ready$/ { n++; if (n == 1) from = $1; if (n == 2) { printf "%.1f", ($1 - from) / 1000; exit } }' "$log")
+    say "good: the window that opened is the new version after $took s"
+  else say "FAILED: the window stays the old version"; bad=1; fi
+  # Once is enough. A window that comes and goes for ever would be the worst that can happen here.
+  sleep 4; [ "$(grep -c 'starts again' "$log")" = 1 ] || { say "FAILED: it started again $(grep -c 'starts again' "$log") times"; bad=1; }
+  stop; judge "updated while it opens" "$next"
+
+  begin pressed --later press
+  hear "$log" 'update: offered' 30 && hear "$log" "update: $now became $next" 30 || { say "FAILED: the toast or its button does not work"; bad=1; }
+  stop; judge "updated with the button in the toast" "$next"
+
   # As Quit in the menu does it. A plain kill would leave the app no time.
-  begin quit --quit 8
+  begin quit --later wait --quit 8
   if hear "$log" 'update: Ready' 30; then
     n=0; while pgrep -f "$app/Contents/MacOS/email" >/dev/null && [ $n -lt 80 ]; do sleep 0.25; n=$((n + 1)); done
     # Still there: what it is busy with tells why.
@@ -57,7 +72,7 @@ main() {
   if hear "$log" ready 20; then say "good: the new version starts"; else say "FAILED: the new version does not start"; bad=1; fi
   stop
 
-  begin closed --leave 5
+  begin closed --later wait --leave 5
   hear "$log" 'update: Ready' 30; open -a Finder
   hear "$log" 'starts again without a window' 30; stop
   judge "updated while the window was closed" "$next"

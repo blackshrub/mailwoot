@@ -77,12 +77,13 @@ use objc2::rc::Retained;
 use objc2::runtime::{ProtocolObject, Sel};
 use objc2::{MainThreadMarker, MainThreadOnly, Message, class, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSAlert, NSAlertFirstButtonReturn, NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSApplicationTerminateReply, NSApplicationDidHideNotification, NSApplicationDidUnhideNotification, NSAutoresizingMaskOptions as Fit, NSBackingStoreType, NSEventModifierFlags as Held, NSLayoutConstraint, NSMenu,
+    NSAlert, NSAlertFirstButtonReturn, NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSApplicationTerminateReply, NSApplicationDidHideNotification, NSApplicationDidUnhideNotification, NSAutoresizingMaskOptions as Fit, NSBackingStoreType, NSEvent, NSEventModifierFlags as Held, NSLayoutConstraint, NSMenu,
     NSMenuItem, NSModalResponse, NSRunningApplication, NSScreen, NSSystemColorsDidChangeNotification, NSText, NSTextField, NSView, NSViewController, NSWindow, NSWindowDidBecomeKeyNotification, NSWindowDidResignKeyNotification, NSWindowDidChangeOcclusionStateNotification, NSWindowDidDeminiaturizeNotification,
     NSWindowDidMiniaturizeNotification, NSWindowOcclusionState, NSWindowStyleMask, NSWindowWillCloseNotification,
 };
-use objc2_foundation::{NSArray, NSNotification, NSNotificationCenter, NSObject, NSObjectProtocol, NSSize, NSString, NSURL, NSUserDefaults, ns_string};
+use objc2_foundation::{NSArray, NSNotification, NSNotificationCenter, NSObject, NSObjectProtocol, NSRunLoop, NSSize, NSString, NSURL, NSUserDefaults, ns_string};
 
+use crate::button::{Button, Style};
 use crate::draw::rect;
 use crate::header::Header;
 use crate::list::{List, Shown};
@@ -112,6 +113,8 @@ pub struct Window {
     asking: Cell<bool>,
     /// The list has been read at least once.
     known: Cell<bool>,
+    /// The button for a new version, once there is one.
+    offer: OnceCell<Retained<Button>>,
 }
 
 impl Window {
@@ -340,6 +343,56 @@ impl Window {
         } else {
             *self.wanted.borrow_mut() = mails;
             self.places.choose(Place { account: Some(account), ..START });
+        }
+    }
+
+    /// A button at the foot of the sidebar that stays until the person presses it.
+    fn offer(&self, hint: &str) {
+        const HIGH: f64 = 32.0;
+        const EDGE: f64 = 10.0;
+        if self.offer.get().is_some() {
+            return;
+        }
+        let Some(scroll) = self.places.enclosingScrollView() else { return };
+        // SAFETY: the ground lives as long as what stands on it.
+        let Some(ground) = (unsafe { scroll.superview() }) else { return };
+        let room = ground.bounds().size;
+        scroll.setFrame(rect(0.0, 0.0, room.width, room.height - HIGH - 2.0 * EDGE));
+        let button = Button::new(self.window.mtm(), rect(EDGE, room.height - HIGH - EDGE, room.width - 2.0 * EDGE, HIGH), None, update::RESTART, hint, Style::Full, false, update::restart);
+        // It goes with the edges, also when the sidebar was out of sight and without any width at this moment.
+        button.setTranslatesAutoresizingMaskIntoConstraints(false);
+        ground.addSubview(&button);
+        NSLayoutConstraint::activateConstraints(&NSArray::from_retained_slice(&[
+            button.leadingAnchor().constraintEqualToAnchor_constant(&ground.leadingAnchor(), EDGE),
+            button.trailingAnchor().constraintEqualToAnchor_constant(&ground.trailingAnchor(), -EDGE),
+            button.bottomAnchor().constraintEqualToAnchor_constant(&ground.bottomAnchor(), -EDGE),
+            button.heightAnchor().constraintEqualToConstant(HIGH),
+        ]));
+        touch::come(&button);
+        self.offer.set(button).ok();
+    }
+
+    /// Where the person is and what they read, for the program that takes the place of this one.
+    pub fn spot(&self) -> String {
+        let place = self.place.get();
+        format!("{} {} {:?}", place.account.map_or("-".into(), |account| account.to_string()), self.reader.opened().map_or("-".into(), |mail| mail.to_string()), place.folder)
+    }
+
+    /// Goes to where the person was in the program before this one.
+    fn come_back(&self, spot: &str) {
+        let mut words = spot.splitn(3, ' ');
+        let (account, mail) = (words.next().and_then(|word| word.parse().ok()), words.next().and_then(|word| word.parse().ok()));
+        let Some(folder) = words.next().and_then(Folder::read) else { return };
+        let mut wanted = vec![];
+        with_mails(|mails| wanted = mail.and_then(|mail| mails.conversation(mail)).map(|(_, all)| all).unwrap_or_default());
+        let place = Place { account, folder };
+        if place == self.place.get() && let Some(n) = self.list.find(&wanted) {
+            return self.open(n);
+        }
+        // The list that comes next has it.
+        *self.wanted.borrow_mut() = wanted;
+        if place != self.place.get() {
+            self.places.choose(place);
         }
     }
 
@@ -929,6 +982,7 @@ define_class!(
             // Without a window nobody looks, and Gmail is asked less often.
             front();
             update::watch();
+            with_window(|_| update::opening());
             measure::log("ready");
             measure::start(mtm);
         }
@@ -1092,7 +1146,7 @@ define_class!(
         #[unsafe(method(newVersion:))]
         fn new_version(&self, _sender: Option<&NSObject>) {
             if let update::State::Ready(_) = update::state() {
-                return restart();
+                return update::restart();
             }
             prefs::open(prefs::Tab::General, None);
             update::check();
@@ -1211,6 +1265,38 @@ pub fn in_sight() -> bool {
     seen
 }
 
+/// Puts the button for a new version into the window, if there is one.
+pub fn offer(version: &str) {
+    with_window(|w| w.offer(&format!("Mailwoot {version} is ready")));
+}
+
+/// Whether the person has Mailwoot in front of them.
+pub fn is_looked_at() -> bool {
+    MainThreadMarker::new().is_some_and(|mtm| NSApplication::sharedApplication(mtm).isActive()) && in_sight()
+}
+
+/// Whether the program could start itself again now and look as it did: the window with the mail is the only one, the person looks at it, and
+/// nothing is being written, searched, picked, fetched or pressed.
+pub fn is_at_rest() -> bool {
+    let Some(mtm) = MainThreadMarker::new() else { return false };
+    let app = NSApplication::sharedApplication(mtm);
+    let mut rests = is_looked_at() && NSEvent::pressedMouseButtons() == 0 && !composer::busy() && !drafts::is_coming() && DOING.get().bringing == 0;
+    with_mails(|mails| rests &= mails.signing_in.get().is_none_or(|since| since.elapsed() >= quiet::SIGNING_IN));
+    // A menu or a drag has the main loop for itself.
+    rests &= NSRunLoop::mainRunLoop().currentMode().is_none_or(|mode| &*mode == ns_string!("kCFRunLoopDefaultMode"));
+    with_window(|w| {
+        let toast = toast::window();
+        let is_other = |window: &NSWindow| window.isVisible() && *window != *w.window && toast.as_ref().is_none_or(|toast| *window != ***toast);
+        rests &= !app.windows().to_vec().iter().any(|window| window.styleMask().contains(NSWindowStyleMask::Titled) && is_other(window))
+            && !w.window.childWindows().is_some_and(|all| all.to_vec().iter().any(|window| is_other(window)))
+            && w.window.attachedSheet().is_none()
+            && !w.window.styleMask().contains(NSWindowStyleMask::FullScreen)
+            && w.header.typed().trim().is_empty()
+            && w.list.meant().len() < 2;
+    });
+    rests
+}
+
 /// New mail is asked for more often while the person looks at the window.
 fn front() {
     let Some(mtm) = MainThreadMarker::new() else { return };
@@ -1227,12 +1313,15 @@ fn bring() {
     if !has_accounts() {
         return welcome::open();
     }
-    let mut there = false;
-    with_window(|_| there = true);
+    let (mut there, mut seen) = (false, false);
+    with_window(|w| (there, seen) = (true, w.window.isVisible() || w.window.isMiniaturized()));
     if !there {
         show(mtm);
     }
     with_window(|w| w.window.makeKeyAndOrderFront(None));
+    if !seen {
+        update::opening();
+    }
     ask_to_sign_in();
     measure::log(if there { "window back" } else { "window made" });
 }
@@ -1424,6 +1513,9 @@ fn show(mtm: MainThreadMarker) {
         with_mails(|mails| mails.know());
         measure::mark("reader made");
         with_window(Window::settle);
+        if let Some(spot) = option("--at") {
+            with_window(|w| w.come_back(&spot));
+        }
         UNTOLD.take().into_iter().for_each(|word| say(&word.title, &word.text, word.help));
         ask_to_sign_in();
     });
@@ -1577,7 +1669,7 @@ fn build(mtm: MainThreadMarker) -> Window {
     if !trial {
         window.setFrameAutosaveName(ns_string!("mail"));
     }
-    Window { window, header, places, list, reader, panes, place: Cell::new(START), wanted: RefCell::default(), back: RefCell::default(), before: Cell::new(None), searches: Cell::new(0), acting: Cell::new(false), asking: Cell::new(false), known: Cell::new(false) }
+    Window { window, header, places, list, reader, panes, place: Cell::new(START), wanted: RefCell::default(), back: RefCell::default(), before: Cell::new(None), searches: Cell::new(0), acting: Cell::new(false), asking: Cell::new(false), offer: OnceCell::new(), known: Cell::new(false) }
 }
 
 /// Pages of this project, and one file inside the app.

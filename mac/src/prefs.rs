@@ -1364,7 +1364,7 @@ fn updates(form: &mut Form, now: &Settings) {
     form.row();
     form.before(&words);
     match state {
-        State::Ready(_) => _ = press(form, WIDE - LEFT, form.y - 3.0, true, "Restart to Update", crate::restart),
+        State::Ready(_) => _ = press(form, WIDE - LEFT, form.y - 3.0, true, update::RESTART, update::restart),
         State::Asking | State::Loading(_) => {}
         _ => _ = press(form, WIDE - LEFT, form.y - 3.0, true, "Check Now", update::check),
     }

@@ -9,7 +9,7 @@
   <key>CFBundleIconFile</key><string>Mailwoot</string>
   <key>CFBundleIconName</key><string>Mailwoot</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.1.2</string>
+  <key>CFBundleShortVersionString</key><string>0.1.3</string>
   <key>CFBundleVersion</key><string>2</string>
   <key>CFBundleURLTypes</key>
   <array>

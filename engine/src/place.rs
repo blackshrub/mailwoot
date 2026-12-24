@@ -24,6 +24,12 @@ impl Folder {
     pub const LISTED: [Self; 10] =
         [Self::Inbox, Self::Today, Self::Unread, Self::Flagged, Self::Pinned, Self::Snoozed, Self::Drafts, Self::Spam, Self::Trash, Self::Sent];
 
+    /// The folder that `{:?}` wrote down.
+    pub fn read(text: &str) -> Option<Self> {
+        let label = || text.strip_prefix("Label(")?.strip_suffix(')')?.parse().ok().map(Self::Label);
+        Self::LISTED.into_iter().chain([Self::Subscriptions]).find(|folder| format!("{folder:?}") == text).or_else(label)
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Self::Inbox => "Inbox",
@@ -94,6 +100,14 @@ mod tests {
         let mut rows = vec![row(1, 0), row(2, BACK), row(3, 0), row(4, PINNED), row(5, 0)];
         first(&mut rows, |thread| thread == 5);
         assert_eq!(rows.iter().map(|row| row.mail).collect::<Vec<_>>(), [4, 2, 5, 1, 3]);
+    }
+
+    #[test]
+    fn a_folder_comes_back_from_its_text() {
+        for folder in Folder::LISTED.into_iter().chain([Folder::Subscriptions, Folder::Label(41)]) {
+            assert_eq!(Folder::read(&format!("{folder:?}")), Some(folder));
+        }
+        assert!(["", "Label", "Label()", "Label(-1)", "inbox"].iter().all(|text| Folder::read(text).is_none()));
     }
 
     #[test]
