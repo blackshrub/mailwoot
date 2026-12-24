@@ -9,6 +9,8 @@ version=$1; notes=$2; out=${MAIL_OUT:-/scratch/work/mail_app-out}
 # The version stands in the program and in the app around it. A zip from another build would be offered for ever.
 grep -q "^version = \"$version\"" mac/Cargo.toml && grep -A1 CFBundleShortVersionString mac/Info.plist | grep -q ">$version<" || { echo "mac/Cargo.toml and mac/Info.plist do not say $version."; exit 1; }
 unzip -p "$out/Mailwoot.zip" Mailwoot.app/Contents/Info.plist | grep -A1 CFBundleShortVersionString | grep -q ">$version<" || { echo "Mailwoot.zip is not version $version. Run tools/mac/release.sh on the Mac."; exit 1; }
+# Two builds can carry the same version. What was signed before the last build is not that build.
+[ "$out/Mailwoot.dmg" -nt "$out/Mailwoot.tgz" ] && [ "$out/Mailwoot.zip" -nt "$out/Mailwoot.tgz" ] || { echo "The signed files are older than the last build. Run tools/mac/release.sh on the Mac."; exit 1; }
 macos=$(grep -A1 LSMinimumSystemVersion mac/Info.plist | sed -n 's/.*<string>\(.*\)<\/string>.*/\1/p' | head -1)
 gh release create "v$version" "$out/Mailwoot.dmg" "$out/Mailwoot.zip" --title "Mailwoot $version" --notes-file "$notes"
 url="https://github.com/blackshrub/mailwoot/releases/download/v$version/Mailwoot.zip"
