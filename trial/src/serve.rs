@@ -722,6 +722,21 @@ mod tests {
         back.send(Event::Write(Paper { account, marker: "words@mail.example".into(), raw: letter.raw("words@mail.example", (START / 1000) as u32), thread: None, old: false, from: None, remind: 0 }, Some(world.now))).unwrap();
         world.pass(30_000);
         assert!(world.told().1.iter().any(|told| told.starts_with("unsent words@mail.example")));
+
+        // A new mail that was written and sent before Gmail had a number for it, and is refused, says so in its row until the person changes it.
+        back.send(Event::Online(false)).unwrap();
+        back.send(Event::Write(paper("refused@mail.example", "Refused", None, None), None)).unwrap();
+        world.pass(1_000);
+        let hangs = |store: &Store| { let refused = all(store, DRAFT, "Refused"); assert_eq!(refused.len(), 1); store.hangs(account, store.mail(refused[0]).unwrap().thread).unwrap() };
+        assert!(!hangs(&store));
+        back.send(Event::Write(paper("refused@mail.example", "Refused", None, None), Some(world.now))).unwrap();
+        world.pass(1_000);
+        back.send(Event::Online(true)).unwrap();
+        world.pass(60_000);
+        assert!(hangs(&store));
+        back.send(Event::Write(paper("refused@mail.example", "Refused", None, None), None)).unwrap();
+        world.pass(30_000);
+        assert!(!hangs(&store));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

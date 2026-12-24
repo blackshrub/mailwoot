@@ -209,7 +209,7 @@ pub fn sent(marker: &str) {
 /// It has not. The window comes back with everything in it. Says whether there was one.
 pub fn unsent(marker: &str, why: &str) -> bool {
     let Some(sheet) = find(marker) else { return false };
-    sheet.come_back();
+    sheet.appear();
     let (title, why) = reason(false, why);
     sheet.tell(title, &why);
     true
@@ -598,6 +598,7 @@ pub fn open_unsent(one: &Unsent) {
         with_mails(|mails| mails.tell(Event::Hold(one.account, one.marker.clone())));
     }
     match find(&one.marker) {
+        Some(sheet) if sheet.away.get() && one.stuck => sheet.appear(),
         Some(sheet) if sheet.away.get() => sheet.come_back(),
         Some(sheet) => sheet.window.makeKeyAndOrderFront(None),
         None => open(Start::Unsent(one.id)),
@@ -1498,10 +1499,15 @@ impl Sheet {
         });
     }
 
-    fn come_back(&self) {
+    /// Shows the window again as it was. The outbox still has what did not leave, and closing the window without a change leaves it there.
+    fn appear(&self) {
         self.away.set(false);
         crate::bring();
         self.window.makeKeyAndOrderFront(None);
+    }
+
+    fn come_back(&self) {
+        self.appear();
         // What was sent is a draft again, and later than what is known.
         self.version.set(self.version.get() + 1);
     }

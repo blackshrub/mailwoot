@@ -321,7 +321,8 @@ impl Store {
 
     /// Whether a mail of this conversation should have left and does not get any further.
     pub fn hangs(&self, account: u16, thread: u64) -> Result<bool> {
-        self.0.prepare_cached("SELECT EXISTS (SELECT 1 FROM outbox WHERE account = ? AND thread = ? AND wish = 0 AND step = 4)")?.query_row(params![account, format!("{thread:x}")], |row| row.get(0))
+        self.0.prepare_cached("SELECT EXISTS (SELECT 1 FROM outbox WHERE account = ?1 AND wish = 0 AND step = 4
+            AND (thread = ?2 OR mail IN (SELECT gmail FROM mails WHERE account = ?1 AND thread = ?3)))")?.query_row(params![account, format!("{thread:x}"), thread.cast_signed()], |row| row.get(0))
     }
 }
 
