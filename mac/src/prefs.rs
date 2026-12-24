@@ -1372,7 +1372,7 @@ fn drafts(form: &mut Form) {
         COMING.set(Some(bar));
     }
     form.y += STEP;
-    let about = format!("Press Draft in an answer, and it writes one from the mail and from the notes that you have typed. The model is downloaded once, {} large, and runs on this Mac: no mail leaves it. You send each answer yourself.", drafts::size());
+    let about = format!("Press Draft Reply in an answer, and it writes one from the mail and from the notes that you have typed. The model is downloaded once, {} large, and runs on this Mac: no mail leaves it. You send each answer yourself.", drafts::size());
     form.say(if let State::Failed(why) = state { why } else { &about }, WIDE - 2.0 * LEFT);
 }
 

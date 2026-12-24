@@ -89,7 +89,7 @@ pub fn get() {
         DispatchQueue::main().exec_async(move || match end {
             Ok(()) => {
                 set(State::Here);
-                toast::show("Mailwoot can write drafts now. Press Draft in an answer.", None, 6.0);
+                toast::show("Mailwoot can write drafts now. Press Draft Reply in an answer.", None, 6.0);
             }
             Err("") => set(State::Missing),
             Err(why) => set(State::Failed(why)),

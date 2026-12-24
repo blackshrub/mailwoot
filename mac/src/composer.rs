@@ -60,7 +60,7 @@ const PAUSE: Duration = Duration::from_secs(10);
 /// Gmail takes no more than this in one mail.
 const MOST: usize = 25 << 20;
 /// The button that lets the model write.
-const DRAFT: (&str, &str, &str) = ("Draft", "Write a draft of this answer. What you have typed are its notes.", "wand.and.stars");
+const DRAFT: (&str, &str, &str) = ("Draft Reply", "Write a draft of this answer. What you have typed are its notes.", "wand.and.stars");
 pub const FONTS: [&str; 9] = ["Sans Serif", "Arial", "Courier New", "Georgia", "Helvetica Neue", "Tahoma", "Times New Roman", "Trebuchet MS", "Verdana"];
 pub const SIZES: [u16; 8] = [10, 12, 14, 16, 18, 22, 26, 32];
 

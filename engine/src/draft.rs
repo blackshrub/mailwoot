@@ -20,9 +20,10 @@ pub struct Piece {
     pub sha256: &'static str,
 }
 
-/// Gemma 4 E2B of Google, Apache 2.0. On 24 December 2026 it answered the same invented mails as Qwen3.5 2B and 4B, with the same words. The 2B
-/// lost notes of the person. The 4B writes as well, but decided things that nobody had told it, and is slower on the same machine: 61 instead of
-/// 310 pieces of words a second for reading and 6 instead of 11 for writing. MiniCPM5 2B left the race after a first round, for facts that it invented.
+/// Gemma 4 E2B of Google, Apache 2.0. The choice is not final. On 24 December 2026 it and Qwen3.5 4B wrote six drafts for each of 11 invented mails,
+/// asked with the same words. With notes of the person, 6 of 42 drafts of Gemma left one out, and 1 of 42 of Qwen. Without notes, Gemma decided nothing,
+/// and some drafts of Qwen refused what nobody had refused. On the processor of our server Gemma read 361 to 413 tokens a second and wrote 13 to 16, and
+/// Qwen read 82 and wrote 9. Neither has been measured on a Mac yet.
 pub const MODEL: Piece = Piece {
     url: "https://huggingface.co/unsloth/gemma-4-E2B-it-qat-GGUF/resolve/66a399f68ddd113b06dff02fca9523e55465d11d/gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf",
     name: "model-e5310072.gguf",

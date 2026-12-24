@@ -1,0 +1,5 @@
+# Everybody may read these pages: search engines, and the assistants that answer with them.
+User-agent: *
+Allow: /
+
+Sitemap: https://mailwoot.com/sitemap.xml

@@ -375,7 +375,7 @@ const STEPS: [Step; 122] = [
     ("a reminder", || crate::deed::act(&mails(), engine::changes::Action::Remind(crate::deed::answer_times()[1].2)), Here(|| reminder().is_some()), Main),
     ("no reminder", || tap_all(reminder()), Here(|| reminder().is_none()), Nothing),
     ("an answer with notes", || { crate::drafts::stand_in(); if let Some(mail) = mails().first() { composer::open(Start::Answer(*mail, false)) } typed("thursday 3pm ok"); }, Here(|| composer::in_front().0.contains("3pm")), Front),
-    ("the model writes", || press("Draft"), Here(|| composer::in_front().1), Front),
+    ("the model writes", || press("Draft Reply"), Here(|| composer::in_front().1), Front),
     ("the draft is there", || (), Late(|| { let (text, writes) = composer::in_front(); !writes && text.contains("See you then.") }), Front),
     ("the notes come back", || _ = unsafe { app().sendAction_to_from(sel!(undo:), None, None) }, Here(|| composer::in_front().0.contains("3pm")), Nothing),
     ("the answer goes away", || press("Delete"), Here(|| !other()), Nothing),
