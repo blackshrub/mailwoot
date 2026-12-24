@@ -1,22 +1,22 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 404 250" role="img" aria-label="Just started: 41 MB. 60 mails read: 60 MB. Covered or hidden: 59 MB. Window closed: 22 MB. Window open again: 40 MB. The most at any moment: 89 MB" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif"><style>:root{--ground:#fff;--ink:#0b1b33;--soft:#4c5f79;--mine:#0a5cf0;--mark:#7c8fa8}@media(prefers-color-scheme:dark){:root{--ground:#0d1420;--ink:#edf3fb;--soft:#a3b5cc;--mine:#6fb4ff;--mark:#5d7191}}</style>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 404 250" role="img" aria-label="Just started: 40 MB. 60 mails read: 66 MB. Covered or hidden: 65 MB. Window closed: 21 MB. Window open again: 38 MB. The most at any moment: 99 MB" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif"><style>:root{--ground:#fff;--ink:#0b1b33;--soft:#4c5f79;--mine:#0a5cf0;--mark:#7c8fa8}@media(prefers-color-scheme:dark){:root{--ground:#0d1420;--ink:#edf3fb;--soft:#a3b5cc;--mine:#6fb4ff;--mark:#5d7191}}</style>
 <path d="M6 200H398" stroke="var(--soft)" stroke-opacity=".4"/>
-<path d="M6 48.7H398" stroke="var(--soft)" stroke-width="1.5" stroke-dasharray="6 4"/>
-<text x="6.0" y="40.7" fill="var(--soft)" font-size="12">The most it took at any moment: 89 MB</text>
-<path d="M6 130.3V130.3H84.4V98.0H162.8V99.7H241.2V162.6H319.6V132.0H398.0V200H6z" fill="var(--mine)" fill-opacity=".14"/>
-<path d="M6 130.3V130.3H84.4V98.0H162.8V99.7H241.2V162.6H319.6V132.0H398.0" fill="none" stroke="var(--mine)" stroke-width="3" stroke-linejoin="round"/>
-<text x="45.2" y="119.3" text-anchor="middle" fill="var(--ink)" font-size="19" font-weight="600">41<tspan font-size="11"> MB</tspan></text>
+<path d="M6 31.7H398" stroke="var(--soft)" stroke-width="1.5" stroke-dasharray="6 4"/>
+<text x="6.0" y="23.7" fill="var(--soft)" font-size="12">The most it took at any moment: 99 MB</text>
+<path d="M6 132.0V132.0H84.4V87.8H162.8V89.5H241.2V164.3H319.6V135.4H398.0V200H6z" fill="var(--mine)" fill-opacity=".14"/>
+<path d="M6 132.0V132.0H84.4V87.8H162.8V89.5H241.2V164.3H319.6V135.4H398.0" fill="none" stroke="var(--mine)" stroke-width="3" stroke-linejoin="round"/>
+<text x="45.2" y="121.0" text-anchor="middle" fill="var(--ink)" font-size="19" font-weight="600">40<tspan font-size="11"> MB</tspan></text>
 <text x="45.2" y="222.0" fill="var(--soft)" font-size="12" text-anchor="middle">Just</text>
 <text x="45.2" y="237.0" fill="var(--soft)" font-size="12" text-anchor="middle">started</text>
-<text x="123.6" y="87.0" text-anchor="middle" fill="var(--ink)" font-size="19" font-weight="600">60</text>
+<text x="123.6" y="76.8" text-anchor="middle" fill="var(--ink)" font-size="19" font-weight="600">66</text>
 <text x="123.6" y="222.0" fill="var(--soft)" font-size="12" text-anchor="middle">60 mails</text>
 <text x="123.6" y="237.0" fill="var(--soft)" font-size="12" text-anchor="middle">read</text>
-<text x="202.0" y="88.7" text-anchor="middle" fill="var(--ink)" font-size="19" font-weight="600">59</text>
+<text x="202.0" y="78.5" text-anchor="middle" fill="var(--ink)" font-size="19" font-weight="600">65</text>
 <text x="202.0" y="222.0" fill="var(--soft)" font-size="12" text-anchor="middle">Covered or</text>
 <text x="202.0" y="237.0" fill="var(--soft)" font-size="12" text-anchor="middle">hidden</text>
-<text x="280.4" y="151.6" text-anchor="middle" fill="var(--ink)" font-size="19" font-weight="600">22<tspan font-size="11"> MB</tspan></text>
+<text x="280.4" y="153.3" text-anchor="middle" fill="var(--ink)" font-size="19" font-weight="600">21<tspan font-size="11"> MB</tspan></text>
 <text x="280.4" y="222.0" fill="var(--ink)" font-size="12" font-weight="600" text-anchor="middle">Window</text>
 <text x="280.4" y="237.0" fill="var(--ink)" font-size="12" font-weight="600" text-anchor="middle">closed</text>
-<text x="358.8" y="121.0" text-anchor="middle" fill="var(--ink)" font-size="19" font-weight="600">40</text>
+<text x="358.8" y="124.4" text-anchor="middle" fill="var(--ink)" font-size="19" font-weight="600">38</text>
 <text x="358.8" y="222.0" fill="var(--soft)" font-size="12" text-anchor="middle">Window open</text>
 <text x="358.8" y="237.0" fill="var(--soft)" font-size="12" text-anchor="middle">again</text>
 </svg>

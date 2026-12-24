@@ -1,19 +1,19 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 876 126" role="img" aria-label="Inbox of 63,251 conversations: Mailwoot 5.97 ms, SQLite 90.58 ms. Unread counts of 21 accounts: Mailwoot 2.74 ms, SQLite 53.93 ms" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 876 126" role="img" aria-label="Inbox of 63,251 conversations: Mailwoot 3.45 ms, SQLite 99.76 ms. Unread counts of 21 accounts: Mailwoot 1.89 ms, SQLite 56.88 ms" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif">
 <rect width="100%" height="100%" fill="#0d1117"/>
 <text x="16" y="28" fill="#f0f6fc" font-size="14" font-weight="600">Inbox of 63,251 conversations</text>
 <text x="16" y="46" fill="#9198a1" font-size="12">ms, less is better</text>
 <text x="136" y="75" text-anchor="end" fill="#f0f6fc" font-size="13" font-weight="600">Mailwoot</text>
-<path d="M144 65h10.0q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-10.0z" fill="#3ba4ff"><title>Mailwoot: 5.97 ms</title></path>
-<text x="165.0" y="75" fill="#f0f6fc" font-size="13" font-weight="600">5.97</text>
+<path d="M144 65h3.7q3.7 0 3.7 3.7v4.7q0 3.7 -3.7 3.7h-3.7z" fill="#3ba4ff"><title>Mailwoot: 3.45 ms</title></path>
+<text x="158.3" y="75" fill="#f0f6fc" font-size="13" font-weight="600">3.45</text>
 <text x="136" y="101" text-anchor="end" fill="#f0f6fc" font-size="13">SQLite</text>
-<path d="M144 91h208.0q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-208.0z" fill="#59626d"><title>SQLite: 90.58 ms</title></path>
-<text x="363.0" y="101" fill="#f0f6fc" font-size="13">90.58</text>
+<path d="M144 91h208.0q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-208.0z" fill="#59626d"><title>SQLite: 99.76 ms</title></path>
+<text x="363.0" y="101" fill="#f0f6fc" font-size="13">99.76</text>
 <text x="446" y="28" fill="#f0f6fc" font-size="14" font-weight="600">Unread counts of 21 accounts</text>
 <text x="446" y="46" fill="#9198a1" font-size="12">ms, less is better</text>
 <text x="566" y="75" text-anchor="end" fill="#f0f6fc" font-size="13" font-weight="600">Mailwoot</text>
-<path d="M574 65h6.8q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-6.8z" fill="#3ba4ff"><title>Mailwoot: 2.74 ms</title></path>
-<text x="591.8" y="75" fill="#f0f6fc" font-size="13" font-weight="600">2.74</text>
+<path d="M574 65h3.5q3.5 0 3.5 3.5v5.0q0 3.5 -3.5 3.5h-3.5z" fill="#3ba4ff"><title>Mailwoot: 1.89 ms</title></path>
+<text x="588.0" y="75" fill="#f0f6fc" font-size="13" font-weight="600">1.89</text>
 <text x="566" y="101" text-anchor="end" fill="#f0f6fc" font-size="13">SQLite</text>
-<path d="M574 91h208.0q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-208.0z" fill="#59626d"><title>SQLite: 53.93 ms</title></path>
-<text x="793.0" y="101" fill="#f0f6fc" font-size="13">53.93</text>
+<path d="M574 91h208.0q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-208.0z" fill="#59626d"><title>SQLite: 56.88 ms</title></path>
+<text x="793.0" y="101" fill="#f0f6fc" font-size="13">56.88</text>
 </svg>

@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 876 488" role="img" aria-label="From HTML to finished layout: the nearest rival, PlutoBook, needs 4.7 × as much. The slowest 5 % of mails: the nearest rival, PlutoBook, needs 6 × as much. Memory during that race: the nearest rival, Blitz in Flectar, needs 1.8 × as much. From a key to every result: the nearest rival, FTS5, newest 50, needs 24 × as much. The slowest 5 % of keys: the nearest rival, FTS5, newest 50, needs 44 × as much. Index on disk: the nearest rival, FTS5, needs 1.2 × as much. Building that index: the nearest rival, Tantivy, needs 1.2 × as much. An inbox of 63,251: the nearest rival, SQLite, needs 15 × as much. Unread mail of all accounts: the nearest rival, SQLite, needs 20 × as much" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 876 488" role="img" aria-label="From HTML to finished layout: the nearest rival, PlutoBook, needs 4.7 × as much. The slowest 5 % of mails: the nearest rival, PlutoBook, needs 6 × as much. Memory while laying out: the nearest rival, PlutoBook, needs 2.2 × as much. From a key to every result: the nearest rival, FTS5, newest 50, needs 23 × as much. The slowest 5 % of keys: the nearest rival, Tantivy, needs 36 × as much. Index on disk: the nearest rival, Tantivy, needs 1.1 × as much. Building that index: the nearest rival, Tantivy, needs 3.2 × as much. An inbox of 63,251: the nearest rival, SQLite, needs 29 × as much. Unread mail of all accounts: the nearest rival, SQLite, needs 30 × as much" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif">
 <rect width="100%" height="100%" fill="#0d1117"/>
 <path d="M236.0 28V454" stroke="#3ba4ff" stroke-opacity="1" stroke-width="4"/>
 <text x="236.0" y="474.0" fill="#f0f6fc" font-size="13" font-weight="600" text-anchor="middle">Mailwoot</text>
@@ -32,58 +32,58 @@
 <circle cx="335.4" cy="113.0" r="5.5" fill="#59626d" stroke="#0d1117" stroke-width="1.5"/>
 <text x="680.0" y="118.0" fill="#f0f6fc" font-size="15" font-weight="600">6 ×</text>
 <text x="730.0" y="118.0" fill="#9198a1" font-size="13">PlutoBook</text>
-<text x="2.0" y="152.0" fill="#f0f6fc" font-size="14" font-weight="600">Memory during that race</text>
-<path d="M236 147.0H285.5" stroke="#9198a1" stroke-opacity=".35" stroke-width="2"/>
-<circle cx="285.5" cy="147.0" r="5.5" fill="#59626d" stroke="#0d1117" stroke-width="1.5"/>
-<circle cx="277.1" cy="147.0" r="5.5" fill="#59626d" stroke="#0d1117" stroke-width="1.5"/>
-<circle cx="274.0" cy="147.0" r="5.5" fill="#59626d" stroke="#0d1117" stroke-width="1.5"/>
-<circle cx="267.0" cy="147.0" r="5.5" fill="#59626d" stroke="#0d1117" stroke-width="1.5"/>
-<text x="680.0" y="152.0" fill="#f0f6fc" font-size="15" font-weight="600">1.8 ×</text>
-<text x="730.0" y="152.0" fill="#9198a1" font-size="13">Blitz in Flectar</text>
+<text x="2.0" y="152.0" fill="#f0f6fc" font-size="14" font-weight="600">Memory while laying out</text>
+<path d="M236 147.0H320.1" stroke="#9198a1" stroke-opacity=".35" stroke-width="2"/>
+<circle cx="320.1" cy="147.0" r="5.5" fill="#59626d" stroke="#0d1117" stroke-width="1.5"/>
+<circle cx="288.4" cy="147.0" r="5.5" fill="#59626d" stroke="#0d1117" stroke-width="1.5"/>
+<circle cx="286.9" cy="147.0" r="5.5" fill="#59626d" stroke="#0d1117" stroke-width="1.5"/>
+<circle cx="280.0" cy="147.0" r="5.5" fill="#59626d" stroke="#0d1117" stroke-width="1.5"/>
+<text x="680.0" y="152.0" fill="#f0f6fc" font-size="15" font-weight="600">2.2 ×</text>
+<text x="730.0" y="152.0" fill="#9198a1" font-size="13">PlutoBook</text>
 <text x="2.0" y="188.0" fill="#9198a1" font-size="14">Searching 230,000 mails</text>
 <text x="2.0" y="224.0" fill="#f0f6fc" font-size="14" font-weight="600">From a key to every result</text>
-<path d="M236 219.0H628.2" stroke="#9198a1" stroke-opacity=".35" stroke-width="2"/>
-<circle cx="628.2" cy="219.0" r="5.5" fill="#59626d" stroke="#0d1117" stroke-width="1.5"/>
-<circle cx="611.7" cy="219.0" r="5.5" fill="#59626d" stroke="#0d1117" stroke-width="1.5"/>
-<circle cx="581.9" cy="219.0" r="5.5" fill="#59626d" stroke="#0d1117" stroke-width="1.5"/>
-<circle cx="555.5" cy="219.0" r="5.5" fill="#59626d" stroke="#0d1117" stroke-width="1.5"/>
-<circle cx="412.7" cy="219.0" r="5.5" fill="#59626d" stroke="#0d1117" stroke-width="1.5"/>
-<text x="680.0" y="224.0" fill="#f0f6fc" font-size="15" font-weight="600">24 ×</text>
+<path d="M236 219.0H624.3" stroke="#9198a1" stroke-opacity=".35" stroke-width="2"/>
+<circle cx="624.3" cy="219.0" r="5.5" fill="#59626d" stroke="#0d1117" stroke-width="1.5"/>
+<circle cx="602.9" cy="219.0" r="5.5" fill="#59626d" stroke="#0d1117" stroke-width="1.5"/>
+<circle cx="579.2" cy="219.0" r="5.5" fill="#59626d" stroke="#0d1117" stroke-width="1.5"/>
+<circle cx="505.9" cy="219.0" r="5.5" fill="#59626d" stroke="#0d1117" stroke-width="1.5"/>
+<circle cx="410.9" cy="219.0" r="5.5" fill="#59626d" stroke="#0d1117" stroke-width="1.5"/>
+<text x="680.0" y="224.0" fill="#f0f6fc" font-size="15" font-weight="600">23 ×</text>
 <text x="730.0" y="224.0" fill="#9198a1" font-size="13">FTS5, newest 50</text>
 <text x="2.0" y="258.0" fill="#f0f6fc" font-size="14" font-weight="600">The slowest 5 % of keys</text>
-<path d="M236 253.0H636.2" stroke="#9198a1" stroke-opacity=".35" stroke-width="2"/>
-<circle cx="636.2" cy="253.0" r="5.5" fill="#59626d" stroke="#0d1117" stroke-width="1.5"/>
-<circle cx="575.4" cy="253.0" r="5.5" fill="#59626d" stroke="#0d1117" stroke-width="1.5"/>
-<circle cx="502.3" cy="253.0" r="5.5" fill="#59626d" stroke="#0d1117" stroke-width="1.5"/>
-<circle cx="461.2" cy="253.0" r="5.5" fill="#59626d" stroke="#0d1117" stroke-width="1.5"/>
-<circle cx="445.6" cy="253.0" r="5.5" fill="#59626d" stroke="#0d1117" stroke-width="1.5"/>
-<text x="680.0" y="258.0" fill="#f0f6fc" font-size="15" font-weight="600">44 ×</text>
-<text x="730.0" y="258.0" fill="#9198a1" font-size="13">FTS5, newest 50</text>
+<path d="M236 253.0H635.7" stroke="#9198a1" stroke-opacity=".35" stroke-width="2"/>
+<circle cx="635.7" cy="253.0" r="5.5" fill="#59626d" stroke="#0d1117" stroke-width="1.5"/>
+<circle cx="579.2" cy="253.0" r="5.5" fill="#59626d" stroke="#0d1117" stroke-width="1.5"/>
+<circle cx="462.6" cy="253.0" r="5.5" fill="#59626d" stroke="#0d1117" stroke-width="1.5"/>
+<circle cx="448.5" cy="253.0" r="5.5" fill="#59626d" stroke="#0d1117" stroke-width="1.5"/>
+<circle cx="433.7" cy="253.0" r="5.5" fill="#59626d" stroke="#0d1117" stroke-width="1.5"/>
+<text x="680.0" y="258.0" fill="#f0f6fc" font-size="15" font-weight="600">36 ×</text>
+<text x="730.0" y="258.0" fill="#9198a1" font-size="13">Tantivy</text>
 <text x="2.0" y="292.0" fill="#f0f6fc" font-size="14" font-weight="600">Index on disk</text>
-<path d="M236 287.0H320.3" stroke="#9198a1" stroke-opacity=".35" stroke-width="2"/>
-<circle cx="320.3" cy="287.0" r="5.5" fill="#59626d" stroke="#0d1117" stroke-width="1.5"/>
-<circle cx="272.2" cy="287.0" r="5.5" fill="#59626d" stroke="#0d1117" stroke-width="1.5"/>
-<circle cx="251.8" cy="287.0" r="5.5" fill="#59626d" stroke="#0d1117" stroke-width="1.5"/>
-<circle cx="244.2" cy="287.0" r="5.5" fill="#59626d" stroke="#0d1117" stroke-width="1.5"/>
-<text x="680.0" y="292.0" fill="#f0f6fc" font-size="15" font-weight="600">1.2 ×</text>
-<text x="730.0" y="292.0" fill="#9198a1" font-size="13">FTS5</text>
+<path d="M236 287.0H329.5" stroke="#9198a1" stroke-opacity=".35" stroke-width="2"/>
+<circle cx="329.5" cy="287.0" r="5.5" fill="#59626d" stroke="#0d1117" stroke-width="1.5"/>
+<circle cx="281.4" cy="287.0" r="5.5" fill="#59626d" stroke="#0d1117" stroke-width="1.5"/>
+<circle cx="253.5" cy="287.0" r="5.5" fill="#59626d" stroke="#0d1117" stroke-width="1.5"/>
+<circle cx="243.0" cy="287.0" r="5.5" fill="#59626d" stroke="#0d1117" stroke-width="1.5"/>
+<text x="680.0" y="292.0" fill="#f0f6fc" font-size="15" font-weight="600">1.1 ×</text>
+<text x="730.0" y="292.0" fill="#9198a1" font-size="13">Tantivy</text>
 <text x="2.0" y="326.0" fill="#f0f6fc" font-size="14" font-weight="600">Building that index</text>
-<path d="M236 321.0H355.0" stroke="#9198a1" stroke-opacity=".35" stroke-width="2"/>
-<circle cx="355.0" cy="321.0" r="5.5" fill="#59626d" stroke="#0d1117" stroke-width="1.5"/>
-<circle cx="307.1" cy="321.0" r="5.5" fill="#59626d" stroke="#0d1117" stroke-width="1.5"/>
-<circle cx="280.4" cy="321.0" r="5.5" fill="#59626d" stroke="#0d1117" stroke-width="1.5"/>
-<circle cx="248.2" cy="321.0" r="5.5" fill="#59626d" stroke="#0d1117" stroke-width="1.5"/>
-<text x="680.0" y="326.0" fill="#f0f6fc" font-size="15" font-weight="600">1.2 ×</text>
+<path d="M236 321.0H452.0" stroke="#9198a1" stroke-opacity=".35" stroke-width="2"/>
+<circle cx="452.0" cy="321.0" r="5.5" fill="#59626d" stroke="#0d1117" stroke-width="1.5"/>
+<circle cx="406.9" cy="321.0" r="5.5" fill="#59626d" stroke="#0d1117" stroke-width="1.5"/>
+<circle cx="374.3" cy="321.0" r="5.5" fill="#59626d" stroke="#0d1117" stroke-width="1.5"/>
+<circle cx="299.8" cy="321.0" r="5.5" fill="#59626d" stroke="#0d1117" stroke-width="1.5"/>
+<text x="680.0" y="326.0" fill="#f0f6fc" font-size="15" font-weight="600">3.2 ×</text>
 <text x="730.0" y="326.0" fill="#9198a1" font-size="13">Tantivy</text>
 <text x="2.0" y="362.0" fill="#9198a1" font-size="14">Listing 21 accounts</text>
 <text x="2.0" y="398.0" fill="#f0f6fc" font-size="14" font-weight="600">An inbox of 63,251</text>
-<path d="M236 393.0H386.3" stroke="#9198a1" stroke-opacity=".35" stroke-width="2"/>
-<circle cx="386.3" cy="393.0" r="5.5" fill="#59626d" stroke="#0d1117" stroke-width="1.5"/>
-<text x="680.0" y="398.0" fill="#f0f6fc" font-size="15" font-weight="600">15 ×</text>
+<path d="M236 393.0H421.9" stroke="#9198a1" stroke-opacity=".35" stroke-width="2"/>
+<circle cx="421.9" cy="393.0" r="5.5" fill="#59626d" stroke="#0d1117" stroke-width="1.5"/>
+<text x="680.0" y="398.0" fill="#f0f6fc" font-size="15" font-weight="600">29 ×</text>
 <text x="730.0" y="398.0" fill="#9198a1" font-size="13">SQLite</text>
 <text x="2.0" y="432.0" fill="#f0f6fc" font-size="14" font-weight="600">Unread mail of all accounts</text>
-<path d="M236 427.0H400.6" stroke="#9198a1" stroke-opacity=".35" stroke-width="2"/>
-<circle cx="400.6" cy="427.0" r="5.5" fill="#59626d" stroke="#0d1117" stroke-width="1.5"/>
-<text x="680.0" y="432.0" fill="#f0f6fc" font-size="15" font-weight="600">20 ×</text>
+<path d="M236 427.0H424.1" stroke="#9198a1" stroke-opacity=".35" stroke-width="2"/>
+<circle cx="424.1" cy="427.0" r="5.5" fill="#59626d" stroke="#0d1117" stroke-width="1.5"/>
+<text x="680.0" y="432.0" fill="#f0f6fc" font-size="15" font-weight="600">30 ×</text>
 <text x="730.0" y="432.0" fill="#9198a1" font-size="13">SQLite</text>
 </svg>

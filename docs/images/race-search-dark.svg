@@ -1,56 +1,56 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 876 430" role="img" aria-label="Per key typed, median: Mailwoot 0.04 ms, FTS5, newest 50 1.07 ms, Tantivy 14.16 ms, FTS5 + prefixes 23.04 ms, Xapian 40.3 ms, FTS5 52.91 ms. The slowest 5 % of keys take at least: Mailwoot 1.06 ms, FTS5, newest 50 47.09 ms, FTS5 + prefixes 62.39 ms, Tantivy 131.36 ms, FTS5 493.19 ms, Xapian 1481.36 ms. Index on disk: Mailwoot 59.1 MB, FTS5 68.6 MB, Tantivy 78.7 MB, FTS5 + prefixes 113.8 MB, Xapian 271.5 MB. Building the index: Mailwoot 13.3 s, Tantivy 16.6 s, FTS5 29.7 s, FTS5 + prefixes 48.2 s, Xapian 114.6 s" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 876 430" role="img" aria-label="Per key typed, median: Mailwoot 0.05 ms, FTS5, newest 50 1.22 ms, Tantivy 6.75 ms, FTS5 + prefixes 26.68 ms, Xapian 40.3 ms, FTS5 57.66 ms. The slowest 5 % of keys take at least: Mailwoot 1.07 ms, Tantivy 38.29 ms, FTS5, newest 50 50.11 ms, FTS5 + prefixes 64.64 ms, FTS5 532.64 ms, Xapian 1481.36 ms. Index on disk: Mailwoot 50 MB, Tantivy 56.8 MB, FTS5 68.6 MB, FTS5 + prefixes 113.8 MB, Xapian 271.5 MB. Building the index: Mailwoot 2.3 s, Tantivy 7.3 s, FTS5 28.1 s, FTS5 + prefixes 50.7 s, Xapian 114.6 s" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif">
 <rect width="100%" height="100%" fill="#0d1117"/>
 <text x="16" y="28" fill="#f0f6fc" font-size="14" font-weight="600">Per key typed, median</text>
 <text x="16" y="46" fill="#9198a1" font-size="12">ms, less is better</text>
 <text x="136" y="75" text-anchor="end" fill="#f0f6fc" font-size="13" font-weight="600">Mailwoot</text>
-<path d="M144 65h1.0q1.0 0 1.0 1.0v10.0q0 1.0 -1.0 1.0h-1.0z" fill="#3ba4ff"><title>Mailwoot: 0.04 ms</title></path>
-<text x="153.0" y="75" fill="#f0f6fc" font-size="13" font-weight="600">0.04</text>
+<path d="M144 65h1.0q1.0 0 1.0 1.0v10.0q0 1.0 -1.0 1.0h-1.0z" fill="#3ba4ff"><title>Mailwoot: 0.05 ms</title></path>
+<text x="153.0" y="75" fill="#f0f6fc" font-size="13" font-weight="600">0.05</text>
 <text x="136" y="101" text-anchor="end" fill="#f0f6fc" font-size="13">FTS5, newest 50</text>
-<path d="M144 91h2.1q2.1 0 2.1 2.1v7.7q0 2.1 -2.1 2.1h-2.1z" fill="#59626d"><title>FTS5, newest 50: 1.07 ms</title></path>
-<text x="155.3" y="101" fill="#f0f6fc" font-size="13">1.07</text>
+<path d="M144 91h2.2q2.2 0 2.2 2.2v7.5q0 2.2 -2.2 2.2h-2.2z" fill="#59626d"><title>FTS5, newest 50: 1.22 ms</title></path>
+<text x="155.5" y="101" fill="#f0f6fc" font-size="13">1.22</text>
 <text x="136" y="127" text-anchor="end" fill="#f0f6fc" font-size="13">Tantivy</text>
-<path d="M144 117h52.7q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-52.7z" fill="#59626d"><title>Tantivy: 14.16 ms</title></path>
-<text x="207.7" y="127" fill="#f0f6fc" font-size="13">14.16</text>
+<path d="M144 117h20.8q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-20.8z" fill="#59626d"><title>Tantivy: 6.75 ms</title></path>
+<text x="175.8" y="127" fill="#f0f6fc" font-size="13">6.75</text>
 <text x="136" y="153" text-anchor="end" fill="#f0f6fc" font-size="13">FTS5 + prefixes</text>
-<path d="M144 143h88.3q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-88.3z" fill="#59626d"><title>FTS5 + prefixes: 23.04 ms</title></path>
-<text x="243.3" y="153" fill="#f0f6fc" font-size="13">23.04</text>
+<path d="M144 143h94.1q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-94.1z" fill="#59626d"><title>FTS5 + prefixes: 26.68 ms</title></path>
+<text x="249.1" y="153" fill="#f0f6fc" font-size="13">26.68</text>
 <text x="136" y="179" text-anchor="end" fill="#f0f6fc" font-size="13">Xapian</text>
-<path d="M144 169h157.5q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-157.5z" fill="#59626d"><title>Xapian: 40.3 ms</title></path>
-<text x="312.5" y="179" fill="#f0f6fc" font-size="13">40.3</text>
+<path d="M144 169h144.2q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-144.2z" fill="#59626d"><title>Xapian: 40.3 ms</title></path>
+<text x="299.2" y="179" fill="#f0f6fc" font-size="13">40.3</text>
 <text x="136" y="205" text-anchor="end" fill="#f0f6fc" font-size="13">FTS5</text>
-<path d="M144 195h208.0q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-208.0z" fill="#59626d"><title>FTS5: 52.91 ms</title></path>
-<text x="363.0" y="205" fill="#f0f6fc" font-size="13">52.91</text>
+<path d="M144 195h208.0q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-208.0z" fill="#59626d"><title>FTS5: 57.66 ms</title></path>
+<text x="363.0" y="205" fill="#f0f6fc" font-size="13">57.66</text>
 <text x="446" y="28" fill="#f0f6fc" font-size="14" font-weight="600">The slowest 5 % of keys take at least</text>
 <text x="446" y="46" fill="#9198a1" font-size="12">ms, less is better</text>
 <text x="566" y="75" text-anchor="end" fill="#f0f6fc" font-size="13" font-weight="600">Mailwoot</text>
-<path d="M574 65h1.0q1.0 0 1.0 1.0v10.0q0 1.0 -1.0 1.0h-1.0z" fill="#3ba4ff"><title>Mailwoot: 1.06 ms</title></path>
-<text x="583.0" y="75" fill="#f0f6fc" font-size="13" font-weight="600">1.06</text>
-<text x="566" y="101" text-anchor="end" fill="#f0f6fc" font-size="13">FTS5, newest 50</text>
-<path d="M574 91h3.4q3.4 0 3.4 3.4v5.3q0 3.4 -3.4 3.4h-3.4z" fill="#59626d"><title>FTS5, newest 50: 47.09 ms</title></path>
-<text x="587.7" y="101" fill="#f0f6fc" font-size="13">47.09</text>
-<text x="566" y="127" text-anchor="end" fill="#f0f6fc" font-size="13">FTS5 + prefixes</text>
-<path d="M574 117h4.9q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-4.9z" fill="#59626d"><title>FTS5 + prefixes: 62.39 ms</title></path>
-<text x="589.9" y="127" fill="#f0f6fc" font-size="13">62.39</text>
-<text x="566" y="153" text-anchor="end" fill="#f0f6fc" font-size="13">Tantivy</text>
-<path d="M574 143h14.8q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-14.8z" fill="#59626d"><title>Tantivy: 131.36 ms</title></path>
-<text x="599.8" y="153" fill="#f0f6fc" font-size="13">131.36</text>
+<path d="M574 65h1.0q1.0 0 1.0 1.0v10.0q0 1.0 -1.0 1.0h-1.0z" fill="#3ba4ff"><title>Mailwoot: 1.07 ms</title></path>
+<text x="583.0" y="75" fill="#f0f6fc" font-size="13" font-weight="600">1.07</text>
+<text x="566" y="101" text-anchor="end" fill="#f0f6fc" font-size="13">Tantivy</text>
+<path d="M574 91h2.7q2.7 0 2.7 2.7v6.5q0 2.7 -2.7 2.7h-2.7z" fill="#59626d"><title>Tantivy: 38.29 ms</title></path>
+<text x="586.5" y="101" fill="#f0f6fc" font-size="13">38.29</text>
+<text x="566" y="127" text-anchor="end" fill="#f0f6fc" font-size="13">FTS5, newest 50</text>
+<path d="M574 117h3.6q3.6 0 3.6 3.6v4.8q0 3.6 -3.6 3.6h-3.6z" fill="#59626d"><title>FTS5, newest 50: 50.11 ms</title></path>
+<text x="588.2" y="127" fill="#f0f6fc" font-size="13">50.11</text>
+<text x="566" y="153" text-anchor="end" fill="#f0f6fc" font-size="13">FTS5 + prefixes</text>
+<path d="M574 143h5.3q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-5.3z" fill="#59626d"><title>FTS5 + prefixes: 64.64 ms</title></path>
+<text x="590.3" y="153" fill="#f0f6fc" font-size="13">64.64</text>
 <text x="566" y="179" text-anchor="end" fill="#f0f6fc" font-size="13">FTS5</text>
-<path d="M574 169h66.6q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-66.6z" fill="#59626d"><title>FTS5: 493.19 ms</title></path>
-<text x="651.6" y="179" fill="#f0f6fc" font-size="13">493.19</text>
+<path d="M574 169h72.2q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-72.2z" fill="#59626d"><title>FTS5: 532.64 ms</title></path>
+<text x="657.2" y="179" fill="#f0f6fc" font-size="13">532.64</text>
 <text x="566" y="205" text-anchor="end" fill="#f0f6fc" font-size="13">Xapian</text>
 <path d="M574 195h208.0q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-208.0z" fill="#59626d"><title>Xapian: 1,481 ms</title></path>
 <text x="793.0" y="205" fill="#f0f6fc" font-size="13">1,481</text>
 <text x="16" y="254" fill="#f0f6fc" font-size="14" font-weight="600">Index on disk</text>
 <text x="16" y="272" fill="#9198a1" font-size="12">MB, less is better</text>
 <text x="136" y="301" text-anchor="end" fill="#f0f6fc" font-size="13" font-weight="600">Mailwoot</text>
-<path d="M144 291h42.1q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-42.1z" fill="#3ba4ff"><title>Mailwoot: 59.1 MB</title></path>
-<text x="197.1" y="301" fill="#f0f6fc" font-size="13" font-weight="600">59.1</text>
-<text x="136" y="327" text-anchor="end" fill="#f0f6fc" font-size="13">FTS5</text>
-<path d="M144 317h49.6q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-49.6z" fill="#59626d"><title>FTS5: 68.6 MB</title></path>
-<text x="204.6" y="327" fill="#f0f6fc" font-size="13">68.6</text>
-<text x="136" y="353" text-anchor="end" fill="#f0f6fc" font-size="13">Tantivy</text>
-<path d="M144 343h57.5q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-57.5z" fill="#59626d"><title>Tantivy: 78.7 MB</title></path>
-<text x="212.5" y="353" fill="#f0f6fc" font-size="13">78.7</text>
+<path d="M144 291h35.0q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-35.0z" fill="#3ba4ff"><title>Mailwoot: 50 MB</title></path>
+<text x="190.0" y="301" fill="#f0f6fc" font-size="13" font-weight="600">50</text>
+<text x="136" y="327" text-anchor="end" fill="#f0f6fc" font-size="13">Tantivy</text>
+<path d="M144 317h40.4q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-40.4z" fill="#59626d"><title>Tantivy: 56.8 MB</title></path>
+<text x="195.4" y="327" fill="#f0f6fc" font-size="13">56.8</text>
+<text x="136" y="353" text-anchor="end" fill="#f0f6fc" font-size="13">FTS5</text>
+<path d="M144 343h49.6q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-49.6z" fill="#59626d"><title>FTS5: 68.6 MB</title></path>
+<text x="204.6" y="353" fill="#f0f6fc" font-size="13">68.6</text>
 <text x="136" y="379" text-anchor="end" fill="#f0f6fc" font-size="13">FTS5 + prefixes</text>
 <path d="M144 369h84.9q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-84.9z" fill="#59626d"><title>FTS5 + prefixes: 113.8 MB</title></path>
 <text x="239.9" y="379" fill="#f0f6fc" font-size="13">113.8</text>
@@ -60,17 +60,17 @@
 <text x="446" y="254" fill="#f0f6fc" font-size="14" font-weight="600">Building the index</text>
 <text x="446" y="272" fill="#9198a1" font-size="12">s, less is better</text>
 <text x="566" y="301" text-anchor="end" fill="#f0f6fc" font-size="13" font-weight="600">Mailwoot</text>
-<path d="M574 291h20.6q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-20.6z" fill="#3ba4ff"><title>Mailwoot: 13.3 s</title></path>
-<text x="605.6" y="301" fill="#f0f6fc" font-size="13" font-weight="600">13.3</text>
+<path d="M574 291h2.1q2.1 0 2.1 2.1v7.7q0 2.1 -2.1 2.1h-2.1z" fill="#3ba4ff"><title>Mailwoot: 2.3 s</title></path>
+<text x="585.3" y="301" fill="#f0f6fc" font-size="13" font-weight="600">2.3</text>
 <text x="566" y="327" text-anchor="end" fill="#f0f6fc" font-size="13">Tantivy</text>
-<path d="M574 317h26.7q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-26.7z" fill="#59626d"><title>Tantivy: 16.6 s</title></path>
-<text x="611.7" y="327" fill="#f0f6fc" font-size="13">16.6</text>
+<path d="M574 317h9.5q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-9.5z" fill="#59626d"><title>Tantivy: 7.3 s</title></path>
+<text x="594.5" y="327" fill="#f0f6fc" font-size="13">7.3</text>
 <text x="566" y="353" text-anchor="end" fill="#f0f6fc" font-size="13">FTS5</text>
-<path d="M574 343h50.9q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-50.9z" fill="#59626d"><title>FTS5: 29.7 s</title></path>
-<text x="635.9" y="353" fill="#f0f6fc" font-size="13">29.7</text>
+<path d="M574 343h48.0q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-48.0z" fill="#59626d"><title>FTS5: 28.1 s</title></path>
+<text x="633.0" y="353" fill="#f0f6fc" font-size="13">28.1</text>
 <text x="566" y="379" text-anchor="end" fill="#f0f6fc" font-size="13">FTS5 + prefixes</text>
-<path d="M574 369h85.2q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-85.2z" fill="#59626d"><title>FTS5 + prefixes: 48.2 s</title></path>
-<text x="670.2" y="379" fill="#f0f6fc" font-size="13">48.2</text>
+<path d="M574 369h89.8q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-89.8z" fill="#59626d"><title>FTS5 + prefixes: 50.7 s</title></path>
+<text x="674.8" y="379" fill="#f0f6fc" font-size="13">50.7</text>
 <text x="566" y="405" text-anchor="end" fill="#f0f6fc" font-size="13">Xapian</text>
 <path d="M574 395h208.0q4.0 0 4.0 4.0v4.0q0 4.0 -4.0 4.0h-208.0z" fill="#59626d"><title>Xapian: 114.6 s</title></path>
 <text x="793.0" y="405" fill="#f0f6fc" font-size="13">114.6</text>

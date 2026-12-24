@@ -30,7 +30,7 @@
   <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/images/numbers-narrow-dark.webp">
   <source media="(max-width: 600px)" srcset="docs/images/numbers-narrow-light.webp">
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/numbers-dark.webp">
-  <img src="docs/images/numbers-light.webp" width="896" alt="Mailwoot is first in 10 of 10 metrics raced, 9 times as fast as Chromium at laying out a mail, 500 times as fast as SQLite full-text search for each key, and takes 22 MB of memory with its window closed.">
+  <img src="docs/images/numbers-light.webp" width="896" alt="Mailwoot is first in 10 of 10 metrics raced, 9 times as fast as Chromium at laying out a mail, 500 times as fast as SQLite full-text search for each key, and takes 21 MB of memory with its window closed.">
 </picture>
 
 **Mailwoot is a native mail app for the Mac, for Gmail, iCloud, Yahoo, Fastmail and other IMAP mail, and every part of it lives by a number.** We time it, rebuild it and time it again. Then it races what other mail apps use for the same job, on the same mails and the same machine. So far that makes ten metrics and ten first places.
@@ -45,7 +45,7 @@ It is young. It reads, writes, sorts and searches your mail today. You can [down
   <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/images/lead-narrow-dark.svg">
   <source media="(max-width: 600px)" srcset="docs/images/lead-narrow-light.svg">
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/lead-dark.svg">
-  <img src="docs/images/lead-light.svg" width="896" alt="Nine metrics on one scale, with Mailwoot as the line at the left and every rival as a dot. The nearest rival needs 4.7 times as long for the layout of a mail, 6 times for the slowest 5 %, 1.8 times the memory, 24 times as long for a key, 44 times for the slowest 5 % of keys, 1.2 times the disk, 1.2 times as long to build the index, 15 times for an inbox and 20 times for the unread mail.">
+  <img src="docs/images/lead-light.svg" width="896" alt="Nine metrics on one scale, with Mailwoot as the line at the left and every rival as a dot. The nearest rival needs 4.7 times as long for the layout of a mail, 6 times for the slowest 5 %, 2.2 times the memory, 23 times as long for a key, 36 times for the slowest 5 % of keys, 1.1 times the disk, 3.2 times as long to build the index, 29 times for an inbox and 30 times for the unread mail.">
 </picture>
 
 The blue line is Mailwoot and every dot is a rival. A dot at 10 × needs ten times as much time, memory or disk as we do. No dot is on our side of the line. The tenth metric is how a mail looks, and there [all 125 of ours are right](#speed-is-worth-nothing-if-the-mail-looks-wrong).
@@ -71,13 +71,13 @@ Nobody has stood beside us in these so far. We measure them all the same.
   <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/images/blink-narrow-dark.svg">
   <source media="(max-width: 600px)" srcset="docs/images/blink-narrow-light.svg">
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/blink-dark.svg">
-  <img src="docs/images/blink-light.svg" width="896" alt="What fits in 100 ms, the blink of an eye: 6 mails opened at 16.2 ms each, 6 folders at 14.6 ms, or 8 searches at 11.8 ms.">
+  <img src="docs/images/blink-light.svg" width="896" alt="What fits in 100 ms, the blink of an eye: 8 folders opened at 11.3 ms each, 8 searches at 11.7 ms, or 5 mails at 17.1 ms.">
 </picture>
 
-If you could press that fast, a blink would be long enough for six mails, six folders or eight searches. Each block is as wide as the time that Mailwoot took on a MacBook Pro.
+If you could press that fast, a blink would be long enough for eight folders, eight searches or five mails. Each block is as wide as the time that Mailwoot took on a MacBook Pro.
 
 - **250,000 senders** checked in one second, on one core. Each takes 0.004 ms
-- **0.27 s** from the start to the first picture, with 60,000 mails in 21 accounts
+- **0.25 s** from the start to the first picture, with 60,000 mails in 21 accounts
 - **6 MB** to download, with three engines inside. On your Mac it takes 13.7 MB
 - **0 servers** of ours between you and your mail service
 
@@ -137,7 +137,7 @@ Nothing is hidden, sorted into another tab or thrown away unless you say so.
 | You get | Because |
 | --- | --- |
 | **A mail that is open when you click** | While you read one mail, the app lays out its neighbours in the list. Your click only has to put a finished page on the screen. |
-| **Results before your finger is up** | A key takes 0.04 ms in 230,000 mails, and you see every mail that fits. |
+| **Results before your finger is up** | A key takes 0.05 ms in 230,000 mails, and you see every mail that fits. |
 | **Newsletters as they were designed** | All 125 test mails look as they do in WebKit, the engine behind Apple Mail. |
 | **One inbox for 21 accounts** | Unread, Spam, Trash and Sent work across all of them too. |
 | **Old mail without the download** | Search also asks your mail service for the mail that is not on your Mac. |
@@ -149,40 +149,40 @@ Nothing is hidden, sorted into another tab or thrown away unless you say so.
 
 A MacBook Pro with M4 Pro, 60,000 invented mails in 21 accounts, a screen with 120 pictures a second.
 
-### A search in 12 ms, a folder in 15, the next mail in 16
+### A search in 12 ms, a folder in 11, the next mail in 17
 
 <picture>
   <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/images/frames-narrow-dark.svg">
   <source media="(max-width: 600px)" srcset="docs/images/frames-narrow-light.svg">
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/frames-dark.svg">
-  <img src="docs/images/frames-light.svg" width="896" alt="Times on a Mac beside the pictures of a 120 Hz screen. From a key to the new list: 11.8 ms in the middle, 25.4 at worst. Another folder: 14.6 and 26.4. The next mail: 16.2 and 19.7. A mail far down the list: 18.3 and 30.7.">
+  <img src="docs/images/frames-light.svg" width="896" alt="Times on a Mac beside the pictures of a 120 Hz screen. From a key to the new list: 11.7 ms in the middle, 22.9 at worst. Another folder: 11.3 and 19.2. The next mail: 17.1 and 21.2. A mail far down the list: 15.2 and 19.1.">
 </picture>
 
-The blue bands are the pictures of the screen, one every 8.3 ms. In the middle, all three are ready for the second one.
+The blue bands are the pictures of the screen, one every 8.3 ms. In the middle, a search and a folder are ready for the second one, and the next mail for the third.
 
 Version 0.1.0 said 3.9 ms for a search and 9.8 ms for a folder. That clock stopped before the new rows were drawn. This one stops after it, so the figures are higher and closer to what you see.
 
-### 22 MB when you close the window
+### 21 MB when you close the window
 
 <picture>
   <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/images/memory-narrow-dark.svg">
   <source media="(max-width: 600px)" srcset="docs/images/memory-narrow-light.svg">
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/memory-dark.svg">
-  <img src="docs/images/memory-light.svg" width="896" alt="Memory from the start on: 41 MB just started, 60 MB after 60 mails, 59 MB with the window covered, 22 MB with the window closed, 40 MB with the window open again. The most at any moment was 89 MB.">
+  <img src="docs/images/memory-light.svg" width="896" alt="Memory from the start on: 40 MB just started, 66 MB after 60 mails, 65 MB with the window covered, 21 MB with the window closed, 38 MB with the window open again. The most at any moment was 99 MB.">
 </picture>
 
 How it gets there: on this screen macOS keeps eight bytes for each pixel that an app draws the usual way. We draw into surfaces of our own, cut so that a part of one colour takes nothing, black on white takes one byte and colour takes four. When you close the window, the app starts itself again without one, in less than a tenth of a second, and stays the same app to macOS.
 
-### 1,800 pictures of scrolling, none missed
+### 1,800 pictures of scrolling, four late
 
 <picture>
   <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/images/scroll-narrow-dark.svg">
   <source media="(max-width: 600px)" srcset="docs/images/scroll-narrow-light.svg">
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/scroll-dark.svg">
-  <img src="docs/images/scroll-light.svg" width="896" alt="360 pictures for each way to scroll. None was missed at reading speed, in a quick swipe, in a hard fling, through an open mail or with the scroller dragged through the whole list.">
+  <img src="docs/images/scroll-light.svg" width="896" alt="360 pictures for each way to scroll. One was missed at reading speed, one in a quick swipe, one in a hard fling and one with the scroller dragged through the whole list. None was missed through an open mail.">
 </picture>
 
-Every square is one picture of the screen. The fifth way to scroll is the hard one: the scroller flies through all 60,000 mails, and every row is new in every picture. On 23 December, 56 of 360 came late there. Several cores draw the list since then, and now all of them are in time.
+Every square is one picture of the screen. The fifth way to scroll is the hard one: the scroller flies through all 60,000 mails, and every row is new in every picture. On 23 December, 56 of 360 came late there. Several cores draw the list since then, and now one comes late. Version 0.1.1 missed none in the same trial.
 
 ### Timed, rebuilt, timed again
 
@@ -190,14 +190,14 @@ Every square is one picture of the screen. The fifth way to scroll is the hard o
   <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/images/versions-narrow-dark.svg">
   <source media="(max-width: 600px)" srcset="docs/images/versions-narrow-light.svg">
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/versions-dark.svg">
-  <img src="docs/images/versions-light.svg" width="896" alt="Eight figures before and after each rebuild. Memory after 60 mails from 84 to 63 to 57 to 62 to 60 MB. The most memory at once from 143 to 75 to 85 to 89 to 89 MB. A click to the next mail from 19.3 to 15.6 to 16.2 ms. Start from 277 to 239 to 258 to 270 ms. The middle search from 1.33 to 2.07 to 0.04 ms. The slowest 5 % of searches from 20.5 to 4.86 to 1.06 ms. Building the index from 40.7 to 17.4 to 13.3 s. The index on disk from 91 to 54.1 to 59.1 MB.">
+  <img src="docs/images/versions-light.svg" width="896" alt="Eight figures before and after each rebuild. Memory after 60 mails from 84 to 63 to 57 to 62 to 60 to 66 MB. The most memory at once from 143 to 75 to 85 to 89 to 89 to 99 MB. A click to the next mail from 19.3 to 15.6 to 16.2 to 17.1 ms. Start from 277 to 239 to 258 to 270 to 252 ms. The middle search from 1.33 to 2.07 to 0.04 to 0.05 ms. The slowest 5 % of searches from 20.5 to 4.86 to 1.06 to 1.07 ms. Building the index from 40.7 to 17.4 to 13.3 to 2.3 s. The index on disk from 91 to 54.1 to 59.1 to 50 MB.">
 </picture>
 
-Not every line goes down each time. Version 0.1.1 does more than the app of 23 December, and two figures are higher than that day: 3 MB more after 60 mails, and 0.03 s more to the first picture. We are looking for the cause.
+Not every line goes down each time. Version 0.1.2 starts 0.02 s sooner than 0.1.1 and opens a folder in 11.3 ms, after 14.6. But it takes 66 MB after 60 mails, after 60. That is memory it has let go of and that macOS has not got back yet, and we are working on it.
 
-In its last step the index grew by 5 MB, and its middle search became 50 times as fast. The first four come from the Mac, the others from the index on our server.
+In its last step the index lost 9 MB and is built in 2.3 seconds instead of 13.3, because eight threads now share the work. Its middle search went from 0.04 to 0.05 ms, which is within what one run differs from the next. The first four come from the Mac, the others from the index on our server.
 
-Version 0.1.1 measured itself on 24 December 2026, with the look of macOS 27, in a window of 1728 x 1084 points, without a connection to Gmail. [How they were taken](docs/benchmarks.md#on-a-mac)
+These are the figures of version 0.1.2, which measured itself on 24 December 2026 and is not out yet. The download is version 0.1.1, and the report has its figures beside these. Both ran with the look of macOS 27, in a window of 1728 x 1084 points, without a connection to Gmail. [How they were taken](docs/benchmarks.md#on-a-mac)
 
 ## The engine in your mail app
 
@@ -267,10 +267,10 @@ Half-typed words are the hard part: "s" fits tens of thousands of words. Our ind
   <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/images/race-search-narrow-dark.svg">
   <source media="(max-width: 600px)" srcset="docs/images/race-search-narrow-light.svg">
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/race-search-dark.svg">
-  <img src="docs/images/race-search-light.svg" width="896" alt="Our word index against Tantivy, FTS5 and Xapian: 0.04 ms per key in the median, 1.06 ms for the slowest 5 %, 59.1 MB on disk, built in 13.3 s">
+  <img src="docs/images/race-search-light.svg" width="896" alt="Our word index against Tantivy, FTS5 and Xapian: 0.05 ms per key in the median, 1.07 ms for the slowest 5 %, 50 MB on disk, built in 2.3 s">
 </picture>
 
-SQLite's FTS5 is what Mailspring, Geary, Godwit, Nimbra, Flectar Mail and Hyperbox search with. KMail uses Xapian. "FTS5, newest 50" may stop after 50 mails, and all others find every mail. The first picture says 500 times: that is FTS5 with prefix lists, finding every mail. Our median was 2.07 ms before [three changes](docs/benchmarks.md#from-207-to-004-ms).
+SQLite's FTS5 is what Mailspring, Geary, Godwit, Nimbra, Flectar Mail and Hyperbox search with. KMail uses Xapian. "FTS5, newest 50" may stop after 50 mails, and all others find every mail. The first picture says 500 times: that is FTS5 with prefix lists, finding every mail. Our median was 2.07 ms before [these changes](docs/benchmarks.md#from-207-to-005-ms).
 
 ## An inbox is one pass through memory
 
@@ -278,7 +278,7 @@ SQLite's FTS5 is what Mailspring, Geary, Godwit, Nimbra, Flectar Mail and Hyperb
   <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/images/race-lists-narrow-dark.svg">
   <source media="(max-width: 600px)" srcset="docs/images/race-lists-narrow-light.svg">
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/race-lists-dark.svg">
-  <img src="docs/images/race-lists-light.svg" width="896" alt="Listing 63,251 conversations: Mailwoot 5.97 ms, SQLite 90.58 ms. Counting unread mail in 21 accounts: 2.74 ms against 53.93 ms">
+  <img src="docs/images/race-lists-light.svg" width="896" alt="Listing 63,251 conversations: Mailwoot 3.45 ms, SQLite 99.76 ms. Counting unread mail in 21 accounts: 1.89 ms against 56.88 ms">
 </picture>
 
 A list needs a date, an account, a folder and a few marks. We keep just those side by side in one file. Accounts, drafts and labels stay in SQLite, where they are safe.
@@ -354,9 +354,9 @@ Every change here is judged by a figure, so it is easy to see whether yours is a
 
 | Number | Now | Where | A way in |
 | --- | --- | --- | --- |
-| Building the word index | 13.3 s for 230,000 mails | [`words.rs`](engine/src/words.rs) | Join its files on several cores |
-| Going to another folder | 14.6 ms until its rows are drawn | [`sidebar.rs`](mac/src/sidebar.rs) | Draw only the lines that changed |
-| Memory of the list index | 6.6 MB for 100,000 mails | [`index.rs`](engine/src/index.rs) | Read it straight from the file |
+| Memory after 60 mails | 66 MB | [`pictures.rs`](mac/src/pictures.rs) | Find out who keeps the ten blocks of 624 KB that `heap` shows after the last mail |
+| The most memory at once | 99 MB while 60 mails are read | [`tiles.rs`](mac/src/tiles.rs) | Every core that draws has a canvas of its own. Try smaller bands |
+| Memory of the list index | 4.9 MB for 100,000 mails, 6.6 before | [`index.rs`](engine/src/index.rs) | Read it straight from the file |
 | Mails we hand to WebKit | right-to-left text, and CSS such as `filter` and `mask` | [`page`](engine/src/page) | Order the words of a line in both directions |
 
 You need no Mac for most of this. The engine, its tests and all races run on Linux too, and one command takes you from a clone to green tests. [CONTRIBUTING.md](CONTRIBUTING.md) shows how to start, and the [good first issues](https://github.com/blackshrub/mailwoot/labels/good%20first%20issue) each name the file, the way in and the test that proves it. Questions and ideas go to [Discussions](https://github.com/blackshrub/mailwoot/discussions).
