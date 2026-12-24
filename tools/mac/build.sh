@@ -6,6 +6,8 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 kit=${MAC_KIT:-/scratch/work/mail_app-macbuild}
 out=${MAIL_OUT:-/scratch/work/mail_app-out}
 bin=$kit/rustup/toolchains/stable-x86_64-unknown-linux-gnu
+# The folder goes when nobody has built for a day, and the box can only show what is there.
+mkdir -p "$kit/target"
 python3 -I "$root/tools/mac/stubs.py" "$kit/stub"
 # Other stubs mean another link, which cargo does not know.
 [ "$kit/target/aarch64-apple-darwin/ship/email" -nt "$root/tools/mac/stubs.py" ] || rm -f "$kit"/target/aarch64-apple-darwin/ship/deps/email-*
