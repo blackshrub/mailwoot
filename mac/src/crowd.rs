@@ -33,6 +33,8 @@ pub struct Placed {
     labels: Vec<f64>,
 }
 
+/// The corners of the card with all of them.
+pub const ROUND: f64 = 12.0;
 const LABEL: f64 = 74.0;
 const TOKEN: f64 = 24.0;
 const INSET: f64 = 14.0;
@@ -101,7 +103,7 @@ impl Crowd {
     /// `first` is the number that the first of the people has among everything that can be pressed.
     pub fn draw(&self, pen: &Pen, t: &Theme, placed: &Placed, touch: &Touch, first: usize, dirty: CGRect) {
         let (area, seen) = (placed.area, |y: f64| y < dirty.origin.y + dirty.size.height && y + TOKEN > dirty.origin.y);
-        pen.round(area, 12.0, &t.band);
+        pen.round(area, ROUND, &t.band);
         let words = self.rows.iter().map(|row| row.0).chain(["Date"]);
         for (label, y) in words.zip(&placed.labels) {
             pen.text(&t.note, &t.grey, label, area.origin.x + INSET, *y, TOKEN, LABEL - 10.0);

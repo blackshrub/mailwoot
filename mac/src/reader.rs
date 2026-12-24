@@ -312,9 +312,7 @@ impl Reader {
         let Some((page, folded)) = self.paper.page(mail).and_then(|page| Some((page.clone(), page.scene.older?))) else { return };
         self.pages.turn(mail, folded);
         self.ask(mail, self.pictures.sizes(mail, &page.scene.pictures));
-        if self.collect(Some((mail, PATIENCE))) {
-            fade(&self.paper);
-        }
+        self.collect(Some((mail, PATIENCE)));
         self.paper.place(false);
         self.settle();
     }
@@ -446,15 +444,20 @@ impl Reader {
     /// The open conversation may have other labels now, or an answer that came or was sent.
     pub fn relabel(&self) {
         let Some(mail) = self.open.get() else { return };
-        let mut other = false;
+        let (mut other, asked) = (false, self.paper.asks_who());
         crate::with_mails(|mails| {
             let talk = mails.talk(mail, self.all.get());
             other = !talk.mails.is_empty() && !self.paper.has(&talk);
             if other { self.paper.renew(talk) } else { self.paper.relabel(talk.tags) }
         });
-        if other {
-            fade(&self.paper);
-            self.bring(false);
+        match asked {
+            // Who was in Cc is known now, so the open card gets another height.
+            Some(fold) if other => self.paper.unfold(fold, || self.bring(false)),
+            _ if other => {
+                fade(&self.paper);
+                self.bring(false);
+            }
+            _ => {}
         }
     }
 

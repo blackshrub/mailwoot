@@ -8,6 +8,7 @@ use objc2::{AnyThread, Message, class, msg_send};
 use objc2_app_kit::{NSAnimatablePropertyContainer, NSAnimationContext, NSTrackingArea, NSTrackingAreaOptions as Track, NSView, NSWorkspace};
 use objc2_core_foundation::{CGPoint, CGRect};
 use objc2_foundation::{NSNumber, NSPoint, NSRect, NSString};
+use objc2_quartz_core::CALayer;
 
 use crate::draw::{Pen, Theme};
 
@@ -68,8 +69,21 @@ pub fn at_once(view: &NSView) {
     view.setNeedsDisplay(true);
 }
 
+thread_local! {
+    static HELD: Cell<isize> = const { Cell::new(0) };
+}
+
+/// While something moves in a view, nothing blends: two pictures of a moving line over each other are hard on the eyes. `by` counts up when a
+/// motion begins and down when it ends.
+pub fn hold_blends(by: isize) {
+    HELD.set(HELD.get() + by);
+}
+
 /// Draws the view again and blends from the old picture into the new one.
 pub fn fade(view: &NSView) {
+    if HELD.get() > 0 {
+        return at_once(view);
+    }
     // SAFETY: the types are the ones in Apple's documentation, and a view without a layer gives null, which takes any message.
     unsafe {
         let layer: *mut AnyObject = msg_send![view, layer];
@@ -98,6 +112,18 @@ fn way(class: &AnyClass, path: &str, by: f64) -> Retained<AnyObject> {
         let () = msg_send![&way, setToValue: &*NSNumber::new_f64(0.0)];
         let () = msg_send![&way, setAdditive: true];
         way
+    }
+}
+
+/// Lets a layer come from `by` beside its place to the place itself. A second time breaks off the first one.
+pub fn drift(layer: &CALayer, path: &str, by: f64, seconds: f64) {
+    let way = way(class!(CABasicAnimation), path, by);
+    // SAFETY: as in `way`.
+    unsafe {
+        let () = msg_send![&way, setDuration: seconds];
+        let curve: Retained<AnyObject> = msg_send![class!(CAMediaTimingFunction), functionWithName: &*NSString::from_str("easeOut")];
+        let () = msg_send![&way, setTimingFunction: &*curve];
+        let () = msg_send![layer, addAnimation: &*way, forKey: &*NSString::from_str(path)];
     }
 }
 

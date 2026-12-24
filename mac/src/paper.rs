@@ -19,6 +19,7 @@ use crate::deed::{self, Deed};
 use crate::draw::{Color, Font, Pen, Theme, rect, rgb, themed};
 use crate::faces;
 use crate::files::{self, Stage, Want};
+use crate::fold::{Block, Drawer, Fold, Look};
 use crate::icons::of_file;
 use crate::moving;
 use crate::mails::{INBOX_TAG, Leaving, Letter, Meeting, Missing, Tags, Talk, Warning};
@@ -26,7 +27,7 @@ use crate::pages::Page;
 use crate::reader;
 use crate::scenes::{self, Spot};
 use crate::tiles::{self, Painter};
-use crate::touch::{Touch, fade, is_still};
+use crate::touch::{Touch, at_once, fade, is_still};
 use crate::web::Web;
 
 /// What a mail without any rules of its own looks like.
@@ -402,6 +403,9 @@ pub struct State {
     ahead: Cell<bool>,
     /// The text of an old mail takes long enough to say so.
     slow: Cell<bool>,
+    /// What opens or closes right now. Meanwhile the line that was pressed stays under the pointer.
+    drawer: Drawer,
+    steady: Cell<bool>,
 }
 
 /// The words of the button for a sender who only looks like a false one.
@@ -453,11 +457,7 @@ define_class!(
         /// What is on the screen comes first. The rest follows in a moment, unless this one is old again by then.
         #[unsafe(method(updateLayer))]
         fn update_layer(&self) {
-            self.cover(0.0, true);
-            if !self.ivars().ahead.replace(true) {
-                let soon = dispatch2::DispatchTime::try_from(std::time::Duration::from_millis(100)).unwrap_or(dispatch2::DispatchTime::NOW);
-                let _ = dispatch2::DispatchQueue::main().after(soon, || reader::all().iter().for_each(|reader| reader.ahead()));
-            }
+            self.show_all();
         }
 
         #[unsafe(method(scrolled:))]
@@ -895,6 +895,79 @@ impl Paper {
         state.moving.replace(now);
     }
 
+    fn show_all(&self) {
+        self.cover(0.0, true);
+        if !self.ivars().ahead.replace(true) {
+            let soon = dispatch2::DispatchTime::try_from(std::time::Duration::from_millis(100)).unwrap_or(dispatch2::DispatchTime::NOW);
+            let _ = dispatch2::DispatchQueue::main().after(soon, || reader::all().iter().for_each(|reader| reader.ahead()));
+        }
+    }
+
+    /// Where stands what a press opens or closes.
+    fn block(&self, fold: Fold) -> Option<Block> {
+        let parts = self.ivars().parts.borrow();
+        Some(match fold {
+            Fold::Crowd(at) => parts.get(at).map(|part| Block { top: part.top + HEAD, high: part.crowd, gap: 16.0 })?,
+            Fold::Files(at) => parts.get(at).map(|part| Block { top: part.text_top() - part.files, high: part.files, gap: 24.0 })?,
+            Fold::Mail(at) => parts.get(at).map(|part| Block { top: part.top, high: if part.open { part.high + 30.0 } else { STEP }, gap: STEP - 40.0 })?,
+            // From the second mail to the last closed one, which always stands there itself.
+            Fold::Others => {
+                let last = parts.iter().take_while(|part| !part.open).last().filter(|_| parts.len() > 2)?;
+                Block { top: parts[1].top, high: last.top - parts[1].top, gap: STEP - 40.0 }
+            }
+            // A web view has no picture of the text that could move. The button goes along with what stands under it.
+            Fold::Older(mail) => {
+                let part = parts.iter().find(|part| part.letter.id == mail).filter(|part| part.open)?;
+                let page = part.page.as_ref().filter(|page| !page.scene.unsure)?;
+                Block { top: part.text_top(), high: f64::from(page.scene.height), gap: 0.0 }
+            }
+        })
+    }
+
+    /// Carries out what opens or closes something, and lets it come out from under its line while the rest of the mail makes room.
+    pub fn unfold(&self, fold: Fold, change: impl FnOnce()) {
+        let (state, wide) = (self.ivars(), self.frame().size.width);
+        let sides = if matches!(fold, Fold::Crowd(_)) { (SIDE, wide - SIDE) } else { (0.0, wide) };
+        let seen = self.visibleRect();
+        let block = self.block(fold).filter(|block| block.top < seen.origin.y + seen.size.height && block.top + block.high >= seen.origin.y);
+        let was = block.filter(|_| !is_still()).map(|block| state.drawer.before(self, fold, block, sides));
+        // Where it stands beyond the window, the person reads something else, and that is what stays in its place.
+        state.steady.set(block.is_some());
+        change();
+        state.steady.set(false);
+        at_once(self);
+        let Some((was, now)) = was.zip(self.block(fold)) else { return };
+        // The new picture is needed now, so the next frame does not have to draw it again.
+        self.show_all();
+        self.setNeedsDisplay(false);
+        let arrow = state.press.borrow().iter().find(|(_, press)| matches!(fold, Fold::Crowd(at) if *press == Press::To(at))).map(|(area, _)| {
+            rect(area.origin.x + area.size.width - ARROW + 1.0, area.origin.y + 5.0, 12.0, 12.0)
+        });
+        themed(|t| {
+            let (round, color) = if matches!(fold, Fold::Crowd(_)) { (crowd::ROUND, &t.band) } else { (0.0, &t.white) };
+            state.drawer.go(self, was, now, &Look { sides, round, color, ground: &t.white, arrow });
+        });
+    }
+
+    /// The card with everybody in a mail is open, and it is not known yet who of them was in Cc.
+    pub fn asks_who(&self) -> Option<Fold> {
+        self.ivars().parts.borrow().iter().position(|part| part.open && part.wide && !part.letter.crowd.known).map(Fold::Crowd)
+    }
+
+    /// What opens or closes is at its end at once.
+    pub fn arrive(&self) {
+        self.ivars().drawer.stop();
+    }
+
+    pub fn halt(&self) {
+        self.ivars().drawer.halt();
+    }
+
+    /// For trials: how many times something has opened or closed with a motion.
+    pub fn drawn_out(&self) -> usize {
+        self.ivars().drawer.count()
+    }
+
     fn cover(&self, more: f64, again: bool) -> NSRect {
         let seen = self.visibleRect();
         let more = seen.size.height * more;
@@ -1108,7 +1181,7 @@ impl Paper {
         let state = self.ivars();
         let wide = self.frame().size.width;
         let seen = self.visibleRect();
-        let anchor = self.anchor(seen.origin.y);
+        let anchor = self.anchor(seen.origin.y).filter(|_| !state.steady.get());
         let mut press = vec![];
         let mut last_top = 0.0;
         let mut y = TOP;
@@ -1227,6 +1300,10 @@ impl Paper {
             }
         }
         state.press.replace(press);
+        // Another mail, or something else in this one, has another place for what is still on its way.
+        if start || state.drawer.going().is_some_and(|(fold, block)| self.block(fold) != Some(block)) {
+            state.drawer.stop();
+        }
         self.look_up();
         // SAFETY: the view is inside its scroll view for as long as the program runs.
         let window = self.enclosingScrollView().map_or(0.0, |scroll| crate::panes::seen(&scroll).height);
@@ -1446,21 +1523,19 @@ impl Paper {
     fn act(&self, press: Press, event: &NSEvent) {
         let state = self.ivars();
         match press {
-            Press::Toggle(at) => {
+            Press::Toggle(at) => self.unfold(Fold::Mail(at), || {
                 {
                     let mut parts = state.parts.borrow_mut();
                     parts[at].open = !parts[at].open;
                 }
                 state.folded.set(state.folded.get() && state.parts.borrow().iter().take_while(|part| !part.open).count() > 3);
                 state.chosen.set(None);
-                fade(self);
                 reader::of(self, |reader| reader.fill());
-            }
-            Press::More => {
+            }),
+            Press::More => self.unfold(Fold::Others, || {
                 state.folded.set(false);
-                fade(self);
                 self.place(false);
-            }
+            }),
             Press::All => {
                 if let Some(mail) = state.mail.get() {
                     fade(self);
@@ -1476,14 +1551,13 @@ impl Paper {
                 fade(self);
                 reader::of(self, |reader| reader.fetch_again());
             }
-            Press::Files(at) => {
+            Press::Files(at) => self.unfold(Fold::Files(at), || {
                 {
                     let mut parts = state.parts.borrow_mut();
                     parts[at].every = !parts[at].every;
                 }
-                fade(self);
                 self.place(false);
-            }
+            }),
             Press::To(at) => {
                 let unknown = {
                     let mut parts = state.parts.borrow_mut();
@@ -1491,8 +1565,7 @@ impl Paper {
                     part.wide = !part.wide;
                     Some(part.letter.id).filter(|_| part.wide && !part.letter.crowd.known)
                 };
-                fade(self);
-                self.place(false);
+                self.unfold(Fold::Crowd(at), || self.place(false));
                 if let Some(mail) = unknown {
                     crate::with_mails(|mails| mails.tell_apart(mail, || reader::all().iter().for_each(|reader| reader.relabel())));
                 }
@@ -1515,10 +1588,10 @@ impl Paper {
                 code.iter().for_each(|code| copy_code(code));
             }
             Press::Answer(mail, said) => deed::answer(mail, said),
-            Press::Older(mail) => {
+            Press::Older(mail) => self.unfold(Fold::Older(mail), || {
                 state.parts.borrow_mut().iter_mut().filter(|part| part.letter.id == mail).for_each(|part| part.web = None);
                 reader::of(self, |reader| reader.turn_older(mail));
-            }
+            }),
             Press::Counted(_) => crate::toast::show("Mailwoot did not load a hidden picture in this message. Senders use them to see when you open their mail.", None, 8.0),
             Press::Unremind(mail) => deed::act(&[mail], engine::changes::Action::Unremind),
             Press::Leave(mail) => deed::run(Deed::Leave, &[mail]),

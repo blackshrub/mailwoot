@@ -11,7 +11,7 @@ use engine::runs::{Run, split};
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2_app_kit::NSView;
-use objc2_core_foundation::{CFDictionary, CFNumber, CFRetained, CGAffineTransform, CGRect, CGSize};
+use objc2_core_foundation::{CFDictionary, CFNumber, CFRetained, CGAffineTransform, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{CGBitmapContextCreate, CGColorSpace, CGContext, CGImageAlphaInfo, kCGColorSpaceSRGB};
 use objc2_foundation::NSString;
 use objc2_io_surface::{
@@ -312,6 +312,30 @@ fn hang(layer: &CALayer, band: &Band, top: f64, wide: f64, scale: f64) {
         let (x, y) = (run.from as f64 / scale, top + run.top as f64 / scale);
         add(&one, rect(x, y, (run.till - run.from) as f64 / scale, (run.bottom - run.top) as f64 / scale), -1.0);
     }
+}
+
+/// A picture of what stands in `area` of a view now. It stays as it is when the view draws itself again.
+pub fn still(view: &NSView, area: CGRect) -> Retained<CALayer> {
+    let still = CALayer::new();
+    still.setAnchorPoint(CGPoint::new(0.0, 0.0));
+    still.setFrame(area);
+    still.setMasksToBounds(true);
+    let (top, end) = (area.origin.y, area.origin.y + area.size.height);
+    for (_, one) in view.layer().map(|layer| bands(&layer)).unwrap_or_default() {
+        let place = one.frame();
+        if place.origin.y >= end || place.origin.y + place.size.height <= top {
+            continue;
+        }
+        let copy = CALayer::new();
+        copy.setFrame(rect(place.origin.x - area.origin.x, place.origin.y - top, place.size.width, place.size.height));
+        // SAFETY: the picture is one that a layer has already, and nobody writes into it any more.
+        unsafe { copy.setContents(one.contents().as_deref()) };
+        copy.setBackgroundColor(one.backgroundColor().as_deref());
+        copy.setOpaque(one.isOpaque());
+        copy.setZPosition(one.zPosition());
+        still.addSublayer(&copy);
+    }
+    still
 }
 
 /// Lets go of all of it. The view draws itself again when it is told to.

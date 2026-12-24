@@ -229,6 +229,13 @@ fn people() -> (usize, bool) {
     shown
 }
 
+/// Whether something in the open mail came out or went back like a drawer, at least so many times. Under Reduce Motion nothing does.
+fn drawn_out(least: usize) -> bool {
+    let mut count = 0;
+    reader::with_front(|reader| count = reader.paper.drawn_out());
+    count >= least || crate::touch::is_still()
+}
+
 /// The button that shows all files of the open mail.
 fn more_files() -> Option<NSPoint> {
     let mut at = None;
@@ -394,7 +401,7 @@ fn logos() {
     crate::faced(&|_| true);
 }
 
-const STEPS: [Step; 153] = [
+const STEPS: [Step; 155] = [
     ("start", || (), Here(|| { let mut any = false; with_window(|w| any = w.list.len() > 10); any }), Main),
     ("logos beside those who have one", logos, Here(|| crate::faces::face("harbor.goods@post.example", true).is_some() && crate::faces::face("harbor.goods@post.example", false).is_none()), Main),
     ("each row says how its mail begins", || (), Here(|| { let mut all = false; with_window(|w| { let rows = w.list.beginnings(); all = rows.len() > 3 && rows.iter().all(|row| !row.is_empty()); }); all }), Main),
@@ -460,11 +467,12 @@ const STEPS: [Step; 153] = [
     ("two mails with a logo", || { with_window(|w| w.header.search("delivery note ready")); std::thread::spawn(|| [2, 1].into_iter().for_each(|row| { std::thread::sleep(Duration::from_millis(500)); there(move || click(row, Held::empty())); })); }, Here(|| { let mut open = false; reader::with_front(|reader| open = reader.paper.title().starts_with("Delivery note 2")); open }), Nothing),
     // The logo of the mail before it has to be seen first.
     ("the logo of somebody else", || _ = std::thread::spawn(|| { std::thread::sleep(Duration::from_millis(800)); there(|| click(0, Held::empty())); }), Here(|| { let mut warns = false; reader::with_front(|reader| warns = reader.paper.warns()); warns }), Main),
-    ("everybody in the mail", || { first_of("front door"); crate::later(1_500, || tap_all(spot(|press| matches!(press, Press::To(_))))); }, Here(|| people() == (15, true)), Main),
-    ("one line of names again", || tap_all(spot(|press| matches!(press, Press::To(_)))), Here(|| people().0 == 0), Nothing),
+    ("everybody in the mail comes out", || { first_of("front door"); crate::later(1_500, || { crate::fold::hold(Some(0.06)); tap_all(spot(|press| matches!(press, Press::To(_)))); }); }, Here(|| people() == (15, true) && drawn_out(1)), Main),
+    ("everybody in the mail", || { crate::fold::hold(None); reader::with_front(|reader| reader.paper.arrive()); }, Here(|| people() == (15, true)), Main),
+    ("one line of names again", || tap_all(spot(|press| matches!(press, Press::To(_)))), Here(|| people().0 == 0 && drawn_out(2)), Nothing),
     ("the older mail is left out", || first_of("front door"), Here(|| folds() == (Some(true), 1)), Main),
-    ("the older mail is there", || tap_all(spot(|press| matches!(press, Press::Older(_)))), Here(|| folds().0 == Some(false)), Main),
-    ("the older mail is left out again", || tap_all(spot(|press| matches!(press, Press::Older(_)))), Here(|| folds().0 == Some(true)), Nothing),
+    ("the older mail is there", || tap_all(spot(|press| matches!(press, Press::Older(_)))), Here(|| folds().0 == Some(false) && drawn_out(3)), Main),
+    ("the older mail is left out again", || tap_all(spot(|press| matches!(press, Press::Older(_)))), Here(|| folds().0 == Some(true) && drawn_out(4)), Nothing),
     ("what the crossed-out eye means", || tap_all(spot(|press| matches!(press, Press::Counted(_)))), Here(|| spot(|press| matches!(press, Press::Counted(_))).is_some()), Main),
     ("no notifications from a sender", || crate::deed::mute("olaf@painters.example"), Here(|| settings::with(|settings| settings.muted == ["olaf@painters.example"])), Main),
     ("the muted senders", || prefs::open(Tab::Notifications, None), Here(|| other()), Front),
@@ -473,10 +481,12 @@ const STEPS: [Step; 153] = [
     ("copy the code", || tap_all(code()), Here(|| copied() == "482913"), Main),
     ("files over the text", || first_of("winter menu"), Here(|| (1..14).contains(&files()) && more_files().is_some()), Main),
     ("photos on their cards", || (), Here(|| (1..14).contains(&photos())), Main),
-    ("all of the files", || tap_all(more_files()), Here(|| files() == 14), Main),
+    ("all of the files", || tap_all(more_files()), Here(|| files() == 14 && drawn_out(5)), Main),
     ("a card in the list", || with_window(|w| tap_all(w.list.first_card(0))), Here(|| crate::files::looks() && is_here()), Main),
     ("the preview closed", crate::files::stop_looking, Here(|| !crate::files::looks()), Nothing),
     ("an answer to everybody", || press("Reply All"), Here(other), Front),
+    // SAFETY: `goToBcc:` takes any sender or none.
+    ("a line for Bcc", || _ = unsafe { app().sendAction_to_from(sel!(goToBcc:), None, None) }, Here(|| composer::heads()[2]), Front),
     ("the original message", || older(), Here(|| older_says("Edit Original Message")), Front),
     ("it becomes text", || older(), Here(|| composer::in_front().0.contains("wrote:") && composer::original().is_none()), Front),
     // SAFETY: `undo:` takes any sender or none.

@@ -13,6 +13,7 @@ mod editor;
 mod faces;
 mod files;
 mod find;
+mod fold;
 mod forms;
 mod glass;
 mod header;

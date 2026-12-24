@@ -35,6 +35,7 @@ use crate::draw::{Pen, rect, themed};
 use crate::editor::{Editor, Format, Given, hex};
 use crate::pages::Page;
 use crate::paper::BASE;
+use crate::touch::{drift, is_still};
 use crate::{pictures, scenes, settings, with_mails, with_window};
 
 /// What to begin with.
@@ -122,8 +123,7 @@ pub struct Sheet {
     signed: RefCell<String>,
     /// The text of a draft until its pictures are here.
     typed: RefCell<Option<String>>,
-    /// The lines of the head: what stands before each, and where it begins and ends.
-    lines: RefCell<Vec<(&'static str, f64, f64)>>,
+    heads: [Retained<Head>; HEADS.len()],
     /// When it goes out, once the person has sent it, in milliseconds since 1970.
     leaves: Cell<i64>,
     /// When it leaves, for one that was scheduled.
@@ -223,6 +223,42 @@ fn later(wait: Duration, then: impl Fn() + 'static) {
     });
 }
 
+/// What stands before each line of the head. The last one is the bar for the looks of the text.
+const HEADS: [&str; 6] = ["To:", "Cc:", "Bcc:", "From:", "", ""];
+const BAR: usize = HEADS.len() - 1;
+
+define_class!(
+    // SAFETY: NSView may be subclassed, and only methods meant for it are overridden.
+    #[unsafe(super(NSView))]
+    #[name = "EmailHead"]
+    #[ivars = usize]
+    /// The ground of one line of the head, by its number in `HEADS`: what stands before it, and the thin line at its end. It hides what lies
+    /// behind it, so that a line can come out from under the one above.
+    struct Head;
+
+    impl Head {
+        #[unsafe(method(isFlipped))]
+        fn is_flipped(&self) -> bool {
+            true
+        }
+
+        #[unsafe(method(drawRect:))]
+        fn draw_rect(&self, _dirty: NSRect) {
+            let (Some(pen), size, n) = (Pen::current(), self.bounds().size, *self.ivars()) else { return };
+            themed(|t| {
+                pen.fill(self.bounds(), &t.white);
+                pen.text(&t.side, &t.grey, HEADS[n], SIDE, 0.0, ROW, 60.0);
+                pen.fill(rect(SIDE, size.height - 1.0, size.width - 2.0 * SIDE, 1.0), &t.line);
+                if n == BAR {
+                    for x in [220.0, 349.0, 414.0] {
+                        pen.fill(rect(x, 10.0, 1.0, 24.0), &t.line);
+                    }
+                }
+            });
+        }
+    }
+);
+
 define_class!(
     // SAFETY: NSView may be subclassed, and only methods meant for it are overridden.
     #[unsafe(super(NSView))]
@@ -238,8 +274,8 @@ define_class!(
 
         #[unsafe(method(drawRect:))]
         fn draw_rect(&self, _dirty: NSRect) {
-            if let (Some(pen), Some(sheet)) = (Pen::current(), self.sheet()) {
-                sheet.paint(&pen, self.bounds());
+            if let Some(pen) = Pen::current() {
+                themed(|t| pen.fill(self.bounds(), &t.white));
             }
         }
 
@@ -590,6 +626,12 @@ impl Sheet {
         let desk: Retained<Desk> = unsafe { msg_send![super(Desk::alloc(mtm).set_ivars(RefCell::new(Weak::new()))), initWithFrame: rect(0.0, 0.0, wide, 200.0)] };
         ground.setWantsLayer(true);
         window.setContentView(Some(&ground));
+        let heads = std::array::from_fn(|n| {
+            // SAFETY: the usual way to make a view.
+            let head: Retained<Head> = unsafe { msg_send![super(Head::alloc(mtm).set_ivars(n)), initWithFrame: rect(0.0, 0.0, wide, ROW)] };
+            ground.addSubview(&head);
+            head
+        });
 
         let usual = NSFont::systemFontOfSize(14.0);
         let bare = |field: &NSTextField| {
@@ -652,7 +694,7 @@ impl Sheet {
             mtm, window, fields, from, subject, scroll, desk, text, buttons: OnceCell::new(), bar: OnceCell::new(), shown: Cell::new([true, true, false]), accounts, account: Cell::new(0),
             marker: RefCell::default(), thread: Cell::new(None), origin: RefCell::default(), old: Cell::new(false), files: RefCell::default(), quote: RefCell::default(),
             folded: Cell::new(false), lifted: RefCell::default(), pages: RefCell::default(), original: OnceCell::new(), quoted: Cell::new(0), people: OnceCell::new(), version: Cell::new(0), saved: Cell::new(0), written: Cell::new(false), written_here: Cell::new(false),
-            waiting: Cell::new(0), due: Cell::new(None), away: Cell::new(false), signed: RefCell::default(), typed: RefCell::default(), lines: RefCell::default(), leaves: Cell::new(0), later: Cell::new(None), remind: Cell::new(0), drafting: RefCell::default(),
+            waiting: Cell::new(0), due: Cell::new(None), away: Cell::new(false), signed: RefCell::default(), typed: RefCell::default(), heads, leaves: Cell::new(0), later: Cell::new(None), remind: Cell::new(0), drafting: RefCell::default(),
         });
         *ground.ivars().borrow_mut() = Rc::downgrade(&this);
         *this.desk.ivars().borrow_mut() = Rc::downgrade(&this);
@@ -1090,9 +1132,13 @@ impl Sheet {
         let (wide, high) = (ground.bounds().size.width, ground.bounds().size.height);
         let shown = self.shown.get();
         let mut y = 0.0;
-        let mut lines = vec![];
+        let head = |n: usize, top: f64, high: f64| {
+            self.heads[n].setFrame(rect(0.0, top, wide, high));
+            self.heads[n].setNeedsDisplay(true);
+        };
         for (n, field) in self.fields.iter().enumerate() {
             field.setHidden(!shown[n]);
+            self.heads[n].setHidden(!shown[n]);
             if !shown[n] {
                 continue;
             }
@@ -1101,7 +1147,7 @@ impl Sheet {
             let needs = field.cell().map_or(22.0, |cell| cell.cellSizeForBounds(rect(0.0, 0.0, room, 1000.0)).height).clamp(16.0, 96.0);
             let row = (needs + 22.0).max(ROW);
             field.setFrame(rect(TEXT - INSIDE, y + (row - needs) / 2.0, room + INSIDE, needs));
-            lines.push((["To:", "Cc:", "Bcc:"][n], y, y + row));
+            head(n, y, row);
             if n == TO {
                 b.cc.setFrame(rect(wide - 104.0, y + 8.0, 40.0, 28.0));
                 b.bcc.setFrame(rect(wide - 60.0, y + 8.0, 44.0, 28.0));
@@ -1114,10 +1160,10 @@ impl Sheet {
         let needs = self.from.cell().map_or(180.0, |cell| cell.cellSize().width);
         self.from.setFrame(rect(TEXT - 8.0, y + 9.0, needs.min(wide - TEXT - 70.0), 26.0));
         b.signature.setFrameOrigin(NSPoint::new(wide - 56.0, y + 7.0));
-        lines.push(("From:", y, y + ROW));
+        head(BAR - 2, y, ROW);
         y += ROW;
         self.subject.setFrame(rect(SIDE - 2.0, y + 13.0, wide - 2.0 * SIDE, 20.0));
-        lines.push(("", y, y + ROW));
+        head(BAR - 1, y, ROW);
         y += ROW;
         let same = |a: &Retained<Button>, b: &Retained<Button>| Retained::as_ptr(a) == Retained::as_ptr(b);
         let fixed = [&b.cc, &b.bcc, &b.signature];
@@ -1127,8 +1173,8 @@ impl Sheet {
             // What does not fit in a narrow window is still in the menu bar.
             button.setHidden(frame.origin.x + frame.size.width > wide);
         }
+        head(BAR, y, ROW);
         y += ROW;
-        lines.push(("", y - ROW, y));
         // As many lines of cards as they need. Where they would leave no room to write, they stand closer.
         let files = b.files.borrow();
         let wides: Vec<f64> = files.iter().map(|(card, _)| themed(|t| t.preview.width(card.words().lines().next().unwrap_or("")).max(60.0) + 94.0).ceil()).collect();
@@ -1166,26 +1212,8 @@ impl Sheet {
             cross.setFrameOrigin(NSPoint::new(x + own - 28.0, top + (FILE - 24.0) / 2.0));
         }
         drop(files);
-        self.lines.replace(lines);
         self.fit();
         ground.setNeedsDisplay(true);
-    }
-
-    fn paint(&self, pen: &Pen, area: NSRect) {
-        let wide = area.size.width;
-        themed(|t| {
-            pen.fill(area, &t.white);
-            for (name, top, end) in self.lines.borrow().iter() {
-                pen.text(&t.side, &t.grey, name, SIDE, *top, ROW, 60.0);
-                pen.fill(rect(SIDE, end - 1.0, wide - 2.0 * SIDE, 1.0), &t.line);
-                if name.is_empty() && self.lines.borrow().last().is_some_and(|last| last.1 == *top) {
-                    // The parts of the bar for the looks of the text.
-                    for x in [220.0, 349.0, 414.0] {
-                        pen.fill(rect(x, top + 10.0, 1.0, 24.0), &t.line);
-                    }
-                }
-            }
-        });
     }
 
     /// The files that hang on the mail, without the pictures in its text: where each stands among all, its name and its size.
@@ -1732,9 +1760,18 @@ impl Sheet {
 
     fn go_to(&self, n: usize) {
         let mut shown = self.shown.get();
-        shown[n] = true;
-        self.shown.set(shown);
-        self.place();
+        if !std::mem::replace(&mut shown[n], true) {
+            self.shown.set(shown);
+            // The new line comes out from under the one above, and pushes everything below it down.
+            let stood: Vec<_> = self.window.contentView().iter().flat_map(|ground| ground.subviews().to_vec()).filter(|view| !view.isHidden()).map(|view| (view.frame().origin.y, view)).collect();
+            self.place();
+            for (was, view) in stood.into_iter().filter(|_| !is_still()) {
+                let by = was - view.frame().origin.y;
+                if by < -0.5 && let Some(layer) = view.layer() {
+                    drift(&layer, "position.y", by, crate::fold::OPEN);
+                }
+            }
+        }
         self.window.makeFirstResponder(Some(&self.fields[n]));
     }
 
@@ -1772,7 +1809,13 @@ pub fn in_front() -> (String, bool) {
     sheet.map_or_else(Default::default, |sheet| (sheet.text.string().to_string(), sheet.drafting.borrow().is_some()))
 }
 
+/// For the tour: which of To, Cc and Bcc the window in front has a line for.
+pub fn heads() -> [bool; 3] {
+    OPEN.with_borrow(|all| all.iter().find(|sheet| sheet.window.isKeyWindow()).map(|sheet| sheet.shown.get()).unwrap_or_default())
+}
+
 /// For the tour: puts files into the window in front, and tells how many of its cards show a photo.
+
 pub fn attach(paths: &[PathBuf]) {
     OPEN.with_borrow(|all| all.iter().find(|sheet| sheet.window.isKeyWindow()).cloned()).inspect(|sheet| sheet.attach(paths));
 }
