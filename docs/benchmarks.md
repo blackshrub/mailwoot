@@ -130,32 +130,33 @@ MacBook Pro with M4 Pro, macOS 27.2, 120 Hz, a window of 1728 x 1084 points, 60,
   <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="images/frames-narrow-dark.svg">
   <source media="(max-width: 600px)" srcset="images/frames-narrow-light.svg">
   <source media="(prefers-color-scheme: dark)" srcset="images/frames-dark.svg">
-  <img src="images/frames-light.svg" width="896" alt="Times on a Mac beside the pictures of a 120 Hz screen. From a key to the new list: 11.7 ms in the middle, 22.9 at worst. Another folder: 11.3 and 19.2. The next mail: 17.1 and 21.2. A mail far down the list: 15.2 and 19.1.">
+  <img src="images/frames-light.svg" width="896" alt="Times on a Mac beside the pictures of a 120 Hz screen. From a key to the new list: 12.4 ms in the middle, 24.6 at worst. Another folder: 11.9 and 20.9. The next mail: 14.3 and 21.0. A mail far down the list: 15.6 and 23.7.">
 </picture>
 
 | | Middle | Slowest 5 % | Worst | Version 0.1.1: middle, slowest 5 %, worst |
 | --- | --- | --- | --- | --- |
-| Click to the next mail, 29 times | 17.1 ms | 21.1 ms | 21.2 ms | 16.2, 18.8, 19.7 ms |
-| Click to a mail far away, 30 times | 15.2 ms | 18.4 ms | 19.1 ms | 18.3, 22.0, 30.7 ms |
-| A key in the search field to the new list | 11.7 ms | 15.0 ms | 22.9 ms | 11.8, 14.2, 25.4 ms |
-| Another folder or account | 11.3 ms | 17.0 ms | 19.2 ms | 14.6, 17.5, 26.4 ms |
-| Start to the first picture, 12 times | 252 ms | | 307 ms | 270 ms, worst 279 |
+| Click to the next mail, 29 times | 14.3 ms | 20.7 ms | 21.0 ms | 16.2, 18.8, 19.7 ms |
+| Click to a mail far away, 30 times | 15.6 ms | 20.2 ms | 23.7 ms | 18.3, 22.0, 30.7 ms |
+| A key in the search field to the new list | 12.4 ms | 15.9 ms | 24.6 ms | 11.8, 14.2, 25.4 ms |
+| Another folder or account | 11.9 ms | 20.2 ms | 20.9 ms | 14.6, 17.5, 26.4 ms |
+| Start to the first picture, 12 times | 247 ms | | 257 ms | 270 ms, worst 279 |
 
-**The clock changed.** Version 0.1.0 said 3.9 ms for a key and 9.8 ms for another folder. That clock stopped when the list was ready, before macOS had drawn its rows. Since version 0.1.1 it stops after the rows are drawn. Our engine takes 1.1 ms of a key and 0.4 ms of another folder, after 1.7 and 1.0 ms in version 0.1.1. The rest is drawing. The clock for a mail and for the start has always waited for the picture.
+**The clock changed.** Version 0.1.0 said 3.9 ms for a key and 9.8 ms for another folder. That clock stopped when the list was ready, before macOS had drawn its rows. Since version 0.1.1 it stops after the rows are drawn. Our engine takes 1.3 ms of a key and 0.4 ms of another folder, after 1.7 and 1.0 ms in version 0.1.1. The rest is drawing. The clock for a mail and for the start has always waited for the picture.
 
 <picture>
   <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="images/memory-narrow-dark.svg">
   <source media="(max-width: 600px)" srcset="images/memory-narrow-light.svg">
   <source media="(prefers-color-scheme: dark)" srcset="images/memory-dark.svg">
-  <img src="images/memory-light.svg" width="896" alt="Memory from the start on: 40 MB just started, 66 MB after 60 mails, 65 MB with the window covered, 21 MB with the window closed, 38 MB with the window open again. The most at any moment was 99 MB.">
+  <img src="images/memory-light.svg" width="896" alt="Memory from the start on: 39 MB just started, 61 MB after 60 mails, 46 MB with the window covered, 21 MB with the window closed, 38 MB with the window open again. The most at any moment was 89 MB.">
 </picture>
 
 | Memory | | Version 0.1.1 |
 | --- | --- | --- |
-| After the start | 40 MB | 41 MB |
-| After 60 mails were read | 66 MB | 60 MB |
-| The most it took at any moment | 99 MB | 89 MB |
-| The window covered or hidden | 65 MB | 59 MB |
+| After the start | 39 MB | 41 MB |
+| After 60 mails were read | 61 MB | 60 MB |
+| 5 seconds later | 59 MB | 59 MB |
+| The most it took at any moment | 89 MB | 89 MB |
+| The window covered or hidden | 46 MB | 59 MB |
 | Started again without a window, 3 seconds later | 21 MB | 22 MB |
 | The window made again after that | 38 MB | 40 MB |
 
@@ -163,22 +164,30 @@ MacBook Pro with M4 Pro, macOS 27.2, 120 Hz, a window of 1728 x 1084 points, 60,
   <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="images/scroll-narrow-dark.svg">
   <source media="(max-width: 600px)" srcset="images/scroll-narrow-light.svg">
   <source media="(prefers-color-scheme: dark)" srcset="images/scroll-dark.svg">
-  <img src="images/scroll-light.svg" width="896" alt="360 pictures for each way to scroll. One was missed at reading speed, one in a quick swipe, one in a hard fling and one with the scroller dragged through the whole list. None was missed through an open mail.">
+  <img src="images/scroll-light.svg" width="896" alt="360 pictures for each way to scroll. None was missed at reading speed, in a quick swipe, in a hard fling, through an open mail or with the scroller dragged through the whole list.">
 </picture>
 
 | Scrolling at 120 Hz, 360 pictures each | Missed | Version 0.1.1 |
 | --- | --- | --- |
-| Reading speed | 1 | 0 |
-| A quick swipe | 1 | 0 |
-| A hard fling | 1 | 0 |
-| The scroller dragged through the whole list | 1 | 0 |
+| Reading speed | 0 | 0 |
+| A quick swipe | 0 | 0 |
+| A hard fling | 0 | 0 |
+| The scroller dragged through the whole list | 0 | 0 |
 | Through an open mail | 0 | 0 |
 
-The run of 23 December missed 56 with the scroller. There every row of the list is new in every picture, and one core had to draw them all within 8.3 ms. Several cores draw them now. The most memory at any moment had gone up from 75 to 85 MB that day, because each core that draws has a canvas of its own. Since then only the fast cores help. The most was 89 MB in version 0.1.1 and is 99 MB in 0.1.2. In the trial the app starts itself again 2 seconds after the window was closed instead of 120.
+The run of 23 December missed 56 with the scroller. There every row of the list is new in every picture, and one core had to draw them all within 8.3 ms. Several cores draw them now. The most memory at any moment had gone up from 75 to 85 MB that day, because each core that draws has a canvas of its own. Since then only the fast cores help. The most is 89 MB in versions 0.1.1 and 0.1.2. In the trial the app starts itself again 2 seconds after the window was closed instead of 120.
 
 **How much a run differs from the next.** Four runs on the morning of 23 December, before several cores drew the text of a mail, gave 18.3, 20.5, 18.3 and 19.3 ms for the next mail, and three of them gave 5.9, 8.1 and 8.4 ms for another folder, with the old clock. So a millisecond or two more or less says nothing. The build just before version 0.1.1 was measured with the new clock, half an hour earlier. It gave 12.1 ms for a key, 14.6 for another folder, 15.5 for the next mail and 18.1 for a mail far away. The build just before version 0.1.0 had the old clock. It gave 3.8 ms for a key, 9.7 for another folder, 18.0 for the next mail, 19.2 for a mail far away, 269 ms to the first picture and 62 MB after 60 mails, and it missed four pictures of 1,800.
 
-**What went up.** Version 0.1.2 takes 66 MB after 60 mails, after 60 with version 0.1.1 and 57 on 23 December. The most at any moment is 99 MB, after 89. What the app has in use did not grow: `heap` counts 32.5 MB, after 33.3. The rest is memory that the app has let go of and that macOS has not got back yet. We are working on that. The next mail takes 17.1 ms, after 16.2, and four pictures of 1,800 came late, after none. Both are no more than one run differs from the next. The first picture comes in 252 ms, sooner than the 270 of version 0.1.1 and the 258 of 0.1.0, and later than the 239 of 23 December. With the old clock, another folder went from 5.5 to 9.8 ms between 23 December and version 0.1.0, and a key from 2.9 to 3.9 ms.
+**Two builds of version 0.1.2.** The first build of that day took 66 MB after 60 mails, 65 with the window covered and 99 MB at most. It went to the next mail in 17.1 ms, opened a folder in 11.3, answered a key in 11.7, went to a mail far away in 15.2 and showed the first picture after 252 ms. It missed four pictures of 1,800. Then three things changed:
+
+1. Two groups of threads could draw at the same time, each with canvases of its own, and also on the thrifty cores. Now there is one queue and one group.
+2. The decoded pictures of a mail were copied into memory that macOS may take back. `footprint` showed that it could take them back before, too, so the copies are gone.
+3. A covered window had let go of its surfaces, but macOS went on counting 14 MB of them as ours. Now they are emptied first.
+
+The build after that is the one in the tables.
+
+**What went up.** Beside version 0.1.1, memory is 1 MB higher right after the last of 60 mails, and the same five seconds later. A key takes 12.4 ms in the middle, after 11.8. The slowest 5 % are slower for the next mail (20.7 ms, after 18.8), for a folder (20.2, after 17.5) and for a key (15.9, after 14.2). The first picture comes in 247 ms, and the build of 23 December needed 239. With the old clock, another folder went from 5.5 to 9.8 ms between 23 December and version 0.1.0, and a key from 2.9 to 3.9 ms.
 
 **What went before.**
 
@@ -186,7 +195,7 @@ The run of 23 December missed 56 with the scroller. There every row of the list 
   <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="images/versions-narrow-dark.svg">
   <source media="(max-width: 600px)" srcset="images/versions-narrow-light.svg">
   <source media="(prefers-color-scheme: dark)" srcset="images/versions-dark.svg">
-  <img src="images/versions-light.svg" width="896" alt="Eight figures before and after each rebuild. Memory after 60 mails from 84 to 63 to 57 to 62 to 60 to 66 MB. The most memory at once from 143 to 75 to 85 to 89 to 89 to 99 MB. A click to the next mail from 19.3 to 15.6 to 16.2 to 17.1 ms. Start from 277 to 239 to 258 to 270 to 252 ms. The middle search from 1.33 to 2.07 to 0.04 to 0.05 ms. The slowest 5 % of searches from 20.5 to 4.86 to 1.06 to 1.07 ms. Building the index from 40.7 to 17.4 to 13.3 to 2.3 s. The index on disk from 91 to 54.1 to 59.1 to 50 MB.">
+  <img src="images/versions-light.svg" width="896" alt="Eight figures before and after each rebuild. Memory after 60 mails from 84 to 63 to 57 to 62 to 60 to 66 to 61 MB. The most memory at once from 143 to 75 to 85 to 89 to 89 to 99 to 89 MB. A click to the next mail from 19.3 to 15.6 to 16.2 to 17.1 to 14.3 ms. Start from 277 to 239 to 258 to 270 to 252 to 247 ms. The middle search from 1.33 to 2.07 to 0.04 to 0.05 ms. The slowest 5 % of searches from 20.5 to 4.86 to 1.06 to 1.07 ms. Building the index from 40.7 to 17.4 to 13.3 to 2.3 s. The index on disk from 91 to 54.1 to 59.1 to 50 MB.">
 </picture>
 
 Memory after 60 mails was 84 MB in the first run of 23 December, and the most at any moment 143 MB. The second run took 63 MB. A newsletter on a coloured ground used to take four bytes for each point of that ground. Now each band of the window is cut into parts, and a part of one colour takes nothing. The pictures of a mail also go when the mail does. The click did not get faster by it. Half of a click, 9.5 of 19.3 ms, was drawing on one core. With several cores that part takes 6.9 of 15.8 ms.
@@ -225,7 +234,7 @@ To repeat it: [tools/mac/memory.sh](../tools/mac/memory.sh).
   <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="images/blink-narrow-dark.svg">
   <source media="(max-width: 600px)" srcset="images/blink-narrow-light.svg">
   <source media="(prefers-color-scheme: dark)" srcset="images/blink-dark.svg">
-  <img src="images/blink-light.svg" width="896" alt="What fits in 100 ms, the blink of an eye: 8 folders opened at 11.3 ms each, 8 searches at 11.7 ms, or 5 mails at 17.1 ms.">
+  <img src="images/blink-light.svg" width="896" alt="What fits in 100 ms, the blink of an eye: 8 folders opened at 11.9 ms each, 8 searches at 12.4 ms, or 6 mails at 14.3 ms.">
 </picture>
 
 Nobody else has been timed at these beside us yet. They come from our own runs.
@@ -234,8 +243,8 @@ Nobody else has been timed at these beside us yet. They come from our own runs.
 | --- | --- |
 | 21 MB with the window closed | `footprint` on the Mac above, 3 seconds after the app started itself again without a window. The invented accounts have no connection to Gmail, so what open connections add is not in it |
 | 250,000 senders in a second | 4.0 µs for each of 200,000 senders, with 5,000 people known, on one core of the server (three runs: 3.8, 4.1 and 4.2 µs). The test `how_fast` in [doubt.rs](../engine/src/doubt.rs) repeats it. This page said 0.002 ms before 23 December 2026, and that could not be repeated |
-| 0.25 s to the first picture | 252 ms, the middle of twelve starts (220 to 307 ms) in the run above |
-| 11.3, 11.7 and 17.1 ms | The middle values of the run above. The next picture of a 120 Hz screen is due after 8.3 ms |
+| 0.25 s to the first picture | 247 ms, the middle of twelve starts (221 to 257 ms) in the run above |
+| 11.9, 12.4 and 14.3 ms | The middle values of the run above. The next picture of a 120 Hz screen is due after 8.3 ms |
 | The blink of an eye | 0.1 to 0.4 s, from the [BioNumbers database](https://bionumbers.hms.harvard.edu/bionumber.aspx?id=100706) of Harvard. We compare with the shortest |
 | 76 of 76 searches before the next picture | Every input of the [search race](#searching). The slowest took 1.873 ms |
 | 6 MB to download | 6,132,284 bytes, `Mailwoot.dmg` of version 0.1.1, which is the one to download. On the disk the app takes 13.7 MB, and 11.2 MB of that is the program. On 23 December 2026 the program was 4.7 MB. It uses SQLite, Core Text and WebKit from macOS |

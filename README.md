@@ -71,10 +71,10 @@ Nobody has stood beside us in these so far. We measure them all the same.
   <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/images/blink-narrow-dark.svg">
   <source media="(max-width: 600px)" srcset="docs/images/blink-narrow-light.svg">
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/blink-dark.svg">
-  <img src="docs/images/blink-light.svg" width="896" alt="What fits in 100 ms, the blink of an eye: 8 folders opened at 11.3 ms each, 8 searches at 11.7 ms, or 5 mails at 17.1 ms.">
+  <img src="docs/images/blink-light.svg" width="896" alt="What fits in 100 ms, the blink of an eye: 8 folders opened at 11.9 ms each, 8 searches at 12.4 ms, or 6 mails at 14.3 ms.">
 </picture>
 
-If you could press that fast, a blink would be long enough for eight folders, eight searches or five mails. Each block is as wide as the time that Mailwoot took on a MacBook Pro.
+If you could press that fast, a blink would be long enough for eight folders, eight searches or six mails. Each block is as wide as the time that Mailwoot took on a MacBook Pro.
 
 - **250,000 senders** checked in one second, on one core. Each takes 0.004 ms
 - **0.25 s** from the start to the first picture, with 60,000 mails in 21 accounts
@@ -149,16 +149,16 @@ Nothing is hidden, sorted into another tab or thrown away unless you say so.
 
 A MacBook Pro with M4 Pro, 60,000 invented mails in 21 accounts, a screen with 120 pictures a second.
 
-### A search in 12 ms, a folder in 11, the next mail in 17
+### A search in 12 ms, a folder in 12, the next mail in 14
 
 <picture>
   <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/images/frames-narrow-dark.svg">
   <source media="(max-width: 600px)" srcset="docs/images/frames-narrow-light.svg">
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/frames-dark.svg">
-  <img src="docs/images/frames-light.svg" width="896" alt="Times on a Mac beside the pictures of a 120 Hz screen. From a key to the new list: 11.7 ms in the middle, 22.9 at worst. Another folder: 11.3 and 19.2. The next mail: 17.1 and 21.2. A mail far down the list: 15.2 and 19.1.">
+  <img src="docs/images/frames-light.svg" width="896" alt="Times on a Mac beside the pictures of a 120 Hz screen. From a key to the new list: 12.4 ms in the middle, 24.6 at worst. Another folder: 11.9 and 20.9. The next mail: 14.3 and 21.0. A mail far down the list: 15.6 and 23.7.">
 </picture>
 
-The blue bands are the pictures of the screen, one every 8.3 ms. In the middle, a search and a folder are ready for the second one, and the next mail for the third.
+The blue bands are the pictures of the screen, one every 8.3 ms. In the middle, all three are ready for the second one.
 
 Version 0.1.0 said 3.9 ms for a search and 9.8 ms for a folder. That clock stopped before the new rows were drawn. This one stops after it, so the figures are higher and closer to what you see.
 
@@ -168,21 +168,21 @@ Version 0.1.0 said 3.9 ms for a search and 9.8 ms for a folder. That clock stopp
   <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/images/memory-narrow-dark.svg">
   <source media="(max-width: 600px)" srcset="docs/images/memory-narrow-light.svg">
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/memory-dark.svg">
-  <img src="docs/images/memory-light.svg" width="896" alt="Memory from the start on: 40 MB just started, 66 MB after 60 mails, 65 MB with the window covered, 21 MB with the window closed, 38 MB with the window open again. The most at any moment was 99 MB.">
+  <img src="docs/images/memory-light.svg" width="896" alt="Memory from the start on: 39 MB just started, 61 MB after 60 mails, 46 MB with the window covered, 21 MB with the window closed, 38 MB with the window open again. The most at any moment was 89 MB.">
 </picture>
 
-How it gets there: on this screen macOS keeps eight bytes for each pixel that an app draws the usual way. We draw into surfaces of our own, cut so that a part of one colour takes nothing, black on white takes one byte and colour takes four. When you close the window, the app starts itself again without one, in less than a tenth of a second, and stays the same app to macOS.
+How it gets there: on this screen macOS keeps eight bytes for each pixel that an app draws the usual way. We draw into surfaces of our own, cut so that a part of one colour takes nothing, black on white takes one byte and colour takes four. A window that nobody has seen for 20 seconds gives its pictures back, which leaves 46 MB. When you close the window, the app starts itself again without one, in less than a tenth of a second, and stays the same app to macOS.
 
-### 1,800 pictures of scrolling, four late
+### 1,800 pictures of scrolling, none missed
 
 <picture>
   <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/images/scroll-narrow-dark.svg">
   <source media="(max-width: 600px)" srcset="docs/images/scroll-narrow-light.svg">
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/scroll-dark.svg">
-  <img src="docs/images/scroll-light.svg" width="896" alt="360 pictures for each way to scroll. One was missed at reading speed, one in a quick swipe, one in a hard fling and one with the scroller dragged through the whole list. None was missed through an open mail.">
+  <img src="docs/images/scroll-light.svg" width="896" alt="360 pictures for each way to scroll. None was missed at reading speed, in a quick swipe, in a hard fling, through an open mail or with the scroller dragged through the whole list.">
 </picture>
 
-Every square is one picture of the screen. The fifth way to scroll is the hard one: the scroller flies through all 60,000 mails, and every row is new in every picture. On 23 December, 56 of 360 came late there. Several cores draw the list since then, and now one comes late. Version 0.1.1 missed none in the same trial.
+Every square is one picture of the screen. The fifth way to scroll is the hard one: the scroller flies through all 60,000 mails, and every row is new in every picture. On 23 December, 56 of 360 came late there. Several cores draw the list since then, and now all of them are in time.
 
 ### Timed, rebuilt, timed again
 
@@ -190,10 +190,10 @@ Every square is one picture of the screen. The fifth way to scroll is the hard o
   <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/images/versions-narrow-dark.svg">
   <source media="(max-width: 600px)" srcset="docs/images/versions-narrow-light.svg">
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/versions-dark.svg">
-  <img src="docs/images/versions-light.svg" width="896" alt="Eight figures before and after each rebuild. Memory after 60 mails from 84 to 63 to 57 to 62 to 60 to 66 MB. The most memory at once from 143 to 75 to 85 to 89 to 89 to 99 MB. A click to the next mail from 19.3 to 15.6 to 16.2 to 17.1 ms. Start from 277 to 239 to 258 to 270 to 252 ms. The middle search from 1.33 to 2.07 to 0.04 to 0.05 ms. The slowest 5 % of searches from 20.5 to 4.86 to 1.06 to 1.07 ms. Building the index from 40.7 to 17.4 to 13.3 to 2.3 s. The index on disk from 91 to 54.1 to 59.1 to 50 MB.">
+  <img src="docs/images/versions-light.svg" width="896" alt="Eight figures before and after each rebuild. Memory after 60 mails from 84 to 63 to 57 to 62 to 60 to 66 to 61 MB. The most memory at once from 143 to 75 to 85 to 89 to 89 to 99 to 89 MB. A click to the next mail from 19.3 to 15.6 to 16.2 to 17.1 to 14.3 ms. Start from 277 to 239 to 258 to 270 to 252 to 247 ms. The middle search from 1.33 to 2.07 to 0.04 to 0.05 ms. The slowest 5 % of searches from 20.5 to 4.86 to 1.06 to 1.07 ms. Building the index from 40.7 to 17.4 to 13.3 to 2.3 s. The index on disk from 91 to 54.1 to 59.1 to 50 MB.">
 </picture>
 
-Not every line goes down each time. Version 0.1.2 starts 0.02 s sooner than 0.1.1 and opens a folder in 11.3 ms, after 14.6. But it takes 66 MB after 60 mails, after 60. That is memory it has let go of and that macOS has not got back yet, and we are working on it.
+Not every line goes down each time. The first build of version 0.1.2 took 66 MB after 60 mails and 99 MB at most, more than the version before. We found two groups of threads that drew side by side, and pictures that were copied for nothing. The next build takes 61 and 89 MB, and it opens the next mail in 14.3 ms, after 17.1.
 
 In its last step the index lost 9 MB and is built in 2.3 seconds instead of 13.3, because eight threads now share the work. Its middle search went from 0.04 to 0.05 ms, which is within what one run differs from the next. The first four come from the Mac, the others from the index on our server.
 
@@ -354,8 +354,8 @@ Every change here is judged by a figure, so it is easy to see whether yours is a
 
 | Number | Now | Where | A way in |
 | --- | --- | --- | --- |
-| Memory after 60 mails | 66 MB | [`tiles.rs`](mac/src/tiles.rs) | The blocks in use add up to 32 MB, and the pages they lie on to 41. Find out what keeps those pages |
-| The most memory at once | 99 MB while 60 mails are read | [`tiles.rs`](mac/src/tiles.rs) | Every core that draws has a canvas of its own. Try smaller bands |
+| Memory after 60 mails | 61 MB | [`tiles.rs`](mac/src/tiles.rs) | The blocks in use add up to 20 MB, and the pages they lie on to 34. Find out what keeps those pages |
+| The most memory at once | 89 MB while 60 mails are read | [`tiles.rs`](mac/src/tiles.rs) | Every core that draws has a canvas of its own. Try smaller bands |
 | Memory of the list index | 4.9 MB for 100,000 mails, 6.6 before | [`index.rs`](engine/src/index.rs) | Read it straight from the file |
 | Mails we hand to WebKit | right-to-left text, and CSS such as `filter` and `mask` | [`page`](engine/src/page) | Order the words of a line in both directions |
 

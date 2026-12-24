@@ -1,49 +1,53 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 404 640" role="img" aria-label="Memory after 60 mails: 84, then 63, then 57, then 62, then 60, then 66 MB. The most memory at once: 143, then 75, then 85, then 89, then 89, then 99 MB. A click to the next mail: 19.3, then 15.6, then 16.2, then 17.1 ms. Start to first picture: 277, then 239, then 258, then 270, then 252 ms. The middle search: 1.33, then 2.07, then 0.04, then 0.05 ms. Slowest 5 % of searches: 20.5, then 4.86, then 1.06, then 1.07 ms. Building the index: 40.7, then 17.4, then 13.3, then 2.3 s. Index on disk: 91, then 54.1, then 59.1, then 50 MB" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif"><style>:root{--ground:#fff;--ink:#0b1b33;--soft:#4c5f79;--mine:#0a5cf0;--mark:#7c8fa8}@media(prefers-color-scheme:dark){:root{--ground:#0d1420;--ink:#edf3fb;--soft:#a3b5cc;--mine:#6fb4ff;--mark:#5d7191}}</style>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 404 640" role="img" aria-label="Memory after 60 mails: 84, then 63, then 57, then 62, then 60, then 66, then 61 MB. The most memory at once: 143, then 75, then 85, then 89, then 89, then 99, then 89 MB. A click to the next mail: 19.3, then 15.6, then 16.2, then 17.1, then 14.3 ms. Start to first picture: 277, then 239, then 258, then 270, then 252, then 247 ms. The middle search: 1.33, then 2.07, then 0.04, then 0.05 ms. Slowest 5 % of searches: 20.5, then 4.86, then 1.06, then 1.07 ms. Building the index: 40.7, then 17.4, then 13.3, then 2.3 s. Index on disk: 91, then 54.1, then 59.1, then 50 MB" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif"><style>:root{--ground:#fff;--ink:#0b1b33;--soft:#4c5f79;--mine:#0a5cf0;--mark:#7c8fa8}@media(prefers-color-scheme:dark){:root{--ground:#0d1420;--ink:#edf3fb;--soft:#a3b5cc;--mine:#6fb4ff;--mark:#5d7191}}</style>
 <text x="6.0" y="22.0" fill="var(--ink)" font-size="13" font-weight="600">Memory after 60 mails</text>
 <path d="M6 126h180" stroke="var(--soft)" stroke-opacity=".4"/>
-<path d="M12.0 66.0L45.6 81.0L79.2 85.3L112.8 81.7L146.4 83.1L180.0 78.9L180.0 126L12.0 126z" fill="var(--mine)" fill-opacity=".1"/>
-<path d="M12.0 66.0L45.6 81.0L79.2 85.3L112.8 81.7L146.4 83.1L180.0 78.9" fill="none" stroke="var(--mine)" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M12.0 66.0L40.0 81.0L68.0 85.3L96.0 81.7L124.0 83.1L152.0 78.9L180.0 82.4L180.0 126L12.0 126z" fill="var(--mine)" fill-opacity=".1"/>
+<path d="M12.0 66.0L40.0 81.0L68.0 85.3L96.0 81.7L124.0 83.1L152.0 78.9L180.0 82.4" fill="none" stroke="var(--mine)" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>
 <circle cx="12.0" cy="66.0" r="4" fill="var(--ground)" stroke="var(--mine)" stroke-width="2"/>
-<circle cx="45.6" cy="81.0" r="4" fill="var(--ground)" stroke="var(--mine)" stroke-width="2"/>
-<circle cx="79.2" cy="85.3" r="4" fill="var(--ground)" stroke="var(--mine)" stroke-width="2"/>
-<circle cx="112.8" cy="81.7" r="4" fill="var(--ground)" stroke="var(--mine)" stroke-width="2"/>
-<circle cx="146.4" cy="83.1" r="4" fill="var(--ground)" stroke="var(--mine)" stroke-width="2"/>
-<circle cx="180.0" cy="78.9" r="5" fill="var(--mine)" stroke="var(--ground)" stroke-width="2"/>
+<circle cx="40.0" cy="81.0" r="4" fill="var(--ground)" stroke="var(--mine)" stroke-width="2"/>
+<circle cx="68.0" cy="85.3" r="4" fill="var(--ground)" stroke="var(--mine)" stroke-width="2"/>
+<circle cx="96.0" cy="81.7" r="4" fill="var(--ground)" stroke="var(--mine)" stroke-width="2"/>
+<circle cx="124.0" cy="83.1" r="4" fill="var(--ground)" stroke="var(--mine)" stroke-width="2"/>
+<circle cx="152.0" cy="78.9" r="4" fill="var(--ground)" stroke="var(--mine)" stroke-width="2"/>
+<circle cx="180.0" cy="82.4" r="5" fill="var(--mine)" stroke="var(--ground)" stroke-width="2"/>
 <text x="6.0" y="144.0" fill="var(--soft)" font-size="13">84</text>
-<text x="186.0" y="144.0" fill="var(--ink)" font-size="14" font-weight="600" text-anchor="end">66 MB</text>
+<text x="186.0" y="144.0" fill="var(--ink)" font-size="14" font-weight="600" text-anchor="end">61 MB</text>
 <text x="210.0" y="22.0" fill="var(--ink)" font-size="13" font-weight="600">The most memory at once</text>
 <path d="M210 126h180" stroke="var(--soft)" stroke-opacity=".4"/>
-<path d="M216.0 66.0L249.6 94.5L283.2 90.3L316.8 88.7L350.4 88.7L384.0 84.5L384.0 126L216.0 126z" fill="var(--mine)" fill-opacity=".1"/>
-<path d="M216.0 66.0L249.6 94.5L283.2 90.3L316.8 88.7L350.4 88.7L384.0 84.5" fill="none" stroke="var(--mine)" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M216.0 66.0L244.0 94.5L272.0 90.3L300.0 88.7L328.0 88.7L356.0 84.5L384.0 88.7L384.0 126L216.0 126z" fill="var(--mine)" fill-opacity=".1"/>
+<path d="M216.0 66.0L244.0 94.5L272.0 90.3L300.0 88.7L328.0 88.7L356.0 84.5L384.0 88.7" fill="none" stroke="var(--mine)" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>
 <circle cx="216.0" cy="66.0" r="4" fill="var(--ground)" stroke="var(--mine)" stroke-width="2"/>
-<circle cx="249.6" cy="94.5" r="4" fill="var(--ground)" stroke="var(--mine)" stroke-width="2"/>
-<circle cx="283.2" cy="90.3" r="4" fill="var(--ground)" stroke="var(--mine)" stroke-width="2"/>
-<circle cx="316.8" cy="88.7" r="4" fill="var(--ground)" stroke="var(--mine)" stroke-width="2"/>
-<circle cx="350.4" cy="88.7" r="4" fill="var(--ground)" stroke="var(--mine)" stroke-width="2"/>
-<circle cx="384.0" cy="84.5" r="5" fill="var(--mine)" stroke="var(--ground)" stroke-width="2"/>
+<circle cx="244.0" cy="94.5" r="4" fill="var(--ground)" stroke="var(--mine)" stroke-width="2"/>
+<circle cx="272.0" cy="90.3" r="4" fill="var(--ground)" stroke="var(--mine)" stroke-width="2"/>
+<circle cx="300.0" cy="88.7" r="4" fill="var(--ground)" stroke="var(--mine)" stroke-width="2"/>
+<circle cx="328.0" cy="88.7" r="4" fill="var(--ground)" stroke="var(--mine)" stroke-width="2"/>
+<circle cx="356.0" cy="84.5" r="4" fill="var(--ground)" stroke="var(--mine)" stroke-width="2"/>
+<circle cx="384.0" cy="88.7" r="5" fill="var(--mine)" stroke="var(--ground)" stroke-width="2"/>
 <text x="210.0" y="144.0" fill="var(--soft)" font-size="13">143</text>
-<text x="390.0" y="144.0" fill="var(--ink)" font-size="14" font-weight="600" text-anchor="end">99 MB</text>
+<text x="390.0" y="144.0" fill="var(--ink)" font-size="14" font-weight="600" text-anchor="end">89 MB</text>
 <text x="6.0" y="184.0" fill="var(--ink)" font-size="13" font-weight="600">A click to the next mail</text>
 <path d="M6 288h180" stroke="var(--soft)" stroke-opacity=".4"/>
-<path d="M12.0 228.0L68.0 239.5L124.0 237.6L180.0 234.8L180.0 288L12.0 288z" fill="var(--mine)" fill-opacity=".1"/>
-<path d="M12.0 228.0L68.0 239.5L124.0 237.6L180.0 234.8" fill="none" stroke="var(--mine)" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M12.0 228.0L54.0 239.5L96.0 237.6L138.0 234.8L180.0 243.5L180.0 288L12.0 288z" fill="var(--mine)" fill-opacity=".1"/>
+<path d="M12.0 228.0L54.0 239.5L96.0 237.6L138.0 234.8L180.0 243.5" fill="none" stroke="var(--mine)" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>
 <circle cx="12.0" cy="228.0" r="4" fill="var(--ground)" stroke="var(--mine)" stroke-width="2"/>
-<circle cx="68.0" cy="239.5" r="4" fill="var(--ground)" stroke="var(--mine)" stroke-width="2"/>
-<circle cx="124.0" cy="237.6" r="4" fill="var(--ground)" stroke="var(--mine)" stroke-width="2"/>
-<circle cx="180.0" cy="234.8" r="5" fill="var(--mine)" stroke="var(--ground)" stroke-width="2"/>
+<circle cx="54.0" cy="239.5" r="4" fill="var(--ground)" stroke="var(--mine)" stroke-width="2"/>
+<circle cx="96.0" cy="237.6" r="4" fill="var(--ground)" stroke="var(--mine)" stroke-width="2"/>
+<circle cx="138.0" cy="234.8" r="4" fill="var(--ground)" stroke="var(--mine)" stroke-width="2"/>
+<circle cx="180.0" cy="243.5" r="5" fill="var(--mine)" stroke="var(--ground)" stroke-width="2"/>
 <text x="6.0" y="306.0" fill="var(--soft)" font-size="13">19.3</text>
-<text x="186.0" y="306.0" fill="var(--ink)" font-size="14" font-weight="600" text-anchor="end">17.1 ms</text>
+<text x="186.0" y="306.0" fill="var(--ink)" font-size="14" font-weight="600" text-anchor="end">14.3 ms</text>
 <text x="210.0" y="184.0" fill="var(--ink)" font-size="13" font-weight="600">Start to first picture</text>
 <path d="M210 288h180" stroke="var(--soft)" stroke-opacity=".4"/>
-<path d="M216.0 228.0L258.0 236.2L300.0 232.1L342.0 229.5L384.0 233.4L384.0 288L216.0 288z" fill="var(--mine)" fill-opacity=".1"/>
-<path d="M216.0 228.0L258.0 236.2L300.0 232.1L342.0 229.5L384.0 233.4" fill="none" stroke="var(--mine)" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M216.0 228.0L249.6 236.2L283.2 232.1L316.8 229.5L350.4 233.4L384.0 234.5L384.0 288L216.0 288z" fill="var(--mine)" fill-opacity=".1"/>
+<path d="M216.0 228.0L249.6 236.2L283.2 232.1L316.8 229.5L350.4 233.4L384.0 234.5" fill="none" stroke="var(--mine)" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>
 <circle cx="216.0" cy="228.0" r="4" fill="var(--ground)" stroke="var(--mine)" stroke-width="2"/>
-<circle cx="258.0" cy="236.2" r="4" fill="var(--ground)" stroke="var(--mine)" stroke-width="2"/>
-<circle cx="300.0" cy="232.1" r="4" fill="var(--ground)" stroke="var(--mine)" stroke-width="2"/>
-<circle cx="342.0" cy="229.5" r="4" fill="var(--ground)" stroke="var(--mine)" stroke-width="2"/>
-<circle cx="384.0" cy="233.4" r="5" fill="var(--mine)" stroke="var(--ground)" stroke-width="2"/>
+<circle cx="249.6" cy="236.2" r="4" fill="var(--ground)" stroke="var(--mine)" stroke-width="2"/>
+<circle cx="283.2" cy="232.1" r="4" fill="var(--ground)" stroke="var(--mine)" stroke-width="2"/>
+<circle cx="316.8" cy="229.5" r="4" fill="var(--ground)" stroke="var(--mine)" stroke-width="2"/>
+<circle cx="350.4" cy="233.4" r="4" fill="var(--ground)" stroke="var(--mine)" stroke-width="2"/>
+<circle cx="384.0" cy="234.5" r="5" fill="var(--mine)" stroke="var(--ground)" stroke-width="2"/>
 <text x="210.0" y="306.0" fill="var(--soft)" font-size="13">277</text>
-<text x="390.0" y="306.0" fill="var(--ink)" font-size="14" font-weight="600" text-anchor="end">252 ms</text>
+<text x="390.0" y="306.0" fill="var(--ink)" font-size="14" font-weight="600" text-anchor="end">247 ms</text>
 <text x="6.0" y="346.0" fill="var(--ink)" font-size="13" font-weight="600">The middle search</text>
 <path d="M6 450h180" stroke="var(--soft)" stroke-opacity=".4"/>
 <path d="M12.0 411.4L68.0 390.0L124.0 448.8L180.0 448.6L180.0 450L12.0 450z" fill="var(--mine)" fill-opacity=".1"/>

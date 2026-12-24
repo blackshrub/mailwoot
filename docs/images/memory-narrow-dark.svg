@@ -1,17 +1,17 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 404 250" role="img" aria-label="Just started: 40 MB. 60 mails read: 66 MB. Covered or hidden: 65 MB. Window closed: 21 MB. Window open again: 38 MB. The most at any moment: 99 MB" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 404 250" role="img" aria-label="Just started: 39 MB. 60 mails read: 61 MB. Covered or hidden: 46 MB. Window closed: 21 MB. Window open again: 38 MB. The most at any moment: 89 MB" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif">
 <rect width="100%" height="100%" fill="#0d1117"/>
 <path d="M6 200H398" stroke="#9198a1" stroke-opacity=".4"/>
-<path d="M6 31.7H398" stroke="#9198a1" stroke-width="1.5" stroke-dasharray="6 4"/>
-<text x="6.0" y="23.7" fill="#9198a1" font-size="12">The most it took at any moment: 99 MB</text>
-<path d="M6 132.0V132.0H84.4V87.8H162.8V89.5H241.2V164.3H319.6V135.4H398.0V200H6z" fill="#3ba4ff" fill-opacity=".14"/>
-<path d="M6 132.0V132.0H84.4V87.8H162.8V89.5H241.2V164.3H319.6V135.4H398.0" fill="none" stroke="#3ba4ff" stroke-width="3" stroke-linejoin="round"/>
-<text x="45.2" y="121.0" text-anchor="middle" fill="#f0f6fc" font-size="19" font-weight="600">40<tspan font-size="11"> MB</tspan></text>
+<path d="M6 48.7H398" stroke="#9198a1" stroke-width="1.5" stroke-dasharray="6 4"/>
+<text x="6.0" y="40.7" fill="#9198a1" font-size="12">The most it took at any moment: 89 MB</text>
+<path d="M6 133.7V133.7H84.4V96.3H162.8V121.8H241.2V164.3H319.6V135.4H398.0V200H6z" fill="#3ba4ff" fill-opacity=".14"/>
+<path d="M6 133.7V133.7H84.4V96.3H162.8V121.8H241.2V164.3H319.6V135.4H398.0" fill="none" stroke="#3ba4ff" stroke-width="3" stroke-linejoin="round"/>
+<text x="45.2" y="122.7" text-anchor="middle" fill="#f0f6fc" font-size="19" font-weight="600">39<tspan font-size="11"> MB</tspan></text>
 <text x="45.2" y="222.0" fill="#9198a1" font-size="12" text-anchor="middle">Just</text>
 <text x="45.2" y="237.0" fill="#9198a1" font-size="12" text-anchor="middle">started</text>
-<text x="123.6" y="76.8" text-anchor="middle" fill="#f0f6fc" font-size="19" font-weight="600">66</text>
+<text x="123.6" y="85.3" text-anchor="middle" fill="#f0f6fc" font-size="19" font-weight="600">61</text>
 <text x="123.6" y="222.0" fill="#9198a1" font-size="12" text-anchor="middle">60 mails</text>
 <text x="123.6" y="237.0" fill="#9198a1" font-size="12" text-anchor="middle">read</text>
-<text x="202.0" y="78.5" text-anchor="middle" fill="#f0f6fc" font-size="19" font-weight="600">65</text>
+<text x="202.0" y="110.8" text-anchor="middle" fill="#f0f6fc" font-size="19" font-weight="600">46</text>
 <text x="202.0" y="222.0" fill="#9198a1" font-size="12" text-anchor="middle">Covered or</text>
 <text x="202.0" y="237.0" fill="#9198a1" font-size="12" text-anchor="middle">hidden</text>
 <text x="280.4" y="153.3" text-anchor="middle" fill="#f0f6fc" font-size="19" font-weight="600">21<tspan font-size="11"> MB</tspan></text>

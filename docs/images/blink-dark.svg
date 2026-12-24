@@ -1,14 +1,14 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 876 212" role="img" aria-label="In the blink of an eye: 8 folders opened, 11.3 ms each. 8 searches answered, 11.7 ms each. 5 mails opened, 17.1 ms each" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 876 212" role="img" aria-label="In the blink of an eye: 8 folders opened, 11.9 ms each. 8 searches answered, 12.4 ms each. 6 mails opened, 14.3 ms each" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif">
 <rect width="100%" height="100%" fill="#0d1117"/>
 <path d="M190 26V12H392.0M608.0 12H810V26" fill="none" stroke="#9198a1" stroke-width="1.5"/>
 <text x="500.0" y="17.0" fill="#f0f6fc" font-size="14" font-weight="600" text-anchor="middle">The blink of an eye, 100 ms</text>
 <text x="0" y="60" fill="#f0f6fc" font-size="14"><tspan font-size="28" font-weight="600">8</tspan> folders opened</text>
-<path d="M190.00 38h68.06v28h-68.06zM260.06 38h68.06v28h-68.06zM330.12 38h68.06v28h-68.06zM400.18 38h68.06v28h-68.06zM470.24 38h68.06v28h-68.06zM540.30 38h68.06v28h-68.06zM610.36 38h68.06v28h-68.06zM680.42 38h68.06v28h-68.06z" fill="#3ba4ff"/>
-<text x="824.0" y="57.0" fill="#9198a1" font-size="13">11.3 ms</text>
+<path d="M190.00 38h71.78v28h-71.78zM263.78 38h71.78v28h-71.78zM337.56 38h71.78v28h-71.78zM411.34 38h71.78v28h-71.78zM485.12 38h71.78v28h-71.78zM558.90 38h71.78v28h-71.78zM632.68 38h71.78v28h-71.78zM706.46 38h71.78v28h-71.78z" fill="#3ba4ff"/>
+<text x="824.0" y="57.0" fill="#9198a1" font-size="13">11.9 ms</text>
 <text x="0" y="118" fill="#f0f6fc" font-size="14"><tspan font-size="28" font-weight="600">8</tspan> searches answered</text>
-<path d="M190.00 96h70.54v28h-70.54zM262.54 96h70.54v28h-70.54zM335.08 96h70.54v28h-70.54zM407.62 96h70.54v28h-70.54zM480.16 96h70.54v28h-70.54zM552.70 96h70.54v28h-70.54zM625.24 96h70.54v28h-70.54zM697.78 96h70.54v28h-70.54z" fill="#3ba4ff"/>
-<text x="824.0" y="115.0" fill="#9198a1" font-size="13">11.7 ms</text>
-<text x="0" y="176" fill="#f0f6fc" font-size="14"><tspan font-size="28" font-weight="600">5</tspan> mails opened</text>
-<path d="M190.00 154h104.02v28h-104.02zM296.02 154h104.02v28h-104.02zM402.04 154h104.02v28h-104.02zM508.06 154h104.02v28h-104.02zM614.08 154h104.02v28h-104.02z" fill="#3ba4ff"/>
-<text x="824.0" y="173.0" fill="#9198a1" font-size="13">17.1 ms</text>
+<path d="M190.00 96h74.88v28h-74.88zM266.88 96h74.88v28h-74.88zM343.76 96h74.88v28h-74.88zM420.64 96h74.88v28h-74.88zM497.52 96h74.88v28h-74.88zM574.40 96h74.88v28h-74.88zM651.28 96h74.88v28h-74.88zM728.16 96h74.88v28h-74.88z" fill="#3ba4ff"/>
+<text x="824.0" y="115.0" fill="#9198a1" font-size="13">12.4 ms</text>
+<text x="0" y="176" fill="#f0f6fc" font-size="14"><tspan font-size="28" font-weight="600">6</tspan> mails opened</text>
+<path d="M190.00 154h86.66v28h-86.66zM278.66 154h86.66v28h-86.66zM367.32 154h86.66v28h-86.66zM455.98 154h86.66v28h-86.66zM544.64 154h86.66v28h-86.66zM633.30 154h86.66v28h-86.66z" fill="#3ba4ff"/>
+<text x="824.0" y="173.0" fill="#9198a1" font-size="13">14.3 ms</text>
 </svg>

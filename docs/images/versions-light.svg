@@ -1,50 +1,54 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 876 316" role="img" aria-label="Memory after 60 mails: 84, then 63, then 57, then 62, then 60, then 66 MB. The most memory at once: 143, then 75, then 85, then 89, then 89, then 99 MB. A click to the next mail: 19.3, then 15.6, then 16.2, then 17.1 ms. Start to first picture: 277, then 239, then 258, then 270, then 252 ms. The middle search: 1.33, then 2.07, then 0.04, then 0.05 ms. Slowest 5 % of searches: 20.5, then 4.86, then 1.06, then 1.07 ms. Building the index: 40.7, then 17.4, then 13.3, then 2.3 s. Index on disk: 91, then 54.1, then 59.1, then 50 MB" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 876 316" role="img" aria-label="Memory after 60 mails: 84, then 63, then 57, then 62, then 60, then 66, then 61 MB. The most memory at once: 143, then 75, then 85, then 89, then 89, then 99, then 89 MB. A click to the next mail: 19.3, then 15.6, then 16.2, then 17.1, then 14.3 ms. Start to first picture: 277, then 239, then 258, then 270, then 252, then 247 ms. The middle search: 1.33, then 2.07, then 0.04, then 0.05 ms. Slowest 5 % of searches: 20.5, then 4.86, then 1.06, then 1.07 ms. Building the index: 40.7, then 17.4, then 13.3, then 2.3 s. Index on disk: 91, then 54.1, then 59.1, then 50 MB" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif">
 <rect width="100%" height="100%" fill="#ffffff"/>
 <text x="6.0" y="22.0" fill="#1f2328" font-size="13" font-weight="600">Memory after 60 mails</text>
 <path d="M6 126h196" stroke="#59636e" stroke-opacity=".4"/>
-<path d="M12.0 66.0L48.8 81.0L85.6 85.3L122.4 81.7L159.2 83.1L196.0 78.9L196.0 126L12.0 126z" fill="#0a74ea" fill-opacity=".1"/>
-<path d="M12.0 66.0L48.8 81.0L85.6 85.3L122.4 81.7L159.2 83.1L196.0 78.9" fill="none" stroke="#0a74ea" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M12.0 66.0L42.7 81.0L73.3 85.3L104.0 81.7L134.7 83.1L165.3 78.9L196.0 82.4L196.0 126L12.0 126z" fill="#0a74ea" fill-opacity=".1"/>
+<path d="M12.0 66.0L42.7 81.0L73.3 85.3L104.0 81.7L134.7 83.1L165.3 78.9L196.0 82.4" fill="none" stroke="#0a74ea" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>
 <circle cx="12.0" cy="66.0" r="4" fill="#ffffff" stroke="#0a74ea" stroke-width="2"/>
-<circle cx="48.8" cy="81.0" r="4" fill="#ffffff" stroke="#0a74ea" stroke-width="2"/>
-<circle cx="85.6" cy="85.3" r="4" fill="#ffffff" stroke="#0a74ea" stroke-width="2"/>
-<circle cx="122.4" cy="81.7" r="4" fill="#ffffff" stroke="#0a74ea" stroke-width="2"/>
-<circle cx="159.2" cy="83.1" r="4" fill="#ffffff" stroke="#0a74ea" stroke-width="2"/>
-<circle cx="196.0" cy="78.9" r="5" fill="#0a74ea" stroke="#ffffff" stroke-width="2"/>
+<circle cx="42.7" cy="81.0" r="4" fill="#ffffff" stroke="#0a74ea" stroke-width="2"/>
+<circle cx="73.3" cy="85.3" r="4" fill="#ffffff" stroke="#0a74ea" stroke-width="2"/>
+<circle cx="104.0" cy="81.7" r="4" fill="#ffffff" stroke="#0a74ea" stroke-width="2"/>
+<circle cx="134.7" cy="83.1" r="4" fill="#ffffff" stroke="#0a74ea" stroke-width="2"/>
+<circle cx="165.3" cy="78.9" r="4" fill="#ffffff" stroke="#0a74ea" stroke-width="2"/>
+<circle cx="196.0" cy="82.4" r="5" fill="#0a74ea" stroke="#ffffff" stroke-width="2"/>
 <text x="6.0" y="144.0" fill="#59636e" font-size="13">84</text>
-<text x="202.0" y="144.0" fill="#1f2328" font-size="14" font-weight="600" text-anchor="end">66 MB</text>
+<text x="202.0" y="144.0" fill="#1f2328" font-size="14" font-weight="600" text-anchor="end">61 MB</text>
 <text x="231.0" y="22.0" fill="#1f2328" font-size="13" font-weight="600">The most memory at once</text>
 <path d="M231 126h196" stroke="#59636e" stroke-opacity=".4"/>
-<path d="M237.0 66.0L273.8 94.5L310.6 90.3L347.4 88.7L384.2 88.7L421.0 84.5L421.0 126L237.0 126z" fill="#0a74ea" fill-opacity=".1"/>
-<path d="M237.0 66.0L273.8 94.5L310.6 90.3L347.4 88.7L384.2 88.7L421.0 84.5" fill="none" stroke="#0a74ea" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M237.0 66.0L267.7 94.5L298.3 90.3L329.0 88.7L359.7 88.7L390.3 84.5L421.0 88.7L421.0 126L237.0 126z" fill="#0a74ea" fill-opacity=".1"/>
+<path d="M237.0 66.0L267.7 94.5L298.3 90.3L329.0 88.7L359.7 88.7L390.3 84.5L421.0 88.7" fill="none" stroke="#0a74ea" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>
 <circle cx="237.0" cy="66.0" r="4" fill="#ffffff" stroke="#0a74ea" stroke-width="2"/>
-<circle cx="273.8" cy="94.5" r="4" fill="#ffffff" stroke="#0a74ea" stroke-width="2"/>
-<circle cx="310.6" cy="90.3" r="4" fill="#ffffff" stroke="#0a74ea" stroke-width="2"/>
-<circle cx="347.4" cy="88.7" r="4" fill="#ffffff" stroke="#0a74ea" stroke-width="2"/>
-<circle cx="384.2" cy="88.7" r="4" fill="#ffffff" stroke="#0a74ea" stroke-width="2"/>
-<circle cx="421.0" cy="84.5" r="5" fill="#0a74ea" stroke="#ffffff" stroke-width="2"/>
+<circle cx="267.7" cy="94.5" r="4" fill="#ffffff" stroke="#0a74ea" stroke-width="2"/>
+<circle cx="298.3" cy="90.3" r="4" fill="#ffffff" stroke="#0a74ea" stroke-width="2"/>
+<circle cx="329.0" cy="88.7" r="4" fill="#ffffff" stroke="#0a74ea" stroke-width="2"/>
+<circle cx="359.7" cy="88.7" r="4" fill="#ffffff" stroke="#0a74ea" stroke-width="2"/>
+<circle cx="390.3" cy="84.5" r="4" fill="#ffffff" stroke="#0a74ea" stroke-width="2"/>
+<circle cx="421.0" cy="88.7" r="5" fill="#0a74ea" stroke="#ffffff" stroke-width="2"/>
 <text x="231.0" y="144.0" fill="#59636e" font-size="13">143</text>
-<text x="427.0" y="144.0" fill="#1f2328" font-size="14" font-weight="600" text-anchor="end">99 MB</text>
+<text x="427.0" y="144.0" fill="#1f2328" font-size="14" font-weight="600" text-anchor="end">89 MB</text>
 <text x="456.0" y="22.0" fill="#1f2328" font-size="13" font-weight="600">A click to the next mail</text>
 <path d="M456 126h196" stroke="#59636e" stroke-opacity=".4"/>
-<path d="M462.0 66.0L523.3 77.5L584.7 75.6L646.0 72.8L646.0 126L462.0 126z" fill="#0a74ea" fill-opacity=".1"/>
-<path d="M462.0 66.0L523.3 77.5L584.7 75.6L646.0 72.8" fill="none" stroke="#0a74ea" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M462.0 66.0L508.0 77.5L554.0 75.6L600.0 72.8L646.0 81.5L646.0 126L462.0 126z" fill="#0a74ea" fill-opacity=".1"/>
+<path d="M462.0 66.0L508.0 77.5L554.0 75.6L600.0 72.8L646.0 81.5" fill="none" stroke="#0a74ea" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>
 <circle cx="462.0" cy="66.0" r="4" fill="#ffffff" stroke="#0a74ea" stroke-width="2"/>
-<circle cx="523.3" cy="77.5" r="4" fill="#ffffff" stroke="#0a74ea" stroke-width="2"/>
-<circle cx="584.7" cy="75.6" r="4" fill="#ffffff" stroke="#0a74ea" stroke-width="2"/>
-<circle cx="646.0" cy="72.8" r="5" fill="#0a74ea" stroke="#ffffff" stroke-width="2"/>
+<circle cx="508.0" cy="77.5" r="4" fill="#ffffff" stroke="#0a74ea" stroke-width="2"/>
+<circle cx="554.0" cy="75.6" r="4" fill="#ffffff" stroke="#0a74ea" stroke-width="2"/>
+<circle cx="600.0" cy="72.8" r="4" fill="#ffffff" stroke="#0a74ea" stroke-width="2"/>
+<circle cx="646.0" cy="81.5" r="5" fill="#0a74ea" stroke="#ffffff" stroke-width="2"/>
 <text x="456.0" y="144.0" fill="#59636e" font-size="13">19.3</text>
-<text x="652.0" y="144.0" fill="#1f2328" font-size="14" font-weight="600" text-anchor="end">17.1 ms</text>
+<text x="652.0" y="144.0" fill="#1f2328" font-size="14" font-weight="600" text-anchor="end">14.3 ms</text>
 <text x="681.0" y="22.0" fill="#1f2328" font-size="13" font-weight="600">Start to first picture</text>
 <path d="M681 126h196" stroke="#59636e" stroke-opacity=".4"/>
-<path d="M687.0 66.0L733.0 74.2L779.0 70.1L825.0 67.5L871.0 71.4L871.0 126L687.0 126z" fill="#0a74ea" fill-opacity=".1"/>
-<path d="M687.0 66.0L733.0 74.2L779.0 70.1L825.0 67.5L871.0 71.4" fill="none" stroke="#0a74ea" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M687.0 66.0L723.8 74.2L760.6 70.1L797.4 67.5L834.2 71.4L871.0 72.5L871.0 126L687.0 126z" fill="#0a74ea" fill-opacity=".1"/>
+<path d="M687.0 66.0L723.8 74.2L760.6 70.1L797.4 67.5L834.2 71.4L871.0 72.5" fill="none" stroke="#0a74ea" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>
 <circle cx="687.0" cy="66.0" r="4" fill="#ffffff" stroke="#0a74ea" stroke-width="2"/>
-<circle cx="733.0" cy="74.2" r="4" fill="#ffffff" stroke="#0a74ea" stroke-width="2"/>
-<circle cx="779.0" cy="70.1" r="4" fill="#ffffff" stroke="#0a74ea" stroke-width="2"/>
-<circle cx="825.0" cy="67.5" r="4" fill="#ffffff" stroke="#0a74ea" stroke-width="2"/>
-<circle cx="871.0" cy="71.4" r="5" fill="#0a74ea" stroke="#ffffff" stroke-width="2"/>
+<circle cx="723.8" cy="74.2" r="4" fill="#ffffff" stroke="#0a74ea" stroke-width="2"/>
+<circle cx="760.6" cy="70.1" r="4" fill="#ffffff" stroke="#0a74ea" stroke-width="2"/>
+<circle cx="797.4" cy="67.5" r="4" fill="#ffffff" stroke="#0a74ea" stroke-width="2"/>
+<circle cx="834.2" cy="71.4" r="4" fill="#ffffff" stroke="#0a74ea" stroke-width="2"/>
+<circle cx="871.0" cy="72.5" r="5" fill="#0a74ea" stroke="#ffffff" stroke-width="2"/>
 <text x="681.0" y="144.0" fill="#59636e" font-size="13">277</text>
-<text x="877.0" y="144.0" fill="#1f2328" font-size="14" font-weight="600" text-anchor="end">252 ms</text>
+<text x="877.0" y="144.0" fill="#1f2328" font-size="14" font-weight="600" text-anchor="end">247 ms</text>
 <text x="6.0" y="184.0" fill="#1f2328" font-size="13" font-weight="600">The middle search</text>
 <path d="M6 288h196" stroke="#59636e" stroke-opacity=".4"/>
 <path d="M12.0 249.4L73.3 228.0L134.7 286.8L196.0 286.6L196.0 288L12.0 288z" fill="#0a74ea" fill-opacity=".1"/>
