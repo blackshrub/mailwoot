@@ -26,7 +26,7 @@ SYMBOLS = {
         _NSWindowDidChangeOcclusionStateNotification _NSWindowDidDeminiaturizeNotification _NSWindowDidMiniaturizeNotification
         _NSWindowDidResignKeyNotification _NSWindowDidResignMainNotification _NSWindowWillCloseNotification''',
     'CoreFoundation': '''
-        _CFArrayCreate _CFAttributedStringCreate _CFDataCreate _CFDictionaryCreate _CFEqual _CFLocaleCreate _CFNumberCreate _CFRelease _CFRetain
+        _CFDataGetBytePtr _CFDataGetLength _CFArrayCreate _CFAttributedStringCreate _CFDataCreate _CFDictionaryCreate _CFEqual _CFLocaleCreate _CFNumberCreate _CFRelease _CFRetain
         _CFStringCreateWithBytes _CFStringCreateWithBytesNoCopy _CFStringGetHyphenationLocationBeforeIndex _CFStringIsHyphenationAvailableForLocale
         _kCFAllocatorNull _kCFBooleanTrue _kCFTypeDictionaryKeyCallBacks _kCFTypeDictionaryValueCallBacks''',
     'CoreGraphics': '''
