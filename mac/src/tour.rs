@@ -21,6 +21,7 @@ use crate::keys::{self, What};
 use crate::prefs::{self, Tab};
 use crate::mails::{Place, START};
 use crate::paper::Press;
+use crate::sidebar::first;
 use crate::{measure, reader, settings, with_window};
 
 enum Good {
@@ -401,7 +402,7 @@ fn logos() {
     crate::faced(&|_| true);
 }
 
-const STEPS: [Step; 159] = [
+const STEPS: [Step; 161] = [
     ("start", || (), Here(|| { let mut any = false; with_window(|w| any = w.list.len() > 10); any }), Main),
     ("logos beside those who have one", logos, Here(|| crate::faces::face("harbor.goods@post.example", true).is_some() && crate::faces::face("harbor.goods@post.example", false).is_none()), Main),
     ("each row says how its mail begins", || (), Here(|| { let mut all = false; with_window(|w| { let rows = w.list.beginnings(); all = rows.len() > 3 && rows.iter().all(|row| !row.is_empty()); }); all }), Main),
@@ -504,6 +505,8 @@ const STEPS: [Step; 159] = [
     ("honest mail again", || with_window(|w| w.header.search("")), Here(|| !crate::blank::is_shown()), Nothing),
     ("an empty place", || with_window(|w| w.places.choose(Place { account: None, folder: Folder::Snoozed })), Here(crate::blank::is_shown), Main),
     ("back in the Inbox", || with_window(|w| w.places.choose(START)), Here(|| !crate::blank::is_shown()), Nothing),
+    ("an account shows its folders", || with_window(|w| w.places.choose(first())), Here(|| unfolded().is_some_and(|folders| folders >= Folder::LISTED.len())), Main),
+    ("its folders are folded away", || with_window(|w| { w.places.choose(first()); w.places.choose(START); }), Here(|| unfolded() == Some(0)), Nothing),
     ("a wider sidebar", || drag(330.0), Here(|| is_drawn(330.0)), Main),
     ("the narrowest sidebar", || drag(200.0), Here(|| is_drawn(200.0)), Main),
     ("the sidebar as it was", || drag(crate::sidebar::WIDTH), Here(|| is_drawn(crate::sidebar::WIDTH)), Nothing),
@@ -591,6 +594,13 @@ fn says(words: &str) -> bool {
     let mut is = false;
     with_window(|w| is = w.list.beginnings().iter().any(|row| row.starts_with(words)));
     is
+}
+
+/// How many folders the sidebar shows under an account. `None` while a line of it is not drawn.
+fn unfolded() -> Option<usize> {
+    let mut folders = None;
+    with_window(|w| folders = w.places.unfolded());
+    folders
 }
 
 /// Puts the line beside the sidebar somewhere else, as a hand drags it.

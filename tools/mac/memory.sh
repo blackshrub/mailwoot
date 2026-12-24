@@ -56,7 +56,8 @@ main() {
     until_there "$dir/results/start-$i.json" 10; sleep 0.5
   done
   open -n "$dir/Mailwoot.app" --args --data "$dir/data" --shots "$dir/results/shots"
-  until_there "$dir/results/shots/search.png" 15; sleep 0.5
+  until_there "$dir/results/shots/account.png" 17; sleep 0.5
+  [ "$(cat "$dir/results/shots/account.txt" 2>/dev/null)" = whole ] || echo "FAILED: an account that is opened for the first time does not show all of its folders at once."
   if [ -z "$SHORT" ]; then
     # The one without a window takes no notice of the other, so both run at once.
     pass quiet "$dir/data2" --quiet &

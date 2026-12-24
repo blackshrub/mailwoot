@@ -317,6 +317,9 @@ pub fn show(view: &NSView, area: CGRect, again: &dyn Fn(Range<f64>) -> bool, apa
     part("help", || work.help());
     let left = missing.len() - new.len();
     part("cut", || new.extend(cut.iter().take(left).filter_map(|(_, band)| band)));
+    // A symbol that nobody has asked macOS for yet comes only to the window's thread. A band with one is empty so far, and is drawn here.
+    let lacking: Vec<usize> = missing.iter().copied().filter(|n| !new.iter().any(|band| band.n == *n)).collect();
+    part("again", || new.extend(lacking.into_iter().filter_map(|n| Some(sheet.cut(n, &work.free, sheet.draw(n, &work.free, paint)?)))));
     part("layers", || change(&layer, |n| missing.contains(&n) || !wanted.contains(&n), &new, sheet));
     lap("bands");
 }
@@ -410,6 +413,12 @@ pub fn empty(pictures: &[Retained<AnyObject>]) {
         // SAFETY: `hang` gives bands nothing but surfaces. The old state is of no interest.
         unsafe { (*Retained::as_ptr(one).cast::<IOSurfaceRef>()).set_purgeable(IOSurfacePurgeabilityState::PurgeableEmpty.0, null_mut()) };
     }
+}
+
+/// Whether something is drawn at this height of a view.
+pub fn covers(view: &NSView, y: f64) -> bool {
+    let all = view.layer().map(|layer| bands(&layer)).unwrap_or_default();
+    all.iter().map(|(_, one)| one.frame()).any(|area| (area.origin.y..area.origin.y + area.size.height).contains(&y))
 }
 
 /// How far to the right the pictures of a view reach.

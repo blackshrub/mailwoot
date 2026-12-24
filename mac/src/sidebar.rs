@@ -346,6 +346,13 @@ impl Mark {
     }
 }
 
+/// For trials: the Inbox of the first account.
+pub fn first() -> Place {
+    let mut account = None;
+    crate::with_mails(|mails| account = mails.accounts.borrow().first().map(|own| own.id));
+    Place { account, ..START }
+}
+
 impl Places {
     fn at(&self, event: &NSEvent) -> Option<usize> {
         let at = self.convertPoint_fromView(event.locationInWindow(), None);
@@ -482,6 +489,12 @@ impl Places {
             }
         });
         rows
+    }
+
+    /// For trials: how many folders of the open account there are, when every line of the sidebar is on the screen.
+    pub fn unfolded(&self) -> Option<usize> {
+        let rows = self.rows();
+        rows.iter().all(|(_, y)| tiles::covers(self, y + ROW / 2.0)).then(|| rows.iter().filter(|(item, _)| matches!(item, Item::Folder(Some(_), _))).count())
     }
 
     pub fn fit(&self) {

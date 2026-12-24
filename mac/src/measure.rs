@@ -224,17 +224,25 @@ fn memory(out: String) {
     });
 }
 
-/// `--shots <folder>`: the pictures of the window for the README. A mail that is open, a newsletter, and a search. Ends by itself.
+/// `--shots <folder>`: the pictures of the window for the README. A mail that is open, a newsletter, and a search. At the end an account is opened for
+/// the first time in this program, and `account.txt` says whether all of its folders were on the screen at once. Ends by itself.
 fn shots(folder: String) {
     fn look_for(w: &crate::Window, text: &str) {
         w.header.write(text);
         w.search(text);
     }
     std::thread::spawn(move || {
-        let steps: [(&str, fn(&crate::Window)); 6] = [
+        let steps: [(&str, fn(&crate::Window)); 8] = [
             ("", |w| w.list.step(1)), ("mail", |_| ()),
             ("", |w| look_for(w, "subject:newsletter")), ("newsletter", |w| w.list.step(1)),
             ("", |w| look_for(w, "invoice december")), ("search", |w| w.list.step(1)),
+            ("", |w| {
+                w.places.choose(crate::sidebar::first());
+                w.window.displayIfNeeded();
+                CATransaction::flush();
+                let all = w.places.unfolded().is_some_and(|folders| folders >= engine::place::Folder::LISTED.len());
+                let _ = std::fs::write(format!("{}/account.txt", crate::option("--shots").unwrap_or_default()), if all { "whole" } else { "not whole" });
+            }), ("account", |_| ()),
         ];
         std::thread::sleep(std::time::Duration::from_secs(2));
         for (name, act) in steps {
