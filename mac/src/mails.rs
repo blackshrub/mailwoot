@@ -1214,7 +1214,7 @@ fn ask_gmail(dir: &Path, words: Arc<Words>, gmail: &Gmail) {
         google = None;
         tell(Tell::Trouble("macOS did not give Mailwoot its saved sign-in, so no new mail comes. Quit Mailwoot and open it again. The mail on this Mac is safe.".into()));
     }
-    let around = Around { send: Box::new(net::sender()), tell: Box::new(tell), keep: Box::new(move |keys| trial.is_some() || net::keep(keys)), trust: net::trusts, microsoft: microsoft(dir), dir: dir.to_path_buf() };
+    let around = Around { send: Box::new(net::sender()), tell: Box::new(tell), keep: Box::new(move |keys| trial.is_some() || net::keep(keys)), trust: net::trusts, microsoft: microsoft(dir), dir: dir.to_path_buf(), read: Some(crate::inside::read_later) };
     let store = Store::open(&dir.join("mail.db")).expect("it was open a moment ago");
     Worker::new(store, words, google, keys.unwrap_or_default(), around, gmail.events.clone()).expect("the accounts can be read").run(&gmail.come);
 }

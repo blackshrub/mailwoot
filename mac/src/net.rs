@@ -21,6 +21,8 @@ unsafe extern "C" {
     fn nw_path_monitor_set_queue(monitor: *mut AnyObject, queue: &DispatchQueue);
     fn nw_path_monitor_start(monitor: *mut AnyObject);
     fn nw_path_get_status(path: *mut AnyObject) -> c_int;
+    fn nw_path_is_expensive(path: *mut AnyObject) -> bool;
+    fn nw_path_is_constrained(path: *mut AnyObject) -> bool;
 }
 
 #[link(name = "Security", kind = "framework")]
@@ -131,13 +133,16 @@ pub fn sender() -> impl Fn(Request, Done) {
     }
 }
 
-/// Says whether there is a network, now and after each change, for as long as the program runs.
-pub fn watch(tell: impl Fn(bool) + 'static) {
+/// Says whether there is a network, and whether it is one to be careful with: the phone of the person, or one where they chose Low Data Mode. Now and
+/// after each change, for as long as the program runs.
+pub fn watch(tell: impl Fn(bool, bool) + 'static) {
     const NONE: c_int = 2;
     // SAFETY: as Apple's documentation shows it. The monitor is never given back, so it stays valid.
     unsafe {
         let monitor = nw_path_monitor_create();
-        nw_path_monitor_set_update_handler(monitor, &RcBlock::new(move |path: *mut AnyObject| tell(nw_path_get_status(path) != NONE)));
+        nw_path_monitor_set_update_handler(monitor, &RcBlock::new(move |path: *mut AnyObject| {
+            tell(nw_path_get_status(path) != NONE, nw_path_is_expensive(path) || nw_path_is_constrained(path));
+        }));
         nw_path_monitor_set_queue(monitor, DispatchQueue::main());
         nw_path_monitor_start(monitor);
     }

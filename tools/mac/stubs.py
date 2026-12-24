@@ -57,7 +57,7 @@ SYMBOLS = {
         _kCGImageSourceCreateThumbnailFromImageAlways _kCGImageSourceCreateThumbnailWithTransform _kCGImageSourceShouldCacheImmediately
         _kCGImageSourceThumbnailMaxPixelSize''',
     'Network': '''
-        _nw_path_get_status _nw_path_monitor_create _nw_path_monitor_set_queue _nw_path_monitor_set_update_handler _nw_path_monitor_start''',
+        _nw_path_get_status _nw_path_is_constrained _nw_path_is_expensive _nw_path_monitor_create _nw_path_monitor_set_queue _nw_path_monitor_set_update_handler _nw_path_monitor_start''',
     'Security': '''
         _SecCertificateCreateWithData _SecCodeCheckValidity _SecCodeCopyDesignatedRequirement _SecCodeCopySelf _SecItemAdd _SecItemCopyMatching _SecItemDelete _SecItemUpdate
         _SecKeyCreateWithData _SecKeyVerifySignature _SecPolicyCreateSSL _SecRequirementCreateWithString _SecStaticCodeCheckValidity

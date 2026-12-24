@@ -1111,6 +1111,7 @@ mod tests {
                 trust: |_, _| false,
                 microsoft,
                 dir: dir.to_path_buf(),
+                read: Some(|bytes, kind, give| give(engine::inside::read(&bytes, kind))),
             };
             let words = Arc::new(Words::open(&dir.join("words")).unwrap());
             let worker = Worker::new(Store::open(&dir.join("mail.db")).unwrap(), words.clone(), None, kept.borrow().clone(), around, back.clone()).unwrap();

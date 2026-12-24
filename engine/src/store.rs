@@ -232,6 +232,15 @@ const SERVICES: &str = "ALTER TABLE accounts ADD COLUMN service TEXT NOT NULL DE
 const REPLIES: &str = "CREATE TABLE IF NOT EXISTS replies (mail INTEGER PRIMARY KEY REFERENCES mails (id) ON DELETE CASCADE, address TEXT NOT NULL);
     PRAGMA user_version = 14;";
 
+/// To the fifteenth: what the files of a mail say, and the mails whose files nobody has read yet.
+const INSIDES: &str = "CREATE TABLE IF NOT EXISTS insides (mail INTEGER PRIMARY KEY REFERENCES mails (id) ON DELETE CASCADE, packed BLOB NOT NULL);
+    CREATE TABLE IF NOT EXISTS unopened (mail INTEGER PRIMARY KEY REFERENCES mails (id) ON DELETE CASCADE);
+    INSERT OR IGNORE INTO unopened SELECT mail FROM bodies JOIN heads USING (mail) JOIN mails ON id = mail WHERE files != '' AND flags & 32 = 0;
+    PRAGMA user_version = 15;";
+
+/// Between the name of a file and its words, and after them.
+const APART: char = '\0';
+
 /// The text of a mail stays on this Mac for so long, in seconds. Older mail is listed and can be searched like any other, and its text is fetched
 /// when somebody opens it, because nobody wants their disk full of mail that they no longer read.
 pub const RECENT: u32 = 90 * 86_400;
@@ -285,17 +294,17 @@ impl Store {
         }
         db.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON; PRAGMA mmap_size = 268435456;")?;
         // The steps from each version to the next one.
-        let steps = [TABLES, DRAFTS, LATER, UNPROVEN, LISTS, WAITING, EVENTS, TABLE, TALKS, HEADS, BLANK, SIZES, SERVICES, REPLIES];
+        let steps = [TABLES, DRAFTS, LATER, UNPROVEN, LISTS, WAITING, EVENTS, TABLE, TALKS, HEADS, BLANK, SIZES, SERVICES, REPLIES, INSIDES];
         match version {
             // What the first one makes has all up to the seventh.
-            0 => db.execute_batch(&format!("BEGIN; {TABLES} {TABLE} {TALKS} {HEADS} {BLANK} {SIZES} {SERVICES} {REPLIES} COMMIT;"))?,
-            old @ 1..14 => {
+            0 => db.execute_batch(&format!("BEGIN; {TABLES} {TABLE} {TALKS} {HEADS} {BLANK} {SIZES} {SERVICES} {REPLIES} {INSIDES} COMMIT;"))?,
+            old @ 1..15 => {
                 let mut store = Self(db);
                 store.begin_rows()?;
                 store.0.execute_batch(&format!("BEGIN; {} COMMIT;", steps[old as usize..].concat()))?;
                 return Ok(store);
             }
-            14 => {}
+            15 => {}
             newer => return Err(rusqlite::Error::IntegralValueOutOfRange(0, newer)),
         }
         Ok(Self(db))
@@ -626,11 +635,14 @@ impl Store {
         let from = *after;
         *after = self.step(|step| {
             let seen = step.prepare_cached("SELECT mail FROM bodies WHERE mail > ? ORDER BY mail LIMIT ?")?.query_map(params![from, count as i64], |row| row.get(0))?.collect::<Result<Vec<u32>>>()?;
-            let Some(last) = seen.get(count - 1).or(seen.last()).copied() else { return Ok(u32::MAX) };
-            step.prepare_cached(
-                "DELETE FROM bodies WHERE mail > ?1 AND mail <= ?2 AND mail IN (SELECT id FROM mails WHERE id > ?1 AND id <= ?2 AND date + ?3 <= ?4 AND flags & ?5 = 0)
-                 AND NOT EXISTS (SELECT 1 FROM unread_words w WHERE w.mail = bodies.mail)",
-            )?.execute(params![from, last, RECENT, now / 1000, DRAFT])?;
+            // After the last text comes nothing but what files say.
+            let last = seen.get(count - 1).copied().unwrap_or(u32::MAX);
+            for (table, drafts) in [("bodies", DRAFT), ("insides", 0), ("unopened", 0)] {
+                step.prepare_cached(&format!(
+                    "DELETE FROM {table} WHERE mail > ?1 AND mail <= ?2 AND mail IN (SELECT id FROM mails WHERE id > ?1 AND id <= ?2 AND date + ?3 <= ?4 AND flags & ?5 = 0)
+                     AND NOT EXISTS (SELECT 1 FROM unread_words w WHERE w.mail = {table}.mail)",
+                ))?.execute(params![from, last, RECENT, now / 1000, drafts])?;
+            }
             Ok(if seen.len() < count { u32::MAX } else { last })
         })?;
         Ok(*after != u32::MAX)
@@ -682,7 +694,55 @@ impl Store {
             Some(html) => from_html(&html),
             None => self.0.prepare_cached("SELECT preview FROM heads WHERE mail = ?")?.query_row([mail], |row| row.get(0))?,
         };
-        Ok(vec![(words::BODY, text)])
+        let mut texts = vec![(words::BODY, text)];
+        texts.extend(self.words_of_files(mail)?.into_iter().map(|(_, text)| (words::BODY, text)));
+        Ok(texts)
+    }
+
+    /// What the files of a mail say, each with its name. Files that say nothing, or that nobody has read yet, are not among them.
+    pub fn words_of_files(&self, mail: u32) -> Result<Vec<(String, String)>> {
+        let mut one = self.0.prepare_cached("SELECT packed FROM insides WHERE mail = ?")?;
+        let all = one.query_row([mail], |row| Ok(unpack(row.get_ref(0)?.as_blob()?))).optional()?.unwrap_or_default();
+        let mut parts = all.split(APART).map(String::from);
+        Ok(std::iter::from_fn(|| parts.next().zip(parts.next())).collect())
+    }
+
+    /// Keeps what the files of a mail say, or that they say nothing. Says whether there are words.
+    pub(crate) fn keep_words(&mut self, mail: u32, files: &[(String, String)]) -> Result<bool> {
+        let mut all = String::new();
+        for (name, words) in files {
+            for text in [name, words] {
+                all.extend(text.chars().filter(|sign| *sign != APART));
+                all.push(APART);
+            }
+        }
+        self.step(|step| {
+            step.prepare_cached("DELETE FROM unopened WHERE mail = ?")?.execute([mail])?;
+            // The mail may have gone meanwhile.
+            let is_here = step.prepare_cached("INSERT OR REPLACE INTO insides SELECT id, ? FROM mails WHERE id = ?")?.execute(params![pack(&all), mail])? > 0;
+            if is_here && !all.is_empty() {
+                step.prepare_cached("INSERT OR IGNORE INTO unread_words VALUES (?)")?.execute([mail])?;
+            }
+            Ok(is_here && !all.is_empty())
+        })
+    }
+
+    /// The newest mail whose files nobody has read yet, with their names.
+    pub(crate) fn unopened(&self, fits: impl Fn(u32) -> bool) -> Result<Option<(u32, String)>> {
+        let mut all = self.0.prepare_cached("SELECT mail, files FROM unopened JOIN mails ON id = mail JOIN heads USING (mail) WHERE flags & ? = 0 ORDER BY date DESC")?;
+        let mut rows = all.query([SPAM | TRASH | GONE])?;
+        while let Some(row) = rows.next()? {
+            if fits(row.get(0)?) {
+                return Ok(Some((row.get(0)?, row.get(1)?)));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The files of this mail are to be read, if nobody did that yet.
+    pub(crate) fn open_files(&self, mail: u32) -> Result<()> {
+        let mut one = self.0.prepare_cached("INSERT OR IGNORE INTO unopened SELECT mail FROM heads WHERE mail = ?1 AND files != '' AND NOT EXISTS (SELECT 1 FROM insides WHERE mail = ?1)")?;
+        one.execute([mail]).map(drop)
     }
 
     /// The number of a mail that is here, by the one that its service gave it.
@@ -724,6 +784,7 @@ pub(crate) fn add(step: &Transaction, new: &mut New) -> Result<bool> {
     step.prepare_cached("INSERT INTO heads VALUES (?, ?, ?, ?, ?, ?)")?.execute(params![m.id, h.from, h.to, h.subject, h.preview, h.files])?;
     if let Some(text) = &new.body {
         step.prepare_cached("INSERT INTO bodies VALUES (?, ?)")?.execute(params![m.id, pack(text)])?;
+        wait_for_files(step, m.id, h, m.flags)?;
     }
     if !new.leave.is_empty() {
         step.prepare_cached("INSERT INTO leave VALUES (?, ?)")?.execute(params![m.id, new.leave])?;
@@ -778,11 +839,20 @@ pub(crate) fn fill(step: &Transaction, id: u32, new: &New) -> Result<bool> {
     }
     step.prepare_cached("UPDATE heads SET files = ? WHERE mail = ?")?.execute(params![new.head.files, id])?;
     step.prepare_cached("UPDATE mails SET flags = (flags & ~?1) | ?2 WHERE id = ?3")?.execute(params![FILES, new.mail.flags & FILES, id])?;
+    wait_for_files(step, id, &new.head, new.mail.flags)?;
     if new.event != Default::default() {
         step.prepare_cached("INSERT INTO events (mail, calendar, at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING")?.execute(params![id, new.event.0, new.event.1])?;
     }
     step.prepare_cached("INSERT OR IGNORE INTO unread_words VALUES (?)")?.execute([id])?;
     Ok(true)
+}
+
+/// The files of a mail that came with its text are read later. What the person is still writing is not.
+fn wait_for_files(step: &Transaction, id: u32, head: &Head, flags: u16) -> Result<()> {
+    if !head.files.is_empty() && flags & DRAFT == 0 {
+        step.prepare_cached("INSERT OR IGNORE INTO unopened VALUES (?)")?.execute([id])?;
+    }
+    Ok(())
 }
 
 fn keep_reply(step: &Transaction, id: u32, reply: &str) -> Result<()> {
@@ -991,6 +1061,53 @@ mod tests {
         store.shrink(true).unwrap();
         assert!(size(&store) * 5 < before && store.body(id).unwrap().is_some());
         clean();
+    }
+
+    /// What the files of a mail say is found like its text, and leaves this Mac with it.
+    #[test]
+    fn words_of_files_are_kept_with_their_mail() {
+        let dir = std::env::temp_dir().join(format!("store-files-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (mut store, words) = (Store::open(&dir.join("mail.db")).unwrap(), Words::open(&dir.join("words")).unwrap());
+        let today = 1_800_000_000;
+        let one = |n, date, flags, files: &str| {
+            let mut one = new(n, "Plan", "<p>Attached</p>");
+            (one.mail.date, one.mail.flags, one.head.files) = (date, flags, files.into());
+            one
+        };
+        let old = today - RECENT - 86_400;
+        let mut mails = vec![one(1, today - 50, FILES, "a.pdf\nb.txt"), one(2, today, FILES, "c.pdf"), one(3, today, FILES | SPAM, "d.pdf"), one(4, today, DRAFT | FILES, "e.pdf"), one(5, old, FILES, "f.pdf"), one(6, today, 0, "")];
+        store.add(&mut mails).unwrap();
+        let id = |n: usize| mails[n - 1].mail.id;
+        // The newest comes first. What the person writes and what is spam is left alone.
+        assert_eq!(store.unopened(|_| true).unwrap(), Some((id(2), "c.pdf".into())));
+        assert_eq!(store.unopened(|mail| mail != id(2)).unwrap(), Some((id(1), "a.pdf\nb.txt".into())));
+        let says = [("a.pdf".to_string(), "Lease of the harbour house".to_string()), ("b.txt".to_string(), "second\0 part".to_string())];
+        assert!(store.keep_words(id(1), &says).unwrap() && !store.keep_words(id(2), &[]).unwrap() && !store.keep_words(4_000, &says).unwrap());
+        assert_eq!(store.words_of_files(id(1)).unwrap(), [says[0].clone(), ("b.txt".into(), "second part".into())]);
+        assert_eq!(store.read(id(1), true).unwrap().iter().map(|(_, text)| text.trim()).collect::<Vec<_>>(), ["Attached", "Lease of the harbour house", "second part"]);
+        assert_eq!(store.unopened(|_| true).unwrap(), Some((id(5), "f.pdf".into())));
+        store.open_files(id(2)).unwrap();
+        assert_eq!(store.unopened(|_| true).unwrap().unwrap().0, id(5));
+
+        // The words of a file that somebody opened in old mail go into the index, and then leave the store.
+        store.keep_words(id(5), &says).unwrap();
+        while store.trim(i64::from(today) * 1000, &mut 0, 100).unwrap() {}
+        assert_eq!(store.words_of_files(id(5)).unwrap().len(), 2);
+        assert_eq!(store.feed(&words, &mut 0, 100).unwrap(), 6);
+        store.fed(&words.flush().unwrap()).unwrap();
+        while store.trim(i64::from(today) * 1000, &mut 0, 100).unwrap() {}
+        assert_eq!((store.words_of_files(id(5)).unwrap().len(), store.words_of_files(id(1)).unwrap().len()), (0, 2));
+        let mut found = Bits::new(1000);
+        words.find("harbour", true, words::ANYWHERE, &mut found);
+        assert_eq!((1..=6).filter(|n| found.has(id(*n))).collect::<Vec<_>>(), [1, 5]);
+
+        // A store from before knows which mails have files that nobody has read.
+        store.0.execute_batch("DROP TABLE insides; DROP TABLE unopened; PRAGMA user_version = 14;").unwrap();
+        let store = Store::open(&dir.join("mail.db")).unwrap();
+        assert_eq!(store.0.prepare("SELECT mail FROM unopened").unwrap().query_map([], |row| row.get(0)).unwrap().collect::<Result<Vec<u32>>>().unwrap(), [id(1), id(2), id(3)]);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// The head of a mail can come without its first words, and before its text. Then the row was blank for good, and a search did not find the text.

@@ -35,6 +35,7 @@ fn main() {
         trust: |_, _| false,
         microsoft: None,
         dir: dir.clone(),
+        read: Some(|bytes, kind, give| give(engine::inside::read(&bytes, kind))),
     };
     let (back, events) = channel();
     let keys: Keys = (0..21).map(|n| (format!("user{n}@mail.example"), "key".into())).collect();

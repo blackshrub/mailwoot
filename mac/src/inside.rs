@@ -17,6 +17,12 @@ const SIDE: i64 = 3000;
 /// So many pages of a scanned document are looked at. Each takes a good part of a second.
 const SCANNED: usize = 20;
 
+/// Has a process of its own read the file, and hands on what it says.
+pub fn read_later(bytes: Vec<u8>, kind: Kind, give: Box<dyn FnOnce(Option<String>) + Send>) {
+    let work = move || give(std::env::current_exe().ok().and_then(|program| engine::inside::read_apart(&program, &bytes, kind)));
+    let _ = std::thread::Builder::new().name("words of a file".into()).stack_size(256 << 10).spawn(work);
+}
+
 pub fn read(bytes: &[u8], kind: Kind) -> Option<String> {
     autoreleasepool(|_| match kind {
         Kind::Pdf => pdf(bytes),

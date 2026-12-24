@@ -362,6 +362,7 @@ mod tests {
 
     struct World {
         worker: Worker,
+        words: Arc<Words>,
         server: Server,
         sent: Rc<RefCell<Vec<(Request, Done)>>>,
         told: Rc<RefCell<Vec<Tell>>>,
@@ -371,6 +372,10 @@ mod tests {
         new: Cell<usize>,
         /// After so many mails of other programs the answer to one is lost.
         lose: u32,
+        /// Files cannot be had for now.
+        busy: bool,
+        /// So often a file was asked for.
+        files: u32,
     }
 
     impl World {
@@ -393,6 +398,11 @@ mod tests {
                 for (request, done) in sent {
                     self.server.accounts.iter_mut().for_each(|account| account.gmail.now = self.now);
                     let path = request.url.strip_prefix("http://google").unwrap();
+                    self.files += u32::from(path.contains("/attachments/"));
+                    if self.busy && path.contains("/attachments/") {
+                        done(Reply::Answer(503, vec![]));
+                        continue;
+                    }
                     let (code, body) = self.server.answer(request.method, path, request.kind, &request.token, &request.body.unwrap_or_default());
                     let ups = path.contains("internalDateSource") && self.lose > 0;
                     self.lose -= u32::from(ups);
@@ -444,12 +454,13 @@ mod tests {
             trust: |_, _| false,
             microsoft: None,
             dir: dir.clone(),
+            read: Some(|bytes, kind, give| give(engine::inside::read(&bytes, kind))),
         };
         let words = Arc::new(Words::open(&dir.join("words")).unwrap());
         let keys: Keys = (0..count).map(|n| (format!("user{n}@mail.example"), format!("key-{n}"))).collect();
-        let worker = Worker::new(Store::open(&dir.join("mail.db")).unwrap(), words, google, keys, around, back.clone()).unwrap();
+        let worker = Worker::new(Store::open(&dir.join("mail.db")).unwrap(), words.clone(), google, keys, around, back.clone()).unwrap();
         let store = Store::open(&dir.join("mail.db")).unwrap();
-        (World { worker, server, sent, told, events, now: START, new: Cell::new(0), lose: 0 }, store, back, dir)
+        (World { worker, words, server, sent, told, events, now: START, new: Cell::new(0), lose: 0, busy: false, files: 0 }, store, back, dir)
     }
 
     /// Whoever opens many mails in one minute still hears at once whether there is new mail.
@@ -537,6 +548,60 @@ mod tests {
         assert_eq!((world.told().1.last().unwrap().as_str(), world.server.accounts[1].gmail.sent["ours@mail.example"]), ("sent ours@mail.example", 1));
         let sent = (1..300).find(|id| store.mail(*id).is_ok_and(|mail| mail.flags & SENT != 0) && store.head(*id).unwrap().subject == letter.subject).unwrap();
         assert_eq!(store.head(sent).unwrap().files, "daftar harga.pdf");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A file is read soon after its mail came, one at a time, and its mail is found by what the file says.
+    #[test]
+    fn files_are_found_by_what_they_say() {
+        let (mut world, store, back, dir) = world("inside", Server::shown(1, 5, START), 1);
+        world.pass(30_000);
+        let file = |name: &str, id: &str, bytes: &[u8]| File { name: name.into(), kind: kind_of(name).into(), id: id.into(), bytes: bytes.to_vec() };
+        let letter = |subject: &str, files| Letter {
+            from: "Budi <budi@mail.example>".into(), to: "user0@mail.example".into(), subject: subject.into(), html: "<p>Terlampir.</p>".into(), files, ..Letter::default()
+        };
+        let mut came = |world: &mut World, subject: &str, ago: i64, files| {
+            let raw = letter(subject, files).raw(&format!("{}@mail.example", subject.to_lowercase()), ((START - ago) / 1000) as u32);
+            world.server.accounts[0].gmail.arrive(&["INBOX"], &String::from_utf8(raw).unwrap(), None)
+        };
+        let found = |world: &World, word: &str| {
+            let mut found = Bits::new(1000);
+            world.words.find(word, true, ANYWHERE, &mut found);
+            found.count()
+        };
+        // On a phone that costs money by the byte nothing is fetched that nobody asked for.
+        back.send(Event::Dear(true)).unwrap();
+        let files = vec![file("catatan.txt", "", b"Nomor kontrak ZX4471"), file("harga.csv", "", "gelas;1200\0kendi;900".as_bytes()), file("film.zip", "", b"PK rahasia"), file("logo.png", "g1", b"\x89PNG")];
+        came(&mut world, "Dokumen", 0, files);
+        came(&mut world, "Rusak", 0, vec![file("rusak.docx", "", b"PK\x03\x04 nothing of a document")]);
+        came(&mut world, "Arsip", 0, vec![file("arsip.zip", "", b"PK\x03\x04 rahasia")]);
+        world.pass(600_000);
+        let of = |subject: &str| (1..200).find(|id| store.head(*id).is_ok_and(|head| head.subject == subject)).unwrap();
+        let mail = of("Dokumen");
+        assert_eq!((found(&world, "zx4471"), found(&world, "terlampir"), store.words_of_files(mail).unwrap().len()), (0, 3, 0));
+
+        // Somewhere else it is. The mail stays one that is found by its own words.
+        back.send(Event::Dear(false)).unwrap();
+        world.told.take();
+        world.pass(120_000);
+        let says = [("catatan.txt", "Nomor kontrak ZX4471"), ("harga.csv", "gelas;1200kendi;900")].map(|(name, words)| (name.to_string(), words.to_string()));
+        assert_eq!(store.words_of_files(mail).unwrap(), says);
+        assert_eq!((found(&world, "zx4471"), found(&world, "kontrak"), found(&world, "rahasia"), found(&world, "terlampir")), (1, 1, 0, 3));
+        // The window hears of it, so that a search that is open shows the mail.
+        assert!(world.told.take().iter().any(|tell| matches!(tell, Tell::News(news) if news.filled == [mail])));
+        // What cannot be read is not fetched again and again.
+        let asked = world.files;
+        world.pass(3_600_000);
+        assert_eq!(world.files, asked);
+
+        // Gmail does not answer for a while. Then the file comes later.
+        world.busy = true;
+        came(&mut world, "Kedua", 0, vec![file("kedua.txt", "", b"kwitansi perahu")]);
+        world.pass(100_000);
+        assert_eq!(found(&world, "perahu"), 0);
+        world.busy = false;
+        world.pass(200_000);
+        assert_eq!(found(&world, "perahu"), 1);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -674,12 +739,13 @@ mod tests {
             trust: |_, _| false,
             microsoft: None,
             dir: dir.clone(),
+            read: Some(|bytes, kind, give| give(engine::inside::read(&bytes, kind))),
         };
         let words = Arc::new(Words::open(&dir.join("words")).unwrap());
         // Twenty accounts are known from before, one signs in now.
         let keys: Keys = (0..20).map(|n| (format!("user{n}@mail.example"), format!("key-{n}"))).collect();
         let worker = Worker::new(Store::open(&dir.join("mail.db")).unwrap(), words.clone(), google, keys, around, back.clone()).unwrap();
-        let mut world = World { worker, server: Server::new(22, 30, START), sent, told, events, now: START, new: Cell::new(0), lose: 0 };
+        let mut world = World { worker, words: words.clone(), server: Server::new(22, 30, START), sent, told, events, now: START, new: Cell::new(0), lose: 0, busy: false, files: 0 };
         assert_eq!(world.told().1.last().unwrap(), "20 accounts");
         let token = format!(r#"{{"access_token":"access-20-1","expires_in":3599,"refresh_token":"key-20","scope":"https://mail.google.com/"}}"#);
         world.server.accounts[20].token = 1;

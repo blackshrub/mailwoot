@@ -31,6 +31,10 @@ use crate::when;
 use crate::words::Words;
 use crate::{Haste, haste};
 
+mod files;
+
+pub use files::Reader;
+
 pub struct Request {
     pub method: Method,
     pub url: String,
@@ -91,6 +95,12 @@ pub enum Event {
     Parts(u16, u64, Reply),
     /// A file of this mail, by the name under which Gmail keeps it.
     Bytes(u32, String, GiveBytes),
+    /// The three steps of reading the files of a mail: what it has, the bytes of one, and what that one says.
+    Listed(u32, Reply),
+    Brought(u32, Reply),
+    Read(u32, Option<String>),
+    /// Whether the way into the net costs money by the byte. What nobody asked for waits then.
+    Dear(bool),
     /// The mail as it went over the net.
     Raw(u32, GiveBytes),
     /// The person looks at an invitation whose calendar is not here yet.
@@ -208,6 +218,8 @@ pub struct Around {
     pub microsoft: Option<Microsoft>,
     /// Where files about the folders of other services than Gmail may lie.
     pub dir: PathBuf,
+    /// Reads the words inside of a file. Without it a search knows only the names of files.
+    pub read: Option<Reader>,
 }
 
 struct Own {
@@ -279,6 +291,7 @@ pub struct Worker {
     blocked: Vec<(String, u32)>,
     quiet: Vec<(String, u32)>,
     old: Old,
+    files: files::Files,
 }
 
 /// The daily round that takes the text of old mail off this Mac.
@@ -365,7 +378,7 @@ fn now() -> i64 {
 impl Worker {
     /// `back` leads to the receiver that `run` gets. Without `google` nothing goes out.
     pub fn new(store: Store, words: Arc<Words>, google: Option<Google>, keys: Keys, around: Around, back: Sender<Event>) -> Result<Self> {
-        let mut this = Self { store, words, fed: 0, late: vec![], google, config: None, joining: 0, keys, each: vec![], around, back, online: true, every: FRONT, told: String::new(), undo: None, waiting: BTreeMap::new(), gone: HashSet::new(), inviting: HashSet::new(), rules: vec![], search: 0, looking: 0, wondered: 0, doing: Doing::default(), untold: true, counted: (0, u64::MAX), blocked: vec![], quiet: vec![], last: 0, old: Old::default(), further: None, sought: String::new() };
+        let mut this = Self { store, words, fed: 0, late: vec![], google, config: None, joining: 0, keys, each: vec![], around, back, online: true, every: FRONT, told: String::new(), undo: None, waiting: BTreeMap::new(), gone: HashSet::new(), inviting: HashSet::new(), rules: vec![], search: 0, looking: 0, wondered: 0, doing: Doing::default(), untold: true, counted: (0, u64::MAX), blocked: vec![], quiet: vec![], last: 0, old: Old::default(), files: files::Files::default(), further: None, sought: String::new() };
         if this.words.is_new() {
             this.store.feed_all()?;
         }
@@ -689,7 +702,7 @@ impl Worker {
             };
             (self.around.send)(request, Box::new(move |reply| drop(back.send(Event::Answers(calls, reply)))));
         }
-        Ok(wake)
+        Ok(wake.min(self.read_files(now)?))
     }
 
     pub fn take(&mut self, event: Event, now: i64) -> Result<()> {
@@ -944,12 +957,17 @@ impl Worker {
                     give(mail.as_ref());
                 }
             }
-            Event::Bytes(mail, at, give) => match self.store.gmail(mail) {
+            // Whoever opens a file may look for it later, also when the mail is old.
+            Event::Bytes(mail, at, give) => match self.store.open_files(mail).and_then(|()| self.store.gmail(mail)) {
                 Ok((account, gmail)) => self.get(account, &format!("messages/{gmail:x}/attachments/{at}"), Box::new(move |reply| {
                     give(if let Reply::Answer(200, body) = &reply { attached(body) } else { None });
                 })),
                 Err(_) => give(None),
-            },
+            }
+            Event::Listed(mail, reply) => self.listed(mail, &reply, now)?,
+            Event::Brought(mail, reply) => self.brought_file(mail, &reply, now)?,
+            Event::Read(mail, words) => self.file_says(mail, words, now)?,
+            Event::Dear(dear) => self.files.dear = dear,
             Event::Raw(mail, give) => match self.store.gmail(mail) {
                 Ok((account, gmail)) => self.get(account, &format!("messages/{gmail:x}?format=raw"), Box::new(move |reply| {
                     give(if let Reply::Answer(200, body) = &reply { crate::message::raw(body) } else { None });
@@ -991,7 +1009,7 @@ impl Worker {
                 };
                 let body = name.map(|name| serde_json::json!({ "name": name }).to_string().into_bytes());
                 let back = self.back.clone();
-                self.call(account, method, &path, body, Box::new(move |reply| drop(back.send(Event::Labelled(account, reply)))));
+                self.call(account, method, &path, body, true, Box::new(move |reply| drop(back.send(Event::Labelled(account, reply)))));
             }
             Event::Labelled(account, reply) => {
                 let service = self.each.iter().find(|own| own.account.id == account).map_or("Gmail", |own| own.account.service()).to_string();
@@ -1145,14 +1163,19 @@ impl Worker {
 
     /// Reads something at Gmail that has nothing to do with what is kept here.
     fn get(&self, account: u16, path: &str, done: Done) {
-        self.call(account, Method::Get, path, None, done);
+        self.call(account, Method::Get, path, None, true, done);
     }
 
-    fn call(&self, account: u16, method: Method, path: &str, body: Option<Vec<u8>>, done: Done) {
+    /// The same for what nobody waits for.
+    fn get_later(&self, account: u16, path: &str, done: Done) {
+        self.call(account, Method::Get, path, None, false, done);
+    }
+
+    fn call(&self, account: u16, method: Method, path: &str, body: Option<Vec<u8>>, soon: bool, done: Done) {
         let own = self.each.iter().find(|own| own.account.id == account);
         if let Some(office) = own.and_then(|own| own.office.as_ref()).filter(|_| self.online) {
             let body = body.map(|body| String::from_utf8_lossy(&body).into_owned());
-            return office.call(Call { number: 0, method, path: path.into(), body, raw: None }, true, done);
+            return office.call(Call { number: 0, method, path: path.into(), body, raw: None }, soon, done);
         }
         let own = own.filter(|own| !own.token.is_empty());
         let (Some(google), Some(own)) = (self.google.as_ref().filter(|_| self.online), own) else { return done(Reply::Unsent) };

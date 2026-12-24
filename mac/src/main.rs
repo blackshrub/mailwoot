@@ -905,7 +905,10 @@ define_class!(
             with_window(|w| w.window.makeKeyAndOrderFront(None));
             // Answers that came before the window was there.
             take_answers();
-            net::watch(|online| with_mails(|mails| mails.tell(Event::Online(online))));
+            net::watch(|online, dear| with_mails(|mails| {
+                mails.tell(Event::Online(online));
+                mails.tell(Event::Dear(dear));
+            }));
             notify::listen(self);
             notify::stay_awake();
             deed::tell_rules();
