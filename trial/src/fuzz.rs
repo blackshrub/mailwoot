@@ -1,6 +1,6 @@
-//! Breaks mails at random and hands them to every reader of the engine. A reader may understand nothing, but it must always come to an end.
+//! Breaks mails and documents at random and hands them to every reader of the engine. A reader may understand nothing, but it must always come to an end.
 //!
-//! usage: trial fuzz <seconds> <seed> [folder with more mails]   or   trial leaks <page>...
+//! usage: trial fuzz <seconds> <seed> [folder with more mails and documents]   or   trial leaks <page>...
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -9,6 +9,7 @@ use engine::page::layout::Sizes;
 use engine::page::scene::Scene;
 use engine::page::style::MOST;
 use engine::page::text::{Face, Fonts, Line, Shape};
+use engine::inside::{self, Kind};
 use engine::{invite, mime, people, query};
 use sample::corpus::Rng;
 
@@ -96,6 +97,12 @@ fn read(mail: &[u8]) -> usize {
         }
         size += scene.grounds().len() + scene.shades.iter().map(|shade| shade.dots.len()).sum::<usize>();
         size += scene.items.len() + scene.runs.len();
+    }
+    // The same bytes as a file that came with a mail.
+    for kind in [Kind::Packed, Kind::Rtf, Kind::Html, Kind::Plain] {
+        let words = inside::read(mail, kind).map_or(0, |words| words.len());
+        assert!(words <= inside::MOST_TEXT, "a file that says {words} bytes");
+        size += words;
     }
     size
 }
