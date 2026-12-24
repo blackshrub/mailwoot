@@ -1,22 +1,30 @@
 //! The code that a mail brings to sign in with, so that one press copies it. It is found on this Mac, by the words around it.
 
 /// What such a code is called.
-const CALLED: [&str; 48] = [
+const CALLED: [&str; 70] = [
     "code", "codes", "passcode", "otp", "one-time password", "pin", "kode", "sandi sekali pakai", "código", "codigo", "codice", "code de vérification", "bestätigungscode", "sicherheitscode", "verifizierungscode",
     "einmalcode", "anmeldecode", "verificatiecode", "beveiligingscode", "inlogcode", "kod", "kód", "koodi", "engangskode", "verifieringskod", "код", "κωδικός", "mã", "รหัส", "รหัสผ่าน", "رمز", "कोड", "קוד",
     "验证码", "驗證碼", "校验码", "动态码", "確認コード", "認証コード", "コード", "인증번호", "인증 코드", "인증코드", "보안 코드", "ワンタイムパスワード", "verifikasi", "verification number", "einmalpasswort",
+    "kodu", "kodem", "kodunuz", "kódu", "kódem", "kódja", "koden", "codul", "koodin", "koodia", "vahvistuskoodi", "kertakäyttökoodi",
+    "hasło jednorazowe", "коду", "кода", "κωδικό", "الرمز", "رمزك", "كود", "הקוד", "קוד האימות", "ओटीपी",
 ];
 /// These show that the code is there to let somebody in.
-const LETS_IN: [&str; 58] = [
+const LETS_IN: [&str; 105] = [
     "verif", "sign in", "sign-in", "signin", "signing in", "sign up", "log in", "log-in", "login", "logging in", "authentic", "one-time", "one time", "otp", "passcode", "security code", "confirm", "two-factor", "2-step", "2fa",
     "masuk", "sekali pakai", "autentik", "konfirmasi", "keamanan", "iniciar sesi", "inicio de sesi", "acceso", "confirma", "connexion", "connecter", "sécurité", "anmeld", "bestätig", "sicherheit", "einmal", "accesso", "accedi",
     "inlog", "aanmeld", "bevestig", "entrar", "acesso", "logga in", "logg inn", "войти", "входа", "подтвержд", "xác", "验证", "驗證", "登录", "登入", "認証", "確認", "ログイン", "인증", "로그인",
+    "zalog", "logowan", "weryfik", "potwierd", "jednoraz", "přihl", "ověř", "potvrz", "jednoráz", "prihl", "overen", "kirjaut", "vahvist",
+    "kertakäyt", "bejelentkez", "megerősít", "ellenőrz", "autentific", "giriş", "doğrula", "tek kullanım", "log ind", "bekræft", "bekreft",
+    "engangs", "увійти", "входу", "підтвердж", "одноразов", "συνδεθ", "σύνδεσ", "επαλήθευσ", "επιβεβαί", "الدخول", "تحقق", "تأكيد", "התחבר", "כניס",
+    "להיכנס", "אימות", "लॉगिन", "लॉग इन", "साइन इन", "सत्याप", "เข้าสู่ระบบ", "ยืนยัน", "ครั้งเดียว",
 ];
 /// Around a code of a shop, a parcel or a place.
-const OTHER: [&str; 44] = [
+const OTHER: [&str; 71] = [
     "promo", "discount", "coupon", "voucher", "diskon", "potongan", "% off", "checkout", "referral", "gift card", "zip code", "postal code", "postcode", "kode pos", "area code", "country code", "error code", "source code", "tracking",
     "resi", "qr code", "kode qr", "swift", "bank code", "kode bank", "kode unik", "booking", "kode barang", "product code", "item code", "dress code", "code of", "rabatt", "gutschein", "descuento", "réduction", "invoice", "order number",
     "order no", "nomor pesanan", "case number", "ticket number", "meeting id", "building code",
+    "rabat ", "rabatow", "przesyłk", "pocztow", "slev", "zásilk", "psč", "alennus", "postinumero", "indirim", "kupon", "kargo", "έκπτωσ", "κουπόνι",
+    "خصم", "قسيمة", "شحن", "הנחה", "קופון", "משלוח", "छूट", "कूपन", "ส่วนลด", "คูปอง", "скидк", "промокод", "знижк",
 ];
 const MONEY: [&str; 12] = ["rp", "idr", "usd", "eur", "gbp", "sgd", "$", "€", "£", "¥", "₹", "no"];
 
@@ -136,6 +144,16 @@ mod tests {
             ("Tu código de verificación", "El código es 90817. Llámanos al +34 600 123 456.", "90817"),
             ("验证码", "您的验证码是482913，请勿泄露。", "482913"),
             ("認証コード", "認証コード：551204", "551204"),
+            ("Kod logowania", "Twój kod to 551204. Wpisz go, aby się zalogować.", "551204"),
+            ("Ověřovací kód", "Pro přihlášení zadejte kód 482913.", "482913"),
+            ("Vahvistuskoodi", "Kirjautumisen koodi on 90817.", "90817"),
+            ("Doğrulama kodunuz", "Giriş yapmak için kodunuz: 551204", "551204"),
+            ("Κωδικός επαλήθευσης", "Ο κωδικός για τη σύνδεσή σας είναι 482913.", "482913"),
+            ("Код підтвердження", "Щоб увійти, введіть код 551204.", "551204"),
+            ("رمز التحقق", "رمز تسجيل الدخول الخاص بك هو 482913.", "482913"),
+            ("קוד אימות", "הקוד שלך לכניסה הוא 551204.", "551204"),
+            ("सत्यापन कोड", "लॉगिन के लिए आपका कोड 482913 है।", "482913"),
+            ("รหัสยืนยัน", "รหัสสำหรับเข้าสู่ระบบของคุณคือ 551204", "551204"),
             ("Security alert", "On 12 December 2026 at 10:24 somebody asked for a code. Verification code: 20264", "20264"),
         ] {
             assert!(may(&format!("{subject} {text}")), "{subject}");
@@ -150,6 +168,11 @@ mod tests {
             ("20% off this week", "Use code SAVE20 at checkout. Log in to see your price."),
             ("Diskon untuk Anda", "Pakai kode promo HEMAT25 saat masuk ke aplikasi."),
             ("Your parcel", "Tracking code 48291377. Sign in to follow it."),
+            ("Rabat na święta", "Użyj kodu 482913 i odbierz rabat 20%. Zaloguj się, aby zobaczyć ceny."),
+            ("Sleva pro vás", "Slevový kód 482913 platí do neděle. Přihlaste se."),
+            ("İndirim", "İndirim kodu 551204. Giriş yapın."),
+            ("خصم لك", "رمز الخصم 482913. سجّل الدخول الآن."),
+            ("ส่วนลดพิเศษ", "รหัสส่วนลด 551204 เข้าสู่ระบบเพื่อใช้งาน"),
             ("Lunch", "The zip code is 90210, and the gate opens at 1230."),
             ("Re: source code review", "The source code has 4821 lines, please verify them."),
             ("Kode unik", "Transfer Rp 150.123 dengan kode unik 0123 untuk konfirmasi."),
