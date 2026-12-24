@@ -87,7 +87,7 @@ SYMBOLS = {
         _strerror_r _strlen _sysconf _sysctlbyname _tan _unlink _unlinkat _waitpid _write _writev''',
     'libobjc': '''
         _class_addIvar _class_addMethod _class_addProtocol _class_getInstanceVariable _class_getName _class_isMetaClass _ivar_getOffset
-        _objc_alloc _objc_allocateClassPair _objc_autoreleaseReturnValue _objc_copyWeak _objc_destroyWeak _objc_getClass _objc_getProtocol
+        _objc_alloc _objc_allocateClassPair _objc_autoreleasePoolPop _objc_autoreleasePoolPush _objc_autoreleaseReturnValue _objc_copyWeak _objc_destroyWeak _objc_getClass _objc_getProtocol
         _objc_initWeak _objc_loadWeakRetained _objc_msgSend _objc_msgSendSuper _objc_registerClassPair _objc_release _objc_retain
         _objc_retainAutoreleasedReturnValue _object_getClass _sel_getName _sel_registerName''',
     'libresolv': '''
