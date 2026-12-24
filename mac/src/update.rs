@@ -262,7 +262,9 @@ pub fn install() -> bool {
     if obstacle().is_some() || successor(&new).is_none() {
         return false;
     }
-    swap(&new, &app)
+    let done = swap(&new, &app);
+    crate::measure::log(if done { "update: in its place" } else { "update: could not change places" });
+    done
 }
 
 pub fn swap(one: &Path, other: &Path) -> bool {

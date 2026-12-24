@@ -1,13 +1,14 @@
 #!/bin/sh
 # Runs on a Mac with a "Developer ID Application" certificate, for about a minute: does a signed Mailwoot put a newer signed one in its own place?
 # Once when the person quits, and once when the window is closed and another app is in front. After that a wrongly signed one, which has to be refused.
-# MAIL_SERVER is the name in ~/.ssh/config of the machine that has the signed app. Both apps carry the name of a trial and use invented mail, so the
-# real Mailwoot, its mail and its Keychain are not touched.
+# MAIL_SERVER is the name in ~/.ssh/config of the machine that builds the app. Both copies are signed here, so this can run before
+# tools/mac/release.sh. They carry the name of a trial and use invented mail and an entry of their own in the Keychain, so the real Mailwoot, its mail and
+# its sign-in are not touched.
 trial=com.mailwoot.trial
 version() { plutil -extract CFBundleShortVersionString raw "$1/Contents/Info.plist"; }
 # Waits up to $3 seconds for a line in the log.
 hear() { n=0; while ! grep -q "$2" "$1" 2>/dev/null; do [ $n -lt $(($3 * 4)) ] || return 1; sleep 0.25; n=$((n + 1)); done; }
-sign() { codesign --force --options runtime --timestamp=none --sign "$2" "$1/Contents/Helpers/apple" && codesign --force --options runtime --timestamp=none --sign "$2" "$1"; }
+sign() { { [ ! -e "$1/Contents/Helpers/apple" ] || codesign --force --options runtime --timestamp=none --sign "$2" "$1/Contents/Helpers/apple"; } && codesign --force --options runtime --timestamp=none --sign "$2" "$1"; }
 offer() {
   rm -f "$dir/new.zip"; ditto -c -k --keepParent "$dir/new/Mailwoot.app" "$dir/new.zip"
   printf '{"version":"%s","url":"file://%s","size":%s,"sha256":"%s","macos":"14.0"}\n' "$next" "$dir/new.zip" "$(stat -f %z "$dir/new.zip")" "$(shasum -a 256 "$dir/new.zip" | cut -c1-64)" >"$dir/update.json"
@@ -19,6 +20,7 @@ begin() {
   open -n "$app" --args --data "$dir/$name/data" --keys "$dir/keys" --log "$log" --updates "file://$dir/update.json" "$@"
 }
 stop() { pkill -f "$dir/$name/Mailwoot.app/Contents/MacOS/email"; sleep 1; }
+key() { echo "$1 $2:$("$dir/$1/Mailwoot.app/Contents/MacOS/email" --keychain "$2" 2>&1 | tail -1)" >>"$dir/results/keychain.txt"; }
 say() { echo "$1" | tee -a "$dir/results/result.txt"; }
 judge() {
   is=$(version "$app"); whole=damaged
@@ -30,7 +32,7 @@ main() {
   id=$(security find-identity -v -p codesigning | sed -n 's/.*"\(Developer ID Application: .*\)".*/\1/p' | grep -F "${MAC_SIGNER:-}" | sort -u)
   [ "$(printf '%s\n' "$id" | grep -c .)" = 1 ] || { echo "This needs exactly one valid Developer ID Application certificate in the keychain. With several, set MAC_SIGNER to a part of the name of the right one."; return 1; }
   rm -rf "$dir" && mkdir -p "$dir/results" "$dir/old" "$dir/new" || return 1
-  ssh -T "$server" "cat /scratch/work/mail_app-out/Mailwoot.zip" </dev/null >"$dir/signed.zip" && ditto -x -k "$dir/signed.zip" "$dir/old" || { echo "The signed app could not be fetched."; return 1; }
+  ssh -T "$server" "cat /scratch/work/mail_app-out/Mailwoot.tgz" </dev/null | tar -xzf - -C "$dir/old" && [ -x "$dir/old/Mailwoot.app/Contents/MacOS/email" ] || { echo "The app could not be fetched."; return 1; }
   now=$(version "$dir/old/Mailwoot.app"); next="${now%.*}.$((${now##*.} + 1))"
   plutil -replace CFBundleIdentifier -string $trial "$dir/old/Mailwoot.app/Contents/Info.plist"
   # Apple's answer belongs to the app under its real name.
@@ -42,15 +44,16 @@ main() {
   offer
   echo "A test window opens and closes by itself a few times. Please leave the Mac alone for a minute."
 
-  begin quit
+  # As Quit in the menu does it. A plain kill would leave the app no time.
+  begin quit --quit 8
   if hear "$log" 'update: Ready' 30; then
-    # As Quit in the menu does it. A plain kill would leave the app no time.
-    osascript -l JavaScript -e "ObjC.import('AppKit'); \$.NSRunningApplication.runningApplicationsWithBundleIdentifier('$trial').js.forEach(app => app.terminate)" >>"$dir/results/sign.txt" 2>&1
-    n=0; while pgrep -f "$app/Contents/MacOS/email" >/dev/null && [ $n -lt 40 ]; do sleep 0.25; n=$((n + 1)); done
+    n=0; while pgrep -f "$app/Contents/MacOS/email" >/dev/null && [ $n -lt 80 ]; do sleep 0.25; n=$((n + 1)); done
+    # Still there: what it is busy with tells why.
+    [ $n -lt 80 ] || sample "$(pgrep -f "$app/Contents/MacOS/email" | head -1)" 2 -file "$dir/results/quit-hangs.txt" >/dev/null 2>&1
   fi
   stop; judge "updated when the person quits" "$next"
   # What came in its place has to start too.
-  rm -f "$log"; open -n "$app" --args --data "$dir/$name/data" --keys "$dir/keys" --log "$log"
+  log="$dir/results/started.log"; open -n "$app" --args --data "$dir/$name/data" --keys "$dir/keys" --log "$log"
   if hear "$log" ready 20; then say "good: the new version starts"; else say "FAILED: the new version does not start"; bad=1; fi
   stop
 
@@ -58,6 +61,14 @@ main() {
   hear "$log" 'update: Ready' 30; open -a Finder
   hear "$log" 'starts again without a window' 30; stop
   judge "updated while the window was closed" "$next"
+
+  # The Keychain goes by the signature too. A new version must read what the one before has kept, and an entry of a build with another signature,
+  # which brings up a question, must be free of it once it was made anew. Nothing here asks: where macOS would, the app says so.
+  mkdir "$dir/other" && cp -Rc "$dir/old/Mailwoot.app" "$dir/other/" && sign "$dir/other/Mailwoot.app" - >>"$dir/results/sign.txt" 2>&1
+  key old make; key new read; key new change; key old read; key other make; key old read; key old make; key new read; key new forget
+  asked=$(cut -d: -f2 "$dir/results/keychain.txt" | tr '\n' ,)
+  if [ "$asked" = "done,done,done,done,done,macOS asks,done,done,done," ]; then say "good: a new version uses the sign-in in the Keychain without a question"
+  else say "FAILED: the Keychain: $asked"; bad=1; fi
 
   sign "$dir/new/Mailwoot.app" - >>"$dir/results/sign.txt" 2>&1; offer
   begin refused

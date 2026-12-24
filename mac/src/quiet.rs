@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use dispatch2::{DispatchQueue, DispatchTime};
 use objc2::MainThreadMarker;
-use objc2_app_kit::NSApplication;
+use objc2_app_kit::{NSApplication, NSWindowStyleMask};
 
 use crate::{measure, option, with_mails, with_window};
 
@@ -56,13 +56,15 @@ pub fn look() {
     });
 }
 
-/// There was a window, now there is none, and the person works in another app.
+/// There was a window, now there is none, and the person works in another app. The icon in the menu bar is a window for macOS too, one without a
+/// title that is always in sight.
 fn alone() -> bool {
     let Some(mtm) = MainThreadMarker::new() else { return false };
     let app = NSApplication::sharedApplication(mtm);
     let mut had = false;
     with_window(|_| had = true);
-    had && !crate::composer::busy() && !crate::drafts::is_coming() && !app.isActive() && !app.isHidden() && app.windows().to_vec().iter().all(|window| !window.isVisible() && !window.isMiniaturized())
+    had && !crate::composer::busy() && !crate::drafts::is_coming() && !app.isActive() && !app.isHidden() && app.windows().to_vec().iter()
+        .filter(|window| window.styleMask().contains(NSWindowStyleMask::Titled)).all(|window| !window.isVisible() && !window.isMiniaturized())
 }
 
 /// Puts a fresh copy of the program in the place of this one, with or without a window. The mail is safe at any moment, so nothing has to be

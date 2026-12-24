@@ -1818,6 +1818,10 @@ fn main() {
         while !matches!(mails.answered(Duration::from_secs(60)), Some(Answer::Counts(_)) | None) {}
         return;
     }
+    // Trial only: whether macOS lets this signature use an entry in the Keychain.
+    if let Some(step) = option("--keychain") {
+        return net::try_keychain(&step);
+    }
     // Trial only: how fast the model for drafts is on this Mac.
     if let Some(mails) = option("--draft-race") {
         return drafts::race(&mails);

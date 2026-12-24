@@ -8,7 +8,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use objc2::rc::Retained;
 use objc2::{AllocAnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
-use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep, NSWindow};
+use objc2_app_kit::{NSApplication, NSBitmapImageFileType, NSBitmapImageRep, NSWindow};
 use objc2_core_foundation::{CFArray, CFRetained, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::CGImage;
 use objc2_foundation::{NSDictionary, NSObject, NSRunLoop, NSRunLoopCommonModes};
@@ -114,7 +114,7 @@ define_class!(
 );
 
 pub fn on() -> bool {
-    ["--measure", "--memory", "--shots", "--leave"].iter().any(|name| crate::option(name).is_some())
+    ["--measure", "--memory", "--shots", "--leave", "--quit"].iter().any(|name| crate::option(name).is_some())
 }
 
 /// When a step of the start was done, in milliseconds since the system started this process.
@@ -264,6 +264,15 @@ pub fn start(mtm: MainThreadMarker) {
     if crate::option("--leave").is_some() && !crate::quiet::on() {
         let soon = dispatch2::DispatchTime::try_from(std::time::Duration::from_secs(2)).unwrap_or(dispatch2::DispatchTime::NOW);
         let _ = dispatch2::DispatchQueue::main().after(soon, || crate::with_window(|w| w.window.performClose(None)));
+    }
+    // `--quit <seconds>`: ends the way Quit in the menu does it.
+    if let Some(seconds) = crate::option("--quit").and_then(|seconds| seconds.parse().ok()) {
+        let then = dispatch2::DispatchTime::try_from(std::time::Duration::from_secs(seconds)).unwrap_or(dispatch2::DispatchTime::NOW);
+        let _ = dispatch2::DispatchQueue::main().after(then, || {
+            if let Some(mtm) = MainThreadMarker::new() {
+                NSApplication::sharedApplication(mtm).terminate(None);
+            }
+        });
     }
     let mut args = std::env::args().skip_while(|a| a != "--measure").skip(1);
     let Some(out) = args.next() else { return };

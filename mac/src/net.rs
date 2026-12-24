@@ -150,8 +150,9 @@ pub fn watch(tell: impl Fn(bool, bool) + 'static) {
 
 /// All keys are one entry, so macOS asks for permission at most once.
 fn entry() -> (Vec<&'static NSString>, Vec<Retained<AnyObject>>) {
+    let name = if crate::option("--keychain").is_some() { "com.mailwoot.trial accounts".into() } else { format!("{} accounts", crate::ID) };
     // SAFETY: the names are there as long as the program runs.
-    unsafe { (vec![kSecClass, kSecAttrService], vec![kSecClassGenericPassword.into(), NSString::from_str(&format!("{} accounts", crate::ID)).into()]) }
+    unsafe { (vec![kSecClass, kSecAttrService], vec![kSecClassGenericPassword.into(), NSString::from_str(&name).into()]) }
 }
 
 fn with(name: &'static NSString, value: Retained<AnyObject>) -> Retained<NSDictionary<NSString, AnyObject>> {
@@ -161,20 +162,65 @@ fn with(name: &'static NSString, value: Retained<AnyObject>) -> Retained<NSDicti
     NSDictionary::from_retained_objects(&names, &values)
 }
 
+const NOT_THERE: i32 = -25300;
+
 /// `None` when macOS or the person does not let us read them. The app that made the entry reads it without a question, and so does each later
-/// version, because macOS goes by the signature.
+/// version, because macOS goes by the signature. An entry of a copy with another signature, such as one built from source, brings up the question
+/// each time it is read. So it is asked once: after that the entry is made anew and belongs to this signature.
 pub fn keys() -> Option<Keys> {
-    const NOT_THERE: i32 = -25300;
+    let (code, keys) = without_question(read);
+    if code == 0 || code == NOT_THERE {
+        return keys;
+    }
+    let keys = read().1?;
+    renew(&keys);
+    Some(keys)
+}
+
+/// Makes the entry anew, so that it belongs to this signature. Taking out an entry needs no permission.
+fn renew(keys: &Keys) -> bool {
+    // The worker keeps all keys and hands them over with each change, so what fails twice here is made good then.
+    forget() && (add(keys) || add(keys))
+}
+
+/// Carries this out with an error in the place of a question. Where macOS has no such switch any more, it asks as always.
+fn without_question<T>(what: impl FnOnce() -> T) -> T {
+    type Switch = unsafe extern "C" fn(u8) -> i32;
+    // SAFETY: the name ends with a zero, and the type is the one in Apple's header.
+    let switch = unsafe { std::mem::transmute::<*mut c_void, Option<Switch>>(libc::dlsym(libc::RTLD_DEFAULT, c"SecKeychainSetUserInteractionAllowed".as_ptr())) };
+    // SAFETY: the switch takes a yes or a no.
+    let set = |on: bool| if let Some(switch) = switch { _ = unsafe { switch(on.into()) } };
+    set(false);
+    let done = what();
+    set(true);
+    done
+}
+
+/// For trials, with an entry of their own: whether what one signature has kept can be used by another without a question.
+pub fn try_keychain(step: &str) {
+    let mine = || Keys::from([("trial".to_owned(), "key".to_owned())]);
+    let done = without_question(|| match step {
+        "make" => renew(&mine()),
+        "read" => read().1 == Some(mine()),
+        "change" => change(&mine()),
+        "forget" => forget(),
+        _ => false,
+    });
+    println!("{}", if done { "done" } else { "macOS asks" });
+}
+
+fn read() -> (i32, Option<Keys>) {
     let mut found = null_mut();
     // SAFETY: the entry holds data, and what comes back belongs to us.
     let (code, data) = unsafe {
         let code = SecItemCopyMatching(&with(kSecReturnData, NSNumber::new_bool(true).into()), &mut found);
         (code, Retained::from_raw(found))
     };
-    match data {
+    let keys = match data {
         Some(data) if code == 0 => serde_json::from_slice(&data.to_vec()).ok(),
         _ => (code == NOT_THERE).then(Keys::new),
-    }
+    };
+    (code, keys)
 }
 
 /// Adds these to the ones that are kept already, and takes those out that are empty. Says no when macOS did not take them.
@@ -183,12 +229,13 @@ pub fn keep(more: &Keys) -> bool {
     let Some(mut keys) = keys() else { return false };
     keys.extend(more.clone());
     keys.retain(|_, key| !key.is_empty());
+    change(&keys) || add(&keys)
+}
+
+fn change(keys: &Keys) -> bool {
     let (names, values) = entry();
     // SAFETY: both hold what their names say.
-    unsafe {
-        let change = NSDictionary::from_retained_objects(&[kSecValueData], &[packed(&keys).into()]);
-        SecItemUpdate(&NSDictionary::from_retained_objects(&names, &values), &change) == 0 || add(&keys)
-    }
+    unsafe { SecItemUpdate(&NSDictionary::from_retained_objects(&names, &values), &NSDictionary::from_retained_objects(&[kSecValueData], &[packed(keys).into()])) == 0 }
 }
 
 fn add(keys: &Keys) -> bool {
@@ -198,7 +245,6 @@ fn add(keys: &Keys) -> bool {
 
 /// Takes every key out, for whoever wants to start as new. Says no when macOS kept them.
 pub fn forget() -> bool {
-    const NOT_THERE: i32 = -25300;
     let (names, values) = entry();
     // SAFETY: the entry holds what its names say.
     matches!(unsafe { SecItemDelete(&NSDictionary::from_retained_objects(&names, &values)) }, 0 | NOT_THERE)
