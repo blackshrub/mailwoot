@@ -2,6 +2,7 @@
 //! `since:` (or `after:`), AND, OR, brackets and quotes. As there, OR binds more tightly than AND, and a word also finds longer ones.
 use crate::bits::Bits;
 use crate::index::{DRAFT, FILES, FLAGGED, Filter, GONE, Index, Row, SENT, SPAM, UNREAD};
+use crate::ask;
 use crate::words::{self, Words};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -17,13 +18,29 @@ pub enum Query {
 
 /// What the words of a date and a place mean now.
 pub struct Context<'a> {
-    /// Seconds since 1970, and what to add to get the local time.
+    /// Seconds since 1970.
     pub now: u32,
-    pub offset: i32,
+    /// What to add at a given moment to get the local time. Where the clocks change in summer it is not the same all year.
+    pub offset: &'a dyn Fn(u32) -> i32,
     /// Only the mails of this one.
     pub account: Option<u16>,
     /// The place or label with this name.
     pub place: &'a dyn Fn(&str) -> Option<Filter>,
+}
+
+impl Context<'_> {
+    /// The first second of a day, counted in days from 1 January 1970, by the clock of that day.
+    pub fn second(&self, day: i64) -> Option<u32> {
+        let at = |offset: i32| u32::try_from(day * 86_400 - i64::from(offset)).ok();
+        // The offset of a moment that is some hours away from midnight leads to one that is at most an hour away, and that one's offset to midnight.
+        let near = at((self.offset)(at(0)?))?;
+        at((self.offset)(near))
+    }
+}
+
+/// The day it is now, counted from 1 January 1970.
+pub fn today(context: &Context) -> i64 {
+    (i64::from(context.now) + i64::from((context.offset)(context.now))).div_euclid(86_400)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -168,9 +185,8 @@ impl Parser<'_> {
     }
 
     /// The first second of a day: 2026-12-22, 22/12/2026, 22/12/26, 12/2026, 2026, today, yesterday.
-    /// shortcut: the clock change of summer time is not looked up, do that when somebody who has one uses the app.
     fn day(&self, text: &str) -> Option<u32> {
-        let today = (i64::from(self.context.now) + i64::from(self.context.offset)).div_euclid(86_400);
+        let today = today(self.context);
         let days = match text.to_ascii_lowercase().as_str() {
             "today" => today,
             "yesterday" => today - 1,
@@ -182,6 +198,8 @@ impl Parser<'_> {
                     [d, m, y] => (year(y), m, d),
                     [y, m] if y > 31 => (y, m, 1),
                     [m, y] => (year(y), m, 1),
+                    // Seconds, as Gmail reads them too.
+                    [at] if at > 100_000_000 => return u32::try_from(at).ok(),
                     [y] if y > 1900 => (y, 1, 1),
                     _ => return None,
                 };
@@ -191,12 +209,12 @@ impl Parser<'_> {
                 days(year, month, day)
             }
         };
-        u32::try_from(days * 86_400 - i64::from(self.context.offset)).ok()
+        self.context.second(days)
     }
 }
 
 /// Days from 1 January 1970 to this date, with the year made to start in March so that a leap day comes last.
-fn days(year: i64, month: i64, day: i64) -> i64 {
+pub fn days(year: i64, month: i64, day: i64) -> i64 {
     let year = if month < 3 { year - 1 } else { year };
     let in_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
     let century = year.div_euclid(400);
@@ -247,20 +265,15 @@ fn look(query: &Query, words: &Words, len: usize, filter: &dyn Fn(Filter) -> Bit
     }
 }
 
-/// The words to mark in subject and preview, each as the beginning of a word there.
-pub fn marks(text: &str, context: &Context) -> Vec<String> {
-    fn collect(query: &Query, marks: &mut Vec<String>) {
-        match query {
-            Query::All(parts) | Query::Any(parts) => parts.iter().for_each(|part| collect(part, marks)),
-            Query::Word { word, parts, .. } if parts & (words::SUBJECT | words::BODY) != 0 => marks.push(word.clone()),
-            _ => {}
+/// The words to mark in subject and preview, each as the beginning of a word there. One with a space after it is only marked as a whole word.
+fn marks(query: &Query, exact: bool, marked: &mut Vec<String>) {
+    match query {
+        Query::All(parts) | Query::Any(parts) => parts.iter().for_each(|part| marks(part, exact, marked)),
+        Query::Word { word, parts, whole } if parts & (words::SUBJECT | words::BODY) != 0 && !marked.contains(word) => {
+            marked.push(if *whole && exact { format!("{word} ") } else { word.clone() });
         }
+        _ => {}
     }
-    let mut marks = vec![];
-    if let Some(query) = parse(text, context) {
-        collect(&query, &mut marks);
-    }
-    marks
 }
 
 fn names_a_place(query: &Query) -> bool {
@@ -270,15 +283,66 @@ fn names_a_place(query: &Query) -> bool {
     }
 }
 
-/// The conversations that fit what was typed. `None` when there is nothing to look for yet. Trash and Spam are left out unless the
-/// person names a place.
-pub fn search(text: &str, index: &mut Index, words: &Words, context: &Context) -> Option<Vec<Row>> {
+/// What a search found.
+#[derive(Default)]
+pub struct Hits {
+    pub rows: Vec<Row>,
+    /// From this row on the mails do not have the words that were typed. They fit what the sentence means, and this is how it was understood.
+    pub alike: Option<(usize, String)>,
+    /// The words to mark in subject and preview.
+    pub marks: Vec<String>,
+}
+
+/// A search that is written as a sentence, among `len` mails. Senders and receivers are only taken for such when there is mail with them.
+pub fn asked(text: &str, len: usize, words: &Words, context: &Context) -> Option<ask::Asked> {
+    ask::read(text, context, |word, part| {
+        let mut any = Bits::new(len);
+        words.find(word, false, part, &mut any);
+        any.count() > 0
+    })
+}
+
+/// The mails that a sentence is about. When none has everything, and it says at least three things, one of them may be missing.
+fn about(asked: &ask::Asked, index: &Index, words: &Words, context: &Context, shown: &Bits) -> Bits {
+    let mut must = shown.clone();
+    asked.must.iter().for_each(|one| must.and(&find(one, index, words, context)));
+    let each: Vec<Bits> = asked.about.iter().map(|one| find(one, index, words, context)).collect();
+    let without = |out: usize| {
+        let mut all = must.clone();
+        each.iter().enumerate().filter(|(n, _)| *n != out).for_each(|(_, one)| all.and(one));
+        all
+    };
+    let mut found = without(usize::MAX);
+    if each.len() > 2 && found.count() == 0 {
+        (0..each.len()).for_each(|out| found.or(&without(out)));
+    }
+    found
+}
+
+/// The conversations that fit what was typed, and under them the ones that fit what it means. `None` when there is nothing to look for yet. Trash
+/// and Spam are left out unless the person names a place.
+pub fn search(text: &str, index: &mut Index, words: &Words, context: &Context) -> Option<Hits> {
     let query = parse(text, context)?;
     let none = if names_a_place(&query) { GONE } else { Filter::default().none };
     let shown = index.select(&Filter { none, account: context.account, ..Filter::default() });
     let mut found = find(&query, index, words, context);
     found.and(&shown);
-    Some(index.rows(&found, &shown))
+    let mut hits = Hits { rows: index.rows(&found, &shown), ..Hits::default() };
+    marks(&query, false, &mut hits.marks);
+    if let Some(asked) = asked(text, index.len(), words, context) {
+        let close = about(&asked, index, words, context, &shown);
+        let mut there = Bits::new(index.len());
+        hits.rows.iter().for_each(|row| there.set(row.thread));
+        let from = hits.rows.len();
+        if close.count() > 0 {
+            hits.rows.extend(index.rows(&close, &shown).into_iter().filter(|row| !there.has(row.thread)));
+        }
+        if hits.rows.len() > from {
+            hits.alike = Some((from, asked.said.join(" \u{b7} ")));
+            asked.about.iter().for_each(|one| marks(one, true, &mut hits.marks));
+        }
+    }
+    Some(hits)
 }
 
 /// The single mails from others that fit, the ones in Trash too. For a rule, which has to do with mails and not with conversations.
@@ -295,7 +359,7 @@ mod tests {
 
     fn read(text: &str) -> String {
         // 22 December 2026, 07:00 in Jakarta
-        let context = Context { now: 1_797_897_600, offset: 7 * 3600, account: None, place: &|_| None };
+        let context = Context { now: 1_797_897_600, offset: &|_| 7 * 3600, account: None, place: &|_| None };
         fn show(q: &Query) -> String {
             let list = |parts: &[Query], with: &str| format!("({})", parts.iter().map(show).collect::<Vec<_>>().join(with));
             match q {
@@ -347,6 +411,70 @@ mod tests {
     }
 
     #[test]
+    fn a_sentence_finds_what_it_means() {
+        use crate::index::Mail;
+        let dir = std::env::temp_dir().join(format!("asked-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let words = Words::open(&dir).unwrap();
+        let mut index = Index::default();
+        // 22 December 2026, 07:00 in Jakarta, and days before it.
+        let now = 1_797_897_600;
+        for (n, (from, subject, ago)) in [
+            ("budi", "Receipt of your hotel in Bali", 400), ("shop", "kuitansi hotel bali tahun lalu", 3), ("budi", "Kwitansi penginapan Bali", 380),
+            ("anna", "Receipt of the hotel in Bali", 5), ("shop", "A bill for billiards", 9), ("anna", "Faktur", 20),
+        ].into_iter().enumerate() {
+            index.put(&Mail { id: n as u32, account: 0, thread: n as u64, date: now - ago * 86_400, flags: UNREAD, labels: vec![] });
+            words.add(n as u32, &[(words::FROM, from), (words::SUBJECT, subject)]);
+        }
+        let context = Context { now, offset: &|_| 7 * 3600, account: None, place: &|_| None };
+        let mut look = |text: &str| {
+            let hits = search(text, &mut index, &words, &context).unwrap();
+            (hits.rows.iter().map(|row| row.mail).collect::<Vec<_>>(), hits.alike.map(|(from, _)| from), hits.marks)
+        };
+        // Whoever typed the very words of a mail finds it first, and then the receipts of last year.
+        let (rows, from, marks) = look("kuitansi hotel bali tahun lalu");
+        assert_eq!((rows, from), (vec![1, 2, 0], Some(1)));
+        assert!(marks.contains(&"hotel".into()) && marks.contains(&"receipt ".into()), "{marks:?}");
+        assert_eq!(look("receipt hotel from budi").0, [2, 0]);
+        assert_eq!(look("bill"), (vec![4, 5], Some(1), look("bill").2));
+        // Nothing has all four, so one may be missing.
+        assert_eq!(look("receipt hotel bali garansi").0, [1, 3, 2, 0]);
+        // The language of commands means what it says.
+        assert_eq!((look("subject:invoice").0, look("\"invoice\"").0, look("bali").1), (vec![], vec![], None));
+        let asked = asked("tagihan dari budi tahun lalu dengan lampiran", 6, &words, &context).unwrap();
+        assert!(asked.written().starts_with("from:budi after:1735664400 before:1767200400 has:attachment (tagihan OR "), "{}", asked.written());
+        // Our own parser reads the same from it.
+        let Some(Query::All(again)) = parse(&asked.written(), &context) else { panic!("{}", asked.written()) };
+        assert_eq!(again[1..4], asked.must[1..]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_day_begins_by_its_own_clock() {
+        // New York: five hours behind in winter, four from 8 March to 1 November 2026, when the clocks change at two in the night.
+        let offset = |time: u32| if (1_772_953_200..1_793_512_800).contains(&time) { -4 * 3600 } else { -5 * 3600 };
+        // Berlin, and Lord Howe Island, which changes by half an hour.
+        let berlin = |time: u32| if (1_774_746_000..1_792_890_000).contains(&time) { 2 * 3600 } else { 3600 };
+        let island = |time: u32| if (1_775_314_800..1_790_996_400).contains(&time) { 37_800 } else { 39_600 };
+        // 22 December 2026, about noon in Greenwich.
+        let day = |text: &str, offset: &dyn Fn(u32) -> i32| match parse(text, &Context { now: 1_797_940_800, offset, account: None, place: &|_| None }) {
+            Some(Query::Before(at) | Query::Since(at)) => i64::from(at),
+            other => panic!("{other:?}"),
+        };
+        let greenwich = |year, month, date| days(year, month, date) * 86_400;
+        for (text, year, month, date, hours) in [
+            ("before:2026-07-01", 2026, 7, 1, 4), ("since:2026-12-01", 2026, 12, 1, 5), ("before:2026-03-08", 2026, 3, 8, 5), ("before:2026-03-09", 2026, 3, 9, 4),
+            ("before:2026-11-01", 2026, 11, 1, 4), ("before:2026-11-02", 2026, 11, 2, 5), ("since:today", 2026, 12, 22, 5),
+        ] {
+            assert_eq!(day(text, &offset), greenwich(year, month, date) + hours * 3600, "{text}");
+        }
+        for (text, month, date, hours) in [("before:2026-07-01", 7, 1, 2), ("before:2026-03-29", 3, 29, 1), ("before:2026-03-30", 3, 30, 2), ("before:2026-10-25", 10, 25, 2), ("before:2026-10-26", 10, 26, 1)] {
+            assert_eq!(day(text, &berlin), greenwich(2026, month, date) - hours * 3600, "{text}");
+        }
+        assert_eq!([day("before:2026-07-01", &island), day("before:2026-12-01", &island)], [greenwich(2026, 7, 1) - 37_800, greenwich(2026, 12, 1) - 39_600]);
+    }
+
+    #[test]
     fn days_agree_with_the_calendar() {
         assert_eq!([days(1970, 1, 1), days(2000, 3, 1), days(2026, 12, 22), days(2024, 2, 29), days(2100, 3, 1)], [0, 11_017, 20_809, 19_782, 47_541]);
     }
@@ -364,12 +492,13 @@ mod tests {
             words.add(n as u32, &[(words::FROM, from), (words::SUBJECT, subject)]);
         }
         let place = |name: &str| (name == "trash").then(|| Filter { all: TRASH, none: GONE, ..Filter::default() });
-        let context = Context { now: 86_400, offset: 0, account: None, place: &place };
-        let mut look = |text: &str| search(text, &mut index, &words, &context).map(|rows| rows.iter().map(|r| r.mail).collect::<Vec<_>>());
+        let context = Context { now: 86_400, offset: &|_| 0, account: None, place: &place };
+        let mut look = |text: &str| search(text, &mut index, &words, &context).map(|hits| hits.rows.iter().map(|r| r.mail).collect::<Vec<_>>());
         for (text, want) in [
             ("glass", vec![0]), ("stock", vec![1, 0]), ("stock from:budi", vec![0]), ("meeting or box", vec![2, 1]), ("budi (meeting OR glass)", vec![2, 0]),
             ("is:unread", vec![0]), ("is:read stock", vec![1]), ("has:attachment", vec![1]), ("in:trash glass", vec![3]), ("in:trash", vec![3]),
-            ("in:nowhere", vec![]), ("subject:sto", vec![]), ("subject:stock", vec![1, 0]), ("since:1970", vec![2, 1, 0]), ("before:1970", vec![]),
+            // What means the same comes under what was typed: "stock" is a sentence of one word.
+            ("meet", vec![2]), ("rapat", vec![2]), ("rapat dari budi", vec![2]), ("pertemuan stok kaca", vec![0]), ("pertemuan kaca", vec![]), ("in:nowhere", vec![]), ("subject:sto", vec![]), ("subject:stock", vec![1, 0]), ("since:1970", vec![2, 1, 0]), ("before:1970", vec![]),
         ] {
             assert_eq!(look(text), Some(want), "{text}");
         }
@@ -377,7 +506,7 @@ mod tests {
         index.put(&Mail { id: 9, account: 1, thread: 0, date: 900, flags: INBOX, labels: vec![] });
         words.add(9, &[(words::SUBJECT, "glass")]);
         for (account, want) in [(None, vec![9, 0]), (Some(1), vec![9]), (Some(2), vec![])] {
-            let rows = search("glass", &mut index, &words, &Context { account, ..context }).unwrap();
+            let rows = search("glass", &mut index, &words, &Context { account, ..context }).unwrap().rows;
             assert_eq!(rows.iter().map(|r| r.mail).collect::<Vec<_>>(), want);
         }
         std::fs::remove_dir_all(&dir).unwrap();

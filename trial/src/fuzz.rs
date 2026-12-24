@@ -79,7 +79,7 @@ fn read(mail: &[u8]) -> usize {
     for name in ["From", "To", "Subject"] {
         size += people::addresses(part.header(name)).len();
     }
-    let context = query::Context { now: 1_797_897_600, offset: 0, account: None, place: &|_| None };
+    let context = query::Context { now: 1_797_897_600, offset: &|_| 0, account: None, place: &|_| None };
     let text = String::from_utf8_lossy(mail);
     let _ = query::parse(&text[..text.floor_char_boundary(300)], &context);
     if let Some(at) = text.find("BEGIN:VCALENDAR") {

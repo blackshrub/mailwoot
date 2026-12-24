@@ -22,6 +22,7 @@ use crate::message::{Message, attached, number};
 use crate::microsoft::{self, Microsoft};
 use crate::outbox::{Post, Written};
 use crate::people::addresses;
+use crate::query::{self, Context};
 use crate::rule::Rule;
 use crate::bring::{Brought, Found};
 use crate::store::{Account, Store};
@@ -268,6 +269,8 @@ pub struct Worker {
     /// What was told last, and when the mails were last counted, with the writes until then.
     doing: Doing,
     untold: bool,
+    /// The path of a second search, for what a sentence means. Every account is asked for it after the words themselves.
+    further: Option<String>,
     counted: (i64, u64),
     blocked: Vec<(String, u32)>,
     quiet: Vec<(String, u32)>,
@@ -358,7 +361,7 @@ fn now() -> i64 {
 impl Worker {
     /// `back` leads to the receiver that `run` gets. Without `google` nothing goes out.
     pub fn new(store: Store, words: Arc<Words>, google: Option<Google>, keys: Keys, around: Around, back: Sender<Event>) -> Result<Self> {
-        let mut this = Self { store, words, fed: 0, late: vec![], google, config: None, joining: 0, keys, each: vec![], around, back, online: true, every: FRONT, told: String::new(), undo: None, waiting: BTreeMap::new(), gone: HashSet::new(), inviting: HashSet::new(), rules: vec![], search: 0, looking: 0, wondered: 0, doing: Doing::default(), untold: true, counted: (0, u64::MAX), blocked: vec![], quiet: vec![], last: 0, old: Old::default() };
+        let mut this = Self { store, words, fed: 0, late: vec![], google, config: None, joining: 0, keys, each: vec![], around, back, online: true, every: FRONT, told: String::new(), undo: None, waiting: BTreeMap::new(), gone: HashSet::new(), inviting: HashSet::new(), rules: vec![], search: 0, looking: 0, wondered: 0, doing: Doing::default(), untold: true, counted: (0, u64::MAX), blocked: vec![], quiet: vec![], last: 0, old: Old::default(), further: None };
         if this.words.is_new() {
             this.store.feed_all()?;
         }
@@ -1044,7 +1047,10 @@ impl Worker {
                 self.untold = true;
                 self.store.calm()?;
                 if !text.is_empty() {
-                    let path = format!("messages?maxResults=100&{}", form(&[("q", &text)]));
+                    let path = |q: &str| format!("messages?maxResults=100&{}", form(&[("q", q)]));
+                    let context = Context { now: when::now(), offset: &when::offset, account, place: &|_| None };
+                    self.further = query::asked(&text, self.store.next()? as usize, &self.words, &context).map(|asked| path(&asked.written()));
+                    let path = path(&text);
                     let all: Vec<u16> = self.each.iter().map(|own| own.account.id).filter(|id| account.is_none_or(|one| one == *id)).collect();
                     self.looking = all.len();
                     all.into_iter().for_each(|id| self.look(id, 0, path.clone()));
@@ -1063,6 +1069,8 @@ impl Worker {
                 if let Some(page) = found.next_page_token.filter(|_| before < MOST_FOUND) {
                     let path = path.split("&pageToken").next().unwrap_or_default();
                     self.look(account, before, format!("{path}&pageToken={page}"));
+                } else if let Some(further) = self.further.clone().filter(|further| before < MOST_FOUND && !path.starts_with(further)) {
+                    self.look(account, before, further);
                 } else {
                     self.looking = self.looking.saturating_sub(1);
                 }

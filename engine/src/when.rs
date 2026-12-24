@@ -89,10 +89,37 @@ pub fn in_mail(time: u32, now: u32) -> String {
 
 /// "23 December 2026 at 05:53", for words that somebody else reads on another day.
 pub fn in_full(time: u32) -> String {
-    let (t, how) = (local(time), HOW.load(Relaxed));
+    let t = local(time);
+    format!("{} at {}", date(&t), clock(t.tm_hour, t.tm_min, HOW.load(Relaxed)))
+}
+
+/// "23 December 2026".
+fn date(t: &libc::tm) -> String {
     let (month, day, year) = (MONTHS[t.tm_mon as usize], t.tm_mday, t.tm_year + 1900);
-    let date = match how & 3 { 1 => format!("{month} {day}, {year}"), 2 => format!("{year} {month} {day}"), _ => format!("{day} {month} {year}") };
-    format!("{date} at {}", clock(t.tm_hour, t.tm_min, how))
+    match HOW.load(Relaxed) & 3 { 1 => format!("{month} {day}, {year}"), 2 => format!("{year} {month} {day}"), _ => format!("{day} {month} {year}") }
+}
+
+/// A time as a person would name it, from one moment up to but not including another: "in 2025", "in March 2025", "on 22 December 2026",
+/// "since 1 March 2026".
+pub fn span(since: Option<u32>, before: Option<u32>) -> String {
+    let (since, end) = (since.map(local), before.map(|before| (local(before), local(before.saturating_sub(1)))));
+    match (since, end) {
+        (Some(a), Some((next, last))) => {
+            let year = a.tm_year + 1900;
+            if (a.tm_mday, a.tm_mon, next.tm_mday, next.tm_mon, next.tm_year) == (1, 0, 1, 0, a.tm_year + 1) {
+                format!("in {year}")
+            } else if a.tm_mday == 1 && next.tm_mday == 1 && (last.tm_mon, last.tm_year) == (a.tm_mon, a.tm_year) {
+                format!("in {} {year}", MONTHS[a.tm_mon as usize])
+            } else if (a.tm_yday, a.tm_year) == (last.tm_yday, last.tm_year) {
+                format!("on {}", date(&a))
+            } else {
+                format!("from {} to {}", date(&a), date(&last))
+            }
+        }
+        (Some(a), None) => format!("since {}", date(&a)),
+        (None, Some((next, _))) => format!("before {}", date(&next)),
+        (None, None) => String::new(),
+    }
 }
 
 /// What the clock of this Mac is called now, such as "WIB".
@@ -187,6 +214,18 @@ mod tests {
         let all = waits(now, 540);
         assert_eq!(all.iter().map(|one| (one.0.as_str(), one.1.as_str())).collect::<Vec<_>>(), [("Tomorrow", "09:00"), ("In 3 days", "Friday at 09:00"), ("In a week", "Tuesday at 09:00")]);
         assert_eq!(in_mail(all[0].2, now), "Tomorrow, 09:00");
+    }
+
+    #[test]
+    fn names_a_time() {
+        let day = |ago: i32| Some(midnight(1_797_897_600, ago));
+        // 22 December 2026 less so many days, by the clock of this machine.
+        for (since, before, want) in [
+            (day(720), day(355), "in 2025"), (day(21), day(-10), "in December 2026"), (day(1), day(0), "on 21 December 2026"), (day(8), day(1), "from 14 December 2026 to 20 December 2026"),
+            (day(21), None, "since 1 December 2026"), (None, day(21), "before 1 December 2026"),
+        ] {
+            assert_eq!(span(since, before), want);
+        }
     }
 
     #[test]

@@ -134,9 +134,14 @@ impl Window {
             } else if doing.searching || self.asking.get() {
                 "Searching older mail\u{2026}".into()
             } else {
-                match self.list.len() {
-                    1 => "1 result".into(),
-                    n => format!("{} results", grouped(n as u64)),
+                let alike = self.list.alike();
+                let similar = format!("{} similar", grouped(alike as u64));
+                match self.list.len() - alike {
+                    0 if alike > 0 => similar,
+                    n => {
+                        let results = if n == 1 { "1 result".into() } else { format!("{} results", grouped(n as u64)) };
+                        if alike > 0 { format!("{results}, {similar}") } else { results }
+                    }
                 }
             });
         }

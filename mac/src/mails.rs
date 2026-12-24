@@ -27,7 +27,7 @@ use engine::compose::{self, Origin};
 use engine::invite::{self, Guest, Invite, Said, Wants};
 use engine::people::{People, addresses};
 use engine::place::{Folder, first as put_first};
-use engine::query::{self, Context, marks, search};
+use engine::query::{self, Context, Hits, search};
 use engine::store::{Account, Head, PATIENCE, Store};
 use engine::{Haste, haste, text, when};
 use engine::words::Words;
@@ -79,6 +79,8 @@ pub struct Found {
     pub rows: Arc<Vec<Row>>,
     pub heights: Heights,
     pub marks: Vec<String>,
+    /// From this row on the mails do not have the words that were typed, but what they mean, and this is how they were understood.
+    pub alike: Option<(usize, String)>,
     /// How long the engine took, in milliseconds.
     pub took: f64,
 }
@@ -934,7 +936,7 @@ fn work(dir: &Path, asked: &Receiver<Ask>, answer: &Sender<Answer>, gmail: Gmail
                 Ask::Senders(left) => (senders, watched) = (true, left.map(|(left, trusted)| count_senders(dir, left, trusted, answer.clone()))),
                 Ask::Fits(text, account, give) => {
                     let now = when::now();
-                    give(query::mails(&text, &index, open_words(&mut words, dir)?, &Context { now, offset: when::offset(now), account, place: &|_| None }));
+                    give(query::mails(&text, &index, open_words(&mut words, dir)?, &Context { now, offset: &when::offset, account, place: &|_| None }));
                 }
                 Ask::Gmail => up = true,
                 Ask::Tell(Tell::News(news)) => {
@@ -1008,16 +1010,19 @@ fn work(dir: &Path, asked: &Receiver<Ask>, answer: &Sender<Answer>, gmail: Gmail
         if list || refresh {
             let since = Instant::now();
             let context = Context {
-                now: when::now(), offset: when::offset(when::now()), account: place.account,
+                now: when::now(), offset: &when::offset, account: place.account,
                 place: &|name| Folder::named(name).map(|folder| folder.filter(place.account, today)),
             };
-            let rows = if text.is_empty() { None } else { search(&text, &mut index, open_words(&mut words, dir)?, &context) };
-            let marks = marks(&text, &context);
-            let mut rows = rows.unwrap_or_else(|| index.place(&place.folder.filter(place.account, today)));
+            let hits = if text.is_empty() { None } else { search(&text, &mut index, open_words(&mut words, dir)?, &context) };
+            let Hits { mut rows, mut alike, marks } = hits.unwrap_or_else(|| Hits { rows: index.place(&place.folder.filter(place.account, today)), ..Hits::default() });
             // As in Edison, a mail that was just read stays among the unread ones until the person leaves the list.
             for row in shown.iter().filter(|row| read.contains(&row.thread)) {
                 if place_of(*row, &rows).is_none() {
-                    let at = rows.iter().position(|other| other.flags & (PINNED | BACK) == 0 && index.date(other.mail) <= index.date(row.mail)).unwrap_or(rows.len());
+                    let end = alike.as_ref().map_or(rows.len(), |(from, _)| *from);
+                    let at = rows[..end].iter().position(|other| other.flags & (PINNED | BACK) == 0 && index.date(other.mail) <= index.date(row.mail)).unwrap_or(end);
+                    if let Some((from, _)) = &mut alike {
+                        *from += 1;
+                    }
                     rows.insert(at, Row { flags: row.flags & !UNREAD, ..*row });
                 }
             }
@@ -1033,8 +1038,8 @@ fn work(dir: &Path, asked: &Receiver<Ask>, answer: &Sender<Answer>, gmail: Gmail
             // Mail that this list does not show changes nothing in the window.
             if list || more || rows != shown {
                 shown = rows.clone();
-                let heights = heights(&rows);
-                answer.send(Answer::List(Found { number, place, rows, heights, marks, took: since.elapsed().as_secs_f64() * 1000.0 }))?;
+                let heights = heights(&rows).parted(alike.as_ref().map(|(from, _)| *from));
+                answer.send(Answer::List(Found { number, place, rows, heights, marks, alike, took: since.elapsed().as_secs_f64() * 1000.0 }))?;
             }
         }
         // The list is in the window while the numbers are worked out.

@@ -1,4 +1,4 @@
-//! Races the word index and the list index of Mailwoot against FTS5, Tantivy and SQLite. usage: search <own|fts5|tantivy|lists|mails> <mails> <folder>
+//! Races the word index and the list index of Mailwoot against FTS5, Tantivy and SQLite. usage: search <own|sentences|fts5|tantivy|lists|mails> <mails> <folder>
 use sample::corpus;
 use engine::bits::Bits;
 use engine::index::{Filter, INBOX, Index, Mail, UNREAD};
@@ -35,12 +35,18 @@ fn main() {
     std::fs::create_dir_all(dir).unwrap();
     if engine == "lists" { return lists(count, dir); }
     let t = Instant::now();
-    let words = corpus::Words::new(300_000);
+    let mut words = corpus::Words::new(300_000);
+    if engine == "sentences" {
+        // Real words in places far apart, so that some are in many mails and some in few.
+        let real: Vec<&str> = include_str!("../../../engine/src/meaning.txt").lines().filter_map(|l| l.split(' ').next()).collect();
+        (0..real.len()).for_each(|n| words.list[n * 7] = real[n * 7919 % real.len()].into());
+    }
     let mails: Vec<corpus::Mail> = std::thread::scope(|s| { let w = &words; let per = count.div_ceil(12); (0..12).map(|k| s.spawn(move || (k * per..((k + 1) * per).min(count)).map(|n| corpus::mail(w, n)).collect::<Vec<_>>())).collect::<Vec<_>>().into_iter().flat_map(|h| h.join().unwrap()).collect() });
     if engine == "own" { println!("{count} mails, {:.0} MB of text, made in {:.0} ms, {} different inputs", mails.iter().map(|m| m.body.len() + m.subject.len()).sum::<usize>() as f64 / 1e6, ms(t), typed(&words).len()); }
     let queries = typed(&words);
     match engine {
         "own" => own_index(&mails, &queries, dir),
+        "sentences" => sentences(&mails, dir),
         "fts5" => for (name, detail, prefix) in [("FTS5", "none", ""), ("FTS5 with prefixes", "none", "1 2 3")] { fts5(name, detail, prefix, &mails, &queries, dir) },
         "tantivy" => tantivy(&mails, &queries, dir),
         // For the race in C++, one mail a line.
@@ -68,6 +74,32 @@ fn own_index(mails: &[corpus::Mail], queries: &[String], dir: &str) {
         split(q, |w| { let mut b = Bits::new(mails.len()); index.find(w, false, 15, &mut b); match &mut all { Some(a) => a.and(&b), None => all = Some(b) } });
         all.map_or(0, |b| b.count())
     });
+}
+
+/// Everything that the app does for a search while a person types sentences, key by key: the mails with the words and the ones that mean the same.
+fn sentences(mails: &[corpus::Mail], dir: &str) {
+    use engine::query::{Context, search};
+    let path = Path::new(dir).join("sentences");
+    let _ = std::fs::remove_dir_all(&path);
+    let words = Words::open(&path).unwrap();
+    let mut index = Index::default();
+    let now = 1_797_897_600;
+    let mut left = mails.iter().enumerate();
+    words.fill(|_| Ok::<_, std::io::Error>(left.by_ref().take(1000).map(|(n, m)| {
+        index.put(&Mail { id: n as u32, account: (n % 21) as u16, thread: (n / 3) as u64, date: now - (mails.len() - n) as u32 * 600, flags: INBOX, labels: vec![] });
+        words.add(n as u32, &[(1, &m.from), (2, &m.to), (4, &m.subject), (8, &m.body)]);
+    }).count() > 0)).unwrap();
+    words.flush().unwrap();
+    let typed = ["kuitansi hotel bali tahun lalu", "invoice for the flight in march", "tagihan listrik bulan lalu", "salary contract 2025", "the meeting schedule of last week", "garansi mobil", "money and travel insurance"];
+    let queries: Vec<String> = typed.iter().flat_map(|w| (1..=w.len()).filter(|&n| !w[..n].ends_with(' ')).map(|n| w[..n].to_string())).collect();
+    let context = Context { now, offset: &|_| 7 * 3600, account: None, place: &|_| None };
+    report("sentences", &queries, 0.0, disk(path.to_str().unwrap()), |q| search(q, &mut index, &words, &context).map_or(0, |hits| hits.rows.len()));
+    let plain: Vec<String> = queries.iter().map(|q| format!("({q})")).collect();
+    report("only the words", &plain, 0.0, disk(path.to_str().unwrap()), |q| search(q, &mut index, &words, &context).map_or(0, |hits| hits.rows.len()));
+    for sentence in typed {
+        let hits = search(sentence, &mut index, &words, &context).unwrap();
+        println!("{sentence}: {} with the words, then {:?}", hits.alike.as_ref().map_or(hits.rows.len(), |a| a.0), hits.alike.map(|(from, said)| (hits.rows.len() - from, said)));
+    }
 }
 
 /// The list of a mailbox: one line for each conversation, newest first, and the unread conversations of each account. SQLite gets an index that

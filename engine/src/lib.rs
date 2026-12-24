@@ -1,6 +1,7 @@
 //! The mail engine: `store` keeps every mail on disk, `index` answers what a list shows, `words` and `query` answer a search,
-//! and `people` suggests whom to write to. `sync` keeps all of it the same as Gmail, with `changes` for what the person did and `outbox`
+//! and `people` suggests whom to write to. `ask` reads a search that is written as a sentence. `sync` keeps all of it the same as Gmail, with `changes` for what the person did and `outbox`
 //! for what they sent. `worker` runs that for all accounts at once, and `google` signs in.
+pub mod ask;
 pub mod bits;
 pub mod bring;
 pub mod changes;

@@ -9,7 +9,7 @@ use std::time::Duration;
 use block2::RcBlock;
 use dispatch2::{DispatchQueue, DispatchTime};
 use engine::changes::Action;
-use engine::heights::{Heights, LINE};
+use engine::heights::{HEADING, Heights, LINE};
 use engine::index::{FLAGGED, INBOX, Row as RowOf, TRASH, UNREAD, place_of};
 use engine::line::{self, Card, Line};
 use engine::when;
@@ -18,7 +18,7 @@ use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSAnimatablePropertyContainer, NSAutoresizingMaskOptions, NSDragOperation, NSDraggingContext, NSDraggingItem, NSDraggingSession, NSDraggingSource, NSEvent, NSEventMask, NSEventModifierFlags, NSEventPhase,
-    NSMenu, NSMenuItem, NSPasteboardItem, NSScrollElasticity, NSScrollView, NSScrollerStyle, NSView, NSViewBoundsDidChangeNotification,
+    NSColor, NSFont, NSFontWeightSemibold, NSLineBreakMode, NSMenu, NSMenuItem, NSPasteboardItem, NSScrollElasticity, NSScrollView, NSScrollerStyle, NSTextField, NSView, NSViewBoundsDidChangeNotification,
     NSViewFrameDidChangeNotification, NSViewLayerContentsRedrawPolicy, NSWindowOrderingMode,
 };
 use objc2_foundation::{NSArray, NSNotification, NSNotificationCenter, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString};
@@ -570,6 +570,8 @@ pub struct ListState {
     held: Cell<Option<(usize, usize, NSPoint)>>,
     /// Counts the scrolls, so that only the last one looks for the pointer again.
     turn: Cell<u32>,
+    /// The line over the mails that fit what a sentence means.
+    heading: OnceCell<Retained<NSTextField>>,
 }
 
 define_class!(
@@ -776,7 +778,7 @@ impl List {
         let n = found.heights.at(at.y);
         let row = found.rows.get(n)?;
         let y = at.y - found.heights.top(n);
-        if !(0.0..self.wide()).contains(&at.x) || y < 0.0 || y >= found.heights.top(n + 1) - found.heights.top(n) {
+        if !(0.0..self.wide()).contains(&at.x) || y < 0.0 || y >= found.heights.end(n) - found.heights.top(n) {
             return None;
         }
         let (wide, pictures) = (panes::is_wide(), settings::with(|settings| settings.profile_pictures));
@@ -1002,15 +1004,49 @@ impl List {
         self.beginDraggingSessionWithItems_event_source(&NSArray::from_retained_slice(&[item]), event, ProtocolObject::from_ref(self));
     }
 
+    /// Puts the heading over the mails that do not have the words that were typed, or takes it away.
+    fn head(&self) {
+        let (state, found) = (self.ivars(), self.ivars().found.borrow());
+        let Some((top, (_, said))) = found.heights.heading().zip(found.alike.as_ref()) else {
+            if let Some(label) = state.heading.get() {
+                label.setHidden(true);
+            }
+            return;
+        };
+        let label = state.heading.get_or_init(|| {
+            let label = NSTextField::labelWithString(&NSString::new(), self.mtm());
+            // SAFETY: the system gives this number.
+            label.setFont(Some(&NSFont::systemFontOfSize_weight(12.0, unsafe { NSFontWeightSemibold })));
+            label.setTextColor(Some(&NSColor::secondaryLabelColor()));
+            label.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+            label.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
+            self.addSubview(&label);
+            label
+        });
+        let said = NSString::from_str(said);
+        label.setStringValue(&said);
+        // What does not fit into the line can still be read.
+        label.setToolTip(Some(&said));
+        label.setFrame(rect(2.0 * EDGE, top + HEADING - 22.0, self.wide() - 4.0 * EDGE, 16.0));
+        label.setHidden(false);
+    }
+
+    /// How many of the mails do not have the words that were typed, but what they mean.
+    pub fn alike(&self) -> usize {
+        let found = self.ivars().found.borrow();
+        found.alike.as_ref().map_or(0, |(from, _)| found.rows.len() - from)
+    }
+
     /// Everything looks different now, such as after a change in the settings.
     pub fn redraw(&self) {
         {
             let mut found = self.ivars().found.borrow_mut();
             let (lines, cards) = settings::looks();
-            found.heights = Heights::new(&found.rows, lines, cards);
+            found.heights = Heights::new(&found.rows, lines, cards).parted(found.alike.as_ref().map(|(from, _)| *from));
         }
         let end = self.ivars().found.borrow().heights.top(self.len()).max(1.0);
         self.setFrameSize(NSSize::new(self.wide(), end));
+        self.head();
         for row in self.ivars().rows.borrow().iter() {
             row.ivars().n.set(usize::MAX);
         }
@@ -1184,6 +1220,7 @@ impl List {
             if !same { picked.clear() } else if !picked.is_empty() { picked.retain(|thread| found.rows.iter().any(|row| row.thread == *thread)) }
         }
         self.scroll_to(top);
+        self.head();
         self.lay_out();
         self.show_picked();
         self.look();
@@ -1251,7 +1288,7 @@ impl List {
                     rows.push(row);
                     rows.len() - 1
                 });
-                let (row, top, end) = (&rows[slot], sharp(found.heights.top(n)), sharp(found.heights.top(n + 1)));
+                let (row, top, end) = (&rows[slot], sharp(found.heights.top(n)), sharp(found.heights.end(n)));
                 let shown = row.ivars();
                 shown.n.set(n);
                 if shown.thread.replace(found.rows[n].thread) != found.rows[n].thread {
@@ -1284,7 +1321,7 @@ impl List {
 
     fn contains(&self, n: usize, y: f64) -> bool {
         let found = self.ivars().found.borrow();
-        n < found.rows.len() && (found.heights.top(n)..found.heights.top(n + 1)).contains(&y)
+        n < found.rows.len() && (found.heights.top(n)..found.heights.end(n)).contains(&y)
     }
 
     /// How the mails begin whose rows are on the screen, for the tour.
@@ -1298,7 +1335,7 @@ impl List {
     /// The middle of a row, for the tour.
     pub fn middle(&self, n: usize) -> NSPoint {
         let found = self.ivars().found.borrow();
-        NSPoint::new(self.wide() / 2.0, (found.heights.top(n) + found.heights.top(n + 1)) / 2.0)
+        NSPoint::new(self.wide() / 2.0, (found.heights.top(n) + found.heights.end(n)) / 2.0)
     }
 
     pub fn len(&self) -> usize {
@@ -1373,7 +1410,7 @@ impl List {
     pub fn reveal(&self, n: usize) {
         let (top, bottom) = {
             let found = self.ivars().found.borrow();
-            (found.heights.top(n), found.heights.top(n + 1))
+            (found.heights.top(n), found.heights.end(n))
         };
         self.scrollRectToVisible(rect(0.0, top, 1.0, bottom - top));
     }

@@ -350,8 +350,10 @@ impl Gmail {
                 let below = ask("pageToken").map_or(u64::MAX, hex);
                 let label = ask("labelIds");
                 let text = ask("q");
+                // Enough of the language of searches for one word, or for a choice of words in brackets.
+                let named = |text: &str, marker: &str| text.trim_start_matches("rfc822msgid:").replace("%28", " ").replace("%29", " ").replace("%20", " ").split(' ').any(|word| word == marker);
                 let old = text.and_then(|text| text.strip_prefix("has:attachment%20before:")).map(|before| before.parse::<i64>().expect("a time") * 1000);
-                let fits = |id: &u64| old.is_none_or(|before| self.has_file(*id) && !self.is_since(*id, before)) && text.is_none_or(|text| old.is_some() || self.mails[id].marker == text.trim_start_matches("rfc822msgid:")) && self.view(*id).is_some_and(|(_, state)| label.is_none_or(|label| state.labels.as_ref().unwrap().contains(label)));
+                let fits = |id: &u64| old.is_none_or(|before| self.has_file(*id) && !self.is_since(*id, before)) && text.is_none_or(|text| old.is_some() || named(text, &self.mails[id].marker)) && self.view(*id).is_some_and(|(_, state)| label.is_none_or(|label| state.labels.as_ref().unwrap().contains(label)));
                 let found: Vec<u64> = self.mails.keys().rev().copied().filter(|id| *id < below && fits(id)).take(self.habits.page + 1).collect();
                 let page = &found[..found.len().min(self.habits.page)];
                 let more = (found.len() > page.len()).then(|| format!("{:x}", page[page.len() - 1]));

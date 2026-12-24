@@ -14,7 +14,12 @@ pub struct Heights {
     before: Vec<u32>,
     row: f64,
     cards: f64,
+    /// Before this row there is room for a heading.
+    parted: usize,
 }
+
+/// The room for a heading between two groups of rows.
+pub const HEADING: f64 = 30.0;
 
 impl Heights {
     /// `lines` of each mail are shown, or everything side by side without a number, and its files on cards or not.
@@ -26,10 +31,29 @@ impl Heights {
             cards += u32::from(row.flags & FILES != 0);
             cards
         }));
-        Self { before, row: lines.map_or(WIDE, |lines| BARE + LINE * f64::from(lines)), cards: if with_cards { CARDS } else { 0.0 } }
+        Self { before, row: lines.map_or(WIDE, |lines| BARE + LINE * f64::from(lines)), cards: if with_cards { CARDS } else { 0.0 }, parted: usize::MAX }
+    }
+
+    /// With a heading before row `n`.
+    pub fn parted(self, n: Option<usize>) -> Self {
+        Self { parted: n.unwrap_or(usize::MAX), ..self }
+    }
+
+    /// Where the heading begins.
+    pub fn heading(&self) -> Option<f64> {
+        (self.parted < self.before.len()).then(|| self.top(self.parted) - HEADING)
     }
 
     pub fn top(&self, n: usize) -> f64 {
+        self.bare(n) + if n >= self.parted { HEADING } else { 0.0 }
+    }
+
+    /// Where row `n` ends. The next one begins there, unless a heading stands between them.
+    pub fn end(&self, n: usize) -> f64 {
+        self.top(n) + self.bare(n + 1) - self.bare(n)
+    }
+
+    fn bare(&self, n: usize) -> f64 {
         n as f64 * self.row + f64::from(self.before.get(n).copied().unwrap_or(0)) * self.cards
     }
 
@@ -66,6 +90,11 @@ mod tests {
         let wide = Heights::new(&rows, None, true);
         // The first one has files.
         assert_eq!((wide.top(1), wide.top(2)), (91.0, 146.0));
+        let parted = Heights::new(&rows, Some(3), true).parted(Some(1));
+        assert_eq!([parted.top(0), parted.end(0), parted.heading().unwrap(), parted.top(1)], [0.0, heights.top(1), heights.top(1), heights.top(1) + HEADING]);
+        assert_eq!([parted.end(1), parted.top(3)], [parted.top(2), heights.top(3) + HEADING]);
+        assert_eq!([parted.at(heights.top(1) + 5.0), parted.at(heights.top(1) + HEADING)], [0, 1]);
+        assert_eq!(heights.heading(), None);
         let empty = Heights::new(&[], Some(3), true);
         assert_eq!((empty.at(300.0), empty.top(0)), (0, 0.0));
     }

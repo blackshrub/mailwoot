@@ -1701,7 +1701,7 @@ impl Clerk {
 
     fn search_all(&mut self, text: &str) -> Result<Vec<u64>> {
         let now = when::now();
-        let context = query::Context { now, offset: when::offset(now), account: None, place: &|_| None };
+        let context = query::Context { now, offset: &when::offset, account: None, place: &|_| None };
         let Some(query) = query::parse(text, &context) else { return Ok(vec![]) };
         let mut place = None;
         let Some(keys) = keys(&query, &mut place) else { return Ok(vec![]) };

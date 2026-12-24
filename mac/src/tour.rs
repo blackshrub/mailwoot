@@ -416,7 +416,7 @@ const STEPS: [Step; 144] = [
     ("search ends", || with_window(|w| w.header.search("")), Here(|| { let mut any = false; with_window(|w| any = w.list.len() > 10); any }), Nothing),
     ("nobody fits", || with_window(|w| w.header.search("zzqqxx")), Here(crate::blank::is_shown), Main),
     ("search ends again", || with_window(|w| w.header.search("")), Here(|| !crate::blank::is_shown()), Nothing),
-    ("false senders found", || with_window(|w| w.header.search("limited")), Here(|| { let mut few = false; with_window(|w| few = (1..5).contains(&w.list.len())); few }), Nothing),
+    ("false senders found", || with_window(|w| w.header.search("limited")), Here(|| { let mut few = false; with_window(|w| few = (1..5).contains(&(w.list.len() - w.list.alike()))); few }), Nothing),
     ("a false sender", || click(0, Held::empty()), Here(|| { let mut warns = false; reader::with_front(|reader| warns = reader.paper.warns()); warns }), Main),
     ("block a false sender", || tap_all(blocks()), Here(|| sheet().is_some()), Front),
     ("not blocked", shut, Here(|| sheet().is_none()), Nothing),

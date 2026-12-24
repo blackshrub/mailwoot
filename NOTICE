@@ -18,6 +18,12 @@ Taken from the HTML Standard (https://html.spec.whatwg.org/), Copyright WHATWG (
 are under the BSD 3-Clause License (https://github.com/whatwg/html/blob/main/LICENSE):
 - the names of signs such as &eacute; in engine/src/page/names.rs, written in another form
 
+Worked out from the following, by tools/meaning.py, which words mean the same in engine/src/meaning.txt:
+- the language model LaBSE of Google (https://huggingface.co/sentence-transformers/LaBSE), Apache License 2.0
+- the lists of common words of wordfreq (https://github.com/rspeer/wordfreq), Copyright Robyn Speer, data under CC BY-SA 4.0
+- WordNet, Copyright Princeton University, and Wordnet Bahasa (MIT License), which say what is in a dictionary
+- the names of Mark Kantrowitz, which stay out of it
+
 In the pictures of the documents and on the website:
 - the letters are Funnel Display (docs/art/funnel-display.woff2, site/public/funnel.woff2), Copyright 2023 The Funnel Project Authors, SIL Open Font License 1.1
 - the newsletters in docs/images/likeness-* and docs/images/wall-* are templates of Sendwithus, Apache License 2.0, with their photos replaced by boxes

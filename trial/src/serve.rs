@@ -891,6 +891,7 @@ mod tests {
 
         // A new account has more mail than Gmail hands out in ten minutes. What a search finds comes first, however old it is.
         let old = world.server.accounts[21].gmail.arrive(&["INBOX"], "langka", None);
+        let alike = world.server.accounts[21].gmail.arrive(&["INBOX"], "receipt", None);
         for _ in 0..900 {
             world.server.accounts[21].gmail.arrive(&["INBOX"], "banyak", None);
         }
@@ -902,7 +903,11 @@ mod tests {
         assert!(!here(old));
         back.send(Event::Search("langka".into(), None)).unwrap();
         world.pass(3_000);
-        assert!(here(old));
+        assert!(here(old) && !here(alike));
+        // One that means the same is looked for after the word itself.
+        back.send(Event::Search("kuitansi".into(), None)).unwrap();
+        world.pass(3_000);
+        assert!(here(alike));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

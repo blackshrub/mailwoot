@@ -346,6 +346,11 @@ impl Store {
         })
     }
 
+    /// The number that the next mail gets. All others are lower.
+    pub fn next(&self) -> Result<u32> {
+        self.0.query_row("SELECT ifnull(max(id), -1) + 1 FROM mails", [], |row| row.get(0))
+    }
+
     /// Whether nothing waits here that a mail service does not know yet: no mail that was written, and nothing that was done with one.
     pub fn is_settled(&self) -> Result<bool> {
         self.0.query_row("SELECT NOT EXISTS (SELECT 1 FROM outbox) AND NOT EXISTS (SELECT 1 FROM changes WHERE done = 0)", [], |row| row.get(0))

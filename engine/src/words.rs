@@ -59,15 +59,20 @@ pub fn split(text: &str, mut each: impl FnMut(&str)) {
     end(&mut word);
 }
 
-/// Where words of `text` begin with one of `marks`: from and to, counted in the UTF-16 units that Apple's text drawing uses.
+/// Where words of `text` begin with one of `marks`, or are one of them if it has a space after it: from and to, counted in the UTF-16 units that Apple's text drawing uses.
 pub fn marked(text: &str, marks: &[String]) -> Vec<(usize, usize)> {
     let (mut found, mut at, mut start, mut open) = (vec![], 0, 0, true);
     // For each mark, what is left to match in this word.
     let mut left: Vec<Option<&str>> = vec![None; marks.len()];
     let mut one = String::new();
-    for c in text.chars() {
+    // Where the word ends that is being read.
+    let mut end = 0;
+    for c in text.chars().chain([' ']) {
         one.clear();
         split(c.encode_utf8(&mut [0; 4]), |word| one.push_str(word));
+        if !open && (one.is_empty() && !is_combining_mark(c) || !c.is_alphanumeric() && !one.is_empty()) && left.contains(&Some(" ")) {
+            found.push((start, end));
+        }
         if one.is_empty() && !is_combining_mark(c) {
             open = true;
         } else if !one.is_empty() {
@@ -84,6 +89,9 @@ pub fn marked(text: &str, marks: &[String]) -> Vec<(usize, usize)> {
             }
         }
         at += c.len_utf16();
+        if !open {
+            end = at;
+        }
     }
     found
 }
@@ -1117,6 +1125,8 @@ mod tests {
         let find = |text: &str, marks: &[&str]| marked(text, &marks.iter().map(|m| m.to_string()).collect::<Vec<_>>());
         assert_eq!(find("Glass vase, GLASS-glassware", &["glass"]), [(0, 5), (12, 17), (18, 23)]);
         assert_eq!(find("😀 Café cafétéria", &["cafet", "ca"]), [(3, 5), (8, 10), (8, 13)]);
+        assert_eq!(find("Bill, the billiard bill-é bill", &["bill "]), [(0, 4), (19, 23), (26, 30)]);
+        assert_eq!(find("車 car cars", &["車 ", "car "]), [(0, 1), (2, 5)]);
         assert!(find("hourglass", &["glass"]).is_empty());
         assert!(find("glass", &[]).is_empty());
     }

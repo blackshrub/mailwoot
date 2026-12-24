@@ -31,7 +31,7 @@ impl Rule {
     /// The ones among these mails that fit. Their words have to be in the search already.
     pub fn fits(&self, words: &Words, mails: &[u32]) -> Vec<u32> {
         let nowhere = |_: &str| None;
-        let query = query::parse(&self.text, &Context { now: 0, offset: 0, account: None, place: &nowhere });
+        let query = query::parse(&self.text, &Context { now: 0, offset: &|_| 0, account: None, place: &nowhere });
         let (Some(query), Some(last)) = (query, mails.iter().max()) else { return vec![] };
         let found: Bits = query::in_words(&query, words, *last as usize + 1);
         mails.iter().copied().filter(|mail| found.has(*mail)).collect()
