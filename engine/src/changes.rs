@@ -298,7 +298,7 @@ fn late(on: bool) -> &'static str {
 pub(crate) fn next(step: &Transaction, account: u16, busy: &HashSet<u32>, single: &HashSet<u32>) -> Result<Option<Send>> {
     let mut open = step.prepare_cached(
         "SELECT c.mail, m.gmail, c.label, c.want FROM changes c JOIN mails m ON m.id = c.mail
-         WHERE m.account = ? AND c.done = 0 AND c.at = 0 AND (c.again OR c.server IS NOT c.want) ORDER BY c.number",
+         WHERE m.account = ? AND m.gmail > 0 AND c.done = 0 AND c.at = 0 AND (c.again OR c.server IS NOT c.want) ORDER BY c.number",
     )?;
     let mut rows = open.query([account])?;
     let mut mails: Vec<Send> = vec![];

@@ -601,7 +601,7 @@ mod tests {
             from: "Ratna \u{e9} <user1@mail.example>".into(), to: "Budi <budi@mail.example>".into(), subject: "Harga \u{2013} ongkos".into(),
             html: "<p>Halo <b>Budi</b> <img src=\"cid:g1\"></p>".into(), files: vec![file("daftar harga.pdf", ""), file("foto.png", "g1")], ..Letter::default()
         };
-        let paper = || Paper { account, marker: "ours@mail.example".into(), raw: letter.raw("ours@mail.example", (START / 1000) as u32), thread: None, old: false, remind: 0 };
+        let paper = || Paper { account, marker: "ours@mail.example".into(), raw: letter.raw("ours@mail.example", (START / 1000) as u32), thread: None, old: false, from: None, remind: 0 };
         back.send(Event::Write(paper(), None)).unwrap();
         world.pass(20_000);
         let draft = (1..300).find(|id| store.mail(*id).is_ok_and(|mail| mail.flags & DRAFT != 0 && mail.account == account) && store.head(*id).unwrap().subject == letter.subject).unwrap();
@@ -616,6 +616,115 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// A draft is in the lists as soon as it is written, also without a network. Gmail gives it a number later, and nobody sees that. What was sent takes its
+    /// place with the answer of Gmail.
+    #[test]
+    fn a_draft_shows_before_gmail_knows_it() {
+        let (mut world, store, back, dir) = world("at-once", Server::shown(2, 60, START), 2);
+        world.pass(120_000);
+        let account = store.accounts().unwrap()[1].id;
+        let paper = |marker: &str, subject: &str, thread, from| {
+            let letter = Letter { from: "user1@mail.example".into(), to: "Budi <budi@mail.example>".into(), subject: subject.into(), html: "<p>a</p>".into(), files: vec![File { name: "a.txt".into(), kind: "text/plain".into(), id: String::new(), bytes: vec![65; 20_000] }], ..Letter::default() };
+            Paper { account, marker: marker.into(), raw: letter.raw(marker, (START / 1000) as u32), thread, old: false, from, remind: 0 }
+        };
+        let all = |store: &Store, flag: u16, subject: &str| (1..400).filter(|id| store.mail(*id).is_ok_and(|mail| mail.account == account && mail.flags & (flag | GONE) == flag) && store.head(*id).is_ok_and(|head| head.subject.starts_with(subject))).collect::<Vec<u32>>();
+        let at_gmail = |world: &World, marker: &str| world.server.accounts[1].gmail.drafts_of(marker).len();
+        let answered = (1..400).find(|id| store.mail(*id).is_ok_and(|mail| mail.account == account && mail.flags & INBOX != 0)).unwrap();
+        let thread = store.mail(answered).unwrap().thread;
+
+        // An answer without a network: it is in its conversation at once, and its text and its file are there.
+        world.server.accounts[1].gmail.now = world.now;
+        back.send(Event::Online(false)).unwrap();
+        world.told.take();
+        back.send(Event::Write(paper("reply@mail.example", "Reply one", Some(thread), None), None)).unwrap();
+        world.pass(1);
+        let first = all(&store, DRAFT, "Reply");
+        assert_eq!((first.len(), at_gmail(&world, "reply@mail.example")), (1, 0));
+        assert!(world.told.take().iter().any(|tell| matches!(tell, Tell::Acted(mails, false) if mails.iter().any(|mail| mail.id == first[0]))));
+        assert!(store.conversation(answered).unwrap().iter().any(|(mail, _)| mail.id == first[0]));
+        assert_eq!(store.marker_of(first[0]).unwrap().unwrap(), "reply@mail.example");
+        let (give, got) = channel();
+        back.send(Event::Whole(first[0], Box::new(move |whole| give.send(whole.unwrap().files()).unwrap()))).unwrap();
+        world.pass(1);
+        let file = got.try_recv().unwrap().remove(0);
+        let (give, got) = channel();
+        back.send(Event::Bytes(first[0], file.at, Box::new(move |bytes| give.send(bytes).unwrap()))).unwrap();
+        world.pass(1);
+        assert_eq!((&*file.name, got.try_recv().unwrap().unwrap().len()), ("a.txt", 20_000));
+        // The person writes on. There is one draft, with the last words.
+        back.send(Event::Write(paper("reply@mail.example", "Reply two", Some(thread), None), None)).unwrap();
+        world.pass(1);
+        assert_eq!((all(&store, DRAFT, "Reply one").len(), all(&store, DRAFT, "Reply two").len()), (0, 1));
+
+        // With the network it goes to Gmail and stays the same mail here, however the changes there and the answers follow each other.
+        let two = all(&store, DRAFT, "Reply");
+        back.send(Event::Online(true)).unwrap();
+        world.pass(60_000);
+        assert_eq!((all(&store, DRAFT, "Reply"), at_gmail(&world, "reply@mail.example")), (two, 1));
+        for n in 3..9 {
+            back.send(Event::Write(paper("reply@mail.example", &format!("Reply {n}"), Some(thread), None), None)).unwrap();
+            for _ in 0..30 {
+                world.pass(700);
+                let now = all(&store, DRAFT, "Reply");
+                assert_eq!((now.len(), store.head(now[0]).unwrap().subject), (1, format!("Reply {n}")));
+            }
+        }
+        world.pass(60_000);
+        assert_eq!((all(&store, DRAFT, "Reply").len(), at_gmail(&world, "reply@mail.example")), (1, 1));
+
+        // What was sent stands there as soon as Gmail has taken it, and its draft does not.
+        back.send(Event::Write(paper("reply@mail.example", "Reply sent", Some(thread), None), Some(world.now + 5_000))).unwrap();
+        while world.server.accounts[1].gmail.sent.get("reply@mail.example").is_none() {
+            world.pass(100);
+        }
+        world.pass(400);
+        assert_eq!((all(&store, DRAFT, "Reply").len(), all(&store, SENT, "Reply sent").len()), (0, 1));
+        world.pass(60_000);
+        assert_eq!((all(&store, DRAFT, "Reply").len(), all(&store, SENT, "Reply sent").len()), (0, 1));
+
+        // One that another program made, opened from the list and changed here, takes the place of the old one.
+        let text = String::from_utf8(paper("old@else.example", "Else one", None, None).raw).unwrap();
+        world.server.accounts[1].gmail.keep_new_draft(&text);
+        world.pass(30_000);
+        let old = all(&store, DRAFT, "Else");
+        back.send(Event::Write(Paper { old: true, ..paper("old@else.example", "Else two", None, Some(old[0])) }, None)).unwrap();
+        world.pass(1);
+        assert_eq!((old.len(), all(&store, DRAFT, "Else one").len(), all(&store, DRAFT, "Else two").len()), (1, 0, 1));
+        world.pass(60_000);
+        assert_eq!((all(&store, DRAFT, "Else").len(), at_gmail(&world, "old@else.example")), (1, 1));
+
+        // A new mail that leaves tomorrow says so in its row, before and after Gmail has given it a number.
+        let tomorrow = world.now + 86_400_000;
+        back.send(Event::Write(paper("later@mail.example", "Later", None, None), Some(tomorrow))).unwrap();
+        world.pass(1);
+        let leaves = |world: &World| { let later = all(&store, DRAFT, "Later"); assert_eq!(later.len(), 1); store.leaves(account, store.mail(later[0]).unwrap().thread, world.now).unwrap() };
+        assert_eq!(leaves(&world), Some((tomorrow / 1000) as u32));
+        world.pass(30_000);
+        assert_eq!((leaves(&world), at_gmail(&world, "later@mail.example")), (Some((tomorrow / 1000) as u32), 1));
+
+        // Thrown away before Gmail has heard of it, nothing is left of it anywhere.
+        world.server.accounts[1].gmail.now = world.now;
+        back.send(Event::Online(false)).unwrap();
+        back.send(Event::Write(paper("never@mail.example", "Never", None, None), None)).unwrap();
+        world.pass(1);
+        let never = all(&store, DRAFT, "Never");
+        back.send(Event::Away(account, "never@mail.example".into(), None)).unwrap();
+        world.pass(1);
+        assert_eq!((never.len(), all(&store, DRAFT, "Never").len()), (1, 0));
+        world.pass(30_000);
+        back.send(Event::Online(true)).unwrap();
+        world.pass(60_000);
+        assert_eq!((store.mail(never[0]).is_ok(), at_gmail(&world, "never@mail.example")), (false, 0));
+
+        // A mail that Gmail refuses because of what stands in it, as the program for the pictures writes one.
+        let letter = Letter { from: "user1@mail.example".into(), to: "Budi <budi@mail.example>".into(), subject: "No".into(), html: "<p>Everything stands on refused.example.</p>".into(), ..Letter::default() };
+        world.told.take();
+        back.send(Event::Write(Paper { account, marker: "words@mail.example".into(), raw: letter.raw("words@mail.example", (START / 1000) as u32), thread: None, old: false, from: None, remind: 0 }, Some(world.now))).unwrap();
+        world.pass(30_000);
+        assert!(world.told().1.iter().any(|told| told.starts_with("unsent words@mail.example")));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// A draft that the person deletes is out of sight at once and gone at Gmail a little later, whoever wrote it and however long ago that was.
     #[test]
     fn a_draft_that_is_deleted_stays_deleted() {
@@ -623,7 +732,7 @@ mod tests {
         world.pass(120_000);
         let account = store.accounts().unwrap()[1].id;
         let raw = |marker: &str, subject: &str| Letter { from: "user1@mail.example".into(), to: "Budi <budi@mail.example>".into(), subject: subject.into(), html: "<p>a</p>".into(), ..Letter::default() }.raw(marker, (START / 1000) as u32);
-        let paper = |marker: &str, subject: &str| Paper { account, marker: marker.into(), raw: raw(marker, subject), thread: None, old: false, remind: 0 };
+        let paper = |marker: &str, subject: &str| Paper { account, marker: marker.into(), raw: raw(marker, subject), thread: None, old: false, from: None, remind: 0 };
         let away = |marker: &str, mail| Event::Away(account, marker.into(), mail);
         let find = |store: &Store, subject: &str| (1..400).find(|id| store.mail(*id).is_ok_and(|mail| mail.account == account && mail.flags & (DRAFT | GONE) == DRAFT) && store.head(*id).is_ok_and(|head| head.subject == subject));
         let at_gmail = |world: &World, marker: &str| world.server.accounts[1].gmail.drafts_of(marker).len();
@@ -824,7 +933,7 @@ mod tests {
         let mut answer = |said, marker: &str, back_again: bool| {
             let letter = invite.letter(("Ratna", "user0@mail.example"), said, (world.now / 1000) as u32);
             back.send(Event::Said(mail, said)).unwrap();
-            back.send(Event::Write(Paper { account, marker: marker.into(), raw: letter.raw(marker, (world.now / 1000) as u32), thread: None, old: false, remind: 0 }, Some(world.now + 5_000))).unwrap();
+            back.send(Event::Write(Paper { account, marker: marker.into(), raw: letter.raw(marker, (world.now / 1000) as u32), thread: None, old: false, from: None, remind: 0 }, Some(world.now + 5_000))).unwrap();
             world.pass(1_000);
             if back_again {
                 back.send(Event::Away(account, marker.into(), None)).unwrap();
@@ -1116,7 +1225,7 @@ mod tests {
 
         // A mail that is written: a draft that follows every change, a send that is taken back in time, and one that is not.
         let nine = store.accounts().unwrap().iter().find(|account| account.address == "user9@mail.example").unwrap().id;
-        let paper = |marker: &str, text: &str| Paper { account: nine, marker: marker.into(), raw: format!("{marker}#{text}").into(), thread: None, old: false, remind: 0 };
+        let paper = |marker: &str, text: &str| Paper { account: nine, marker: marker.into(), raw: format!("{marker}#{text}").into(), thread: None, old: false, from: None, remind: 0 };
         let ours = |marker: &str| (nine, marker.to_string());
         let drafts = |world: &World, marker: &str| world.server.accounts[9].gmail.drafts_of(marker).join(" ");
         back.send(Event::Write(paper("one", "a"), None)).unwrap();

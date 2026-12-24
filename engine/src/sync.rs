@@ -9,7 +9,7 @@ use rusqlite::{OptionalExtension, Result, Transaction, params};
 use serde::Deserialize;
 
 use crate::changes::{self, End, SLOW, Send, Shown, Told, by_gmail, by_id};
-use crate::index::{DRAFT, GONE, Mail, TRASH};
+use crate::index::{DRAFT, GONE, Mail, SENT, TRASH};
 use crate::message::{Message, number};
 use crate::bring;
 use crate::outbox::{self, Ask, Out, Post};
@@ -159,6 +159,8 @@ const HEAD: &str = "format=metadata&metadataHeaders=From&metadataHeaders=To&meta
 const MARGIN: i64 = 120_000;
 /// So often all mails and labels are compared with Gmail, in case a change was never reported.
 const CHECK: i64 = 86_400_000;
+/// So long after a mail was sent, a part of Gmail may not know it yet. It is here since Gmail took it.
+const YOUNG: i64 = 600_000;
 
 pub struct Sync {
     account: u16,
@@ -287,7 +289,7 @@ fn read<'a, T: Default + Deserialize<'a>>(body: &'a [u8]) -> Option<T> {
 }
 
 /// Puts a mail on the list of what to fetch. A lower rank comes first. `thread` is its conversation, or 0 when that is not known.
-fn fetch(step: &Transaction, account: u16, gmail: u64, rank: i64, thread: u64) -> Result<()> {
+pub(crate) fn fetch(step: &Transaction, account: u16, gmail: u64, rank: i64, thread: u64) -> Result<()> {
     step.prepare_cached("INSERT INTO unfetched VALUES (?, ?, ?, ?, 0) ON CONFLICT DO UPDATE SET rank = min(rank, excluded.rank), thread = max(thread, excluded.thread)")?
         .execute(params![account, gmail.cast_signed(), rank, thread.cast_signed()]).map(|_| ())
 }
@@ -301,9 +303,12 @@ fn fetched(step: &Transaction, account: u16, gmail: u64) -> Result<()> {
     step.prepare_cached("DELETE FROM unfetched WHERE account = ? AND gmail = ?")?.execute(params![account, gmail.cast_signed()]).map(|_| ())
 }
 
-/// Gmail says that the mail no longer exists. This is the only way for a mail to leave the store.
-fn gone(step: &Transaction, account: u16, gmail: u64, news: &mut News) -> Result<()> {
+/// Gmail says that the mail no longer exists. Besides a draft that is written anew, this is the only way for a mail to leave the store.
+pub(crate) fn gone(step: &Transaction, account: u16, gmail: u64, news: &mut News) -> Result<()> {
     fetched(step, account, gmail)?;
+    if outbox::is_changing(step, account, gmail)? {
+        return Ok(());
+    }
     if let Some(mail) = by_gmail(step, account, gmail)? {
         step.prepare_cached("DELETE FROM mails WHERE id = ?")?.execute([mail.mail.id])?;
         news.gone.push(mail.mail.id);
@@ -496,7 +501,7 @@ impl Sync {
 
     fn next_post(&mut self, store: &mut Store, now: i64) -> Result<Option<Call>> {
         let made = store.step(|step| {
-            let Some((out, ask)) = outbox::next(step, self.account, &self.posting, now)? else { return Ok(None) };
+            let Some((out, ask)) = outbox::next(step, self.account, &self.posting, now, &mut self.news)? else { return Ok(None) };
             let call = out.begin(step, &ask, now)?;
             Ok(Some((out, ask, call)))
         })?;
@@ -607,6 +612,20 @@ impl Sync {
         Ok(Some(self.call(Job::Compare, 5.0, Method::Get, format!("{LIST}{label}{page}"), None)))
     }
 
+    /// Whether Gmail does not know a mail that was only just sent. That says nothing about the mail, so it is asked again a little later.
+    fn is_early(&self, store: &mut Store, job: &Job, reply: &Reply, now: i64) -> Result<bool> {
+        if !matches!(reply, Reply::Answer(404, _)) {
+            return Ok(false);
+        }
+        let mail = store.step(|step| match job {
+            Job::Get(gmail, _) => by_gmail(step, self.account, *gmail),
+            Job::Look(mail) => by_id(step, *mail),
+            Job::Change(send) if send.mails.len() == 1 => by_id(step, send.mails[0].0),
+            _ => Ok(None),
+        })?;
+        Ok(mail.is_some_and(|one| one.mail.flags & (SENT | DRAFT) == SENT && i64::from(one.mail.date) * 1000 > now - YOUNG))
+    }
+
     /// Takes the answer to a call. Whoever made the call says `Lost` when none came for a minute.
     pub fn answer(&mut self, store: &mut Store, number: u64, reply: &Reply, now: i64) -> Result<()> {
         let Some(job) = self.open.remove(&number) else { return Ok(()) };
@@ -614,8 +633,10 @@ impl Sync {
             return self.brought(store, &job, reply, now);
         }
         // One that fails again says something about itself, and the first time about the account.
+        let early = self.is_early(store, &job, reply, now)?;
+        let reply = if early { &Reply::Lost } else { reply };
         let (about, lost) = (job.about(), reply.is_lost());
-        let own = lost && about.iter().any(|one| self.failed.contains_key(one));
+        let own = early || lost && about.iter().any(|one| self.failed.contains_key(one));
         // Calls that are on their way together fail together. That is one trouble, and what came through beside it does not end it.
         if number > self.troubled && !own {
             if lost || reply.is_refused_for_now() {
@@ -668,7 +689,7 @@ impl Sync {
                 self.posting.retain(|id| *id != out.id);
                 let (id, mail, gone_there) = (out.id, out.mail, ask == Ask::Remove && matches!(reply, Reply::Answer(200 | 204 | 404, _)));
                 let news = store.step(|step| {
-                    let news = out.answer(step, &ask, reply, now)?;
+                    let news = out.answer(step, &ask, reply, now, &mut self.news)?;
                     let row: Option<(bool, i64)> = step.prepare_cached("SELECT wish = 2, mail FROM outbox WHERE id = ?")?.query_row([id], |row| Ok((row.get(0)?, row.get(1)?))).optional()?;
                     let is_hidden = |mail: &Shown| mail.mail.flags & GONE != 0;
                     match row {
@@ -1022,7 +1043,7 @@ impl Sync {
         store.step(|step| {
             let mut known = step.prepare("SELECT gmail FROM mails WHERE account = ?")?;
             let known = known.query_map([account], |row| Ok(row.get::<_, i64>(0)?.cast_unsigned()))?.collect::<Result<HashSet<_>>>()?;
-            for gmail in &known {
+            for gmail in known.iter().filter(|gmail| !outbox::is_ours(**gmail)) {
                 let Some(mut mail) = by_gmail(step, account, *gmail)? else { continue };
                 let open: Option<bool> = step.prepare_cached("SELECT 1 FROM changes WHERE mail = ? LIMIT 1")?.query_row([mail.mail.id], |_| Ok(true)).optional()?;
                 // When it is not on the list, only an answer about this very mail counts as proof that it is gone.

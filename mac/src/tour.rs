@@ -403,7 +403,7 @@ fn logos() {
     crate::faced(&|_| true);
 }
 
-const STEPS: [Step; 177] = [
+const STEPS: [Step; 178] = [
     ("start", || (), Here(|| { let mut any = false; with_window(|w| any = w.list.len() > 10); any }), Main),
     ("logos beside those who have one", logos, Here(|| crate::faces::face("harbor.goods@post.example", true).is_some() && crate::faces::face("harbor.goods@post.example", false).is_none()), Main),
     ("each row says how its mail begins", || (), Here(|| { let mut all = false; with_window(|w| { let rows = w.list.beginnings(); all = rows.len() > 3 && rows.iter().all(|row| !row.is_empty()); }); all }), Main),
@@ -497,7 +497,8 @@ const STEPS: [Step; 177] = [
     ("it is as before", || _ = unsafe { app().sendAction_to_from(sel!(undo:), None, None) }, Here(|| !composer::in_front().0.contains("wrote:") && older_says("Edit Original Message")), Front),
     ("the answer closed", shut, Here(|| !other()), Nothing),
     ("an answer that is not finished", || { press("Reply All"); typed("I would take numbers four to seven."); }, Here(|| composer::in_front().0.contains("four to seven")), Nothing),
-    ("it is a draft", shut, Gmail(|before, now| have(now, "DRAFT") > have(before, "DRAFT")), Nothing),
+    ("the draft is in the list at once", shut, Here(|| { let mut row = false; with_window(|w| row = w.list.has_draft()); row && spot(|press| matches!(press, Press::Discard(_))).is_some() }), Main),
+    ("it is a draft at Gmail", || (), Gmail(|before, now| have(now, "DRAFT") > have(before, "DRAFT")), Nothing),
     ("a draft in its conversation", || (), Late(|| spot(|press| matches!(press, Press::Discard(_))).is_some()), Main),
     ("all drafts", || with_window(|w| { w.header.search(""); w.places.choose(DRAFTS); }), Here(|| { let mut any = false; with_window(|w| any = w.place() == DRAFTS && w.list.len() > 0); any }), Main),
     ("the draft once more", || { with_window(|w| w.places.choose(START)); first_of("winter menu"); }, Late(|| spot(|press| matches!(press, Press::Discard(_))).is_some()), Nothing),

@@ -436,6 +436,7 @@ fn run<S: Side>(seed: u64, dir: &Path, trace: bool, make: impl Fn(Random, i64, &
                     let text = format!("{marker}#0");
                     let written = Written { account: 1, raw: &gmail.letter(&marker, &text, thread), marker: &marker, thread, old: false, remind: 0 };
                     let id = a.store.write(&written, send.then_some(now + *r.of(&[5_000, 5_000, 200_000]))).unwrap().expect("a new marker is free");
+                    a.store.show(id, None, now).unwrap().iter().for_each(|mail| a.index.put(mail));
                     log(now, &format!("write {text} {thread:?}, send {send}"));
                     posts.insert(marker, (id, if send { Fate::Sent } else { Fate::Kept }, 0));
                     report.posts += 1;
@@ -462,6 +463,7 @@ fn run<S: Side>(seed: u64, dir: &Path, trace: bool, make: impl Fn(Random, i64, &
                             let text = format!("{marker}#{}", version + 1);
                             log(now, &format!("change {text}, old {old}, send {send}"));
                             let id = a.store.write(&Written { account: 1, raw: &gmail.letter(&marker, &text, None), marker: &marker, thread: None, old, remind: 0 }, send.then_some(now + *r.of(&[5_000, 5_000, 200_000]))).unwrap().expect("a draft can be changed");
+                            a.store.show(id, None, now).unwrap().iter().for_each(|mail| a.index.put(mail));
                             posts.insert(marker, (id, if send { Fate::Sent } else { Fate::Kept }, version + 1));
                         }
                         Fate::Away => {}
@@ -565,6 +567,12 @@ fn run<S: Side>(seed: u64, dir: &Path, trace: bool, make: impl Fn(Random, i64, &
     let drafts: Vec<String> = here.iter().filter(|(_, (_, labels))| labels.contains("DRAFT")).map(|(id, _)| format!("{id:x}")).collect();
     if gmail.drafts().is_some() {
         here.retain(|_, (_, labels)| !labels.contains("DRAFT"));
+    }
+    // A draft that began here stays in the conversation in which the person wrote it, whichever one Gmail names.
+    for (id, (thread, labels)) in &mut here {
+        if labels.contains("DRAFT") && let Some((_, theirs, _)) = gmail.all().into_iter().find(|one| one.0 == *id) {
+            *thread = theirs;
+        }
     }
     let there: BTreeMap<u64, (u64, Labels)> = gmail.all().into_iter().map(|(id, thread, labels)| (id, (thread, labels))).collect();
     let mut bad = std::mem::take(&mut report.bad);

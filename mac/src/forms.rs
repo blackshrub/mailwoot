@@ -20,6 +20,8 @@ type Then<T> = Rc<dyn Fn(T)>;
 /// Left edge of a page, the step between two controls, and how far the ground of a section goes around what stands on it.
 pub const LEFT: f64 = 40.0;
 pub const STEP: f64 = 36.0;
+/// How wide a small switch looks in a picture of macOS 27.
+const DRAWN: f64 = 36.0;
 const AROUND: f64 = 16.0;
 
 define_class!(
@@ -289,7 +291,7 @@ impl<'a> Form<'a> {
     }
 
     /// The width of what stands on a section.
-    fn wide(&self) -> f64 {
+    pub fn wide(&self) -> f64 {
         self.page.frame().size.width - 2.0 * LEFT
     }
 
@@ -368,6 +370,9 @@ impl<'a> Form<'a> {
         let size = Some(button.intrinsicContentSize()).filter(|size| size.width > 1.0 && size.height > 1.0).unwrap_or(button.frame().size);
         button.setFrame(button.frameForAlignmentRect(rect(self.x + self.wide() - size.width, self.y + (24.0 - size.height) / 2.0, size.width, size.height)));
         self.at_right(&button);
+        // And the part that macOS calls the switch is wider than the one that it draws.
+        let spare = (button.alignmentRectForFrame(button.frame()).size.width - DRAWN).max(0.0) / 2.0;
+        button.setFrameOrigin(NSPoint::new(button.frame().origin.x + spare, button.frame().origin.y));
         button.setState(if on { NSControlStateValueOn } else { NSControlStateValueOff });
         button.setAccessibilityLabel(Some(&NSString::from_str(words)));
         self.hear(&button, move |from| then(from.downcast::<NSSwitch>().is_ok_and(|button| button.state() == NSControlStateValueOn)));

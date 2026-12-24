@@ -614,7 +614,7 @@ pub fn answer(mail: u32, said: Said) {
     let marker = composer::marker(&own);
     let raw = letter.raw(&marker, when::now());
     say(mail, said);
-    with_mails(|mails| mails.tell(Event::Write(Paper { account, marker: marker.clone(), raw, thread: None, old: false, remind: 0 }, Some((i64::from(when::now()) + wait as i64) * 1000))));
+    with_mails(|mails| mails.tell(Event::Write(Paper { account, marker: marker.clone(), raw, thread: None, old: false, from: None, remind: 0 }, Some((i64::from(when::now()) + wait as i64) * 1000))));
     ANSWERED.set(Some((mail, account, marker, Instant::now() + Duration::from_secs(wait))));
     let what = match said { Said::Yes => "Accepted", Said::Maybe => "Answered with maybe", _ => "Declined" };
     let undo: toast::Back = ("Undo", Box::new(move || {

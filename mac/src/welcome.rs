@@ -13,7 +13,7 @@ use objc2_app_kit::{
     NSApplication, NSBackingStoreType, NSButton, NSColor, NSControlSize, NSFont, NSImageView, NSProgressIndicator, NSProgressIndicatorStyle, NSTextAlignment, NSTextContent, NSTextContentTypePassword,
     NSTextContentTypeUsername, NSTextField, NSWindow, NSWindowStyleMask, NSWindowTitleVisibility, NSWorkspace,
 };
-use objc2_foundation::{NSSize, NSString, NSURL};
+use objc2_foundation::{NSPoint, NSSize, NSString, NSURL};
 
 use crate::draw::rect;
 use crate::forms::{Form, Page, STEP};
@@ -431,7 +431,7 @@ impl Welcome {
                 let (name, about) = trouble.clone().unwrap_or_else(|| ("The Servers of Your Mail".into(), "The help pages of your mail service name them, often under IMAP.".into()));
                 let top = words(&name, &title, &ink, 44.0, 420.0);
                 form.y = words(&about, &plain, &grey, top + 6.0, 400.0) + 18.0;
-                (form.x, form.column) = (24.0, 66.0);
+                (form.x, form.column) = (24.0, 78.0);
                 let till = WIDE - 24.0;
                 let y = (form.y + 4.0 * STEP + 14.0).max(330.0);
                 let main = button("Add Account", (till - 150.0, y, 150.0), true, Box::new(join));
@@ -442,19 +442,19 @@ impl Welcome {
                     let of = move |typed: &mut Typed, change: &dyn Fn(&mut Host)| change(if out { &mut typed.outgoing } else { &mut typed.incoming });
                     let line = form.y;
                     let tell = whole(&main);
-                    let field = form.field(label, &host.name, if out { "smtp.example.com" } else { "imap.example.com" }, till - 158.0, move |new| {
+                    let field = form.field(label, &host.name, if out { "smtp.example.com" } else { "imap.example.com" }, till - 170.0, move |new| {
                         with(|welcome| welcome.change(|typed| of(typed, &|host| host.name.clone_from(&new))));
                         tell();
                     });
                     starts = starts.or(Some(field));
                     let (x, next) = (form.x, form.y);
-                    (form.x, form.y) = (till - 152.0, line);
+                    (form.x, form.y) = (till - 164.0, line);
                     let tell = whole(&main);
-                    let port = form.field("", &host.port.to_string(), "Port", till - 108.0, move |new| {
+                    let port = form.field("", &host.port.to_string(), "Port", till - 120.0, move |new| {
                         with(|welcome| welcome.change(|typed| of(typed, &|host| host.port = new.trim().parse().unwrap_or(0))));
                         tell();
                     });
-                    form.menu(rect(till - 102.0, line - 1.0, 102.0, 26.0), if out { "Security of the outgoing server" } else { "Security of the incoming server" }, &names, guards.iter().position(|guard| *guard == host.guard).unwrap_or(0), move |n| {
+                    let menu = form.menu(rect(till - 114.0, line - 1.0, 114.0, 26.0), if out { "Security of the outgoing server" } else { "Security of the incoming server" }, &names, guards.iter().position(|guard| *guard == host.guard).unwrap_or(0), move |n| {
                         let usual = |guard| match (guard, out) {
                             (Guard::Tls, false) => 993,
                             (_, false) => 143,
@@ -472,6 +472,9 @@ impl Welcome {
                         with(|welcome| now = if out { welcome.typed.borrow().outgoing.port } else { welcome.typed.borrow().incoming.port });
                         port.setStringValue(&NSString::from_str(&now.to_string()));
                     });
+                    // It is as wide as its longest name, and ends where the fields under it end.
+                    let (frame, seen) = (menu.frame(), menu.alignmentRectForFrame(menu.frame()));
+                    menu.setFrameOrigin(NSPoint::new(frame.origin.x + till - seen.origin.x - seen.size.width, frame.origin.y));
                     (form.x, form.y) = (x, next);
                 }
                 form.field("User Name", &typed.user, typed.address.trim(), till, |new| with(|welcome| welcome.change(|typed| typed.user = new)));

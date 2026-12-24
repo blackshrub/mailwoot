@@ -42,7 +42,7 @@ define_class!(
             themed(|t| {
                 crate::glass::draw(&pen, t, WIDE, HIGH);
                 pen.icon(&t.icons.search, 15.0, 13.0, 18.0, &t.grey);
-                pen.text_right(&t.time, &t.grey, &self.ivars().says.borrow(), WIDE - 104.0, 4.0, HIGH - 8.0);
+                pen.text_right(&t.time, &t.grey, &self.ivars().says.borrow(), WIDE - 108.0, 4.0, HIGH - 8.0);
             });
         }
 
@@ -111,8 +111,8 @@ impl Finder {
             move || if let Some(this) = owner.load() { reader::of(&this, then) }
         };
         for (x, icon, hint, act) in [
-            (WIDE - 82.0, (|i| &i.up) as crate::button::Pick, "Previous", with(|reader| reader.seek_next(-1))),
-            (WIDE - 54.0, |i| &i.below, "Next", with(|reader| reader.seek_next(1))),
+            (WIDE - 86.0, (|i| &i.up) as crate::button::Pick, "Previous", with(|reader| reader.seek_next(-1))),
+            (WIDE - 56.0, |i| &i.below, "Next", with(|reader| reader.seek_next(1))),
             (WIDE - 26.0, |i| &i.close, "Close", with(|reader| reader.stop_seeking())),
         ] {
             this.addSubview(&Button::icon(mtm, (x, HIGH / 2.0), icon, 18.0, hint, act));

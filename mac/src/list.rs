@@ -307,7 +307,10 @@ impl Look {
             return vec![];
         }
         let (mut x, right) = (self.start(), self.size.width - 2.0 * EDGE);
-        let top = if self.wide { 50.0 } else { 65.0 + LINE * f64::from(self.lines) };
+        // Right under the words, also where those need less room than there is.
+        let words = &self.line.preview;
+        let used = if self.lines > 1 && words.len() < 160 && t.preview.width(words) <= right - x { u8::from(!words.is_empty()) } else { self.lines };
+        let top = if self.wide { 50.0 } else { 65.0 + LINE * f64::from(used) };
         if self.wide {
             x += NAMES + GAP;
         }
@@ -1387,10 +1390,19 @@ impl List {
 
     /// How the mails begin whose rows are on the screen, for the tour.
     pub fn beginnings(&self) -> Vec<String> {
+        self.on_screen(|line| line.preview.clone())
+    }
+
+    /// Whether a row on the screen says that there is a draft, for the tour.
+    pub fn has_draft(&self) -> bool {
+        self.on_screen(|line| line.draft).contains(&true)
+    }
+
+    fn on_screen<T>(&self, tell: impl Fn(&Line) -> T) -> Vec<T> {
         let seen = self.visibleRect();
         let rows = self.ivars().rows.borrow();
         let on = |row: &&Retained<Row>| !row.isHidden() && row.frame().origin.y < seen.origin.y + seen.size.height && row.frame().origin.y + row.frame().size.height > seen.origin.y;
-        rows.iter().filter(on).map(|row| row.ivars().line.borrow().preview.clone()).collect()
+        rows.iter().filter(on).map(|row| tell(&row.ivars().line.borrow())).collect()
     }
 
     /// The middle of a row, for the tour.

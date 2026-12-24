@@ -133,6 +133,8 @@ pub fn show(list: &List, what: Option<What>) {
     let Some(what) = what else {
         if let Some(blank) = NOW.take() {
             leave(blank.into_super());
+            // There is something to choose from now, and the pane beside the list says so.
+            crate::reader::all().iter().for_each(|reader| reader.paper.setNeedsDisplay(true));
         }
         return;
     };

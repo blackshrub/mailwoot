@@ -574,7 +574,8 @@ pub fn shoot(window: &NSWindow, path: &str) {
         let list = CFArray::new(None, numbers.as_mut_ptr(), numbers.len() as isize, std::ptr::null());
         let (false, Some(list)) = (call.is_null(), list) else { return eprintln!("this system has no CGWindowListCreateImageFromArray") };
         let call: Call = std::mem::transmute(call);
-        let Some(image) = NonNull::new(call(all, &*list, WITHOUT_SHADOW_AND_SHARP)) else {
+        let image = NonNull::new(call(all, &*list, WITHOUT_SHADOW_AND_SHARP)).map(|image| NSBitmapImageRep::initWithCGImage(NSBitmapImageRep::alloc(), &CFRetained::from_raw(image)));
+        let Some(image) = image.filter(|image| !is_black(image)) else {
             // macOS keeps some of its sheets to itself. They can still draw themselves.
             let view = window.contentView();
             let bitmap = view.as_ref().and_then(|view| view.bitmapImageRepForCachingDisplayInRect(view.bounds()));
@@ -582,9 +583,19 @@ pub fn shoot(window: &NSWindow, path: &str) {
             view.cacheDisplayInRect_toBitmapImageRep(view.bounds(), &bitmap);
             return save(&bitmap, path);
         };
-        let image = CFRetained::from_raw(image);
-        save(&NSBitmapImageRep::initWithCGImage(NSBitmapImageRep::alloc(), &image), path);
+        save(&image, path);
     }
+}
+
+/// Whether macOS gave the shape of a window without what is in it. Three of the four bytes of a black point are 0.
+fn is_black(image: &NSBitmapImageRep) -> bool {
+    let (data, long) = (image.bitmapData(), (image.bytesPerRow() * image.pixelsHigh()).max(0) as usize);
+    if data.is_null() || image.bitsPerPixel() != 32 {
+        return false;
+    }
+    // SAFETY: AppKit says that so many bytes are there, and nobody writes to the picture.
+    let bytes = unsafe { std::slice::from_raw_parts(data, long) };
+    bytes.chunks_exact(4).step_by(97).all(|point| point.iter().filter(|part| **part == 0).count() > 2)
 }
 
 fn save(bitmap: &NSBitmapImageRep, path: &str) {

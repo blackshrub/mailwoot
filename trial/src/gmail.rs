@@ -214,6 +214,12 @@ impl Gmail {
         self.mails.iter().filter_map(|(id, mail)| Some((*id, mail.thread, mail.states.last()?.labels.as_ref()?))).collect()
     }
 
+    /// Whether Gmail refuses to send this mail: by its marker, or because its text says so.
+    fn never_leaves(&self, id: u64) -> bool {
+        let mail = &self.mails[&id];
+        mail.marker.starts_with("refused") || engine::message::unpacked(mail.text.as_bytes()).is_some_and(|(_, (_, letter), _)| letter.html.contains("refused.example"))
+    }
+
     /// The texts of all drafts with this marker.
     pub fn drafts_of(&self, marker: &str) -> Vec<&str> {
         self.drafts.values().map(|id| &self.mails[id]).filter(|mail| mail.marker == marker).map(|mail| &*mail.text).collect()
@@ -268,10 +274,10 @@ impl Gmail {
         state.labels.is_some().then_some((mail, state))
     }
 
-    /// Some of the plain mails have a file.
+    /// Some of the plain mails that arrive have a file. What the program wrote is as it wrote it.
     pub fn has_file(&self, id: u64) -> bool {
         let text = &self.mails[&id].text;
-        if mime::header(text, "Message-ID").is_empty() { id.is_multiple_of(4) } else { !mime::read(text).1.is_empty() }
+        if mime::header(text, "Message-ID").is_empty() { id.is_multiple_of(4) && !text.contains("@mail.example#") } else { !mime::read(text).1.is_empty() }
     }
 
     /// Gmail does not give the text of this one.
@@ -468,7 +474,7 @@ impl Gmail {
                 None => no(404),
             },
             // A mail that Gmail will never send.
-            (Method::Post, ["drafts", "send"]) if self.drafts.get(body["id"].as_str().unwrap()).is_some_and(|id| self.mails[id].marker.starts_with("refused") || self.mails[id].text.contains("refused.example")) => {
+            (Method::Post, ["drafts", "send"]) if self.drafts.get(body["id"].as_str().unwrap()).is_some_and(|id| self.never_leaves(*id)) => {
                 Reply::Answer(400, json!({ "error": { "code": 400, "message": "Invalid To header" } }).to_string().into_bytes())
             }
             (Method::Post, ["drafts", "send"]) => match self.drafts.remove(body["id"].as_str().unwrap()) {
@@ -490,7 +496,11 @@ impl Gmail {
                 // Two on each page, so that the next one is asked for too.
                 let from: usize = ask("pageToken").and_then(|page| page.parse().ok()).unwrap_or(0);
                 let to = if marker.is_some() { found.len() } else { found.len().min(from + 2) };
-                ok(json!({ "drafts": found[from.min(to)..to], "nextPageToken": (to < found.len()).then(|| to.to_string()) }))
+                let mut answer = json!({ "drafts": found[from.min(to)..to] });
+                if to < found.len() {
+                    answer["nextPageToken"] = to.to_string().into();
+                }
+                ok(answer)
             }
             (Method::Get, ["drafts", id]) => if self.drafts.contains_key(*id) { ok(json!({ "id": id })) } else { no(404) },
             (Method::Delete, ["drafts", id]) => match self.drafts.get(*id).copied() {

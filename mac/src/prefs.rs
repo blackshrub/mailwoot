@@ -567,7 +567,7 @@ impl Prefs {
         form.x = LEFT;
         form.y = end.max(top + 340.0);
         form.head("Muted Senders");
-        form.say("Their mail comes into your Inbox without a notification. To add somebody, open the menu of a message with the right mouse button and choose Mute Notifications from Sender.", 640.0);
+        form.say("Their mail comes into your Inbox without a notification. To add somebody, open the menu of a message with the right mouse button and choose Mute Notifications from Sender.", form.wide());
         if now.muted.is_empty() {
             return nothing(form, "You have not muted anyone.");
         }
@@ -627,8 +627,8 @@ impl Prefs {
     fn accounts(&self, form: &mut Form, now: &Settings) {
         let mtm = form.page.mtm();
         form.y = 14.0;
-        self.list(form, 14.0);
-        press(form, 26.0, form.y + 10.0, false, "Add Account\u{2026}", crate::add_account);
+        self.list(form, 24.0);
+        press(form, 36.0, form.y + 10.0, false, "Add Account\u{2026}", crate::add_account);
         let end = form.y + 60.0;
         let Some(own) = self.chosen() else { return };
         let mine = now.accounts.get(&own.address).cloned().unwrap_or_default();
@@ -793,7 +793,7 @@ impl Prefs {
         } else {
             ("Signature", "Create email signatures to automatically add to the end of your messages. Add a different signature for each account, or use the same one for several accounts.")
         };
-        form.say(about, 640.0);
+        form.say(about, form.wide());
         form.part();
         let all = if templates { &now.templates } else { &now.signatures };
         let add = move || {
@@ -1143,7 +1143,7 @@ impl Prefs {
     /// The rules at the left, and the one that is open beside them, as signatures and templates are.
     fn rules(&self, form: &mut Form, now: &Settings) {
         let mtm = form.page.mtm();
-        form.say("A rule does with new mail what you would do by hand, on every account or on one. You see which mail it finds before you turn it on, and nothing happens without a rule that you made.", 640.0);
+        form.say("A rule does with new mail what you would do by hand, on every account or on one. You see which mail it finds before you turn it on, and nothing happens without a rule that you made.", form.wide());
         form.part();
         let add = || {
             set_text(|settings| settings.rules.push(Rule::default()));
@@ -1489,7 +1489,7 @@ fn general(form: &mut Form, now: &Settings) {
     form.head("Mail on This Mac");
     let mut room = 0;
     with_mails(|mails| room = place::room(mails.dir()));
-    form.say(&format!("Mailwoot uses {} on this Mac and tidies up by itself once a day. The text of mail older than 90 days stays at your mail service until you open it.", engine::compose::size(room)), 560.0);
+    form.say(&format!("Mailwoot uses {} on this Mac and tidies up by itself once a day. The text of mail older than 90 days stays at your mail service until you open it.", engine::compose::size(room)), form.wide());
     form.y += 6.0;
     for (words, button, all) in [("Get a fresh copy of all mail", "Get All Mail Again\u{2026}", false), ("Start as on the first day", "Remove Accounts and Settings\u{2026}", true)] {
         form.row();
@@ -1560,7 +1560,7 @@ fn appearance(form: &mut Form, now: &Settings) {
         pen.round(sheet, 4.0, color);
         pen.border(window, 8.0, color);
     }, |settings, value| settings.reading_pane = value.into());
-    form.say("Off gives the list the whole window. A message opens over it, and Escape leads back to the list.", 560.0);
+    form.say("Off gives the list the whole window. A message opens over it, and Escape leads back to the list.", form.wide());
     form.head("General");
     let sizes: Vec<u8> = (80..=140).step_by(5).collect();
     let shown: Vec<String> = sizes.iter().map(|size| if *size == 100 { "100% (Default)".into() } else { format!("{size}%") }).collect();
@@ -1600,7 +1600,7 @@ fn appearance(form: &mut Form, now: &Settings) {
                 });
             }
         });
-        form.say("Companies show the logo from their own website. Photos of people come from Contacts, and stay on this Mac.", 560.0);
+        form.say("Companies show the logo from their own website. Photos of people come from Contacts, and stay on this Mac.", form.wide());
     }
     form.head("Theme");
     cards(form, 176.0, 112.0, &[("light", "Light Mode"), ("dark", "Dark Mode"), ("auto", "Use System Settings")], &now.theme, |pen, t, x, y, value, _| {
@@ -1612,7 +1612,7 @@ fn appearance(form: &mut Form, now: &Settings) {
         }
     }, |settings, value| settings.theme = value.into());
     form.check("Enable Adaptive Coloring for emails", now.adaptive_color, |on| set(|settings| settings.adaptive_color = on));
-    form.say("Email content takes on the colors of the dark theme, so that white pages do not glare. Without it every message stands on white paper.", 560.0);
+    form.say("Email content takes on the colors of the dark theme, so that white pages do not glare. Without it every message stands on white paper.", form.wide());
 }
 
 fn actions(form: &mut Form, now: &Settings) {

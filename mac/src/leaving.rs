@@ -127,7 +127,7 @@ fn ask(number: u64, wish: Wish, way: Leave) {
             let own = address(wish.account);
             let marker = composer::marker(&own);
             let raw = leave::letter(own, to, subject, &text).raw(&marker, when::now());
-            with_mails(|mails| mails.tell(Event::Write(Paper { account: wish.account, marker, raw, thread: None, old: false, remind: 0 }, Some(i64::from(when::now()) * 1000))));
+            with_mails(|mails| mails.tell(Event::Write(Paper { account: wish.account, marker, raw, thread: None, old: false, from: None, remind: 0 }, Some(i64::from(when::now()) * 1000))));
             // The outbox keeps it from here on, also without a network. The rest of this round comes first.
             later(0, move || hear(number, &way, Heard::Took));
         }

@@ -147,6 +147,8 @@ pub struct Paper {
     pub thread: Option<u64>,
     /// It was a draft at Gmail before this program knew it.
     pub old: bool,
+    /// The draft in the lists that it was opened from.
+    pub from: Option<u32>,
     /// When the person wants to be told if nobody has answered, in seconds since 1970. 0 for not.
     pub remind: u32,
 }
@@ -929,10 +931,17 @@ impl Worker {
                 }
             }
             Event::Write(paper, after) => {
-                let Paper { account, marker, raw, thread, old, remind } = paper;
+                let Paper { account, marker, raw, thread, old, from, remind } = paper;
                 let late = self.gone.contains(&(account, marker.clone()));
-                if late || self.store.write(&Written { account, raw: &raw, marker: &marker, thread, old, remind }, after)?.is_none() {
-                    (self.around.tell)(Tell::Late(marker));
+                match if late { None } else { self.store.write(&Written { account, raw: &raw, marker: &marker, thread, old, remind }, after)? } {
+                    Some(id) => {
+                        let changed = self.store.show(id, from, now)?;
+                        if !changed.is_empty() {
+                            self.feed()?;
+                            self.acted(changed, false);
+                        }
+                    }
+                    None => (self.around.tell)(Tell::Late(marker)),
                 }
                 self.hurry(Some(account));
             }
@@ -958,6 +967,12 @@ impl Worker {
                 self.acted(changed, false);
             }
             Event::Whole(mail, give) => {
+                // What was written here is here, and Gmail may not have it yet.
+                if let Some(raw) = self.store.written(mail)? {
+                    let text = crate::message::as_gmail(&raw, 0, 0, now);
+                    give(serde_json::from_str(&text).ok().as_ref());
+                    return Ok(());
+                }
                 let Ok((account, gmail)) = self.store.gmail(mail) else {
                     give(None);
                     return Ok(());
@@ -987,22 +1002,24 @@ impl Worker {
                 }
             }
             // Whoever opens a file may look for it later, also when the mail is old.
-            Event::Bytes(mail, at, give) => match self.store.open_files(mail).and_then(|()| self.store.gmail(mail)) {
+            Event::Bytes(mail, at, give) => if let Some(bytes) = self.store.written(mail)?.and_then(|raw| crate::mime::read(&raw).find(&at)?.body.clone()) {
+                give(Some(bytes));
+            } else { match self.store.open_files(mail).and_then(|()| self.store.gmail(mail)) {
                 Ok((account, gmail)) => self.get(account, &format!("messages/{gmail:x}/attachments/{at}"), Box::new(move |reply| {
                     give(if let Reply::Answer(200, body) = &reply { attached(body) } else { None });
                 })),
                 Err(_) => give(None),
-            }
+            } }
             Event::Listed(mail, reply) => self.listed(mail, &reply, now)?,
             Event::Brought(mail, reply) => self.brought_file(mail, &reply, now)?,
             Event::Read(mail, words) => self.file_says(mail, words, now)?,
             Event::Dear(dear) => self.files.dear = dear,
-            Event::Raw(mail, give) => match self.store.gmail(mail) {
+            Event::Raw(mail, give) => if let Some(raw) = self.store.written(mail)? { give(Some(raw)) } else { match self.store.gmail(mail) {
                 Ok((account, gmail)) => self.get(account, &format!("messages/{gmail:x}?format=raw"), Box::new(move |reply| {
                     give(if let Reply::Answer(200, body) = &reply { crate::message::raw(body) } else { None });
                 })),
                 Err(_) => give(None),
-            },
+            } },
             Event::Invite(mail) => {
                 self.inviting.remove(&mail);
                 self.invite(mail)?;

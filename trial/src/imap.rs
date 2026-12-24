@@ -1214,7 +1214,7 @@ mod tests {
 
         // Writing.
         let raw = side.letter("first@mail.example", "hello", None);
-        app.send(Event::Write(Paper { account: 1, marker: "first@mail.example".into(), raw, thread: None, old: false, remind: 0 }, Some(0)));
+        app.send(Event::Write(Paper { account: 1, marker: "first@mail.example".into(), raw, thread: None, old: false, from: None, remind: 0 }, Some(0)));
         app.until("the mail that goes out", 1, |tell| matches!(tell, Tell::Sent(marker) if marker == "first@mail.example").then_some(()));
         assert_eq!(side.sent("first@mail.example").0, 1);
         app.until("the sent mail", 50, |tell| news(tell)?.changed.iter().any(|mail| mail.flags & SENT != 0).then_some(()));

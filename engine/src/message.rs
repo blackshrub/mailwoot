@@ -86,6 +86,12 @@ pub fn number(id: &str) -> Option<u64> {
 /// What a mail begins with that is written further: its head, its marker and text, and its files.
 pub type Begun = (Origin, (String, Letter), Vec<Attached>);
 
+/// A mail that lies here as it would go over the net, in the form in which Gmail gives one. Its files are named by their places in it.
+pub(crate) fn as_gmail(raw: &[u8], gmail: u64, thread: u64, date: i64) -> String {
+    let payload = crate::mime::read(raw).gmail("");
+    serde_json::json!({ "id": format!("{gmail:x}"), "threadId": format!("{thread:x}"), "internalDate": date.to_string(), "payload": payload }).to_string()
+}
+
 /// The same from a mail that lies here as it would go over the net, with the bytes of its files.
 pub fn unpacked(raw: &[u8]) -> Option<Begun> {
     let whole = crate::mime::read(raw);

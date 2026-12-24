@@ -1234,7 +1234,8 @@ impl Sheet {
             field.setFrame(rect(TEXT - INSIDE, y + (row - needs) / 2.0, room + INSIDE, needs));
             head(n, y, row);
             if n == TO {
-                b.cc.setFrame(rect(wide - 104.0, y + 8.0, 40.0, 28.0));
+                // The one that is left stands at the end of the line.
+                b.cc.setFrame(rect(wide - if shown[BCC] { 56.0 } else { 104.0 }, y + 8.0, 40.0, 28.0));
                 b.bcc.setFrame(rect(wide - 60.0, y + 8.0, 44.0, 28.0));
             }
             y += row;
@@ -1390,7 +1391,7 @@ impl Sheet {
         let letter = Letter { from: person(name, address), to, cc, bcc, subject: self.subject.stringValue().to_string(), html, files, origin: self.origin.borrow().clone(), calendar: None };
         let marker = self.marker.borrow().clone();
         let raw = letter.raw(&marker, when::now());
-        Paper { account: *account, marker, raw, thread: self.thread.get(), old: self.old.get() && !self.written_here.get(), remind: self.remind.get() }
+        Paper { account: *account, marker, raw, thread: self.thread.get(), old: self.old.get() && !self.written_here.get(), from: self.old.get().then(|| self.quoted.get()), remind: self.remind.get() }
     }
 
     fn write(&self, after: Option<i64>) {
