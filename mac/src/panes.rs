@@ -212,29 +212,19 @@ pub fn enlarge(scroll: &NSScrollView) {
     if (scroll.magnification() - to).abs() < 0.001 {
         return;
     }
-    let first = scroll.minMagnification() > 0.9;
     scroll.setMinMagnification(0.8);
     scroll.setMaxMagnification(1.4);
-    scroll.setMagnification(to);
     let clip = scroll.contentView();
-    if first {
-        // From here on only we say how wide the inside is.
-        if let Some(inside) = clip.documentView() {
-            inside.setAutoresizingMask(inside.autoresizingMask() & !Fit::ViewWidthSizable);
-        }
+    // macOS makes what is inside wider by as much as the pane shows more, and while the size changes that is wrong for a moment and stays wrong. So
+    // from the first other size on only we say how wide it is.
+    if let Some(inside) = clip.documentView().filter(|inside| inside.autoresizingMask().contains(Fit::ViewWidthSizable)) {
+        inside.setAutoresizingMask(inside.autoresizingMask() & !Fit::ViewWidthSizable);
         clip.setPostsFrameChangedNotifications(true);
         // SAFETY: the name is of AppKit, the object is the view that posts it, the note lives for the call, and all of it is on the main thread.
         let kept: Retained<AnyObject> = unsafe {
             let block = RcBlock::new(|note: NonNull<NSNotification>| {
                 if let Some(clip) = note.as_ref().object().and_then(|clip| clip.downcast::<NSClipView>().ok()) {
                     fill(&clip);
-                    // Once more when macOS has put everything in its place.
-                    if !AGAIN.replace(true) {
-                        crate::later(0, || {
-                            AGAIN.set(false);
-                            crate::with_window(|w| w.fill());
-                        });
-                    }
                 }
             });
             let queue: Option<&AnyObject> = None;
@@ -243,16 +233,12 @@ pub fn enlarge(scroll: &NSScrollView) {
         // It is one for each scroll view, and does nothing any more once that is gone.
         std::mem::forget(kept);
     }
+    scroll.setMagnification(to);
     fill(&clip);
 }
 
-thread_local! {
-    /// The panes are looked at again at the end of this turn.
-    static AGAIN: Cell<bool> = const { Cell::new(false) };
-}
-
 /// What is inside is as wide as its pane shows. macOS alone leaves it as wide as it was.
-pub fn fill(clip: &NSClipView) {
+fn fill(clip: &NSClipView) {
     let Some((inside, scroll)) = clip.documentView().zip(clip.enclosingScrollView()) else { return };
     let (wide, was) = (seen(&scroll).width, inside.frame());
     if (was.size.width - wide).abs() > 0.5 || was.origin.x != 0.0 {
@@ -261,11 +247,9 @@ pub fn fill(clip: &NSClipView) {
     }
 }
 
-/// What a scroll view shows at once, in the points of what stands in it. Its clip says the same, but not at every moment: when a pane gets another size,
-/// macOS tells it while the bounds of the clip are those of 100 % and its frame is that much too large or too small, and says nothing more when both
-/// are right again. The scroll view itself has its size by then.
+/// What a scroll view shows at once, in the points of what stands in it. Its clip and its magnification say the same, but not while the size changes.
 pub fn seen(scroll: &NSScrollView) -> NSSize {
-    let (mut room, by) = (scroll.frame().size, scroll.magnification());
+    let (mut room, by) = (scroll.frame().size, zoom());
     // Beside a mouse the bar may stand next to what it moves, and not over it.
     if scroll.scrollerStyle() == NSScrollerStyle::Legacy {
         room.width -= scroll.verticalScroller().filter(|bar| !bar.isHidden()).map_or(0.0, |bar| bar.frame().size.width);

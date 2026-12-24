@@ -647,13 +647,13 @@ fn fills(zoom: f64) -> bool {
     let mut is = false;
     with_window(|w| {
         let panes = [w.places.enclosingScrollView(), w.list.enclosingScrollView(), Some(w.reader.scroll.clone())];
-        is = panes.into_iter().flatten().zip(["sidebar", "list", "mail"]).all(|(scroll, name)| {
+        is = panes.into_iter().flatten().zip(["sidebar", "list", "mail"]).fold(true, |good, (scroll, name)| {
             let (clip, own) = (scroll.contentView(), scroll.documentView().map_or(0.0, |inside| inside.frame().size.width));
             let fits = (own * zoom - scroll.frame().size.width).abs() < 20.0;
             if !fits {
                 eprintln!("the {name} is {own} wide in a pane of {} at {}, which shows {}", clip.frame().size.width, scroll.magnification(), clip.bounds().size.width);
             }
-            fits
+            good && fits
         });
     });
     is

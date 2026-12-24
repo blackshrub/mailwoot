@@ -168,14 +168,17 @@ const NOT_THERE: i32 = -25300;
 /// version, because macOS goes by the signature. An entry of a copy with another signature, such as one built from source, brings up the question
 /// each time it is read. So it is asked once: after that the entry is made anew and belongs to this signature.
 pub fn keys() -> Option<Keys> {
-    let (code, keys) = without_question(read);
-    if code == 0 || code == NOT_THERE {
-        return keys;
+    let (code, mut keys) = without_question(read);
+    if code != 0 && code != NOT_THERE {
+        keys = read().1;
+        keys.as_ref().inspect(|keys| _ = renew(keys));
     }
-    let keys = read().1?;
-    renew(&keys);
-    Some(keys)
+    KNOWN.lock().unwrap_or_else(PoisonError::into_inner).clone_from(&keys);
+    keys
 }
+
+/// The keys as this program has read or written them last, so that it never asks for them a second time.
+static KNOWN: Mutex<Option<Keys>> = Mutex::new(None);
 
 /// Makes the entry anew, so that it belongs to this signature. Taking out an entry needs no permission.
 fn renew(keys: &Keys) -> bool {
@@ -225,11 +228,16 @@ fn read() -> (i32, Option<Keys>) {
 
 /// Adds these to the ones that are kept already, and takes those out that are empty. Says no when macOS did not take them.
 pub fn keep(more: &Keys) -> bool {
+    let (code, found) = without_question(read);
+    let is_ours = code == 0 || code == NOT_THERE;
+    let known = || KNOWN.lock().unwrap_or_else(PoisonError::into_inner).clone();
     // Never over keys that could not be read: every one of them would mean signing in again.
-    let Some(mut keys) = keys() else { return false };
+    let Some(mut keys) = (if is_ours { found } else { known().or_else(keys) }) else { return false };
     keys.extend(more.clone());
     keys.retain(|_, key| !key.is_empty());
-    change(&keys) || add(&keys)
+    let done = if is_ours { change(&keys) || add(&keys) } else { renew(&keys) };
+    *KNOWN.lock().unwrap_or_else(PoisonError::into_inner) = Some(keys);
+    done
 }
 
 fn change(keys: &Keys) -> bool {
