@@ -1398,6 +1398,13 @@ fn general(form: &mut Form, now: &Settings) {
         form.y += STEP;
     }
     form.head("Email");
+    form.check("Show Mailwoot in the menu bar", now.menu_bar_icon, |on| {
+        set(|settings| settings.menu_bar_icon = on);
+        again();
+    });
+    if now.menu_bar_icon {
+        form.check("Show the number of unread mails beside it", now.menu_bar_count, |on| set(|settings| settings.menu_bar_count = on));
+    }
     form.check("Show important markers", now.show_important, |on| set(|settings| settings.show_important = on));
     form.check("Show labels", now.show_labels, |on| set(|settings| settings.show_labels = on));
     const AFTER: [&str; 3] = ["next", "previous", "return"];

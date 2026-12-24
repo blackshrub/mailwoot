@@ -49,6 +49,7 @@ mod subs;
 mod tiles;
 mod toast;
 mod touch;
+mod tray;
 mod tour;
 mod update;
 mod visit;
@@ -687,6 +688,7 @@ fn take_answer(wait: Duration) -> bool {
 
 /// The unread mail of all Inboxes on the icon in the Dock. From Edison's `badge-store.es6`.
 fn badge(unread: u32) {
+    tray::count(unread);
     let Some(mtm) = MainThreadMarker::new() else { return };
     let text = match unread {
         0 => None,
@@ -1495,6 +1497,7 @@ pub fn menu() {
     // macOS may have put a menu of its own there while ours waited for the window.
     let made = MENU.replace(true);
     if let Some(bar) = app.mainMenu().filter(|_| made) {
+        tray::renew();
         return renew_menu(&bar, accounts);
     }
     let bar = NSMenu::new(mtm);

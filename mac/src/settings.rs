@@ -154,6 +154,9 @@ pub struct Settings {
     pub notification_sound: bool,
     /// `unread`, `total` or `hide`.
     pub count_badge: String,
+    pub menu_bar_icon: bool,
+    /// The number of unread mails stands beside that icon.
+    pub menu_bar_count: bool,
     /// macOS keeps the notifications of this app back, because the person said so.
     pub knows_silence: bool,
     /// New versions come by themselves.
@@ -220,6 +223,8 @@ impl Default for Settings {
             download_folder: String::new(),
             notification_sound: true,
             count_badge: "unread".into(),
+            menu_bar_icon: true,
+            menu_bar_count: false,
             knows_silence: false,
             auto_update: true,
             theme: "light".into(),
