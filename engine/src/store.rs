@@ -7,6 +7,7 @@ use std::path::Path;
 use flate2::{Compression, read::DeflateDecoder, write::DeflateEncoder};
 use rusqlite::{Connection, OptionalExtension, Result, Transaction, TransactionBehavior, params};
 
+use crate::bits::Bits;
 use crate::bring::TABLE;
 use crate::invite::{self, Said};
 use crate::changes::by_gmail;
@@ -338,7 +339,7 @@ impl Store {
     }
 
     /// Takes an account and all its mail off this Mac. Gives the mails that went, or nothing at all when some mail of it has not reached Gmail yet.
-    // shortcut: the word index keeps the words of these mails, by numbers that lead nowhere any more. Write it again when its size matters.
+    /// The word index has their words until `Words::clean`.
     pub fn forget(&mut self, account: u16) -> Result<Option<Vec<u32>>> {
         self.step(|step| {
             if step.query_row("SELECT EXISTS (SELECT 1 FROM outbox WHERE account = ?)", [account], |row| row.get(0))? {
@@ -355,6 +356,18 @@ impl Store {
     /// The number that the next mail gets. All others are lower.
     pub fn next(&self) -> Result<u32> {
         self.0.query_row("SELECT ifnull(max(id), -1) + 1 FROM mails", [], |row| row.get(0))
+    }
+
+    /// The mails that are here, and the lowest number that no mail ever had. That can be higher than `next`, when the latest mails are gone again.
+    pub fn known(&self) -> Result<(Bits, u32)> {
+        let next = self.0.query_row("SELECT ifnull(max(seq), -1) + 1 FROM sqlite_sequence WHERE name = 'mails'", [], |row| row.get(0))?;
+        let mut here = Bits::new(next as usize);
+        let mut mails = self.0.prepare("SELECT id FROM mails")?;
+        let mut rows = mails.query([])?;
+        while let Some(row) = rows.next()? {
+            here.set(row.get(0)?);
+        }
+        Ok((here, next))
     }
 
     /// Whether nothing waits here that a mail service does not know yet: no mail that was written, and nothing that was done with one.
@@ -863,6 +876,9 @@ mod tests {
         assert_eq!(store.forget(2).unwrap(), None);
         store.0.execute_batch("DELETE FROM outbox").unwrap();
         assert_eq!(store.forget(2).unwrap(), Some(vec![1, 2, 3]));
+        // The numbers of mails that are gone are not free again.
+        let (here, next) = store.known().unwrap();
+        assert!(next > 3 && !(1..=3).any(|mail| here.has(mail)), "{next}");
         assert!(store.head(2).is_err() && store.body(other[0].mail.id).unwrap().is_some());
         // Whoever borrows an address stays marked, and does not count as somebody who writes.
         let mut borrowed = [New { unproven: true, mail: Mail { account: 3, ..new(9, "", "").mail }, head: Head { from: "x@borrowed.example".into(), ..Head::default() }, ..new(9, "", "") }];

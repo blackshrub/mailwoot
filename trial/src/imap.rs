@@ -1084,6 +1084,7 @@ mod tests {
         /// What the Keychain holds.
         kept: Rc<RefCell<Keys>>,
         store: Store,
+        words: Arc<Words>,
         now: i64,
     }
 
@@ -1112,9 +1113,9 @@ mod tests {
                 dir: dir.to_path_buf(),
             };
             let words = Arc::new(Words::open(&dir.join("words")).unwrap());
-            let worker = Worker::new(Store::open(&dir.join("mail.db")).unwrap(), words, None, kept.borrow().clone(), around, back.clone()).unwrap();
+            let worker = Worker::new(Store::open(&dir.join("mail.db")).unwrap(), words.clone(), None, kept.borrow().clone(), around, back.clone()).unwrap();
             let store = Store::open(&dir.join("mail.db")).unwrap();
-            Self { worker, events, back, told, kept: kept.clone(), store, now: engine::when::now() as i64 * 1000 }
+            Self { worker, events, back, told, kept: kept.clone(), store, words, now: engine::when::now() as i64 * 1000 }
         }
 
         /// Runs until this was told. The clock of the program goes as fast as `speed` says.
@@ -1235,11 +1236,24 @@ mod tests {
 
         // Taken away, it leaves nothing, and does not come back at the next start.
         assert_eq!(kept.borrow().len(), 1);
+        let with_words = |words: &Words| {
+            let mut found = engine::bits::Bits::new(1 << 16);
+            ('a'..='z').for_each(|letter| words.find(&letter.to_string(), false, engine::words::ANYWHERE, &mut found));
+            found.count()
+        };
+        assert!(with_words(&app.words) > 0);
         app.send(Event::Forget(1));
         app.until("the end", 1, |tell| matches!(tell, Tell::Accounts(all) if all.is_empty()).then_some(()));
         assert!(app.kept.borrow().is_empty());
         assert!(!dir.join("folders-1.db").exists());
+        let start = std::time::Instant::now();
+        while app.words.is_unclean() {
+            assert!(start.elapsed() < Duration::from_secs(60), "the words are still there");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(with_words(&app.words), 0);
         drop(app);
+        assert_eq!(with_words(&Words::open(&dir.join("words")).unwrap()), 0);
         assert!(App::start(&dir, &kept).store.accounts().unwrap().is_empty());
         std::fs::remove_dir_all(&dir).unwrap();
     }

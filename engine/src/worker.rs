@@ -547,6 +547,9 @@ impl Worker {
             if self.old.after == 0 {
                 // What the word index has only in memory would be read again from the text after a restart.
                 self.store.fed(&self.words.flush()?)?;
+                if self.words.is_unclean() {
+                    self.clean_words()?;
+                }
             }
             if self.store.trim(now, &mut self.old.after, 200)? {
                 return Ok(now + 20);
@@ -1014,6 +1017,8 @@ impl Worker {
             Event::Forget(id) => {
                 let Some(n) = self.each.iter().position(|own| own.account.id == id) else { return Ok(()) };
                 let (address, service) = (self.each[n].account.address.clone(), self.each[n].account.service().to_string());
+                // Noted before, so that a stop at any moment after it cannot leave the words of its mail here for good.
+                let _ = self.words.soil();
                 match self.store.forget(id)? {
                     None => (self.around.tell)(Tell::Trouble(format!("{address} was not removed, because a mail written there has not reached {service} yet. Look among its drafts, and try again when it is there."))),
                     Some(gone) => {
@@ -1031,6 +1036,7 @@ impl Worker {
                         self.keys.remove(&address);
                         (self.around.tell)(Tell::News(News { gone, ..News::default() }));
                         self.tell_accounts();
+                        self.clean_words()?;
                     }
                 }
             }
@@ -1260,6 +1266,19 @@ impl Worker {
             }
         }
         Ok((changed, undo))
+    }
+
+    /// Takes the words of mails that are gone out of the word index, while nobody waits for it.
+    fn clean_words(&mut self) -> Result<()> {
+        self.store.fed(&self.words.flush()?)?;
+        let (words, (here, next)) = (self.words.clone(), self.store.known()?);
+        let work = move || {
+            haste(Haste::Later);
+            // Where the disk is full, the note stays and the next round of the day does it.
+            let _ = words.clean(&here, next);
+        };
+        let _ = std::thread::Builder::new().name("clean words".into()).spawn(work);
+        Ok(())
     }
 
     /// Hands the words of new mails to the search.

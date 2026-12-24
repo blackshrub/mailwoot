@@ -985,12 +985,12 @@ impl Words {
         self.dir.join(UNCLEAN).exists()
     }
 
-    /// Writes the files again without the words of mails that are not in `kept`. Those from number `next` on are newer than that and stay. A search
-    /// and new mail go on meanwhile, because the long part of it works on files that nobody changes, and only the exchange at the end takes the lock.
+    /// Writes the files again without the words of mails that are not in `kept`. Those from number `next` on are newer than that and stay. Call `flush`
+    /// before, because this only looks into the files. A search and new mail go on meanwhile: the long part of it works on files that nobody changes,
+    /// and only the exchange at the end takes the lock.
     pub fn clean(&self, kept: &Bits, next: u32) -> io::Result<()> {
         let _one_at_a_time = self.cleaning.lock().expect("no thread panics while it holds this");
         self.soil()?;
-        self.flush()?;
         loop {
             let files = self.state.read().expect("no thread panics while it holds this").files.clone();
             let (Some(first), Some(last)) = (files.first(), files.last()) else { break };
@@ -1196,6 +1196,7 @@ mod tests {
         }
         let mut kept = Bits::new(OLD as usize);
         (0..OLD).filter(|n| n % 3 != 0).for_each(|n| kept.set(n));
+        words.flush().unwrap();
         words.soil().unwrap();
         thread::scope(|scope| {
             scope.spawn(|| words.clean(&kept, OLD).unwrap());
@@ -1233,6 +1234,7 @@ mod tests {
         };
         assert!(file(&words) == file(&never));
         // The last account goes, and then comes another one.
+        never.flush().unwrap();
         never.clean(&Bits::default(), ALL).unwrap();
         never.add(ALL, &[(BODY, "again")]);
         never.flush().unwrap();
