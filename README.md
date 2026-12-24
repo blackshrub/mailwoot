@@ -320,7 +320,7 @@ One race is still ahead: **whole apps on one Mac, memory included**, against App
 **A first draft of your answer, written on your Mac.** You will press Draft Reply and change what you like. No AI company will read your mail, because the model runs on your own Mac. There is no account to make, no key to paste and no MCP server. This is what we work on next, and it is not in the app yet.
 
 - Apple Intelligence comes first. Where Apple's model knows the language of the mail, there is nothing to download.
-- Mailwoot will notice the language by itself. If Apple's model does not know it, you can download Qwen once, an open model of 1.2 or 2.6 GB.
+- Mailwoot will notice the language by itself. If Apple's model does not know it, you can download Qwen once, an open model of 1.3 or 2.7 GB.
 - It writes drafts and never sends one by itself. Until you use it, it downloads nothing and takes no memory.
 
 **Also on the way:** Outlook, iCloud, Yahoo and other mail over IMAP, copying a verification code from the notification or the mail, a warning when a stranger shows the logo of a company you know, a reminder when nobody answers, calendar invitations, and bringing in mail from other apps. So are the race against whole apps, a smaller start, and the first download.
