@@ -10,12 +10,13 @@ main() {
   # The invented Gmail has no certificate, and this copy gets an identity of its own.
   plutil -insert NSAppTransportSecurity -json '{"NSAllowsLocalNetworking":true}' "$app/Contents/Info.plist"
   plutil -replace CFBundleIdentifier -string com.mailwoot.trial "$app/Contents/Info.plist"
-  # The program for the model of macOS answers three invented mails, in English, German and Indonesian. For a language that it does not know it says so.
+  # The program for the model of macOS answers four invented mails, in English, German, Indonesian and French. For a language that it does not know it says so.
   mkdir "$app/Contents/Helpers"; ssh -T "$server" "cat /scratch/work/mail_app-out/apple.swift" </dev/null >"$dir/apple.swift"
   if xcrun swiftc -O -target arm64-apple-macos26.0 "$dir/apple.swift" -o "$app/Contents/Helpers/apple" >"$dir/results/apple.txt" 2>&1; then
     echo '[{"what":"English","me":"Laura Chen","from":"Mark","mail":"Hi Laura, could we move our call on Thursday to 3 pm? Also, did you look at the draft contract? Thanks, Mark","notes":"3pm ok. section 4 needs the new address, rest is fine"},
       {"what":"German","me":"Laura Chen","from":"Jonas","mail":"Hallo Laura, kannst du mir bitte bis Freitag die Fotos vom Messestand schicken? Und wie viele Prospekte haben wir noch?","notes":"fotos morgen. prospekte ca 200"},
-      {"what":"Indonesian","me":"Bima Prakoso","from":"Sari","mail":"Mas Bima, pelatihan besok jam berapa dan di mana ya? Perlu bawa apa? Makasih, Sari","notes":"jam 8, aula lantai 2, bawa laptop"}]' >"$dir/mails.json"
+      {"what":"Indonesian","me":"Bima Prakoso","from":"Sari","mail":"Mas Bima, pelatihan besok jam berapa dan di mana ya? Perlu bawa apa? Makasih, Sari","notes":"jam 8, aula lantai 2, bawa laptop"},
+      {"what":"French thanks","me":"Laura Chen","from":"Claire","mail":"Merci beaucoup pour ton aide hier !","notes":""}]' >"$dir/mails.json"
     "$app/Contents/MacOS/email" --draft-race "$dir/mails.json" >>"$dir/results/apple.txt" 2>&1
   fi
   codesign --force --deep -s - "$app" 2>/dev/null

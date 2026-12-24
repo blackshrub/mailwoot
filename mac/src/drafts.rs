@@ -1,5 +1,5 @@
-//! The language models that write drafts of answers on this Mac. The one that comes with macOS is asked first. Qwen writes in the languages that it does
-//! not know, and is here only after the person asked for it: getting it, throwing it away, and one draft at a time. `engine::draft` does the work.
+//! The language models that write drafts of answers on this Mac. Qwen is asked first where it is, because it knows more languages and minds
+//! the notes better, and the one that comes with macOS where it is not. Qwen is here only after the person asked for it: getting it, throwing it away, and one draft at a time. `engine::draft` does the work.
 use crate::{composer, option, prefs, toast, with_mails};
 use dispatch2::DispatchQueue;
 use engine::draft::{self, Ask, Piece};
@@ -163,11 +163,10 @@ pub fn write(marker: String, ask: Ask) -> Arc<AtomicBool> {
             let (marker, mine, text) = (marker.clone(), mine.clone(), text.to_string());
             DispatchQueue::main().exec_async(move || composer::drafted(&marker, &mine, &text, None));
         };
-        let apple = helper.map_or(Ok(None), |helper| draft::apple(&helper, &ask, &mine, &tell));
-        let end = match apple {
-            Ok(Some(text)) => Ok(text),
-            _ => draft::write(&dir, model, &ask, &mine, &tell),
-        };
+        let end = draft::write(&dir, model, &ask, &mine, &tell).or_else(|why| {
+            let apple = helper.map_or(Ok(None), |helper| draft::apple(&helper, &ask, &mine, &tell));
+            apple.ok().flatten().ok_or(why)
+        });
         DispatchQueue::main().exec_async(move || composer::drafted(&marker, &mine, "", Some(end)));
     });
     stop

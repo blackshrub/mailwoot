@@ -1,14 +1,10 @@
 //! The pictures of our views, made by ourselves. AppKit would keep eight bytes for each point of light, also for plain white.
 //! A view says `wantsUpdateLayer` and calls `show`, which draws it in bands and keeps of each band only what `engine::runs` finds in it.
 use std::collections::VecDeque;
-use std::ffi::c_void;
 use std::ops::Range;
 use std::ptr::{from_ref, null_mut};
-use std::sync::atomic::AtomicBool;
-use std::sync::atomic::Ordering::{AcqRel, Acquire, Release};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
-use std::time::{Duration, Instant};
 
 use dispatch2::{DispatchQoS, DispatchQueue, DispatchRetained, GlobalQueueIdentifier};
 use engine::runs::{Run, split};
@@ -24,7 +20,7 @@ use objc2_io_surface::{
 use objc2_quartz_core::{CALayer, CATransaction};
 
 use crate::draw::{Pen, letters, missed, rect, rgb};
-use crate::measure::{self, lap, part};
+use crate::measure::{lap, part};
 
 /// The height of a band. A view that is hardly higher is one band, so that nothing in it is drawn twice.
 const BAND: f64 = 128.0;
@@ -135,68 +131,6 @@ impl Sheet {
     }
 }
 
-/// How long after the press a thread that was woken early looks for work, and how long after it did some.
-const LOOKS: Duration = Duration::from_millis(8);
-const STAYS: Duration = Duration::from_micros(800);
-
-/// Threads that were woken early are not all gone yet.
-static AWAKE: AtomicBool = AtomicBool::new(false);
-/// Somebody calls for them. They all look at this, and at the calls only when it says so.
-static CALLED: AtomicBool = AtomicBool::new(false);
-static CALLS: Mutex<Calls> = Mutex::new(Calls { looking: 0, waiting: vec![] });
-
-/// How many of them have nothing to do, and the turns that call for one of them each. There are never more calls than threads to answer them.
-struct Calls {
-    looking: usize,
-    waiting: Vec<Arc<Work>>,
-}
-
-fn calls() -> MutexGuard<'static, Calls> {
-    CALLS.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// Somebody presses something, and in a moment there is much to draw. A processor that sleeps takes milliseconds to wake up, so threads that
-/// will draw are woken now, while the window's thread finds out what there is to show.
-pub fn wake() {
-    // Each of them has a fast core for itself for as long as it looks, and the engine and the window need the rest.
-    let hands = crew() / 2;
-    if hands == 0 || measure::asleep() || AWAKE.swap(true, AcqRel) {
-        return;
-    }
-    let pressed = Instant::now();
-    others().exec_async(move || {
-        // One call for all of them. It ends when the last one has gone.
-        // SAFETY: `look` takes the moment of the press, which stays here until then.
-        unsafe { DispatchQueue::apply_f(hands, Some(&others()), from_ref(&pressed).cast_mut().cast(), look) };
-        AWAKE.store(false, Release);
-    });
-}
-
-/// What each of these threads does.
-unsafe extern "C-unwind" fn look(pressed: *mut c_void, _: usize) {
-    // SAFETY: `wake` hands over this moment and nothing else.
-    let mut till = unsafe { *pressed.cast::<Instant>() } + LOOKS;
-    calls().looking += 1;
-    loop {
-        if !CALLED.load(Acquire) && Instant::now() < till {
-            (0..64).for_each(|_| std::hint::spin_loop());
-            continue;
-        }
-        let mut all = calls();
-        let work = all.waiting.pop();
-        CALLED.store(!all.waiting.is_empty(), Release);
-        if work.is_none() && Instant::now() < till {
-            continue;
-        }
-        all.looking -= 1;
-        drop(all);
-        let Some(work) = work else { return };
-        while work.one(true) {}
-        till = Instant::now() + STAYS;
-        calls().looking += 1;
-    }
-}
-
 /// The bands of one turn that any thread may draw. The window's thread draws those that need the window. Each comes back with its place in the row.
 struct Work {
     left: Mutex<Left>,
@@ -233,15 +167,7 @@ impl Work {
         let more = left.jobs.len().min(crew()).saturating_sub(left.hands);
         left.hands += more;
         drop(left);
-        // Whoever is awake already comes at once.
-        let mut all = calls();
-        let awake = more.min(all.looking - all.waiting.len());
-        if awake > 0 {
-            all.waiting.extend((0..awake).map(|_| self.clone()));
-            CALLED.store(true, Release);
-        }
-        drop(all);
-        for _ in awake..more {
+        for _ in 0..more {
             let work = self.clone();
             others().exec_async(move || while work.one(true) {});
         }

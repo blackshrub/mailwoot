@@ -23,8 +23,11 @@ guard parts.count == 3, model.isAvailable, let spoken = language(of: parts[0].pr
 
 var written: [UInt8] = []
 do {
-    let session = LanguageModelSession(model: model, instructions: parts[1])
-    for try await part in session.streamResponse(to: parts[2], options: GenerationOptions(temperature: 0.2)) {
+    // The language is named in English, as the rest of what the model is asked. A byte of one stands in its place.
+    let named = Locale(identifier: "en").localizedString(forLanguageCode: spoken.identifier) ?? "the language of the mail"
+    let said = parts.map { $0.replacingOccurrences(of: "\u{1}", with: named) }
+    let session = LanguageModelSession(model: model, instructions: said[1])
+    for try await part in session.streamResponse(to: said[2], options: GenerationOptions(temperature: 0.2)) {
         let text = Array(part.content.utf8)
         // A text that changed before its end is sent again from its beginning.
         let more = text.starts(with: written) ? Data(text.dropFirst(written.count)) : Data([0] + text)

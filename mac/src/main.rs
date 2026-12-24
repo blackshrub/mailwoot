@@ -228,7 +228,6 @@ impl Window {
     }
 
     pub fn go(&self, place: Place) {
-        tiles::wake();
         self.uncover();
         self.place.set(place);
         self.before.set(None);
@@ -250,7 +249,6 @@ impl Window {
 
     /// Shows what fits the text. Without a text the place from before comes back.
     pub fn search(&self, text: &str) {
-        tiles::wake();
         let place = self.place.get();
         if text.trim().is_empty() {
             // What is open in the results, or else what was open before them, stays chosen in the list.

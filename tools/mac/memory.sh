@@ -72,9 +72,6 @@ main() {
   done
   open -n "$dir/Mailwoot.app" --args --data "$dir/data" --measure "$dir/results/speed.json" --short
   until_there "$dir/results/speed.json" 60
-  # The same without the early call to the threads that draw.
-  open -n "$dir/Mailwoot.app" --args --data "$dir/data" --measure "$dir/results/speed-asleep.json" --short --asleep
-  until_there "$dir/results/speed-asleep.json" 60
   pkill -f "$dir/Mailwoot.app/Contents/MacOS/email"
   # For the next round of work, not a figure: which code the time of a start and the memory go to.
   if [ -z "$SHORT" ]; then
