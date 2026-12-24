@@ -6,7 +6,7 @@ What each part of Mailwoot is built on, what other mail apps use for the same pa
 
 The races below are between parts, not finished apps. A race of whole apps on one Mac has not been run yet. The section [On a Mac](#on-a-mac) has figures of Mailwoot alone.
 
-All races ran on one server (Xeon Gold 6138, 2.0 GHz, Linux), one engine after the other. The layout of mails and Xapian were timed on 22 December 2026. The memory of the layout, the other word indexes and the lists were measured again on 24 December, with the code that is in this repo now and that version 0.1.1 does not have yet. The numbers are in [benchmarks.json](benchmarks.json), and `python3 race/charts.py` draws the charts from it.
+All races ran on one server (Xeon Gold 6138, 2.0 GHz, Linux), one engine after the other. The layout of mails and Xapian were timed on 22 December 2026. The memory of the layout, the other word indexes and the lists were measured again on 24 December, with the code of version 0.1.2. The numbers are in [benchmarks.json](benchmarks.json), and `python3 race/charts.py` draws the charts from it.
 
 ## The scoreboard
 
@@ -124,7 +124,7 @@ The same 230,000 mails in 21 accounts. SQLite had an index that covers the whole
 
 ## On a Mac
 
-MacBook Pro with M4 Pro, macOS 27.2, 120 Hz, a window of 1728 x 1084 points, 60,000 invented mails in 21 accounts, version 0.1.2 on 24 December 2026, with the look of macOS 27. That version is not out yet. The download is version 0.1.1, which ran the same trial on the same Mac that morning, and its figures stand in the last column. The app opens, types and scrolls by itself, and takes the time until everything is drawn and the new picture is handed to macOS. Memory is what the `footprint` tool of macOS says. The invented accounts have no connection to Gmail, so what 21 open connections add is not in these figures.
+MacBook Pro with M4 Pro, macOS 27.2, 120 Hz, a window of 1728 x 1084 points, 60,000 invented mails in 21 accounts, version 0.1.2 on 24 December 2026, with the look of macOS 27. It is the version to download. Version 0.1.1 ran the same trial on the same Mac that morning, and its figures stand in the last column. The app opens, types and scrolls by itself, and takes the time until everything is drawn and the new picture is handed to macOS. Memory is what the `footprint` tool of macOS says. The invented accounts have no connection to Gmail, so what 21 open connections add is not in these figures.
 
 <picture>
   <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="images/frames-narrow-dark.svg">
@@ -247,7 +247,7 @@ Nobody else has been timed at these beside us yet. They come from our own runs.
 | 11.9, 12.4 and 14.3 ms | The middle values of the run above. The next picture of a 120 Hz screen is due after 8.3 ms |
 | The blink of an eye | 0.1 to 0.4 s, from the [BioNumbers database](https://bionumbers.hms.harvard.edu/bionumber.aspx?id=100706) of Harvard. We compare with the shortest |
 | 76 of 76 searches before the next picture | Every input of the [search race](#searching). The slowest took 1.873 ms |
-| 6 MB to download | 6,132,284 bytes, `Mailwoot.dmg` of version 0.1.1, which is the one to download. On the disk the app takes 13.7 MB, and 11.2 MB of that is the program. On 23 December 2026 the program was 4.7 MB. It uses SQLite, Core Text and WebKit from macOS |
+| 6 MB to download | 6,184,824 bytes, `Mailwoot.dmg` of version 0.1.2. On the disk the app takes 13.7 MB, and 11.3 MB of that is the program. On 23 December 2026 the program was 4.7 MB. It uses SQLite, Core Text and WebKit from macOS |
 
 ## Reliability and safety
 
