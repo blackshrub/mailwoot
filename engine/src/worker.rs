@@ -882,6 +882,7 @@ impl Worker {
                 if online {
                     // Connections of the network before are dead, and nobody says so.
                     self.each.iter().filter_map(|own| own.office.as_ref()).for_each(|office| office.check(true));
+                    self.reach_files();
                 }
                 self.poke();
             }

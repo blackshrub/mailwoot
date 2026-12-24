@@ -320,8 +320,7 @@ impl Mails {
     pub fn open(dir: PathBuf, first: Place) -> Result<Self, Box<dyn Error>> {
         std::fs::create_dir_all(&dir)?;
         let store = Store::open(&dir.join("mail.db"))?;
-        let mut accounts = store.accounts()?;
-        settings::with(|settings| settings.dress(&mut accounts));
+        let accounts = store.accounts()?;
         let kept = first::read(&dir.join(FIRST)).map(|(rows, unread)| (Found { heights: heights(&rows), rows: rows.into(), ..Found::default() }, unread));
         let (ask, asked) = channel();
         let (answer, answers) = channel();
@@ -966,7 +965,6 @@ fn work(dir: &Path, asked: &Receiver<Ask>, answer: &Sender<Answer>, gmail: Gmail
                     if t != text {
                         sure.forget_told();
                         awaited.clear();
-                        citing.1.clear();
                     }
                     (list, number, place, text) = (true, n, p, t);
                 }

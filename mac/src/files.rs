@@ -62,45 +62,66 @@ pub fn stage(mail: u32, n: usize) -> (Stage, Option<u32>) {
     TOLD.with_borrow(|told| told.get(&(mail, n)).map(|told| (told.stage, Some(told.size).filter(|size| *size > 0)))).unwrap_or_default()
 }
 
-/// Another search is open now, or none.
-pub fn search(marks: &[String]) {
-    if CITED.with_borrow(|(now, _)| now == marks) {
-        return;
-    }
-    let (_, old) = CITED.replace((marks.to_vec(), HashMap::new()));
-    old.values().flatten().for_each(|one| crate::reader::all().iter().for_each(|reader| reader.paper.file_changed(one.mail, one.n)));
+/// The search that is open.
+#[derive(Default)]
+struct Open {
+    marks: Vec<String>,
+    /// The files that have its words, by the mail that stands for each conversation in the list.
+    files: HashMap<u32, Vec<Cited>>,
+    /// The conversations whose files the engine was asked to look through for the list that is shown now.
+    asked: HashSet<u32>,
 }
 
-/// Puts the files of the open search on the row of the conversation of `mail`. Says whether nobody has looked through its files yet.
+/// Another list is shown, for a search with these words or for none. What was found stays until the engine has looked again, because files are read
+/// while a search is open.
+pub fn search(marks: &[String]) {
+    let old = OPEN.with_borrow_mut(|open| {
+        open.asked.clear();
+        if open.marks == marks { HashMap::new() } else { open.marks = marks.to_vec(); std::mem::take(&mut open.files) }
+    });
+    old.values().flatten().for_each(|one| say(one.mail, one.n));
+}
+
+/// Puts the files of the open search on the row of the conversation of `mail`. Says whether the engine has yet to look through its files.
 pub fn cite(line: &mut engine::line::Line, mail: u32) -> bool {
-    CITED.with_borrow_mut(|(marks, all)| {
-        if marks.is_empty() || line.files.is_empty() {
+    OPEN.with_borrow_mut(|open| {
+        if open.marks.is_empty() || line.files.is_empty() {
             return false;
         }
-        if let Some(cited) = all.get(&mail) {
-            line.cite(cited, marks);
-            return false;
+        if let Some(cited) = open.files.get(&mail) {
+            line.cite(cited, &open.marks);
         }
-        all.insert(mail, vec![]);
-        true
+        open.asked.insert(mail)
     })
 }
 
 /// The engine has looked through the files of these conversations.
 pub fn cited(marks: &[String], new: Vec<(u32, Vec<Cited>)>) {
-    if CITED.with_borrow(|(now, _)| now != marks) {
-        return;
+    let (mut mails, mut files) = (vec![], vec![]);
+    OPEN.with_borrow_mut(|open| {
+        for (mail, cited) in new.into_iter().filter(|_| open.marks == marks) {
+            if *open.files.get(&mail).map_or(&[][..], |old| old) == *cited {
+                continue;
+            }
+            mails.push(mail);
+            files.extend(cited.iter().map(|one| (one.mail, one.n)));
+            files.extend(open.files.insert(mail, cited).into_iter().flatten().map(|one| (one.mail, one.n)));
+        }
+    });
+    if !mails.is_empty() {
+        crate::with_window(|w| w.list.cited(&mails));
+        files.into_iter().for_each(|(mail, n)| say(mail, n));
     }
-    let files: Vec<_> = new.iter().flat_map(|(_, cited)| cited).map(|one| (one.mail, one.n)).collect();
-    let mails: Vec<u32> = new.iter().filter(|(_, cited)| !cited.is_empty()).map(|(mail, _)| *mail).collect();
-    CITED.with_borrow_mut(|(_, all)| all.extend(new));
-    crate::with_window(|w| w.list.cited(&mails));
-    files.into_iter().for_each(|(mail, n)| crate::reader::all().iter().for_each(|reader| reader.paper.file_changed(mail, n)));
+}
+
+/// The card of this file in an open mail says something else now.
+fn say(mail: u32, n: usize) {
+    crate::reader::all().iter().for_each(|reader| reader.paper.file_changed(mail, n));
 }
 
 /// What this file says around the words of the open search, from the first of them on, and those words. `None` when it has none of them.
 pub fn found_in(mail: u32, n: usize) -> Option<(String, Vec<String>)> {
-    CITED.with_borrow(|(marks, all)| Some((all.values().flatten().find(|one| (one.mail, one.n) == (mail, n))?.from_word(), marks.clone())))
+    OPEN.with_borrow(|open| Some((open.files.values().flatten().find(|one| (one.mail, one.n) == (mail, n))?.from_word(), open.marks.clone())))
 }
 
 /// The second line of a card.
@@ -383,8 +404,7 @@ fn fetch(mail: u32, n: usize, want: Want) {
 thread_local! {
     /// What is known about files that somebody pointed at or asked for, until the program ends.
     static TOLD: RefCell<HashMap<(u32, usize), Told>> = RefCell::default();
-    /// The words of the search that is open, and the files that have them, by the mail that stands for each conversation in the list.
-    static CITED: RefCell<(Vec<String>, HashMap<u32, Vec<Cited>>)> = RefCell::default();
+    static OPEN: RefCell<Open> = RefCell::default();
     /// The mails whose files were asked for their size.
     static LEARNED: RefCell<HashSet<u32>> = RefCell::default();
     /// The photos that were asked for because their cards were in sight, and the ones that are here.

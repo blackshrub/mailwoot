@@ -824,7 +824,10 @@ impl List {
         let (rows, found) = (self.ivars().rows.borrow(), self.ivars().found.borrow());
         for row in rows.iter().map(|row| (row, row.ivars())) {
             if let Some(is) = found.rows.get(row.1.n.get()).filter(|is| mails.contains(&is.mail)) {
-                files::cite(Arc::make_mut(&mut row.1.line.borrow_mut()), is.mail);
+                let mut line = Line::default();
+                crate::with_mails(|mails| line = mails.line(*is));
+                files::cite(&mut line, is.mail);
+                *row.1.line.borrow_mut() = Arc::new(line);
                 row.1.ready.take();
                 row.1.waits.set(true);
                 row.0.setNeedsDisplay(true);

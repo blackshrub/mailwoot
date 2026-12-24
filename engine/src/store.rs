@@ -739,11 +739,11 @@ impl Store {
     }
 
     /// The newest mail whose files nobody has read yet, with their names.
-    pub(crate) fn unopened(&self, fits: impl Fn(u32) -> bool) -> Result<Option<(u32, String)>> {
-        let mut all = self.0.prepare_cached("SELECT mail, files FROM unopened JOIN mails ON id = mail JOIN heads USING (mail) WHERE flags & ? = 0 ORDER BY date DESC")?;
+    pub(crate) fn unopened(&self, fits: impl Fn(u32, u16) -> bool) -> Result<Option<(u32, String)>> {
+        let mut all = self.0.prepare_cached("SELECT mail, files, account FROM unopened JOIN mails ON id = mail JOIN heads USING (mail) WHERE flags & ? = 0 ORDER BY date DESC")?;
         let mut rows = all.query([SPAM | TRASH | GONE])?;
         while let Some(row) = rows.next()? {
-            if fits(row.get(0)?) {
+            if fits(row.get(0)?, row.get(2)?) {
                 return Ok(Some((row.get(0)?, row.get(1)?)));
             }
         }
@@ -1092,15 +1092,15 @@ mod tests {
         store.add(&mut mails).unwrap();
         let id = |n: usize| mails[n - 1].mail.id;
         // The newest comes first. What the person writes and what is spam is left alone.
-        assert_eq!(store.unopened(|_| true).unwrap(), Some((id(2), "c.pdf".into())));
-        assert_eq!(store.unopened(|mail| mail != id(2)).unwrap(), Some((id(1), "a.pdf\nb.txt".into())));
+        assert_eq!(store.unopened(|_, _| true).unwrap(), Some((id(2), "c.pdf".into())));
+        assert_eq!(store.unopened(|mail, _| mail != id(2)).unwrap(), Some((id(1), "a.pdf\nb.txt".into())));
         let says = [("a.pdf".to_string(), "Lease of the harbour house".to_string()), ("b.txt".to_string(), "second\0 part".to_string())];
         assert!(store.keep_words(id(1), &says).unwrap() && !store.keep_words(id(2), &[]).unwrap() && !store.keep_words(4_000, &says).unwrap());
         assert_eq!(store.words_of_files(id(1)).unwrap(), [says[0].clone(), ("b.txt".into(), "second part".into())]);
         assert_eq!(store.read(id(1), true).unwrap().iter().map(|(_, text)| text.trim()).collect::<Vec<_>>(), ["Attached", "Lease of the harbour house", "second part"]);
-        assert_eq!(store.unopened(|_| true).unwrap(), Some((id(5), "f.pdf".into())));
+        assert_eq!(store.unopened(|_, _| true).unwrap(), Some((id(5), "f.pdf".into())));
         store.open_files(id(2)).unwrap();
-        assert_eq!(store.unopened(|_| true).unwrap().unwrap().0, id(5));
+        assert_eq!(store.unopened(|_, _| true).unwrap().unwrap().0, id(5));
 
         // The words of a file that somebody opened in old mail go into the index, and then leave the store.
         store.keep_words(id(5), &says).unwrap();

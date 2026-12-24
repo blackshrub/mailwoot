@@ -966,7 +966,8 @@ define_class!(
         /// Without an account there is no mail to wait for.
         #[unsafe(method(applicationShouldTerminateAfterLastWindowClosed:))]
         fn ends_with_window(&self, _app: &NSApplication) -> bool {
-            !has_accounts()
+            // A question about a damaged folder comes before the mail is open, and the program goes on after it.
+            MAILS.with(|mails| mails.get().is_some()) && !has_accounts()
         }
 
         /// A mail link was clicked on a web page, or the way back from Google's page.
@@ -1848,6 +1849,8 @@ fn main() {
         opened = Mails::open(dir, START).map_err(|trouble| trouble.to_string());
     }
     let mails = opened.expect("a new folder can be opened");
+    // The settings belong to this thread, so the names and colours of the accounts are put on here.
+    mails.dress();
     measure::mark("mail opened");
     APART.set(settings::is_apart());
     MAILS.with(|m| m.set(mails).ok());

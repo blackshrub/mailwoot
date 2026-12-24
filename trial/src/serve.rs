@@ -385,6 +385,10 @@ mod tests {
         busy: bool,
         /// So often a file was asked for.
         files: u32,
+        /// The requests of this account do not arrive.
+        away: Option<usize>,
+        /// When a file of this account is asked for next, it is taken out of the app before the answer is there.
+        leaves: Option<(Sender<Event>, usize, u16)>,
     }
 
     impl World {
@@ -408,6 +412,14 @@ mod tests {
                     self.server.accounts.iter_mut().for_each(|account| account.gmail.now = self.now);
                     let path = request.url.strip_prefix("http://google").unwrap();
                     self.files += u32::from(path.contains("/attachments/"));
+                    let is_of = |n: usize| request.token.starts_with(&format!("access-{n}-"));
+                    if path.contains("/attachments/") && let Some((back, _, account)) = self.leaves.take_if(|leaves| is_of(leaves.1)) {
+                        back.send(Event::Forget(account)).unwrap();
+                    }
+                    if self.away.is_some_and(is_of) {
+                        done(Reply::Unsent);
+                        continue;
+                    }
                     if self.busy && path.contains("/attachments/") {
                         done(Reply::Answer(503, vec![]));
                         continue;
@@ -469,7 +481,7 @@ mod tests {
         let keys: Keys = (0..count).map(|n| (format!("user{n}@mail.example"), format!("key-{n}"))).collect();
         let worker = Worker::new(Store::open(&dir.join("mail.db")).unwrap(), words.clone(), google, keys, around, back.clone()).unwrap();
         let store = Store::open(&dir.join("mail.db")).unwrap();
-        (World { worker, words, server, sent, told, events, now: START, new: Cell::new(0), lose: 0, busy: false, files: 0 }, store, back, dir)
+        (World { worker, words, server, sent, told, events, now: START, new: Cell::new(0), lose: 0, busy: false, files: 0, away: None, leaves: None }, store, back, dir)
     }
 
     /// Whoever opens many mails in one minute still hears at once whether there is new mail.
@@ -615,6 +627,47 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// An account that cannot be reached does not keep the files of the others from being read, and neither does one that leaves the app.
+    #[test]
+    fn one_account_away_does_not_stop_the_files_of_another() {
+        let (mut world, store, back, dir) = world("inside-away", Server::shown(2, 5, START), 2);
+        world.pass(30_000);
+        for (n, ago) in [(0, 3_600), (1, 0)] {
+            let files = vec![File { name: "daftar.txt".into(), kind: "text/plain".into(), id: String::new(), bytes: format!("mercusuar{n}").into_bytes() }];
+            let letter = Letter { from: "Budi <budi@mail.example>".into(), to: format!("user{n}@mail.example"), subject: "Daftar".into(), html: "<p>Terlampir.</p>".into(), files, ..Letter::default() };
+            world.server.accounts[n].gmail.arrive(&["INBOX"], &String::from_utf8(letter.raw(&format!("daftar{n}@mail.example"), (START / 1000 - ago) as u32)).unwrap(), None);
+        }
+        world.pass(20_000);
+        world.away = Some(1);
+        world.pass(900_000);
+        let found = |world: &World, word: &str| {
+            let mut found = Bits::new(1000);
+            world.words.find(word, true, ANYWHERE, &mut found);
+            found.count()
+        };
+        assert_eq!((found(&world, "mercusuar0"), found(&world, "mercusuar1")), (1, 0));
+        // Back in the net it goes on at once.
+        world.away = None;
+        back.send(Event::Online(true)).unwrap();
+        world.pass(300_000);
+        assert_eq!(found(&world, "mercusuar1"), 1);
+
+        // This one leaves between two files of a mail.
+        let account = |n: usize| store.accounts().unwrap().iter().find(|own| own.address == format!("user{n}@mail.example")).unwrap().id;
+        let mut came = |world: &mut World, n: usize, ago: i64, word: &str| {
+            let files = ["satu", "dua"].map(|name| File { name: format!("{name}.txt"), kind: "text/plain".into(), id: String::new(), bytes: format!("{word} {name}").into_bytes() }).into();
+            let letter = Letter { from: "Budi <budi@mail.example>".into(), to: format!("user{n}@mail.example"), subject: word.into(), html: "<p>Terlampir.</p>".into(), files, ..Letter::default() };
+            world.server.accounts[n].gmail.arrive(&["INBOX"], &String::from_utf8(letter.raw(&format!("{word}@mail.example"), (world.now / 1000 - ago) as u32)).unwrap(), None);
+        };
+        came(&mut world, 1, 0, "pertama");
+        came(&mut world, 0, 60, "kedua");
+        world.leaves = Some((back.clone(), 1, account(1)));
+        world.pass(300_000);
+        assert!(world.leaves.is_none() && store.accounts().unwrap().len() == 1);
+        assert_eq!((found(&world, "pertama"), found(&world, "kedua")), (0, 1));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// Gmail keeps the calendar of an invitation apart. It is there before anybody looks, and the answer reaches the organizer.
     #[test]
     fn an_invitation_is_answered() {
@@ -755,7 +808,7 @@ mod tests {
         // Twenty accounts are known from before, one signs in now.
         let keys: Keys = (0..20).map(|n| (format!("user{n}@mail.example"), format!("key-{n}"))).collect();
         let worker = Worker::new(Store::open(&dir.join("mail.db")).unwrap(), words.clone(), google, keys, around, back.clone()).unwrap();
-        let mut world = World { worker, words: words.clone(), server: Server::new(22, 30, START), sent, told, events, now: START, new: Cell::new(0), lose: 0, busy: false, files: 0 };
+        let mut world = World { worker, words: words.clone(), server: Server::new(22, 30, START), sent, told, events, now: START, new: Cell::new(0), lose: 0, busy: false, files: 0, away: None, leaves: None };
         assert_eq!(world.told().1.last().unwrap(), "20 accounts");
         let token = format!(r#"{{"access_token":"access-20-1","expires_in":3599,"refresh_token":"key-20","scope":"https://mail.google.com/"}}"#);
         world.server.accounts[20].token = 1;
