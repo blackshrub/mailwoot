@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 404 352" role="img" aria-label="From a key to the new list: 3.9 ms in the middle, 4.9 for the slowest 5 %, 17.2 at worst. Another folder: 9.8 ms in the middle, 13.8 for the slowest 5 %, 15.6 at worst. The next mail: 15.6 ms in the middle, 21.7 for the slowest 5 %, 22.7 at worst. A mail far down the list: 18.5 ms in the middle, 22.5 for the slowest 5 %, 29.8 at worst" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 404 352" role="img" aria-label="From a key to the new list: 11.8 ms in the middle, 14.2 for the slowest 5 %, 25.4 at worst. Another folder: 14.6 ms in the middle, 17.5 for the slowest 5 %, 26.4 at worst. The next mail: 16.2 ms in the middle, 18.8 for the slowest 5 %, 19.7 at worst. A mail far down the list: 18.3 ms in the middle, 22 for the slowest 5 %, 30.7 at worst" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif">
 <rect width="100%" height="100%" fill="#ffffff"/>
 <rect x="4.0" y="28" width="99.0" height="268" fill="#0a74ea" fill-opacity="0.11"/>
 <text x="53.5" y="18.0" fill="#59636e" font-size="13" text-anchor="middle">1st picture</text>
@@ -13,29 +13,29 @@
 <text x="350.5" y="18.0" fill="#59636e" font-size="13" text-anchor="middle">4th</text>
 <text x="400.0" y="316.0" fill="#59636e" font-size="12" text-anchor="end">33.3 ms</text>
 <text x="10.0" y="52.0" fill="#1f2328" font-size="14" font-weight="600">From a key to the new list</text>
-<path d="M50.3 72H208.3" stroke="#1f2328" stroke-opacity=".45" stroke-width="2"/>
-<path d="M208.3 65v14" stroke="#1f2328" stroke-opacity=".45" stroke-width="2"/>
-<circle cx="62.2" cy="72" r="4.5" fill="#1f2328" stroke="#ffffff" stroke-width="1.5"/>
-<path d="M4 64H46.3q4 0 4 4v8q0 4 -4 4H4z" fill="#0a74ea"/>
-<text x="394.0" y="52.0" fill="#1f2328" font-size="14" font-weight="600" text-anchor="end">3.9 ms</text>
+<path d="M144.2 72H305.8" stroke="#1f2328" stroke-opacity=".45" stroke-width="2"/>
+<path d="M305.8 65v14" stroke="#1f2328" stroke-opacity=".45" stroke-width="2"/>
+<circle cx="172.7" cy="72" r="4.5" fill="#1f2328" stroke="#ffffff" stroke-width="1.5"/>
+<path d="M4 64H140.2q4 0 4 4v8q0 4 -4 4H4z" fill="#0a74ea"/>
+<text x="394.0" y="52.0" fill="#1f2328" font-size="14" font-weight="600" text-anchor="end">11.8 ms</text>
 <text x="10.0" y="116.0" fill="#1f2328" font-size="14" font-weight="600">Another folder</text>
-<path d="M120.4 136H189.3" stroke="#1f2328" stroke-opacity=".45" stroke-width="2"/>
-<path d="M189.3 129v14" stroke="#1f2328" stroke-opacity=".45" stroke-width="2"/>
-<circle cx="167.9" cy="136" r="4.5" fill="#1f2328" stroke="#ffffff" stroke-width="1.5"/>
-<path d="M4 128H116.4q4 0 4 4v8q0 4 -4 4H4z" fill="#0a74ea"/>
-<text x="394.0" y="116.0" fill="#1f2328" font-size="14" font-weight="600" text-anchor="end">9.8 ms</text>
+<path d="M177.4 136H317.6" stroke="#1f2328" stroke-opacity=".45" stroke-width="2"/>
+<path d="M317.6 129v14" stroke="#1f2328" stroke-opacity=".45" stroke-width="2"/>
+<circle cx="211.9" cy="136" r="4.5" fill="#1f2328" stroke="#ffffff" stroke-width="1.5"/>
+<path d="M4 128H173.4q4 0 4 4v8q0 4 -4 4H4z" fill="#0a74ea"/>
+<text x="394.0" y="116.0" fill="#1f2328" font-size="14" font-weight="600" text-anchor="end">14.6 ms</text>
 <text x="10.0" y="180.0" fill="#1f2328" font-size="14" font-weight="600">The next mail</text>
-<path d="M189.3 200H273.7" stroke="#1f2328" stroke-opacity=".45" stroke-width="2"/>
-<path d="M273.7 193v14" stroke="#1f2328" stroke-opacity=".45" stroke-width="2"/>
-<circle cx="261.8" cy="200" r="4.5" fill="#1f2328" stroke="#ffffff" stroke-width="1.5"/>
-<path d="M4 192H185.3q4 0 4 4v8q0 4 -4 4H4z" fill="#0a74ea"/>
-<text x="394.0" y="180.0" fill="#1f2328" font-size="14" font-weight="600" text-anchor="end">15.6 ms</text>
+<path d="M196.5 200H238.0" stroke="#1f2328" stroke-opacity=".45" stroke-width="2"/>
+<path d="M238.0 193v14" stroke="#1f2328" stroke-opacity=".45" stroke-width="2"/>
+<circle cx="227.3" cy="200" r="4.5" fill="#1f2328" stroke="#ffffff" stroke-width="1.5"/>
+<path d="M4 192H192.5q4 0 4 4v8q0 4 -4 4H4z" fill="#0a74ea"/>
+<text x="394.0" y="180.0" fill="#1f2328" font-size="14" font-weight="600" text-anchor="end">16.2 ms</text>
 <text x="10.0" y="244.0" fill="#1f2328" font-size="14" font-weight="600">A mail far down the list</text>
-<path d="M223.8 264H358.0" stroke="#1f2328" stroke-opacity=".45" stroke-width="2"/>
-<path d="M358.0 257v14" stroke="#1f2328" stroke-opacity=".45" stroke-width="2"/>
-<circle cx="271.3" cy="264" r="4.5" fill="#1f2328" stroke="#ffffff" stroke-width="1.5"/>
-<path d="M4 256H219.8q4 0 4 4v8q0 4 -4 4H4z" fill="#0a74ea"/>
-<text x="394.0" y="244.0" fill="#1f2328" font-size="14" font-weight="600" text-anchor="end">18.5 ms</text>
+<path d="M221.4 264H368.7" stroke="#1f2328" stroke-opacity=".45" stroke-width="2"/>
+<path d="M368.7 257v14" stroke="#1f2328" stroke-opacity=".45" stroke-width="2"/>
+<circle cx="265.4" cy="264" r="4.5" fill="#1f2328" stroke="#ffffff" stroke-width="1.5"/>
+<path d="M4 256H217.4q4 0 4 4v8q0 4 -4 4H4z" fill="#0a74ea"/>
+<text x="394.0" y="244.0" fill="#1f2328" font-size="14" font-weight="600" text-anchor="end">18.3 ms</text>
 <path d="M4 330h16q4 0 4 4v2q0 4 -4 4h-16z" fill="#0a74ea"/>
 <text x="32.0" y="340.0" fill="#59636e" font-size="13">the middle</text>
 <circle cx="128" cy="335" r="4.5" fill="#1f2328"/>
