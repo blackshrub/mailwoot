@@ -34,7 +34,7 @@ pub enum Doubt {
 }
 
 /// Names that are often misused: how it is written, the words of it, and places that belong to it beside the ones that carry its name.
-const COMPANIES: [(&str, &str, &[&str]); 43] = [
+const COMPANIES: [(&str, &str, &[&str]); 47] = [
     ("PayPal", "paypal", &[]), ("Microsoft", "microsoft", &["microsoftonline.com", "office.com", "office365.com", "outlook.com", "live.com", "sharepointonline.com", "azure.com"]),
     ("Google", "google", &["youtube.com", "googlemail.com", "android.com"]), ("Apple", "apple", &["icloud.com", "itunes.com", "me.com"]),
     ("Amazon", "amazon", &["amazonaws.com", "aws.com", "marketplace.amazon"]), ("Netflix", "netflix", &[]), ("Facebook", "facebook", &["facebookmail.com", "fb.com", "meta.com", "metamail.com"]),
@@ -47,10 +47,12 @@ const COMPANIES: [(&str, &str, &[&str]); 43] = [
     ("Bank Negara Indonesia", "bank negara indonesia", &["bni.co.id"]), ("Bank Syariah Indonesia", "bank syariah indonesia", &["bankbsi.co.id"]), ("CIMB Niaga", "cimb niaga", &["cimbniaga.co.id"]),
     ("GoPay", "gopay", &["gojek.com", "gotocompany.com"]), ("OVO", "ovo", &["ovo.id"]), ("Pos Indonesia", "pos indonesia", &["posindonesia.co.id"]), ("JNE", "jne", &[]), ("DHL", "dhl", &[]),
     ("FedEx", "fedex", &[]), ("BPJS Kesehatan", "bpjs kesehatan", &["bpjs-kesehatan.go.id"]), ("Direktorat Jenderal Pajak", "direktorat jenderal pajak", &["pajak.go.id"]), ("Mastercard", "mastercard", &[]),
+    // What each of them says about its own mail: partner.booking.com (online security awareness), help.revolut.com (suspicious emails), ups.com (learn to recognize fraud), gov.uk (genuine HMRC emails).
+    ("Booking.com", "booking com", &["booking.com"]), ("Revolut", "revolut", &[]), ("UPS", "ups", &["upsemail.com"]), ("HMRC", "hmrc", &["hmrc.gov.uk", "service.gov.uk", "tax.service.gov.uk"]),
 ];
 
 /// Their signs stand in the mails of everybody, who can be followed or paid there.
-const EVERYWHERE: [&str; 11] = ["Google", "Apple", "Amazon", "Facebook", "Instagram", "WhatsApp", "LinkedIn", "Telegram", "Spotify", "GitHub", "Mastercard"];
+const EVERYWHERE: [&str; 13] = ["Google", "Apple", "Amazon", "Facebook", "Instagram", "WhatsApp", "LinkedIn", "Telegram", "Spotify", "GitHub", "Mastercard", "UPS", "Booking.com"];
 
 /// Words with which a name claims to be a large company or an office of one.
 const CLAIMS: [&str; 17] = [
@@ -58,9 +60,9 @@ const CLAIMS: [&str; 17] = [
 ];
 
 /// More places that are often imitated.
-const PLACES: [&str; 18] = [
+const PLACES: [&str; 19] = [
     "Outlook", "Hotmail", "iCloud", "Yahoo", "eBay", "FedEx", "Mastercard", "American Express", "Wells Fargo", "Bank of America", "Citibank", "Stripe", "Bank Mandiri", "Bukalapak", "Cloudflare", "Samsung",
-    "YouTube", "Office 365",
+    "YouTube", "Office 365", "Booking",
 ];
 
 /// What stands beside the name of a company when the mail wants to look official.
@@ -230,7 +232,7 @@ impl Names {
         if let Some(known) = self.companies.iter_mut().find(|one| one.name.eq_ignore_ascii_case(name)) {
             return known.places.extend(places);
         }
-        self.companies.push(Company { name: name.into(), words: name.split(' ').map(|word| shape(&word.to_lowercase())).collect(), places: places.collect() });
+        self.companies.push(Company { name: name.into(), words: words(name).iter().map(|word| shape(word)).collect(), places: places.collect() });
         self.shape(name);
     }
 
@@ -436,7 +438,7 @@ mod tests {
     #[test]
     fn sees_names_that_only_look_right() {
         let of = |name: &str, address: &str| known().doubt(name, address, false);
-        for (place, real) in [("paypa1.com", "PayPal"), ("rnicrosoft.com", "Microsoft"), ("gooogle.com", "Google"), ("tokopedla.co.id", "Tokopedia"), ("micros0ft.net", "Microsoft"), ("arnericanexpress.com", "American Express"), ("xn--pypal-4ve.com", "PayPal")] {
+        for (place, real) in [("paypa1.com", "PayPal"), ("rnicrosoft.com", "Microsoft"), ("gooogle.com", "Google"), ("tokopedla.co.id", "Tokopedia"), ("micros0ft.net", "Microsoft"), ("b00king.com", "Booking"), ("arnericanexpress.com", "American Express"), ("xn--pypal-4ve.com", "PayPal")] {
             let found = of("", &format!("help@mail.{place}"));
             assert!(matches!(&found, Some(Doubt::Imitates { real: is, .. }) if is == real) || matches!(&found, Some(Doubt::Mixed { .. })), "{place}: {found:?}");
         }
@@ -446,7 +448,7 @@ mod tests {
         assert_eq!(of("PayPal Support", "x@secure-login.example"), Some(Doubt::NotFrom { company: "PayPal".into(), place: "secure-login.example".into() }));
         assert!(matches!(of("Pаypal", "x@secure-login.example"), Some(Doubt::NotFrom { .. })), "a Cyrillic letter in the name");
         assert!(matches!(of("BCA", "info@bca-promo.example"), Some(Doubt::NotFrom { .. })));
-        for name in ["PT Bank Central Asia Tbk", "Halo BCA", "Tim Keamanan Tokopedia", "Security PayPal", "PayPal Inc.", "DHL Express", "Layanan Nasabah Bank Mandiri", "BPJS Kesehatan"] {
+        for name in ["PT Bank Central Asia Tbk", "Halo BCA", "Tim Keamanan Tokopedia", "Security PayPal", "PayPal Inc.", "DHL Express", "Layanan Nasabah Bank Mandiri", "BPJS Kesehatan", "Booking.com", "Revolut Support", "UPS Customer Service", "HMRC"] {
             assert!(matches!(of(name, "kq81x@jrtwo.example"), Some(Doubt::NotFrom { .. })), "{name}");
         }
         for name in ["Bank Jago Official", "Customer Service", "PT Sumber Makmur Tbk"] {
@@ -501,6 +503,8 @@ mod tests {
             ("Иван", "ivan@почта.рф"), ("Müller", "info@xn--mller-kva.example"), ("Yahoo", "a@yahoo.com"), ("Mia", "mia@mall.example"), ("Shop", "a@mail.example"),
             ("Harbor", "news@harborgoods.example"), ("Norte", "office@mail.studionorte.example"), ("American Express", "a@americanexpress.com"), ("Studio Norte", "a@studionorte.id"), ("CV Maju Jaya", "cvmajujaya@gmail.com"), ("Halo BCA", "halobca@bca.co.id"), ("Dana Putri", "dana@gmail.com"),
             ("PT Bank Central Asia Tbk", "ebanking@klikbca.com"), ("Bank Account Movers", "a@movers.example"), ("Pajak Center", "info@pajak.go.id"),
+            ("Booking.com", "noreply@booking.com"), ("Booking.com Customer Service", "customer.service@mail.booking.com"), ("Revolut", "no-reply@revolut.com"), ("UPS", "pkginfo@ups.com"), ("UPS", "news@links4.upsemail.com"),
+            ("HMRC", "no-reply@advice.hmrc.gov.uk"), ("HMRC", "no-reply@tax.service.gov.uk"), ("Hotel Miramar via Booking.com", "miramar@hotel.example"), ("Ups and Downs", "hello@podcast.example"),
         ] {
             assert_eq!(known().doubt(name, address, false), None, "{name} {address}");
         }
