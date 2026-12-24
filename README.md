@@ -313,6 +313,7 @@ One race is still ahead: **whole apps on one Mac, memory included**, against App
 - Swipe to archive, flag, mark as read or throw away, and undo
 - Rules for new mail. Each one shows how many of your mails fit before you turn it on, and can do the same with those
 - Search on your Mac and in the old mail that is still only at your mail service
+- Search inside attachments of the last 90 days: PDFs, scanned pages and photos with text. The result names the file, and your Mac reads all of them itself
 - Keyboard shortcuts that you can change, with ⌘K for the search, notifications of macOS, a dark theme and a Settings window
 - The look of macOS 27: its toolbar, sidebar, glass and accent colour
 
