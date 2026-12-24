@@ -1,5 +1,6 @@
 //! The icon in the menu bar. It says whether there is unread mail, and its menu opens an account or a new mail, also while there is no window.
 use std::cell::{Cell, RefCell};
+use std::mem::ManuallyDrop;
 
 use objc2::rc::Retained;
 use objc2::runtime::Sel;
@@ -11,13 +12,14 @@ use crate::keys::{KEYS, What};
 use crate::{header, settings, with_mails};
 
 thread_local! {
-    static ICON: RefCell<Option<Retained<NSStatusItem>>> = const { RefCell::new(None) };
+    /// Never let go of when the program ends. Its window would close then, and tell parts of the app that are gone already.
+    static ICON: RefCell<ManuallyDrop<Option<Retained<NSStatusItem>>>> = const { RefCell::new(ManuallyDrop::new(None)) };
     static UNREAD: Cell<u32> = const { Cell::new(0) };
 }
 
 /// There is so much unread mail now.
 pub fn count(unread: u32) {
-    let fresh = ICON.with_borrow(Option::is_none);
+    let fresh = ICON.with_borrow(|icon| icon.is_none());
     if UNREAD.replace(unread) != unread || fresh {
         renew();
     }
@@ -30,13 +32,13 @@ pub fn renew() {
     let mut names = vec![];
     with_mails(|mails| names.extend(mails.accounts.borrow().iter().map(|own| own.name.clone())));
     if !shows || names.is_empty() {
-        if let Some(icon) = ICON.take() {
+        if let Some(icon) = ICON.with_borrow_mut(|icon| icon.take()) {
             NSStatusBar::systemStatusBar().removeStatusItem(&icon);
         }
         return;
     }
     // SAFETY: AppKit has had this number since its first version.
-    let icon = ICON.with_borrow_mut(|icon| icon.get_or_insert_with(|| NSStatusBar::systemStatusBar().statusItemWithLength(unsafe { NSVariableStatusItemLength })).clone());
+    let icon = ICON.with_borrow_mut(|icon| icon.get_or_insert_with(|| NSStatusBar::systemStatusBar().statusItemWithLength(NSVariableStatusItemLength)).clone());
     let unread = UNREAD.get();
     if let Some(button) = icon.button(mtm) {
         let (name, about) = if unread > 0 { ("envelope.badge", format!("Mailwoot, {unread} unread")) } else { ("envelope", "Mailwoot, no unread mail".into()) };

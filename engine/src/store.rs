@@ -65,6 +65,8 @@ pub struct New {
     pub unchecked: bool,
     /// The bytes of each file that its head names, in the same order.
     pub sizes: Vec<u32>,
+    /// Where answers go, if that is somewhere else than to the sender.
+    pub reply: String,
 }
 
 pub struct Store(pub(crate) Connection);
@@ -225,6 +227,10 @@ const SERVICES: &str = "ALTER TABLE accounts ADD COLUMN service TEXT NOT NULL DE
     ALTER TABLE unproven ADD COLUMN checked INTEGER NOT NULL DEFAULT 1;
     PRAGMA user_version = 13;";
 
+/// To the fourteenth: where answers to a mail go, if not to its sender.
+const REPLIES: &str = "CREATE TABLE IF NOT EXISTS replies (mail INTEGER PRIMARY KEY REFERENCES mails (id) ON DELETE CASCADE, address TEXT NOT NULL);
+    PRAGMA user_version = 14;";
+
 /// The text of a mail stays on this Mac for so long, in seconds. Older mail is listed and can be searched like any other, and its text is fetched
 /// when somebody opens it, because nobody wants their disk full of mail that they no longer read.
 pub const RECENT: u32 = 90 * 86_400;
@@ -278,17 +284,17 @@ impl Store {
         }
         db.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON; PRAGMA mmap_size = 268435456;")?;
         // The steps from each version to the next one.
-        let steps = [TABLES, DRAFTS, LATER, UNPROVEN, LISTS, WAITING, EVENTS, TABLE, TALKS, HEADS, BLANK, SIZES, SERVICES];
+        let steps = [TABLES, DRAFTS, LATER, UNPROVEN, LISTS, WAITING, EVENTS, TABLE, TALKS, HEADS, BLANK, SIZES, SERVICES, REPLIES];
         match version {
             // What the first one makes has all up to the seventh.
-            0 => db.execute_batch(&format!("BEGIN; {TABLES} {TABLE} {TALKS} {HEADS} {BLANK} {SIZES} {SERVICES} COMMIT;"))?,
-            old @ 1..13 => {
+            0 => db.execute_batch(&format!("BEGIN; {TABLES} {TABLE} {TALKS} {HEADS} {BLANK} {SIZES} {SERVICES} {REPLIES} COMMIT;"))?,
+            old @ 1..14 => {
                 let mut store = Self(db);
                 store.begin_rows()?;
                 store.0.execute_batch(&format!("BEGIN; {} COMMIT;", steps[old as usize..].concat()))?;
                 return Ok(store);
             }
-            13 => {}
+            14 => {}
             newer => return Err(rusqlite::Error::IntegralValueOutOfRange(0, newer)),
         }
         Ok(Self(db))
@@ -572,6 +578,11 @@ impl Store {
         Ok(sizes.unwrap_or_default())
     }
 
+    /// Where answers to this mail go, if not to its sender.
+    pub fn reply(&self, mail: u32) -> Result<String> {
+        Ok(self.0.prepare_cached("SELECT address FROM replies WHERE mail = ?")?.query_row([mail], |row| row.get(0)).optional()?.unwrap_or_default())
+    }
+
     pub fn head(&self, mail: u32) -> Result<Head> {
         self.0.prepare_cached("SELECT sender, recipients, subject, preview, files FROM heads WHERE mail = ?")?.query_row([mail], |row| {
             Ok(Head { from: row.get(0)?, to: row.get(1)?, subject: row.get(2)?, preview: row.get(3)?, files: row.get(4)? })
@@ -698,6 +709,7 @@ pub(crate) fn add(step: &Transaction, new: &mut New) -> Result<bool> {
         step.prepare_cached("INSERT INTO unproven VALUES (?, ?)")?.execute(params![m.id, new.unproven])?;
     }
     keep_sizes(step, m.id, &new.sizes)?;
+    keep_reply(step, m.id, &new.reply)?;
     step.prepare_cached("INSERT INTO unread_words VALUES (?)")?.execute([m.id])?;
     if m.flags & (DRAFT | SPAM | TRASH) == 0 {
         let sent = m.flags & SENT != 0;
@@ -718,6 +730,11 @@ pub(crate) fn add(step: &Transaction, new: &mut New) -> Result<bool> {
 /// of it was here.
 pub(crate) fn fill(step: &Transaction, id: u32, new: &New) -> Result<bool> {
     keep_sizes(step, id, &new.sizes)?;
+    // Mail that came before the store told To and Cc apart has all of them in one line.
+    if new.head.to.contains('\n') {
+        step.prepare_cached("UPDATE heads SET recipients = ? WHERE mail = ? AND instr(recipients, char(10)) = 0")?.execute(params![new.head.to, id])?;
+        keep_reply(step, id, &new.reply)?;
+    }
     let begins = !new.head.preview.is_empty() && step.prepare_cached("UPDATE heads SET preview = ? WHERE mail = ? AND preview = ''")?.execute(params![new.head.preview, id])? > 0;
     if begins {
         step.prepare_cached("INSERT OR IGNORE INTO unread_words VALUES (?)")?.execute([id])?;
@@ -740,6 +757,13 @@ pub(crate) fn fill(step: &Transaction, id: u32, new: &New) -> Result<bool> {
     }
     step.prepare_cached("INSERT OR IGNORE INTO unread_words VALUES (?)")?.execute([id])?;
     Ok(true)
+}
+
+fn keep_reply(step: &Transaction, id: u32, reply: &str) -> Result<()> {
+    if !reply.is_empty() {
+        step.prepare_cached("INSERT INTO replies VALUES (?, ?) ON CONFLICT DO NOTHING")?.execute(params![id, reply])?;
+    }
+    Ok(())
 }
 
 fn keep_sizes(step: &Transaction, id: u32, sizes: &[u32]) -> Result<()> {
@@ -778,7 +802,7 @@ mod tests {
 
     fn new(gmail: u64, subject: &str, body: &str) -> New {
         let mail = Mail { id: 0, account: 2, thread: u64::MAX - gmail / 2, date: 1000 + (gmail % 100) as u32, flags: INBOX | UNREAD, labels: vec![4, 9] };
-        New { gmail, mail, history: 0, head: Head { subject: subject.into(), from: if gmail < 9 { "Shop <Shop@mail.example>" } else { "" }.into(), ..Head::default() }, body: Some(body.into()), leave: String::new(), event: Default::default(), unproven: false, unchecked: false, sizes: vec![] }
+        New { gmail, mail, history: 0, head: Head { subject: subject.into(), from: if gmail < 9 { "Shop <Shop@mail.example>" } else { "" }.into(), ..Head::default() }, body: Some(body.into()), leave: String::new(), event: Default::default(), unproven: false, unchecked: false, sizes: vec![], reply: String::new() }
     }
 
     #[test]
@@ -975,6 +999,28 @@ mod tests {
         let waits = store.0.prepare("SELECT gmail FROM unfetched WHERE rank > ? ORDER BY rank").unwrap().query_map([crate::sync::LAST], |row| row.get::<_, i64>(0)).unwrap().collect::<Result<Vec<_>>>().unwrap();
         assert_eq!(waits, [4, 3, 1]);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn old_mail_learns_who_stood_in_cc() {
+        let path = std::env::temp_dir().join(format!("email-crowd-{}.db", std::process::id()));
+        let clean = || ["", "-wal", "-shm"].iter().for_each(|end| drop(std::fs::remove_file(format!("{}{end}", path.display()))));
+        clean();
+        let mut store = Store::open(&path).unwrap();
+        store.add_account(&Account { id: 2, name: "a".into(), address: "a@mail.example".into(), color: 0, service: String::new() }).unwrap();
+        let head = |to: &str| Head { to: to.into(), subject: "Plan".into(), ..Head::default() };
+        store.add(&mut [New { head: head("a@mail.example, b@mail.example"), ..new(7, "Plan", "text") }]).unwrap();
+        store.0.execute_batch("DROP TABLE replies; PRAGMA user_version = 13;").unwrap();
+        drop(store);
+        let mut store = Store::open(&path).unwrap();
+        let id = store.0.query_row("SELECT id FROM mails", [], |row| row.get(0)).unwrap();
+        assert_eq!((store.reply(id).unwrap().as_str(), store.head(id).unwrap().to.contains('\n')), ("", false));
+        // The whole mail tells it, and what the store knows by then stays.
+        for (to, reply) in [("a@mail.example\nb@mail.example\n", "team@mail.example"), ("x@mail.example\n\n", "y@mail.example")] {
+            store.step(|step| fill(step, id, &New { head: head(to), reply: reply.into(), ..new(7, "Plan", "text") })).unwrap();
+            assert_eq!((store.head(id).unwrap().to.as_str(), store.reply(id).unwrap().as_str()), ("a@mail.example\nb@mail.example\n", "team@mail.example"));
+        }
+        clean();
     }
 
     /// Counting who writes through a list opens the store beside the engine. A click at that moment was lost.

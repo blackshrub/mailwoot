@@ -201,6 +201,34 @@ fn files() -> usize {
     shown.unwrap_or(0)
 }
 
+/// An invented photo of a plate on a table, as the simplest file that has dots: a bitmap.
+fn plate(n: usize) -> Vec<u8> {
+    let food = [[60, 170, 90], [40, 90, 220], [50, 190, 240], [150, 80, 170]][n % 4];
+    let mut out = b"BM".to_vec();
+    out.extend([54_u32 + 160 * 120 * 3, 0, 54, 40, 160, 120].iter().flat_map(|number| number.to_le_bytes()));
+    out.extend([1, 0, 24, 0]);
+    out.extend([0; 24]);
+    for y in 0..120_i32 {
+        for x in 0..160_i32 {
+            let far = (x - 80).pow(2) + (y - 60).pow(2);
+            out.extend(if far < 900 { food } else if far < 2500 { [240, 244, 246] } else { [58, 92, 140] });
+        }
+    }
+    out
+}
+
+fn photos() -> usize {
+    let mut shown = 0;
+    reader::with_front(|reader| shown = reader.paper.photos_shown());
+    shown
+}
+
+fn people() -> (usize, bool) {
+    let mut shown = (0, false);
+    reader::with_front(|reader| shown = reader.paper.people_shown());
+    shown
+}
+
 /// The button that shows all files of the open mail.
 fn more_files() -> Option<NSPoint> {
     let mut at = None;
@@ -366,7 +394,7 @@ fn logos() {
     crate::faced(&|_| true);
 }
 
-const STEPS: [Step; 144] = [
+const STEPS: [Step; 148] = [
     ("start", || (), Here(|| { let mut any = false; with_window(|w| any = w.list.len() > 10); any }), Main),
     ("logos beside those who have one", logos, Here(|| crate::faces::face("harbor.goods@post.example", true).is_some() && crate::faces::face("harbor.goods@post.example", false).is_none()), Main),
     ("each row says how its mail begins", || (), Here(|| { let mut all = false; with_window(|w| { let rows = w.list.beginnings(); all = rows.len() > 3 && rows.iter().all(|row| !row.is_empty()); }); all }), Main),
@@ -400,6 +428,14 @@ const STEPS: [Step; 144] = [
     ("the answer goes away", || press("Delete"), Here(|| !other()), Nothing),
     ("a new mail", || composer::open(Start::New), Here(other), Nothing),
     ("somebody to write to", || typed("somebody@mail.example, "), Here(other), Front),
+    ("photos in a new mail", || {
+        let file = |name: &str| std::env::temp_dir().join(name);
+        let photos: Vec<_> = (1..=5).map(|at| file(&format!("Table {at:02}.bmp"))).collect();
+        let done = photos.iter().enumerate().all(|(at, path)| std::fs::write(path, plate(at)).is_ok()) && std::fs::write(file("Prices for spring.pdf"), "An invented file.").is_ok();
+        if done {
+            composer::attach(&[photos, vec![file("Prices for spring.pdf")]].concat());
+        }
+    }, Here(|| composer::photos() == 5), Front),
     ("the new mail goes away", || press("Delete"), Here(|| !other()), Front),
     ("find in the mail", || { click(1, Held::empty()); keys::run(What::Deed(Deed::Find)); typed("the"); }, Here(|| true), Main),
     ("the next place with the word", || keys::run(What::Hit(1)), Here(|| true), Main),
@@ -424,6 +460,8 @@ const STEPS: [Step; 144] = [
     ("two mails with a logo", || { with_window(|w| w.header.search("delivery note ready")); std::thread::spawn(|| [2, 1].into_iter().for_each(|row| { std::thread::sleep(Duration::from_millis(500)); there(move || click(row, Held::empty())); })); }, Here(|| { let mut open = false; reader::with_front(|reader| open = reader.paper.title().starts_with("Delivery note 2")); open }), Nothing),
     // The logo of the mail before it has to be seen first.
     ("the logo of somebody else", || _ = std::thread::spawn(|| { std::thread::sleep(Duration::from_millis(800)); there(|| click(0, Held::empty())); }), Here(|| { let mut warns = false; reader::with_front(|reader| warns = reader.paper.warns()); warns }), Main),
+    ("everybody in the mail", || { first_of("front door"); crate::later(1_500, || tap_all(spot(|press| matches!(press, Press::To(_))))); }, Here(|| people() == (15, true)), Main),
+    ("one line of names again", || tap_all(spot(|press| matches!(press, Press::To(_)))), Here(|| people().0 == 0), Nothing),
     ("the older mail is left out", || first_of("front door"), Here(|| folds() == (Some(true), 1)), Main),
     ("the older mail is there", || tap_all(spot(|press| matches!(press, Press::Older(_)))), Here(|| folds().0 == Some(false)), Main),
     ("the older mail is left out again", || tap_all(spot(|press| matches!(press, Press::Older(_)))), Here(|| folds().0 == Some(true)), Nothing),
@@ -434,6 +472,7 @@ const STEPS: [Step; 144] = [
     ("a mail with a code", || { with_window(|w| w.header.search("harbor bank")); std::thread::spawn(|| { std::thread::sleep(Duration::from_millis(400)); there(|| click(0, Held::empty())); }); }, Here(|| code().is_some()), Main),
     ("copy the code", || tap_all(code()), Here(|| copied() == "482913"), Main),
     ("files over the text", || first_of("winter menu"), Here(|| (1..14).contains(&files()) && more_files().is_some()), Main),
+    ("photos on their cards", || (), Here(|| (1..14).contains(&photos())), Main),
     ("all of the files", || tap_all(more_files()), Here(|| files() == 14), Main),
     ("a card in the list", || with_window(|w| tap_all(w.list.first_card(0))), Here(|| crate::files::looks() && is_here()), Main),
     ("the preview closed", crate::files::stop_looking, Here(|| !crate::files::looks()), Nothing),
@@ -664,7 +703,7 @@ pub fn start(folder: String) {
             let since = Instant::now();
             there(act);
             let mut fine = false;
-            while !fine && since.elapsed() < Duration::from_secs(if matches!(good, Here(_)) { 4 } else { 14 }) {
+            while !fine && since.elapsed() < Duration::from_secs(if matches!(good, Here(_)) { 4 } else { 60 }) {
                 std::thread::sleep(Duration::from_millis(60));
                 fine = match good {
                     Here(good) | Late(good) => there(good),

@@ -36,6 +36,27 @@ const MOVES: &str = "R0lGODlheAAkAIEAAPrw3Nx4KAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAA
 
 const PAGES: &str = "http://127.0.0.1:48123/leave";
 
+/// An invented photo of a plate on a table, standing or lying, as the simplest file that has dots: a bitmap.
+fn plate(n: usize) -> Vec<u8> {
+    let (wide, high) = if n % 3 == 1 { (144_i32, 192_i32) } else { (192, 144) };
+    let (wood, food) = ([[58, 92, 140], [70, 74, 82], [120, 150, 176]][n % 3], [[60, 170, 90], [40, 90, 220], [50, 190, 240], [150, 80, 170]][n % 4]);
+    let mut out = b"BM".to_vec();
+    out.extend((54 + wide * high * 3).to_le_bytes());
+    out.extend([0_u32, 54, 40].iter().flat_map(|number| number.to_le_bytes()));
+    out.extend([wide, high].iter().flat_map(|number| number.to_le_bytes()));
+    out.extend([1, 0, 24, 0]);
+    out.extend([0; 24]);
+    for y in 0..high {
+        for x in 0..wide {
+            let far = f64::from((x - wide / 2).pow(2) + (y - high / 2).pow(2)).sqrt();
+            let light = 0.75 + 0.35 * f64::from(y) / f64::from(high);
+            let color = if far < 30.0 + 4.0 * f64::from((x * 7 + y * 5) % 11) / 11.0 { food } else if far < 52.0 { [240, 244, 246] } else if far < 55.0 { [200, 206, 210] } else { wood };
+            out.extend(color.map(|part| (f64::from(part) * light).min(255.0) as u8));
+        }
+    }
+    out
+}
+
 impl Server {
     pub fn new(accounts: u64, mails: u32, now: i64) -> Self {
         let accounts = (0..accounts).map(|n| {
@@ -149,7 +170,7 @@ impl Server {
             }
             if n == 0 {
                 // So many files that they do not all stand over the text at once.
-                let files = (1..=14).map(|at| format!("Table {at:02}.jpg")).map(|name| File { bytes: format!("This is {name}, an invented file.\n").into_bytes(), name, kind: "image/jpeg".into(), id: String::new() }).collect();
+                let files = (1..=14).map(|at| format!("Table {at:02}.jpg")).enumerate().map(|(at, name)| File { bytes: plate(at), name, kind: "image/jpeg".into(), id: String::new() }).collect();
                 let letter = Letter { from: "Nora Fields <nora@photo-studio.example>".into(), to: address.clone(), subject: "Photos for the winter menu".into(), html: "<p>Hello,</p><p>Here are the fourteen photos. Numbers four and nine are my own choice for the cover.</p><p>Nora</p>".into(), files, ..Letter::default() };
                 gmail.now = now - 21 * 3_600_000;
                 gmail.arrive(&["INBOX"], &String::from_utf8(letter.raw(&format!("mail-photos.{address}"), (gmail.now / 1000) as u32)).expect("the engine writes text"), None);
@@ -158,7 +179,9 @@ impl Server {
                     "<div>Hello,</div><div>The blue one it is. The painter comes on Thursday.</div><div><img src=\"data:image/gif;base64,{MOVES}\"></div>\
                      <img src=\"https://post.mail.example/open?id=7\" width=\"1\" height=\"1\"><br><div class=\"gmail_quote\"><div class=\"gmail_attr\">On Monday Ana wrote:<br></div>\
                      <blockquote class=\"gmail_quote\" style=\"margin:0 0 0 1ex;border-left:1px solid #ccc;padding-left:1ex\"><div>Which colour do you like for the front door?</div></blockquote></div>");
-                let letter = Letter { from: "Olaf Berg <olaf@painters.example>".into(), to: format!("{address}, Priya Raghunathan <priya@office.example>"), subject: "Re: Paint for the front door".into(), html, ..Letter::default() };
+                let cc = ["Hannah Whitlock", "Tomas Lindqvist", "Nora Fields", "Marta Lind", "Jonas Weber", "Aiko Tanaka", "Samuel Okoro", "Lucia Romano", "Peter Novak", "Ines Duarte", "Farah Haddad", "Bram de Wit"]
+                    .map(|name| format!("{name} <{}@office.example>", name.to_lowercase().replace(' ', "."))).join(", ");
+                let letter = Letter { from: "Olaf Berg <olaf@painters.example>".into(), to: format!("{address}, Priya Raghunathan <priya@office.example>"), cc, subject: "Re: Paint for the front door".into(), html, ..Letter::default() };
                 gmail.now = now - 23 * 3_600_000;
                 gmail.arrive(&["INBOX"], &String::from_utf8(letter.raw(&format!("mail-door.{address}"), (gmail.now / 1000) as u32)).expect("the engine writes text"), None);
                 let letter = Letter { from: "Harbor Bank <hello@harborbank.example>".into(), to: address.clone(), subject: "Sign in to Harbor Bank".into(), html: "<p>Hello,</p><p>Your verification code is:</p><h1>482 913</h1><p>It is valid for ten minutes.</p>".into(), ..Letter::default() };
@@ -483,7 +506,11 @@ mod tests {
                 world.pass(100);
                 let bytes = got.try_recv().unwrap().unwrap();
                 assert_eq!(bytes.len(), file.size as usize);
-                assert!(if file.name.ends_with(".png") { bytes.starts_with(b"\x89PNG") } else { bytes == format!("This is {}, an invented file.\n", file.name).as_bytes() }, "{}", file.name);
+                assert!(match file.name.as_str() {
+                    name if name.ends_with(".png") => bytes.starts_with(b"\x89PNG"),
+                    name if name.starts_with("Table ") => bytes.starts_with(b"BM"),
+                    name => bytes == format!("This is {name}, an invented file.\n").as_bytes(),
+                }, "{}", file.name);
             }
         }
         let (give, got) = channel();
@@ -544,7 +571,7 @@ mod tests {
 
         // It is a mail like others, and what is in it is an answer to this meeting.
         let sent = (1..60).find(|id| store.head(*id).is_ok_and(|head| head.subject == "Tentative: Spring catalog review")).unwrap();
-        assert_eq!(store.head(sent).unwrap().to.replace('"', ""), "Hannah Whitlock <hannah.whitlock@office.example>");
+        assert_eq!(store.head(sent).unwrap().to.trim_end().replace('"', ""), "Hannah Whitlock <hannah.whitlock@office.example>");
         world.pass(10_000);
         let report = engine::invite::read(&store.event(sent).unwrap().0).unwrap();
         assert!(report.wants == Wants::Report && report.is_same(&invite) && report.start == invite.start);

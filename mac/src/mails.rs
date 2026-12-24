@@ -25,7 +25,7 @@ use engine::logo::{Logos, Print};
 use engine::names::{picture, shown};
 use engine::compose::{self, Origin};
 use engine::invite::{self, Guest, Invite, Said, Wants};
-use engine::people::{People, addresses};
+use engine::people::{People, addresses, groups};
 use engine::place::{Folder, first as put_first};
 use engine::query::{self, Context, Hits, search};
 use engine::store::{Account, Head, PATIENCE, Store};
@@ -36,6 +36,7 @@ use engine::worker::{Around, Doing, Event, Tell, Worker};
 use objc2_app_kit::NSWorkspace;
 use objc2_foundation::{NSString, NSURL};
 
+use crate::crowd::Crowd;
 use crate::{net, settings};
 
 /// Where the person is: a folder of one account or of all of them.
@@ -104,7 +105,7 @@ pub enum Answer {
     /// Google wants the person to sign in to this address again.
     SignIn(String),
     SignedIn(String),
-    /// Where the photo of the person with this address is.
+    /// Where the photo of the person with this address is, or nothing where Google has not been asked for it.
     Face(String, String),
     /// With the reason, which is empty when the person said no.
     NotSignedIn(String),
@@ -145,8 +146,8 @@ pub struct Letter {
     pub from: String,
     /// Its address, unless that is what `from` says already.
     pub address: String,
-    /// "To: Me, Budi".
-    pub to: String,
+    /// Everybody in it.
+    pub crowd: Crowd,
     pub time: String,
     /// The same, as short as in the list.
     pub short: String,
@@ -718,7 +719,8 @@ impl Mails {
         let mut mails: Vec<_> = found.iter().filter(|(one, _)| all || aside(one) == here).map(|(one, head)| {
             let (name, address) = addresses(&head.from).into_iter().next().unwrap_or_default();
             let (letter, disc) = picture(&name, &address);
-            let to: Vec<String> = addresses(&head.to).iter().map(|(name, address)| shown(name, address, false, one.account, &accounts)).collect();
+            let reply = self.store.reply(one.id).unwrap_or_default();
+            let crowd = Crowd::new(&head.from, &reply, &head.to, one.date, one.flags & DRAFT != 0, |(name, address)| shown(name, address, false, one.account, &accounts));
             let warning = self.warning(&known, one, &name, &address);
             let at = events.iter().position(|event| event.as_ref().is_some_and(|event| event.0 == one.id));
             let meeting = at.and_then(|at| events[at].as_ref().map(|event| (at, event))).map(|(at, (_, invite, said))| {
@@ -734,7 +736,7 @@ impl Mails {
                 id: one.id,
                 from: shown(&name, &address, false, one.account, &accounts),
                 address: if name.is_empty() || name.eq_ignore_ascii_case(&address) || one.flags & (SENT | DRAFT) != 0 { String::new() } else { address.clone() },
-                to: format!("To: {}", to.join(", ")),
+                crowd,
                 time: when::in_mail(one.date, now),
                 short: when::in_list(one.date, now),
                 letter,
@@ -814,7 +816,8 @@ impl Mails {
     /// What an answer to a mail starts with: its account, its conversation at Gmail, its date, its head and its text.
     pub fn about(&self, mail: u32) -> Option<(u16, u64, u32, Origin, String)> {
         let (one, head) = (self.store.mail(mail).ok()?, self.store.head(mail).ok()?);
-        let origin = Origin { from: head.from, to: head.to, subject: head.subject, ..Origin::default() };
+        let (to, cc) = groups(&head.to).map_or((head.to.clone(), String::new()), |[to, cc, _]| (to.into(), cc.into()));
+        let origin = Origin { from: head.from, reply_to: self.store.reply(mail).unwrap_or_default(), to, cc, subject: head.subject, ..Origin::default() };
         Some((one.account, one.thread, one.date, origin, self.body(mail)))
     }
 
@@ -856,6 +859,11 @@ impl Mails {
             });
             then();
         }))));
+    }
+
+    /// Asks the mail service who stood in To and who in Cc of a mail that came before the store kept that. `then` hears of it on the main thread.
+    pub fn tell_apart(&self, mail: u32, then: impl FnOnce() + Send + 'static) {
+        self.tell(Event::Whole(mail, Box::new(move |_| DispatchQueue::main().exec_async(then))));
     }
 
     /// What did not come may be asked for again.

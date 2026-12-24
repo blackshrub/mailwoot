@@ -10,21 +10,22 @@ use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_se
 use objc2_app_kit::{NSModalResponse, NSModalResponseOK, NSPrintInfo, NSPrintJobSavingURL, NSPrintOperation, NSPrintSaveJob, NSSavePanel, NSView};
 use objc2_foundation::{NSRange, NSRect, NSString};
 
-use crate::draw::{Pen, on_paper, rect, themed};
+use crate::draw::{Pen, Theme, on_paper, rect, themed};
 use crate::letters::Letters;
-use crate::mails::Talk;
+use crate::mails::{Letter, Talk};
 use crate::pages::Page;
 use crate::paper::BASE;
 use crate::{scenes, settings, with_mails, with_window};
 
-/// From the top of a mail to its text.
-const HEAD: f64 = 58.0;
+/// From the top of a mail to its text, without the lines of the people whom it went to.
+const HEAD: f64 = 38.0;
 
 pub struct State {
     talk: Talk,
     pages: Vec<Arc<Page>>,
-    /// Where each mail begins.
+    /// Where each mail begins, and what stands between that and its text.
     tops: Vec<f64>,
+    heads: Vec<f64>,
     subject: f64,
 }
 
@@ -53,9 +54,9 @@ define_class!(
         fn adjust(&self, new: *mut f64, top: f64, bottom: f64, _limit: f64) {
             let state = self.ivars();
             let mut end = bottom;
-            for (page, start) in state.pages.iter().zip(&state.tops) {
+            for (page, start) in state.pages.iter().zip(state.tops.iter().zip(&state.heads).map(|(top, head)| top + head)) {
                 for run in &page.scene.runs {
-                    let base = start + HEAD + f64::from(run.base);
+                    let base = start + f64::from(run.base);
                     let (above, below) = (base - f64::from(run.size) * 1.1, base + f64::from(run.size) * 0.4);
                     if above < end && below > end {
                         end = end.min(above);
@@ -79,14 +80,27 @@ impl Sheet {
         themed(|t| {
             pen.paragraph(&t.subject, &t.text, &state.talk.subject, 0.0, 0.0, 22.0, wide, 6);
             pen.fill(rect(0.0, state.subject - 12.0, wide, 1.0), &t.line);
-            for ((letter, page), top) in state.talk.mails.iter().zip(&state.pages).zip(&state.tops) {
+            for (((letter, page), top), head) in state.talk.mails.iter().zip(&state.pages).zip(&state.tops).zip(&state.heads) {
                 let time = pen.text_right(&t.note, &t.grey, &letter.time, wide, *top, 20.0);
-                pen.text(&t.strong, &t.text, &letter.from, 0.0, *top, 20.0, wide - time - 16.0);
-                pen.text(&t.note, &t.grey, &letter.to, 0.0, top + 20.0, 20.0, wide);
-                with_window(|w| scenes::draw(pen, page, &w.reader.pictures, letter.id, (0.0, top + HEAD), dirty, None, &[]));
+                let name = pen.text(&t.strong, &t.text, &letter.from, 0.0, *top, 20.0, wide - time - 16.0);
+                pen.text(&t.note, &t.grey, &letter.address, name + 8.0, *top, 20.0, (wide - time - name - 24.0).max(0.0));
+                let mut line = top + 20.0;
+                for (row, count) in people(t, letter, wide) {
+                    pen.paragraph(&t.note, &t.grey, &row, 0.0, line, 20.0, wide, count);
+                    line += 20.0 * count as f64;
+                }
+                with_window(|w| scenes::draw(pen, page, &w.reader.pictures, letter.id, (0.0, top + head), dirty, None, &[]));
             }
         });
     }
+}
+
+/// To, Cc and the others with their addresses, and how many lines each takes. Whoever wrote to hundreds does not want sheets full of them.
+fn people(t: &Theme, letter: &Letter, wide: f64) -> Vec<(String, usize)> {
+    letter.crowd.lines().into_iter().map(|row| {
+        let count = Pen::lines(&t.note, &row, wide).clamp(1, 6);
+        (row, count)
+    }).collect()
 }
 
 /// Everything laid out for sheets of this width.
@@ -101,7 +115,7 @@ fn sheet(mtm: MainThreadMarker, mail: u32, wide: f64) -> Option<Retained<Sheet>>
     }
     let mut fonts = Fonts::new(Box::new(Letters::default()));
     let subject = 22.0 * themed(|t| Pen::lines(&t.subject, &talk.subject, wide)) as f64 + 24.0;
-    let (mut top, mut tops, mut pages) = (subject, vec![], vec![]);
+    let (mut top, mut tops, mut heads, mut pages) = (subject, vec![], vec![], vec![]);
     for (letter, body) in talk.mails.iter().zip(bodies) {
         let html = format!("<!doctype html>{BASE}{body}");
         let mut scene = Scene::new(&html, wide as f32, &mut fonts, &Sizes::default());
@@ -114,11 +128,13 @@ fn sheet(mtm: MainThreadMarker, mail: u32, wide: f64) -> Option<Retained<Sheet>>
             });
         }
         tops.push(top);
-        top += HEAD + f64::from(scene.height) + 36.0;
+        let head = HEAD + 20.0 * themed(|t| people(t, letter, wide)).iter().map(|row| row.1).sum::<usize>() as f64;
+        heads.push(head);
+        top += head + f64::from(scene.height) + 36.0;
         pages.push(Arc::new(Page::new(scene)));
     }
     // SAFETY: the usual way to make a view.
-    Some(unsafe { msg_send![super(Sheet::alloc(mtm).set_ivars(State { talk, pages, tops, subject })), initWithFrame: rect(0.0, 0.0, wide, top)] })
+    Some(unsafe { msg_send![super(Sheet::alloc(mtm).set_ivars(State { talk, pages, tops, heads, subject })), initWithFrame: rect(0.0, 0.0, wide, top)] })
 }
 
 fn job(mtm: MainThreadMarker, mail: u32, info: &NSPrintInfo) -> Option<Retained<NSPrintOperation>> {

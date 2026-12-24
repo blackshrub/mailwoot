@@ -4,6 +4,8 @@ use std::cell::{Cell, RefCell};
 use objc2::rc::Retained;
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{NSEvent, NSView};
+use objc2_core_foundation::CFRetained;
+use objc2_core_graphics::CGImage;
 use objc2_foundation::{NSPoint, NSRect, NSString};
 
 use crate::draw::{Font, Pen, Theme, rect, themed};
@@ -22,6 +24,8 @@ pub enum Style {
     Framed,
     /// In the toolbar.
     Bar,
+    /// A file: its picture, its name, and in a second line how large it is.
+    Card,
 }
 
 pub type Pick = fn(&Icons) -> &Icon;
@@ -36,6 +40,7 @@ pub struct State {
     off: Cell<bool>,
     /// A small arrow after it: it opens a menu.
     menu: bool,
+    photo: RefCell<Option<CFRetained<CGImage>>>,
 }
 
 define_class!(
@@ -138,7 +143,7 @@ define_class!(
 impl Button {
     #[expect(clippy::too_many_arguments)]
     pub fn new(mtm: MainThreadMarker, frame: NSRect, icon: Option<(Pick, f64)>, text: &str, hint: &str, style: Style, menu: bool, act: impl Fn() + 'static) -> Retained<Self> {
-        let state = State { icon: Cell::new(icon), text: RefCell::new(text.into()), style, act: Box::new(act), touch: Touch::default(), on: Cell::new(false), off: Cell::new(false), menu };
+        let state = State { icon: Cell::new(icon), text: RefCell::new(text.into()), style, act: Box::new(act), touch: Touch::default(), on: Cell::new(false), off: Cell::new(false), menu, photo: RefCell::default() };
         // SAFETY: the usual way to make a view.
         let this: Retained<Self> = unsafe { msg_send![super(Self::alloc(mtm).set_ivars(state)), initWithFrame: frame] };
         this.setWantsLayer(true);
@@ -182,6 +187,16 @@ impl Button {
         }
     }
 
+    /// The photo that a card stands for.
+    pub fn photo(&self) -> Option<CFRetained<CGImage>> {
+        self.ivars().photo.borrow().clone()
+    }
+
+    pub fn show_photo(&self, photo: CFRetained<CGImage>) {
+        *self.ivars().photo.borrow_mut() = Some(photo);
+        fade(self);
+    }
+
     pub fn words(&self) -> String {
         self.ivars().text.borrow().clone()
     }
@@ -210,6 +225,9 @@ impl Button {
         let (state, area) = (self.ivars(), self.bounds());
         let (wide, high) = (area.size.width, area.size.height);
         themed(|t| {
+            if state.style == Style::Card {
+                return self.card(pen, t, area);
+            }
             let full = state.style == Style::Full;
             if full {
                 pen.round(area, high / 2.0, if state.off.get() { &t.grey } else { &t.accent });
@@ -230,7 +248,7 @@ impl Button {
                 Style::Main => &t.accent,
                 _ if state.on.get() => &t.accent,
                 Style::Framed | Style::Bar => &t.text,
-                Style::Quiet => &t.grey,
+                Style::Quiet | Style::Card => &t.grey,
             };
             let text = state.text.borrow();
             let font = self.font(t);
@@ -252,6 +270,27 @@ impl Button {
                 pen.icon(&t.icons.below, x.min(wide - 14.0), (high - 14.0) / 2.0, 14.0, color);
             }
         });
+    }
+
+    fn card(&self, pen: &Pen, t: &Theme, area: NSRect) {
+        let state = self.ivars();
+        pen.round(area, 8.0, &t.white);
+        state.touch.draw(pen, t, 0, area, 8.0);
+        pen.border(area, 8.0, &t.line);
+        let text = state.text.borrow();
+        let (name, size) = text.split_once('\n').unwrap_or((&text, ""));
+        let picture = rect(6.0, 6.0, 44.0, area.size.height - 12.0);
+        if let Some(photo) = &*state.photo.borrow() {
+            pen.photo(photo, picture, 5.0);
+        } else {
+            let (icon, color, _) = crate::icons::of_file(&engine::line::kind(name));
+            pen.round(rect(12.0, area.size.height / 2.0 - 16.0, 32.0, 32.0), 7.0, &crate::draw::rgb(color));
+            pen.icon(icon(&t.icons), 18.0, area.size.height / 2.0 - 10.0, 20.0, &t.on_accent);
+        }
+        // The cross that takes the file away stands at the right.
+        let room = area.size.width - 58.0 - 32.0;
+        pen.middle(&t.preview, &t.text, name, 58.0, area.size.height / 2.0 - 18.0, 18.0, room);
+        pen.text(&t.time, &t.grey, size, 58.0, area.size.height / 2.0 + 1.0, 16.0, room);
     }
 
     /// Where a menu under it starts.

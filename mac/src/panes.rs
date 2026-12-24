@@ -1,13 +1,16 @@
 //! Where the mail stands: at the right of the list, under it, or over it.
 use std::cell::{Cell, OnceCell};
+use std::ptr::NonNull;
 
+use block2::RcBlock;
 use objc2::rc::Retained;
-use objc2::{MainThreadMarker, MainThreadOnly};
+use objc2::runtime::AnyObject;
+use objc2::{MainThreadMarker, MainThreadOnly, msg_send};
 use objc2_app_kit::{
-    NSAutoresizingMaskOptions as Fit, NSScrollView, NSSplitView, NSSplitViewController, NSSplitViewDividerStyle, NSSplitViewItem, NSTitlebarSeparatorStyle,
-    NSView, NSViewController,
+    NSAutoresizingMaskOptions as Fit, NSClipView, NSScrollView, NSSplitView, NSSplitViewController, NSSplitViewDividerStyle, NSSplitViewItem, NSTitlebarSeparatorStyle,
+    NSView, NSViewController, NSViewFrameDidChangeNotification,
 };
-use objc2_foundation::{NSPoint, NSSize, NSString, NSUserDefaults};
+use objc2_foundation::{NSNotification, NSNotificationCenter, NSPoint, NSSize, NSString, NSUserDefaults};
 
 use crate::{Root, list, settings, sidebar};
 
@@ -180,12 +183,34 @@ pub fn enlarge(scroll: &NSScrollView) {
     if (scroll.magnification() - to).abs() < 0.001 {
         return;
     }
+    let first = scroll.minMagnification() > 0.9;
     scroll.setMinMagnification(0.8);
     scroll.setMaxMagnification(1.4);
     scroll.setMagnification(to);
-    // macOS leaves the width of what is inside as it was, and ours goes with the pane.
-    if let Some(inside) = scroll.documentView() {
-        let (wide, was) = (scroll.contentView().bounds().size.width, inside.frame());
+    let clip = scroll.contentView();
+    fill(&clip);
+    if first {
+        // A pane that gets another width in the same moment as another size would keep what is inside as wide as it was at 100 %.
+        // SAFETY: the name is one of AppKit, the object is the view that posts it, the note lives for the call, and all of it is on the main thread.
+        let kept: Retained<AnyObject> = unsafe {
+            let block = RcBlock::new(|note: NonNull<NSNotification>| {
+                if let Some(clip) = note.as_ref().object().and_then(|clip| clip.downcast::<NSClipView>().ok()) {
+                    fill(&clip);
+                }
+            });
+            let queue: Option<&AnyObject> = None;
+            msg_send![&NSNotificationCenter::defaultCenter(), addObserverForName: NSViewFrameDidChangeNotification, object: &*clip, queue: queue, usingBlock: &*block]
+        };
+        // It is one for each scroll view, and does nothing any more once that is gone.
+        std::mem::forget(kept);
+    }
+}
+
+/// What is inside is as wide as its pane shows. macOS alone leaves it as wide as it was.
+fn fill(clip: &NSClipView) {
+    let Some(inside) = clip.documentView() else { return };
+    let (wide, was) = (clip.bounds().size.width, inside.frame());
+    if (was.size.width - wide).abs() > 0.5 || was.origin.x != 0.0 {
         inside.setFrameOrigin(NSPoint::new(0.0, was.origin.y));
         inside.setFrameSize(NSSize::new(wide, was.size.height));
     }

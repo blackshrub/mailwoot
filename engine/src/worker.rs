@@ -159,7 +159,7 @@ pub enum Tell {
     Unsent(String, String),
     /// It is on its way already, so it can be neither changed nor held back.
     Late(String),
-    /// Where the photo of the person with this address is.
+    /// Where the photo of the person with this address is, or nothing for an account that was added before Mailwoot asked Google for it.
     Face(String, String),
     /// Google no longer takes the key of this address.
     SignIn(String),
@@ -722,6 +722,8 @@ impl Worker {
                         (own.token, own.ends, own.next, own.troubles) = (token.access_token, now + token.expires_in * 1000, 0, 0);
                         if has_face {
                             self.face(id);
+                        } else if !std::mem::replace(&mut own.faced, true) {
+                            (self.around.tell)(Tell::Face(own.account.address.clone(), String::new()));
                         }
                     }
                     Reply::Answer(400 | 401, body) if String::from_utf8_lossy(body).contains("invalid_grant") => {

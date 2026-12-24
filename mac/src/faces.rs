@@ -1,7 +1,7 @@
 //! The pictures of senders in their discs: the logo of a company from the company itself, the photo of a person from the Contacts of this Mac, and the
 //! owner's own photo from Google. The letters stand there until one is found, and stay where there is none.
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::path::Path;
 use std::ptr::null_mut;
@@ -21,7 +21,7 @@ use objc2_foundation::{NSArray, NSData, NSError, NSHTTPURLResponse, NSMutableURL
 use objc2_image_io::CGImageSource;
 
 use crate::draw::rect;
-use crate::settings;
+use crate::{measure, settings, toast};
 
 pub type Face = CFRetained<CGImage>;
 
@@ -73,6 +73,10 @@ enum Found {
 thread_local! {
     static BOOK: RefCell<Option<Book>> = const { RefCell::new(None) };
     static DUE: Cell<bool> = const { Cell::new(false) };
+    /// The accounts that were added before Mailwoot asked Google for the photo. Google has to hear from the person that it may show it.
+    static SHY: RefCell<BTreeSet<String>> = const { RefCell::new(BTreeSet::new()) };
+    /// The person allowed it for one account, so the next one is offered too.
+    static GOES_ON: Cell<bool> = const { Cell::new(false) };
 }
 
 pub fn open(folder: &Path) {
@@ -95,9 +99,42 @@ pub fn face(address: &str, trusted: bool) -> Option<Face> {
     })
 }
 
-/// Google said where the photo of the owner of this address is.
+/// Whether Google gives the photo of this account only after the person has allowed it.
+pub fn is_shy(address: &str) -> bool {
+    SHY.with_borrow(|shy| shy.contains(&address.to_lowercase()))
+}
+
+/// Says once that the photos are missing and how they come, and again for the next account after the person allowed one.
+fn offer(next: bool) {
+    let Some(first) = SHY.with_borrow(|shy| shy.first().cloned()) else { return };
+    if !next && (settings::with(|settings| settings.photo_offered || !settings.profile_pictures) || measure::on() || !crate::in_sight()) {
+        return;
+    }
+    settings::change(|settings| settings.photo_offered = true);
+    let text = format!("Google can show your photo for {first}. It asks you once.");
+    toast::show(&text, Some(("Show My Photo", Box::new(move || {
+        GOES_ON.set(true);
+        crate::sign_in_to(&first);
+    }))), 15.0);
+}
+
+/// Google said where the photo of the owner of this address is, or that it has not been asked whether we may know.
 pub fn own(address: &str, at: String) {
     let low = address.to_lowercase();
+    if at.is_empty() {
+        if SHY.with_borrow_mut(|shy| shy.insert(low)) {
+            crate::prefs::renew();
+            // All accounts have said so by then.
+            crate::later(4_000, || offer(false));
+        }
+        return;
+    }
+    if SHY.with_borrow_mut(|shy| shy.remove(&low)) {
+        crate::prefs::renew();
+        if GOES_ON.take() {
+            crate::later(1_500, || offer(true));
+        }
+    }
     BOOK.with_borrow_mut(|book| if let Some(book) = book
         && let (known, _) = book.kept.find(&low, now())
         // People change their photo a few times in their life.

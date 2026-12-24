@@ -51,7 +51,8 @@ pub enum Start {
 const ROW: f64 = 44.0;
 /// The button for the older mail.
 const UNDER: f64 = 28.0;
-const FILES: f64 = 52.0;
+/// The card of a file.
+const FILE: f64 = 52.0;
 const SIDE: f64 = 20.0;
 /// Where the text of a field starts.
 const TEXT: f64 = 78.0;
@@ -149,7 +150,8 @@ struct Buttons {
     bcc: Retained<Button>,
     cc: Retained<Button>,
     signature: Retained<Button>,
-    files: RefCell<Vec<Retained<Button>>>,
+    /// The card of each file, and the cross on it.
+    files: RefCell<Vec<(Retained<Button>, Retained<Button>)>>,
 }
 
 thread_local! {
@@ -1127,8 +1129,27 @@ impl Sheet {
         }
         y += ROW;
         lines.push(("", y - ROW, y));
-        let files = self.beside();
-        let end = high - if files.is_empty() { 0.0 } else { FILES };
+        // As many lines of cards as they need. Where they would leave no room to write, they stand closer.
+        let files = b.files.borrow();
+        let wides: Vec<f64> = files.iter().map(|(card, _)| themed(|t| t.preview.width(card.words().lines().next().unwrap_or("")).max(60.0) + 94.0).ceil()).collect();
+        let lay = |most: f64| {
+            let (mut x, mut row) = (SIDE, 0);
+            let spots: Vec<(f64, usize, f64)> = wides.iter().map(|own| {
+                let own = own.min(most);
+                if x > SIDE && x + own > wide - SIDE {
+                    (x, row) = (SIDE, row + 1);
+                }
+                let spot = (x, row, own);
+                x += own + 8.0;
+                spot
+            }).collect();
+            (spots, if wides.is_empty() { 0.0 } else { (row + 1) as f64 * (FILE + 8.0) + 8.0 })
+        };
+        let (mut spots, mut deep) = lay(260.0);
+        if deep > (high - y) * 0.4 {
+            (spots, deep) = lay(130.0);
+        }
+        let end = (high - deep).max(y + 60.0);
         self.scroll.setFrame(rect(0.0, y, wide, (end - y).max(60.0)));
         let text = self.text.frame();
         // What is written is shown larger or smaller too, so it has less or more room in its own points.
@@ -1139,11 +1160,12 @@ impl Sheet {
             self.desk.setFrameSize(NSSize::new(inner, self.desk.frame().size.height));
             self.lay_quote();
         }
-        let mut x = SIDE;
-        for card in b.files.borrow().iter() {
-            card.setFrameOrigin(NSPoint::new(x, end + 8.0));
-            x += card.frame().size.width + 10.0;
+        for ((card, cross), (x, row, own)) in files.iter().zip(spots) {
+            let top = end + 8.0 + row as f64 * (FILE + 8.0);
+            card.setFrame(rect(x, top, own, FILE));
+            cross.setFrameOrigin(NSPoint::new(x + own - 28.0, top + (FILE - 24.0) / 2.0));
         }
+        drop(files);
         self.lines.replace(lines);
         self.fit();
         ground.setNeedsDisplay(true);
@@ -1173,19 +1195,35 @@ impl Sheet {
 
     fn cards(&self) {
         let (Some(b), Some(ground)) = (self.buttons.get(), self.window.contentView()) else { return };
-        b.files.take().iter().for_each(|card| card.removeFromSuperview());
+        let old = b.files.take();
+        old.iter().flat_map(|(card, cross)| [card, cross]).for_each(|view| view.removeFromSuperview());
         for (n, name, size) in self.beside() {
             let marker = self.marker.borrow().clone();
-            let text = format!("{name}  {}  \u{2715}", compose::size(size));
-            let wide = (themed(|t| t.side.width(&text)) + 46.0).min(320.0);
-            let drop = move || if let Some(sheet) = find(&marker) {
-                sheet.files.borrow_mut().remove(n);
-                sheet.touched();
-                later(Duration::ZERO, { let marker = marker.clone(); move || if let Some(sheet) = find(&marker) { sheet.cards() } });
+            let text = format!("{name}\n{}", compose::size(size));
+            let open = {
+                let marker = marker.clone();
+                move || if let Some(sheet) = find(&marker) && let Some(file) = sheet.files.borrow().get(n) { crate::files::open_copy(&file.name, &file.bytes) }
             };
-            let card = Button::new(self.mtm, rect(0.0, 0.0, wide, 34.0), Some((|i| &i.clip, 18.0)), &text, &format!("Remove {name}"), Style::Framed, false, drop);
+            let card = Button::new(self.mtm, rect(0.0, 0.0, 100.0, FILE), None, &text, &format!("Open {name}"), Style::Card, false, open);
+            let drop = {
+                let marker = marker.clone();
+                move || if let Some(sheet) = find(&marker) {
+                    sheet.files.borrow_mut().remove(n);
+                    sheet.touched();
+                    later(Duration::ZERO, { let marker = marker.clone(); move || if let Some(sheet) = find(&marker) { sheet.cards() } });
+                }
+            };
+            let cross = Button::new(self.mtm, rect(0.0, 0.0, 24.0, 24.0), Some((|i| &i.close, 12.0)), "", &format!("Remove {name}"), Style::Quiet, false, drop);
+            if let Some(photo) = old.iter().find(|(card, _)| card.words() == text).and_then(|(card, _)| card.photo()) {
+                card.show_photo(photo);
+            } else if crate::files::is_photo(&name) && let Some(file) = self.files.borrow().get(n) {
+                crate::files::shrink(file.bytes.clone(), move |photo| if let Some(sheet) = find(&marker) && let Some(b) = sheet.buttons.get() {
+                    b.files.borrow().iter().filter(|(card, _)| card.words() == text).for_each(|(card, _)| card.show_photo(photo.clone()));
+                });
+            }
             ground.addSubview(&card);
-            b.files.borrow_mut().push(card);
+            ground.addSubview(&cross);
+            b.files.borrow_mut().push((card, cross));
         }
         self.place();
     }
@@ -1732,6 +1770,16 @@ pub fn seen() -> HashSet<String> {
 pub fn in_front() -> (String, bool) {
     let sheet = OPEN.with_borrow(|all| all.iter().find(|sheet| sheet.window.isKeyWindow()).cloned());
     sheet.map_or_else(Default::default, |sheet| (sheet.text.string().to_string(), sheet.drafting.borrow().is_some()))
+}
+
+/// For the tour: puts files into the window in front, and tells how many of its cards show a photo.
+pub fn attach(paths: &[PathBuf]) {
+    OPEN.with_borrow(|all| all.iter().find(|sheet| sheet.window.isKeyWindow()).cloned()).inspect(|sheet| sheet.attach(paths));
+}
+
+pub fn photos() -> usize {
+    let sheet = OPEN.with_borrow(|all| all.iter().find(|sheet| sheet.window.isKeyWindow()).cloned());
+    sheet.and_then(|sheet| sheet.buttons.get().map(|b| b.files.borrow().iter().filter(|(card, _)| card.photo().is_some()).count())).unwrap_or(0)
 }
 
 /// For the tour: what the button for the older mail says in the window in front, if it is in sight.

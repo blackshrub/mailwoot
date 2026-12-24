@@ -186,6 +186,8 @@ pub struct Settings {
     pub profile_pictures: bool,
     /// The photos of people come from the Contacts of this Mac too.
     pub contact_photos: bool,
+    /// The person has heard that Google can show the photo of an account.
+    pub photo_offered: bool,
     /// `dmy`, `mdy` or `ymd`.
     pub date_format: String,
     pub hours_24: bool,
@@ -255,6 +257,7 @@ impl Default for Settings {
             account_colors: true,
             profile_pictures: true,
             contact_photos: false,
+            photo_offered: false,
             date_format: "dmy".into(),
             hours_24: true,
             quick_actions: true,

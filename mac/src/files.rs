@@ -101,24 +101,46 @@ pub fn learn(mail: u32) {
     }))));
 }
 
-/// Photos up to this size come by themselves when their mail stays open, so that their cards show them.
-const PHOTO: u32 = 4 << 20;
+/// Whether this file is a photo that its card can show.
+pub fn is_photo(name: &str) -> bool {
+    matches!(&*engine::line::kind(name), "jpg" | "jpeg" | "png" | "gif" | "heic" | "heif" | "webp" | "tif" | "tiff" | "bmp" | "avif")
+}
 
-/// The cards of these files are in sight. Whoever only passes by on the way to another mail fetches nothing.
-pub fn sees(mail: u32, names: &[String]) {
-    let is_photo = |name: &String| matches!(&*engine::line::kind(name), "jpg" | "jpeg" | "png" | "gif" | "heic" | "webp" | "tif" | "tiff" | "bmp" | "avif");
+/// The cards of these photos are in sight. Each of them comes by itself when its mail stays open. Whoever only passes by on the way to another mail
+/// fetches nothing.
+pub fn sees(mail: u32, photos: impl Iterator<Item = usize>) {
     let new: Vec<usize> = SEEN.with_borrow_mut(|seen| {
-        TOLD.with_borrow(|told| names.iter().enumerate().filter(|(n, name)| is_photo(name) && told.get(&(mail, *n)).is_some_and(|told| (1..=PHOTO).contains(&told.size)) && seen.insert((mail, *n))).map(|(n, _)| n).collect())
+        TOLD.with_borrow(|told| photos.filter(|n| told.get(&(mail, *n)).is_some_and(|told| (1..=EARLY).contains(&told.size)) && seen.insert((mail, *n))).collect())
     });
+    // What was looked at before lies on this Mac and is there at once.
+    let (here, new): (Vec<_>, Vec<_>) = new.into_iter().map(|n| (n, HERE.with_borrow(|here| here.get(&(mail, n)).cloned()).filter(|path| path.exists()))).partition(|one| one.1.is_some());
+    here.into_iter().for_each(|(n, path)| show_small(mail, n, path.expect("only these are here")));
     if !new.is_empty() {
         crate::later(300, move || {
-            let stays = crate::reader::all().iter().any(|reader| reader.paper.shows(mail));
-            for n in new {
+            let stays = is_shown(mail);
+            for (n, _) in new {
                 if stays { ahead(mail, n) } else { SEEN.with_borrow_mut(|seen| _ = seen.remove(&(mail, n))) }
             }
         });
     }
 }
+
+fn is_shown(mail: u32) -> bool {
+    crate::reader::all().iter().any(|reader| reader.paper.shows(mail))
+}
+
+/// Another mail is open. The photos of the ones before go, because each takes more than half a megabyte.
+pub fn let_go() {
+    if PHOTOS.with_borrow(HashMap::is_empty) {
+        return;
+    }
+    let gone: Vec<_> = PHOTOS.with_borrow(|photos| photos.keys().filter(|(mail, _)| !is_shown(*mail)).copied().collect());
+    PHOTOS.with_borrow_mut(|photos| gone.iter().for_each(|which| _ = photos.remove(which)));
+    SEEN.with_borrow_mut(|seen| gone.iter().for_each(|which| _ = seen.remove(which)));
+}
+
+/// How many dots the longer side of a photo has on its card, which is up to 220 points wide.
+const DOTS: i64 = 480;
 
 /// The photo on the card of a file, once it is here.
 pub fn photo(mail: u32, n: usize) -> Option<CFRetained<CGImage>> {
@@ -134,19 +156,37 @@ fn show_small(mail: u32, n: usize, path: PathBuf) {
         let Some(small) = std::fs::read(path).ok().and_then(|bytes| {
             // SAFETY: the source keeps the data.
             let source = unsafe { CGImageSource::with_data(&CFData::from_bytes(&bytes), None) }?;
-            crate::pictures::small(&source, 0, 96)
+            crate::pictures::small(&source, 0, DOTS)
         }) else { return };
         DispatchQueue::main().exec_async(move || {
-            PHOTOS.with_borrow_mut(|photos| {
-                // Each takes about 36 KB. After so many of them the oldest mails are long out of sight.
-                if photos.len() >= 200 {
-                    photos.clear();
-                }
-                photos.insert((mail, n), small);
-            });
-            crate::reader::all().iter().for_each(|reader| reader.paper.file_changed(mail, n));
+            if !is_shown(mail) {
+                return SEEN.with_borrow_mut(|seen| _ = seen.remove(&(mail, n)));
+            }
+            PHOTOS.with_borrow_mut(|photos| photos.insert((mail, n), small));
+            crate::reader::all().iter().filter(|reader| reader.paper.shows(mail)).for_each(|reader| crate::touch::fade(&reader.paper));
         });
     });
+}
+
+/// A small picture of a photo that somebody is about to send.
+pub fn shrink(bytes: Vec<u8>, then: impl FnOnce(CFRetained<CGImage>) + Send + 'static) {
+    DispatchQueue::global_queue(GlobalQueueIdentifier::QualityOfService(DispatchQoS::Utility)).exec_async(move || {
+        // SAFETY: the source keeps the data.
+        let source = unsafe { CGImageSource::with_data(&CFData::from_bytes(&bytes), None) };
+        if let Some(small) = source.and_then(|source| crate::pictures::small(&source, 0, 120)) {
+            DispatchQueue::main().exec_async(move || then(small));
+        }
+    });
+}
+
+/// Opens a file that is attached to a mail being written. The app gets a copy, so what is sent stays as it was attached.
+pub fn open_copy(name: &str, bytes: &[u8]) {
+    let folder = std::env::temp_dir().join("mailwoot/writing");
+    let path = folder.join(plain(name));
+    match std::fs::create_dir_all(&folder).and_then(|()| write(&path, bytes)) {
+        Ok(()) => _ = NSWorkspace::sharedWorkspace().openURL(&url(&path)),
+        Err(trouble) => crate::say("The file could not be opened", &trouble.to_string(), None),
+    }
 }
 
 /// The menu of a file.
@@ -238,7 +278,7 @@ pub fn keep(mail: u32, n: usize) {
     }
 }
 
-/// Larger ones are only fetched when somebody asks for them.
+/// Larger files are only fetched when somebody asks for them.
 const EARLY: u32 = 20 << 20;
 
 /// Fetches file `n` of a mail and does with it what the person wants. The files count as the cards do.

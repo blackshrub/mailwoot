@@ -4,6 +4,7 @@ mod blank;
 mod bulk;
 mod button;
 mod composer;
+mod crowd;
 mod deed;
 mod demo;
 mod drafts;
@@ -946,6 +947,9 @@ define_class!(
         /// A new version takes its place now, because nothing runs that it could disturb.
         #[unsafe(method(applicationWillTerminate:))]
         fn ends(&self, _note: &NSNotification) {
+            // Windows close while the program goes away, and whatever hears of that would ask for things that are gone.
+            // SAFETY: the delegate watches from its first moment on.
+            unsafe { NSNotificationCenter::defaultCenter().removeObserver(self) };
             drafts::leave();
             update::install();
             if RESTARTS.get() {
@@ -1186,7 +1190,7 @@ fn end_soon(app: MainThreadBound<Retained<NSApplication>>, turn: u32) {
 }
 
 /// The window is asked and not the app: the app counts as seen for as long as its menu bar is.
-fn in_sight() -> bool {
+pub fn in_sight() -> bool {
     let mut seen = false;
     with_window(|w| seen = w.window.isVisible() && w.window.occlusionState().contains(NSWindowOcclusionState::Visible));
     seen

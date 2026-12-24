@@ -238,6 +238,7 @@ impl Reader {
         self.all.set(all);
         self.seen_logo.borrow_mut().clear();
         part("conversation", || crate::with_mails(|mails| self.paper.show(Some(mails.talk(mail, all)), Some(mail))));
+        crate::files::let_go();
         self.bring(true);
     }
 
@@ -247,6 +248,7 @@ impl Reader {
         self.stop_seeking();
         self.has_mail(false);
         self.paper.show(None, None);
+        crate::files::let_go();
         self.paper.place(true);
         self.stand();
         self.pictures.retry();

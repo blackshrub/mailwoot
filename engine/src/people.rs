@@ -19,7 +19,19 @@ pub struct People {
     words: Vec<String>,
 }
 
-/// Name and address of each person in a line such as `"Book, Shop" <shop@mail.example>, budi@mail.example`. Addresses in small letters.
+/// To, Cc and Bcc of a mail as the store keeps them, a line for each. Mail that came before the store told them apart has a single line.
+pub fn kept(lines: [String; 3]) -> String {
+    lines.map(|line| line.replace(['\r', '\n'], " ")).join("\n")
+}
+
+/// What `kept` made: the lines of To, Cc and Bcc, or nothing where nobody knows yet who stood in which of them.
+pub fn groups(kept: &str) -> Option<[&str; 3]> {
+    let mut lines = kept.split('\n');
+    Some([lines.next()?, lines.next()?, lines.next()?])
+}
+
+/// Name and address of each person in a line such as `"Book, Shop" <shop@mail.example>, budi@mail.example`, or in several lines. Addresses in
+/// small letters.
 pub fn addresses(line: &str) -> Vec<(String, String)> {
     let (mut found, mut quoted, mut angle, mut start) = (vec![], false, false, 0);
     let mut one = |part: &str| {
@@ -42,6 +54,11 @@ pub fn addresses(line: &str) -> Vec<(String, String)> {
             ',' if !quoted && !angle => {
                 one(&line[start..at]);
                 start = at + 1;
+            }
+            // Whatever a sender left open in one line does not reach into the next.
+            '\n' => {
+                one(&line[start..at]);
+                (start, quoted, angle) = (at + 1, false, false);
             }
             _ => {}
         }
@@ -119,6 +136,16 @@ mod tests {
         assert_eq!(read(r#""Book, Shop" <Shop@Mail.example>, budi@mail.example"#), ["Book, Shop|shop@mail.example", "|budi@mail.example"]);
         assert_eq!(read(r#"Ratna "Nana" P <r@c.example>,, x, "a@b.example" <a@b.example>"#), [r#"Ratna "Nana" P|r@c.example"#, "|a@b.example"]);
         assert!(read("undisclosed-recipients:;").is_empty());
+    }
+
+    #[test]
+    fn keeps_to_and_cc_apart() {
+        let kept = kept([r#""Ana <ana@mail.example>"#.into(), "Budi <budi@mail.example>,\n c@mail.example".into(), String::new()]);
+        assert_eq!(groups(&kept).unwrap()[1..], ["Budi <budi@mail.example>,  c@mail.example", ""]);
+        // The quotation mark that Ana's program forgot to close ends with her line.
+        assert_eq!(addresses(&kept).iter().map(|one| &*one.1).collect::<Vec<_>>(), ["ana@mail.example", "budi@mail.example", "c@mail.example"]);
+        assert_eq!(groups("ana@mail.example, budi@mail.example"), None);
+        assert_eq!(groups(&super::kept(Default::default())), Some(["", "", ""]));
     }
 
     #[test]

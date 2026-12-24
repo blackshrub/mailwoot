@@ -14,6 +14,7 @@ use objc2_core_foundation::{CGPoint, CGRect};
 use objc2_foundation::{NSArray, NSAttributedString, NSPoint, NSRect, NSSize, NSString, NSURL, NSNotification, NSNotificationCenter};
 
 use crate::composer::{self, Start};
+use crate::crowd;
 use crate::deed::{self, Deed};
 use crate::draw::{Color, Font, Pen, Theme, rect, rgb, themed};
 use crate::faces;
@@ -43,6 +44,9 @@ const GUESS: f64 = 200.0;
 /// A card for a file, and the least width of one.
 const CARD: f64 = 48.0;
 const CARD_WIDE: f64 = 230.0;
+/// The card of a photo shows it over its name.
+const PHOTO: f64 = 146.0;
+const PHOTO_WIDE: f64 = 160.0;
 const GAP: f64 = 12.0;
 /// The words over several cards.
 const FILES: f64 = 34.0;
@@ -68,8 +72,10 @@ pub enum Press {
     Edit(u32),
     /// Asks Gmail once more for the text of this mail.
     Again(u32),
-    /// Shows all addresses of a mail, or one line of them.
+    /// Shows everybody in a mail with their address, or one line of names.
     To(usize),
+    /// One of them, by its number among all people of that mail.
+    Person(usize, usize),
     /// Gets the pictures from the internet after all.
     Images(u32),
     /// Copies the code that this mail brings.
@@ -107,9 +113,11 @@ struct Part {
     page: Option<Arc<Page>>,
     /// The height of the web view, for a mail that needs one.
     web: Option<f64>,
-    /// From its top to its text. All addresses take more room than one line of them.
+    /// From its top to its text.
     head: f64,
-    /// The part of that which the warning about the sender takes.
+    /// The part of that which everybody with their address takes, while they are shown.
+    crowd: f64,
+    /// The part that the warning about the sender takes, under them.
     warn: f64,
     /// The part that the card of a meeting takes, under the warning.
     card: f64,
@@ -155,6 +163,7 @@ fn hint(press: Press) -> Option<String> {
         Press::Reply(_) => "Reply to the sender only",
         Press::ReplyAll(_) => "Reply to everybody in this mail",
         Press::Menu(_) => "More",
+        Press::To(_) => "Everybody in this mail, with their address",
         Press::Counted(_) => "A hidden tracking picture was not loaded",
         Press::File(mail, n) => match files::stage(mail, n).0 {
             Stage::Coming(_) => "Downloading",
@@ -296,6 +305,8 @@ fn booked(t: &Theme, meeting: &Meeting, wide: f64, y: f64) -> (CGRect, usize, Ve
 
 /// The clip beside the time of a mail with files.
 const CLIP: f64 = 22.0;
+/// The arrow after the names, which says that there is more to see.
+const ARROW: f64 = 18.0;
 /// The mark before the answer that was given.
 const CHECK: f64 = 18.0;
 
@@ -310,7 +321,8 @@ struct Filed {
     save: Option<CGRect>,
     /// There are more than fit in the first lines.
     every: Option<CGRect>,
-    cards: Vec<CGRect>,
+    /// With the number of the file. Photos stand over the others.
+    cards: Vec<(usize, CGRect)>,
     high: f64,
 }
 
@@ -327,9 +339,16 @@ fn every(all: bool) -> &'static str {
 fn filed(t: &Theme, part: &Part, wide: f64, y: f64) -> Filed {
     let count = part.letter.files.len();
     let (room, top) = (wide - 2.0 * SIDE, if count > 1 { FILES } else { 0.0 });
-    let across = (((room + GAP) / (CARD_WIDE + GAP)) as usize).max(1);
-    let one = ((room + GAP) / across as f64 - GAP).min(320.0);
-    let shown = if part.every { count } else { count.min(across * ROWS) };
+    let (photos, others): (Vec<usize>, Vec<usize>) = (0..count).partition(|n| files::is_photo(&part.letter.files[*n]));
+    // One line of photos and one of other files, or two of those, so that the text stays in sight.
+    let (mut cards, mut at) = (vec![], y + top);
+    for (files, least, most, tall, rows) in [(&photos, PHOTO_WIDE, 220.0, PHOTO, 1), (&others, CARD_WIDE, 320.0, CARD, if photos.is_empty() { ROWS } else { 1 })] {
+        let across = (((room + GAP) / (least + GAP)) as usize).max(1);
+        let one = ((room + GAP) / across as f64 - GAP).min(most);
+        let shown = if part.every { files.len() } else { files.len().min(across * rows) };
+        cards.extend(files[..shown].iter().enumerate().map(|(n, file)| (*file, rect(SIDE + (n % across) as f64 * (one + GAP), at + (n / across) as f64 * (tall + GAP), one, tall))));
+        at += shown.div_ceil(across) as f64 * (tall + GAP);
+    }
     let mut x = SIDE + t.label.width(&count_of(&part.letter)) + 8.0;
     let mut button = |words: &str| {
         let w = t.label.width(words) + 16.0;
@@ -338,9 +357,9 @@ fn filed(t: &Theme, part: &Part, wide: f64, y: f64) -> Filed {
     };
     Filed {
         save: (count > 1).then(|| button(SAVE_ALL)),
-        every: (count > across * ROWS).then(|| button(every(part.every))),
-        cards: (0..shown).map(|n| rect(SIDE + (n % across) as f64 * (one + GAP), y + top + (n / across) as f64 * (CARD + GAP), one, CARD)).collect(),
-        high: top + shown.div_ceil(across) as f64 * (CARD + GAP) - GAP,
+        every: (part.every || cards.len() < count).then(|| button(every(part.every))),
+        high: at - GAP - y,
+        cards,
     }
 }
 
@@ -677,31 +696,15 @@ define_class!(
 fn people(mtm: MainThreadMarker, menu: &NSMenu, mail: u32) {
     let mut all = vec![];
     crate::with_mails(|mails| all = mails.named(mail));
-    let add = |menu: &NSMenu, (name, address): &(String, String)| {
-        let short = if name.is_empty() { address } else { name };
-        let entries = [
-            (format!("Copy {address}"), objc2::sel!(copyLink:), address.clone()),
-            (format!("New Email to {short}"), objc2::sel!(openLink:), format!("mailto:{address}")),
-            (format!("Search for {short}"), objc2::sel!(searchFor:), format!("from:{address}")),
-        ];
-        for (words, action, about) in entries {
-            // SAFETY: the methods exist in this class or on the delegate of the app, and take the sender. Any object may be kept with a menu item.
-            unsafe {
-                let item = NSMenuItem::initWithTitle_action_keyEquivalent(NSMenuItem::alloc(mtm), &NSString::from_str(&words), Some(action), &NSString::new());
-                item.setRepresentedObject(Some(&NSString::from_str(&about)));
-                menu.addItem(&item);
-            }
-        }
-    };
     let Some((sender, others)) = all.split_first() else { return };
-    add(menu, sender);
+    crowd::deeds(mtm, menu, sender);
     if !others.is_empty() {
         menu.addItem(&NSMenuItem::separatorItem(mtm));
     }
     for one in others.iter().take(30) {
         let (item, inner) = (NSMenuItem::new(mtm), NSMenu::new(mtm));
         item.setTitle(&NSString::from_str(if one.0.is_empty() { &one.1 } else { &one.0 }));
-        add(&inner, one);
+        crowd::deeds(mtm, &inner, one);
         item.setSubmenu(Some(&inner));
         menu.addItem(&item);
     }
@@ -811,6 +814,17 @@ impl Paper {
         let part = parts.iter().find(|part| part.open && !part.letter.files.is_empty())?;
         let cards: Vec<_> = press.iter().filter(|(_, press)| matches!(press, Press::File(mail, _) if *mail == part.letter.id)).map(|(area, _)| area).collect();
         cards.iter().all(|area| area.origin.y > part.top + HEAD - 10.0 && area.origin.y + area.size.height < part.text_top()).then_some(cards.len())
+    }
+
+    /// How many people of a mail stand there with their address, and whether it is known who of them was in Cc.
+    pub fn people_shown(&self) -> (usize, bool) {
+        let known = self.ivars().parts.borrow().iter().any(|part| part.wide && part.letter.crowd.known);
+        (self.ivars().press.borrow().iter().filter(|(_, press)| matches!(press, Press::Person(..))).count(), known)
+    }
+
+    /// How many cards show their photo.
+    pub fn photos_shown(&self) -> usize {
+        self.ivars().press.borrow().iter().filter(|(_, press)| matches!(press, Press::File(mail, n) if files::photo(*mail, *n).is_some())).count()
     }
 
     /// Whether a mail says that its list was left.
@@ -937,7 +951,7 @@ impl Paper {
         let newest = if talk.down { 0 } else { last };
         state.chosen.set(None);
         let parts: Vec<_> = talk.mails.into_iter().enumerate()
-            .map(|(at, letter)| Part { open: at == newest || letter.unread, letter, top: 0.0, high: 0.0, page: None, web: None, head: HEAD, warn: 0.0, card: 0.0, files: 0.0, wide: false, every: false })
+            .map(|(at, letter)| Part { open: at == newest || letter.unread, letter, top: 0.0, high: 0.0, page: None, web: None, head: HEAD, crowd: 0.0, warn: 0.0, card: 0.0, files: 0.0, wide: false, every: false })
             .collect();
         // Up to three closed ones stand under each other.
         state.folded.set(parts.iter().take_while(|part| !part.open).count() > 3);
@@ -970,7 +984,7 @@ impl Paper {
 
     /// Whether these are the mails that are on the paper already.
     pub fn has(&self, talk: &Talk) -> bool {
-        let seen = |letter: &Letter| (letter.id, letter.waits.clone(), letter.meeting.clone(), letter.missing);
+        let seen = |letter: &Letter| (letter.id, letter.waits.clone(), letter.meeting.clone(), letter.missing, letter.crowd.known);
         self.ivars().parts.borrow().iter().map(|part| &part.letter).map(seen).eq(talk.mails.iter().map(seen))
     }
 
@@ -980,7 +994,7 @@ impl Paper {
         let mut old = state.parts.take();
         let parts = talk.mails.into_iter().map(|letter| match old.iter().position(|part| part.letter.id == letter.id) {
             Some(n) => Part { letter, ..old.swap_remove(n) },
-            None => Part { open: true, letter, top: 0.0, high: 0.0, page: None, web: None, head: HEAD, warn: 0.0, card: 0.0, files: 0.0, wide: false, every: false },
+            None => Part { open: true, letter, top: 0.0, high: 0.0, page: None, web: None, head: HEAD, crowd: 0.0, warn: 0.0, card: 0.0, files: 0.0, wide: false, every: false },
         });
         let parts = parts.collect();
         state.parts.replace(parts);
@@ -1016,6 +1030,9 @@ impl Paper {
         let press = self.pressed(self.at(event)).and_then(|n| self.ivars().press.borrow().get(n).map(|(_, press)| *press));
         if let Some(Press::File(mail, n) | Press::Save(mail, n)) = press {
             return Some(files::menu(self, mail, n));
+        }
+        if let Some(Press::Person(at, n)) = press {
+            return self.ivars().parts.borrow().get(at).and_then(|part| part.letter.crowd.menu(mtm, n));
         }
         let add = |name: &str, action, about: Option<&str>| {
             // SAFETY: the methods exist in this class and take the sender.
@@ -1127,12 +1144,14 @@ impl Paper {
                     // While it goes on, and once it is done, the words are no button.
                     press.extend(corner.leave.filter(|_| part.letter.list.is_some_and(is_open)).map(|area| (area, Press::Leave(id))));
                     let room = room_for_names(t, part, wide);
-                    let long = t.note.width(&part.letter.to);
-                    part.head = HEAD;
-                    if long > room {
-                        let lines = if part.wide { Pen::lines(&t.note, &part.letter.to, room) as f64 } else { 1.0 };
-                        part.head += 20.0 * (lines - 1.0);
-                        press.push((rect(SIDE + 52.0, y + 21.0, room + 8.0, 20.0 * lines), Press::To(at)));
+                    let long = t.note.width(&part.letter.crowd.line(&t.note, room - ARROW)).min(room - ARROW);
+                    press.push((rect(SIDE + 50.0, y + 20.0, long + ARROW + 10.0, 22.0), Press::To(at)));
+                    (part.head, part.crowd) = (HEAD, 0.0);
+                    if part.wide {
+                        let placed = part.letter.crowd.placed(t, y + part.head, SIDE, wide);
+                        press.extend(placed.people.into_iter().enumerate().map(|(n, area)| (area, Press::Person(at, n))));
+                        part.crowd = placed.area.size.height + 16.0;
+                        part.head += part.crowd;
                     }
                     part.warn = 0.0;
                     if let Some(warning) = &part.letter.warning {
@@ -1155,9 +1174,10 @@ impl Paper {
                         let files = filed(t, part, wide, y + part.head);
                         press.extend(files.save.map(|area| (area, Press::SaveAll(id))));
                         press.extend(files.every.map(|area| (area, Press::Files(at))));
-                        files::sees(id, &part.letter.files[..files.cards.len().min(part.letter.files.len())]);
-                        for (n, area) in files.cards.into_iter().enumerate() {
-                            press.push((rect(area.origin.x + area.size.width - 42.0, area.origin.y + 8.0, 32.0, 32.0), Press::Save(id, n)));
+                        files::sees(id, files.cards.iter().map(|card| card.0).filter(|n| files::is_photo(&part.letter.files[*n])));
+                        for (n, area) in files.cards {
+                            // At the right, in the middle of the card or beside the name of the photo.
+                            press.push((rect(area.origin.x + area.size.width - 42.0, area.origin.y + area.size.height - 40.0, 32.0, 32.0), Press::Save(id, n)));
                             press.push((area, Press::File(id, n)));
                         }
                         part.files = files.high + 24.0;
@@ -1386,7 +1406,10 @@ impl Paper {
         let parts = self.ivars().parts.borrow();
         let mut out = String::new();
         for part in parts.iter().filter(|part| part.high > 0.0) {
-            out += &format!("{}, {}\n", part.letter.from, part.letter.time);
+            out += &format!("{} {}, {}\n", part.letter.from, part.letter.address, part.letter.time);
+            for line in part.letter.crowd.lines().iter().filter(|_| part.open) {
+                out += &format!("{line}\n");
+            }
             if !part.letter.files.is_empty() {
                 out += &format!("Attachments: {}\n", part.letter.files.join(", "));
             }
@@ -1451,12 +1474,24 @@ impl Paper {
                 self.place(false);
             }
             Press::To(at) => {
-                {
+                let unknown = {
                     let mut parts = state.parts.borrow_mut();
-                    parts[at].wide = !parts[at].wide;
-                }
+                    let part = &mut parts[at];
+                    part.wide = !part.wide;
+                    Some(part.letter.id).filter(|_| part.wide && !part.letter.crowd.known)
+                };
                 fade(self);
                 self.place(false);
+                if let Some(mail) = unknown {
+                    crate::with_mails(|mails| mails.tell_apart(mail, || reader::all().iter().for_each(|reader| reader.relabel())));
+                }
+            }
+            Press::Person(at, n) => {
+                let menu = state.parts.borrow().get(at).and_then(|part| part.letter.crowd.menu(self.mtm(), n));
+                let area = state.press.borrow().iter().find(|(_, one)| *one == press).map(|(area, _)| *area);
+                if let Some((menu, area)) = menu.zip(area) {
+                    menu.popUpMenuPositioningItem_atLocation_inView(None, NSPoint::new(area.origin.x, area.origin.y + area.size.height + 4.0), Some(self));
+                }
             }
             Press::Images(mail) => {
                 state.parts.borrow_mut().iter_mut().filter(|part| part.letter.id == mail).for_each(|part| (part.letter.outside, part.web) = (true, None));
@@ -1764,17 +1799,14 @@ impl Paper {
                 if !letter.address.is_empty() && room - name > 80.0 {
                     pen.middle(&t.note, &t.grey, &letter.address, left + name + 8.0, y + 1.0, 20.0, room - name - 8.0);
                 }
-                match place(Press::To(at)) {
-                    Some(n) => {
-                        state.touch.draw(pen, t, n, press[n].0, 4.0);
-                        if part.wide {
-                            pen.paragraph(&t.note, &t.grey, &letter.to, left, y + 21.0, 20.0, room, 100);
-                        } else {
-                            pen.text(&t.note, &t.grey, &letter.to, left, y + 21.0, 20.0, room - 16.0);
-                            pen.icon(&t.icons.below, left + room - 14.0, y + 24.0, 14.0, &t.grey);
-                        }
-                    }
-                    None => _ = pen.text(&t.note, &t.grey, &letter.to, left, y + 21.0, 20.0, room),
+                if let Some(n) = place(Press::To(at)) {
+                    state.touch.draw(pen, t, n, press[n].0, 6.0);
+                    let long = pen.text(&t.note, &t.grey, &letter.crowd.line(&t.note, room - ARROW), left, y + 21.0, 20.0, room - ARROW);
+                    pen.icon(if part.wide { &t.icons.up } else { &t.icons.below }, left + long + 5.0, y + 25.0, 12.0, &t.grey);
+                }
+                if part.wide {
+                    let placed = letter.crowd.placed(t, y + HEAD, SIDE, wide);
+                    letter.crowd.draw(pen, t, &placed, &state.touch, place(Press::Person(at, 0)).unwrap_or(usize::MAX / 2), dirty);
                 }
                 for (wanted, words) in [(Press::SaveAll(letter.id), SAVE_ALL), (Press::Files(at), every(part.every))] {
                     let Some(n) = place(wanted) else { continue };
@@ -1793,17 +1825,25 @@ impl Paper {
                     let (icon, color, kind) = of_file(&engine::line::kind(name));
                     let (stage, size) = files::stage(letter.id, file);
                     let CGPoint { x, y } = area.origin;
-                    if let Some(photo) = files::photo(letter.id, file) {
-                        pen.photo(&photo, rect(x + 9.0, y + 8.0, 32.0, 32.0), 7.0);
+                    let is_photo = files::is_photo(name);
+                    // The words stand beside the picture of the kind, or under the photo.
+                    let (from, line) = if is_photo { (x + 12.0, y + PHOTO - 42.0) } else { (x + 50.0, y + 6.0) };
+                    if is_photo {
+                        let inside = rect(x + 5.0, y + 5.0, area.size.width - 10.0, PHOTO - 52.0);
+                        pen.round(inside, 5.0, &t.field);
+                        match files::photo(letter.id, file) {
+                            Some(photo) => pen.photo(&photo, inside, 5.0),
+                            None => pen.icon(icon(&t.icons), x + area.size.width / 2.0 - 14.0, y + (PHOTO - 42.0) / 2.0 - 14.0, 28.0, &t.faint),
+                        }
                     } else {
                         pen.round(rect(x + 9.0, y + 8.0, 32.0, 32.0), 7.0, &rgb(color));
                         pen.icon(icon(&t.icons), x + 15.0, y + 14.0, 20.0, &t.on_accent);
                     }
-                    let room = area.size.width - 50.0 - 48.0;
-                    pen.middle(&t.preview, &t.text, name, x + 50.0, y + 6.0, 18.0, room);
+                    let room = area.size.width - (from - x) - 48.0;
+                    pen.middle(&t.preview, &t.text, name, from, line, 18.0, room);
                     let words = files::words(stage, size, &kind);
-                    pen.text(&t.time, if stage == Stage::Failed { &t.draft } else { &t.grey }, &words, x + 50.0, y + 25.0, 16.0, room);
-                    if matches!(stage, Stage::Here | Stage::Saved) {
+                    pen.text(&t.time, if stage == Stage::Failed { &t.draft } else { &t.grey }, &words, from, line + 19.0, 16.0, room);
+                    if !is_photo && matches!(stage, Stage::Here | Stage::Saved) {
                         // Like the mark on a file that iCloud has brought, at the corner of its picture.
                         pen.disc(rect(x + 31.0, y + 30.0, 15.0, 15.0), &t.white);
                         pen.disc(rect(x + 32.0, y + 31.0, 13.0, 13.0), &t.accent);

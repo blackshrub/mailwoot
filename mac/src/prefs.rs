@@ -639,6 +639,12 @@ impl Prefs {
             press(form, form.x, form.y - 6.0, false, "Sign In Again", move || crate::sign_in_to(&address));
             form.y += 36.0;
         }
+        if faces::is_shy(&own.address) && !crate::is_lost(&own.address) {
+            let address = own.address.clone();
+            form.say("This account came before Mailwoot could show your Google photo. Google asks you once.", WIDE - LEFT - form.x);
+            press(form, form.x, form.y - 6.0, false, "Show My Photo", move || crate::sign_in_to(&address));
+            form.y += 36.0;
+        }
         if let Some(far) = crate::still_coming() {
             form.say(&far, WIDE - LEFT - form.x);
         }
