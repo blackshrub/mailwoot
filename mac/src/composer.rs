@@ -1006,7 +1006,9 @@ impl Sheet {
                 fill(&self.fields[TO], &letter.to);
                 fill(&self.fields[CC], &letter.cc);
                 fill(&self.fields[BCC], &letter.bcc);
-                self.shown.set([true, true, !letter.bcc.is_empty()]);
+                // An empty line comes back only where a new mail has it too.
+                let lines = settings::with(|settings| settings.show_cc_and_bcc.clone());
+                self.shown.set([true, lines != "none" || !letter.cc.is_empty(), lines == "cc+bcc" || !letter.bcc.is_empty()]);
                 self.subject.setStringValue(&NSString::from_str(&letter.subject));
                 self.text.write(&rich::from_html(typed), &|_| None);
                 self.text.setEditable(false);
