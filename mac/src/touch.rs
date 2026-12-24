@@ -83,7 +83,7 @@ pub fn fade(view: &NSView) {
 }
 
 /// Whether the person asked macOS for less motion.
-fn is_still() -> bool {
+pub fn is_still() -> bool {
     // SAFETY: the method exists since macOS 10.12.
     unsafe { msg_send![&NSWorkspace::sharedWorkspace(), accessibilityDisplayShouldReduceMotion] }
 }

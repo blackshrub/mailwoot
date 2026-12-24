@@ -1,5 +1,6 @@
 //! Lays mails out on a thread of its own, so that no mail, however large or broken, holds up the window.
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 use std::time::{Duration, Instant};
@@ -7,6 +8,7 @@ use std::time::{Duration, Instant};
 use dispatch2::DispatchQueue;
 use engine::page::frame::Shade;
 use engine::page::layout::Sizes;
+use engine::page::older::older;
 use engine::page::scene::Scene;
 use engine::page::style::Color;
 use engine::page::text::{Face, Fonts};
@@ -90,9 +92,14 @@ struct Job {
     html: String,
     width: f32,
     sizes: Sizes,
+    /// Older mail under this one can be told from it, and is left out.
+    tells: bool,
+    folds: bool,
 }
 
 pub struct Pages {
+    /// The mails that the person wants to see with the older mail under them.
+    whole: RefCell<HashSet<u32>>,
     ask: Sender<Job>,
     done: Receiver<(u32, f32, Scene)>,
     /// The mails looked at last, the latest one at the end. Without their lines: those take four times as much as the rest, and go
@@ -112,8 +119,13 @@ impl Pages {
                 engine::haste(engine::Haste::Now);
                 let mut fonts = Fonts::new(Box::new(Letters::default()));
                 fonts.dots = dots;
-                for job in asked {
-                    let scene = Scene::new(&job.html, job.width, &mut fonts, &job.sizes);
+                for mut job in asked {
+                    let older = if job.tells { older(&job.html) } else { None };
+                    if let Some(at) = older.filter(|_| job.folds) {
+                        job.html.truncate(at);
+                    }
+                    let mut scene = Scene::new(&job.html, job.width, &mut fonts, &job.sizes);
+                    scene.older = older.map(|_| job.folds);
                     if answer.send((job.mail, job.width, scene)).is_err() {
                         return;
                     }
@@ -121,11 +133,19 @@ impl Pages {
                 }
             })
             .expect("macOS starts a thread");
-        Self { ask, done, kept: RefCell::default() }
+        Self { whole: RefCell::default(), ask, done, kept: RefCell::default() }
     }
 
-    pub fn ask(&self, mail: u32, html: String, width: f32, sizes: Sizes) {
-        let _ = self.ask.send(Job { mail, html, width, sizes });
+    /// `tells` is false for a mail that is about the older one under it.
+    pub fn ask(&self, mail: u32, html: String, width: f32, sizes: Sizes, tells: bool) {
+        let folds = !self.whole.borrow().contains(&mail);
+        let _ = self.ask.send(Job { mail, html, width, sizes, tells, folds });
+    }
+
+    /// From now on the mail comes with the older mail under it, or without. Its page has to be laid out again.
+    pub fn turn(&self, mail: u32, whole: bool) {
+        if whole { self.whole.borrow_mut().insert(mail) } else { self.whole.borrow_mut().remove(&mail) };
+        self.kept.borrow_mut().retain(|(one, ..)| *one != mail);
     }
 
     /// The pages that were laid out since the last time. Waits for the one of `mail` up to `wait`.

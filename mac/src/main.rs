@@ -25,6 +25,7 @@ mod measure;
 mod mails;
 mod moment;
 mod net;
+mod moving;
 mod names;
 mod notify;
 mod gallery;
@@ -191,7 +192,7 @@ impl Window {
             Folder::Flagged => nothing(|i| &i.flag, "No Flagged Mail", "Flag a mail to find it here again."),
             Folder::Pinned => nothing(|i| &i.pin, "No Pinned Mail", "A pinned mail stays at the top of its Inbox and is listed here."),
             Folder::Snoozed => nothing(|i| &i.snoozed, "No Snoozed Mail", "A snoozed mail waits here and returns to the Inbox at the time you choose."),
-            Folder::Drafts => nothing(|i| &i.drafts, "No Drafts", "A mail that you start and do not send is kept here."),
+            Folder::Drafts => nothing(|i| &i.drafts, "No Drafts", "A mail that you start stays here until you send it, and a scheduled one until it leaves."),
             Folder::Spam => nothing(|i| &i.spam, "No Spam", if gmail { "Gmail deletes mail in Spam after 30 days." } else { "Your mail service deletes mail in Spam after some time." }),
             Folder::Trash => nothing(|i| &i.trash, "Trash Is Empty", if gmail { "Gmail deletes mail in Trash after 30 days." } else { "Your mail service deletes mail in Trash after some time." }),
             Folder::Sent => nothing(|i| &i.sent, "No Sent Mail", "Mail that you send is listed here."),
@@ -1019,6 +1020,19 @@ define_class!(
             if let Some(deed) = deed::ALL.get(item.tag() as usize) {
                 deed::run(*deed, &deed::targets(item));
             }
+        }
+
+        #[unsafe(method(searchFor:))]
+        fn search_for(&self, item: &NSMenuItem) {
+            if let Some(words) = item.representedObject().and_then(|words| words.downcast::<NSString>().ok()) {
+                bring();
+                with_window(|w| w.header.search(&words.to_string()));
+            }
+        }
+
+        #[unsafe(method(muteSender:))]
+        fn mute_sender(&self, item: &NSMenuItem) {
+            item.representedObject().and_then(|address| address.downcast::<NSString>().ok()).inspect(|address| deed::mute(&address.to_string()));
         }
 
         /// One of the commands that also have keys.

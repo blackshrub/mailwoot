@@ -11,12 +11,12 @@ use engine::message::Attached;
 use engine::worker::Event;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
-use objc2::{MainThreadMarker, MainThreadOnly, class, define_class, msg_send, sel};
-use objc2_app_kit::{NSMenu, NSMenuItem, NSModalResponse, NSModalResponseOK, NSSavePanel, NSView, NSWorkspace};
+use objc2::{AnyThread, MainThreadMarker, MainThreadOnly, class, define_class, msg_send, sel};
+use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep, NSMenu, NSMenuItem, NSModalResponse, NSModalResponseOK, NSSavePanel, NSView, NSWorkspace};
 use objc2_core_foundation::{CFData, CFRetained};
 use objc2_core_graphics::CGImage;
 use objc2_image_io::CGImageSource;
-use objc2_foundation::{NSArray, NSObject, NSObjectProtocol, NSString, NSURL};
+use objc2_foundation::{NSArray, NSDictionary, NSObject, NSObjectProtocol, NSString, NSURL};
 
 use crate::{settings, toast, with_mails};
 
@@ -394,6 +394,18 @@ fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         unsafe { libc::setxattr(path.as_ptr(), c"com.apple.quarantine".as_ptr(), mark.as_ptr().cast(), mark.len(), 0, 0) };
     }
     Ok(())
+}
+
+pub fn keep_image(image: &CGImage) {
+    let picture = NSBitmapImageRep::initWithCGImage(NSBitmapImageRep::alloc(), image);
+    // SAFETY: no settings go along, so nothing in them can have a wrong type.
+    let bytes = unsafe { picture.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new()) };
+    let path = free(&downloads(), "Image.png");
+    if bytes.is_some_and(|bytes| std::fs::write(&path, bytes.to_vec()).is_ok()) {
+        toast::show("Image saved", Some(("Show in Finder", Box::new(move || reveal(std::slice::from_ref(&path))))), 6.0);
+    } else {
+        toast::warn("The image could not be saved. Look at the folder for attachments in Settings.");
+    }
 }
 
 pub fn downloads() -> PathBuf {

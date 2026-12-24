@@ -299,7 +299,22 @@ impl Reader {
 
     fn ask(&self, mail: u32, sizes: Sizes) {
         self.asked.borrow_mut().insert(mail, sizes.len());
-        crate::with_mails(|mails| self.pages.ask(mail, format!("<!doctype html>{BASE}{}", mails.body(mail)), self.room.get(), sizes));
+        crate::with_mails(|mails| {
+            let handed = mails.brief(mail).is_some_and(|(_, subject, _)| ["fw:", "fwd:"].iter().any(|start| subject.trim_start().get(..start.len()).is_some_and(|had| had.eq_ignore_ascii_case(start))));
+            self.pages.ask(mail, format!("<!doctype html>{BASE}{}", mails.body(mail)), self.room.get(), sizes, !handed);
+        });
+    }
+
+    /// Shows the older mail under a mail, or leaves it out again.
+    pub fn turn_older(&self, mail: u32) {
+        let Some((page, folded)) = self.paper.page(mail).and_then(|page| Some((page.clone(), page.scene.older?))) else { return };
+        self.pages.turn(mail, folded);
+        self.ask(mail, self.pictures.sizes(mail, &page.scene.pictures));
+        if self.collect(Some((mail, PATIENCE))) {
+            fade(&self.paper);
+        }
+        self.paper.place(false);
+        self.settle();
     }
 
     /// Lays a mail out that nobody has asked for yet. Its pictures stay away until then, because fetching them tells the sender.
@@ -368,6 +383,7 @@ impl Reader {
             self.paper.place(false);
         }
         fade(&self.paper);
+        self.paper.play();
     }
 
     /// The pane has another width.
@@ -490,6 +506,10 @@ impl Reader {
             finder
         }).clone();
         self.paper.open_all();
+        // What the later mails quote stands in the ones before them. Only what the first one quotes is nowhere else.
+        if let Some((first, _)) = self.paper.opened().last() {
+            self.pages.turn(*first, true);
+        }
         self.fill();
         finder.focus();
         finder.says(self.paper.seek(&finder.typed()));
@@ -544,6 +564,7 @@ impl Reader {
         }
         self.pages.rest();
         self.pictures.rest();
+        self.paper.play();
     }
 
     /// For trials: so far down the mail, and up again from its end.

@@ -106,7 +106,7 @@ icons! {
     inline "inline-image" "photo"  reply_all "reply-all" "arrowshape.turn.up.left.2"  folder "folder" "folder"
     label "label" "tag"  print "print" "printer"  download "download" "square.and.arrow.down"
     block "block" "hand.raised"  check "check-alone" "checkmark"  leave "block" "bell.slash"
-    plus "add" "plus"  square "square" "square"  up "arrow-dropup" "chevron.up"  back "arrow-back" "chevron.backward"
+    plus "add" "plus"  square "square" "square"  up "arrow-dropup" "chevron.up"  back "arrow-back" "chevron.backward"  eye "eye-off" "eye.slash"
     important "important" ""  general "preference-general" "gearshape"  notifications "preference-notifications" "bell.badge"
     labels "preference-labels" "tag"  accounts "preference-accounts" "at"  appearance "preference-appearance" "paintbrush"
     actions "preference-customizeactions" "slider.horizontal.3"  shortcuts "preference-shortcuts" "keyboard"  signatures "preference-signatures" "signature"

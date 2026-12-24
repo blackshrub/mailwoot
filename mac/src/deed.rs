@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 use engine::changes::Action;
-use engine::compose::is_address;
+use engine::compose::{bare, is_address};
 use engine::index::{FLAGGED, INBOX, PINNED, SPAM, TRASH, UNREAD, WAITS};
 use engine::invite::Said;
 use engine::leave::Stage;
@@ -261,7 +261,59 @@ pub fn menu(mtm: MainThreadMarker, mails: &[u32], reader: bool) -> Retained<NSMe
         picture(&item, deed.symbol(any));
         menu.addItem(&item);
     }
+    if let [mail] = mails[..] {
+        about_sender(mtm, &menu, mail, reader);
+    }
     menu
+}
+
+/// What the menu of one conversation offers about whoever wrote it and what it is about.
+fn about_sender(mtm: MainThreadMarker, menu: &NSMenu, mail: u32, reader: bool) {
+    let (mut from, mut subject, mut mine) = (None, String::new(), false);
+    with_mails(|mails| {
+        from = mails.sender(mail).filter(|(_, address)| is_address(address));
+        subject = mails.brief(mail).map(|brief| brief.1).unwrap_or_default();
+        mine = mails.is_mine(mail);
+    });
+    let mut entries = vec![];
+    if let Some((_, address)) = from {
+        if !mine {
+            let muted = settings::with(|settings| settings.muted.contains(&address.to_lowercase()));
+            let words = if muted { "Unmute Notifications from Sender" } else { "Mute Notifications from Sender" };
+            entries.push((words.to_string(), sel!(muteSender:), address.clone()));
+        }
+        if !reader {
+            entries.push((format!("Search for {address}"), sel!(searchFor:), format!("from:{address}")));
+        }
+    }
+    let subject = bare(&subject).to_string();
+    if !reader && !subject.is_empty() {
+        let short: String = subject.chars().take(35).collect();
+        let words = if short.len() < subject.len() { format!("Search for \u{201c}{}\u{2026}\u{201d}", short.trim_end()) } else { format!("Search for \u{201c}{short}\u{201d}") };
+        entries.push((words, sel!(searchFor:), format!("subject:\"{}\"", subject.replace('"', " "))));
+    }
+    if !entries.is_empty() {
+        menu.addItem(&NSMenuItem::separatorItem(mtm));
+    }
+    for (words, action, about) in entries {
+        let item = NSMenuItem::new(mtm);
+        item.setTitle(&NSString::from_str(&words));
+        // SAFETY: the delegate of the app has both methods, and any object may be kept with a menu item.
+        unsafe {
+            item.setAction(Some(action));
+            item.setRepresentedObject(Some(&NSString::from_str(&about)));
+        }
+        menu.addItem(&item);
+    }
+}
+
+/// Mail of this sender tells of itself or not. It comes into the Inbox as before.
+pub fn mute(address: &str) {
+    let address = address.to_lowercase();
+    let muted = settings::with(|settings| settings.muted.contains(&address));
+    settings::change(|settings| if muted { settings.muted.retain(|one| *one != address) } else { settings.muted.push(address.clone()) });
+    let said = if muted { format!("New mail from {address} shows notifications again") } else { format!("No more notifications for mail from {address}") };
+    toast::show(&said, Some(("Undo", Box::new(move || mute(&address)))), 6.0);
 }
 
 fn many(count: usize) -> String {

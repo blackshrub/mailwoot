@@ -20,6 +20,7 @@ use crate::deed::Deed;
 use crate::keys::{self, What};
 use crate::prefs::{self, Tab};
 use crate::mails::{Place, START};
+use crate::paper::Press;
 use crate::{measure, reader, settings, with_window};
 
 enum Good {
@@ -113,6 +114,19 @@ fn code() -> Option<NSPoint> {
     let mut at = None;
     reader::with_front(|reader| at = reader.paper.spot(|press| matches!(press, crate::paper::Press::Code(_))));
     at
+}
+
+/// Where a button of the open mail stands.
+fn spot(is: fn(&Press) -> bool) -> Option<NSPoint> {
+    let mut at = None;
+    reader::with_front(|reader| at = reader.paper.spot(is));
+    at
+}
+
+fn folds() -> (Option<bool>, usize) {
+    let mut folds = (None, 0);
+    reader::with_front(|reader| folds = reader.paper.folds());
+    folds
 }
 
 /// Clicks on a row as soon as the list is as it has to be for that.
@@ -352,7 +366,7 @@ fn logos() {
     crate::faced(&|_| true);
 }
 
-const STEPS: [Step; 137] = [
+const STEPS: [Step; 144] = [
     ("start", || (), Here(|| { let mut any = false; with_window(|w| any = w.list.len() > 10); any }), Main),
     ("logos beside those who have one", logos, Here(|| crate::faces::face("harbor.goods@post.example", true).is_some() && crate::faces::face("harbor.goods@post.example", false).is_none()), Main),
     ("each row says how its mail begins", || (), Here(|| { let mut all = false; with_window(|w| { let rows = w.list.beginnings(); all = rows.len() > 3 && rows.iter().all(|row| !row.is_empty()); }); all }), Main),
@@ -410,6 +424,13 @@ const STEPS: [Step; 137] = [
     ("two mails with a logo", || { with_window(|w| w.header.search("delivery note ready")); std::thread::spawn(|| [2, 1].into_iter().for_each(|row| { std::thread::sleep(Duration::from_millis(500)); there(move || click(row, Held::empty())); })); }, Here(|| { let mut open = false; reader::with_front(|reader| open = reader.paper.title().starts_with("Delivery note 2")); open }), Nothing),
     // The logo of the mail before it has to be seen first.
     ("the logo of somebody else", || _ = std::thread::spawn(|| { std::thread::sleep(Duration::from_millis(800)); there(|| click(0, Held::empty())); }), Here(|| { let mut warns = false; reader::with_front(|reader| warns = reader.paper.warns()); warns }), Main),
+    ("the older mail is left out", || first_of("front door"), Here(|| folds() == (Some(true), 1)), Main),
+    ("the older mail is there", || tap_all(spot(|press| matches!(press, Press::Older(_)))), Here(|| folds().0 == Some(false)), Main),
+    ("the older mail is left out again", || tap_all(spot(|press| matches!(press, Press::Older(_)))), Here(|| folds().0 == Some(true)), Nothing),
+    ("what the crossed-out eye means", || tap_all(spot(|press| matches!(press, Press::Counted(_)))), Here(|| spot(|press| matches!(press, Press::Counted(_))).is_some()), Main),
+    ("no notifications from a sender", || crate::deed::mute("olaf@painters.example"), Here(|| settings::with(|settings| settings.muted == ["olaf@painters.example"])), Main),
+    ("the muted senders", || prefs::open(Tab::Notifications, None), Here(|| other()), Front),
+    ("notifications from them again", || { shut(); crate::deed::mute("olaf@painters.example"); }, Here(|| settings::with(|settings| settings.muted.is_empty())), Nothing),
     ("a mail with a code", || { with_window(|w| w.header.search("harbor bank")); std::thread::spawn(|| { std::thread::sleep(Duration::from_millis(400)); there(|| click(0, Held::empty())); }); }, Here(|| code().is_some()), Main),
     ("copy the code", || tap_all(code()), Here(|| copied() == "482913"), Main),
     ("files over the text", || first_of("winter menu"), Here(|| (1..14).contains(&files()) && more_files().is_some()), Main),

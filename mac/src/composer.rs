@@ -901,7 +901,7 @@ impl Sheet {
                 self.written.set(true);
                 self.tell_remind();
                 if let Some(when) = self.later.get() {
-                    self.window.setTitle(&NSString::from_str(&format!("Leaves {}", when::in_mail((when / 1000) as u32, when::now()))));
+                    self.window.setTitle(&NSString::from_str(&format!("Sends {}", when::in_mail((when / 1000) as u32, when::now()))));
                 }
                 self.window.makeFirstResponder(Some(&self.text));
             }
@@ -1456,15 +1456,19 @@ impl Sheet {
         self.window.orderOut(None);
         let marker = self.marker.borrow().clone();
         let undo = marker.clone();
-        let now = if crate::is_offline() { "Leaves as soon as this Mac is online" } else { "Sending message\u{2026}" };
-        let text = after.map_or(now.into(), |when| format!("Leaves {}", when::in_mail((when / 1000) as u32, when::now())));
+        let now = if crate::is_offline() { "Sends as soon as this Mac is online" } else { "Sending message\u{2026}" };
+        let text = after.map_or(now.into(), |when| format!("Sends {}", when::in_mail((when / 1000) as u32, when::now())));
         let shown = if after.is_some() { 6 } else { wait };
         if shown > 0 {
             crate::toast::until(&text, ("Undo", Box::new(move || take_back(&undo))), shown as f64);
         }
         if after.is_some() {
             // It is among the drafts until it leaves, so this window is no longer needed once it cannot be taken back here.
-            later(Duration::from_secs(7), move || if let Some(sheet) = find(&marker).filter(|sheet| sheet.away.get()) { sheet.forget() });
+            later(Duration::from_secs(7), move || if let Some(sheet) = find(&marker).filter(|sheet| sheet.away.get()) {
+                sheet.forget();
+                // Its row among the drafts says when it goes out.
+                crate::settle();
+            });
         }
     }
 

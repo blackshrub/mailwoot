@@ -29,6 +29,8 @@ pub struct Line {
     pub pinned: bool,
     /// Somebody started an answer.
     pub draft: bool,
+    /// When it goes out by itself, if the person scheduled it. Told by whoever knows the outbox.
+    pub leaves: Option<u32>,
     /// What any mail of the conversation has.
     pub flags: u16,
     /// Gmail thinks that it matters to the person. Told by whoever knows the labels.
@@ -78,6 +80,7 @@ pub fn line(row: Row, mails: &[(Mail, Head)], mine: &[Account]) -> Line {
         flagged: row.flags & FLAGGED != 0,
         pinned: row.flags & PINNED != 0,
         draft: row.flags & DRAFT != 0,
+        leaves: None,
         flags: row.flags,
         important: false,
     }

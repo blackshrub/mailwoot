@@ -7,6 +7,7 @@ pub mod html;
 pub mod layout;
 mod names;
 pub mod night;
+pub mod older;
 pub mod scene;
 pub mod style;
 pub mod text;
@@ -340,6 +341,10 @@ mod tests {
         // One that only counts who opens the mail is not even asked for.
         let hidden = scene("<img src=x width=1 height=1><img src=y style='display:none'><img src=z>", &[]);
         assert_eq!(hidden.pictures, ["z"]);
+        // The person hears about one that would come from the internet, and a line between two parts of a mail is none.
+        let counts = |html: &str| !scene(html, &[]).counted.is_empty();
+        assert!(counts("<img src='https://a.example/o?1' width=1 height=1>") && counts("<p>a</p><img src=https://a.example/o width=1>"));
+        assert!(!counts("<img src='https://a.example/line.png' width=600 height=1>") && !counts("<img src=cid:1 width=1 height=1><img src=https://a.example/b width=20>"));
     }
 
     #[test]

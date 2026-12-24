@@ -566,6 +566,20 @@ impl Prefs {
         form.add(&open);
         form.x = LEFT;
         form.y = end.max(top + 340.0);
+        form.head("Muted Senders");
+        form.say("Their mail comes into your Inbox without a notification. To add somebody, open the menu of a message with the right mouse button and choose Mute Notifications from Sender.", 640.0);
+        if now.muted.is_empty() {
+            return nothing(form, "You have not muted anyone.");
+        }
+        for address in now.muted.clone() {
+            form.row();
+            form.before(&address);
+            press(form, WIDE - LEFT, form.y - 3.0, true, "Unmute", move || {
+                set(|settings| settings.muted.retain(|one| *one != address));
+                again();
+            });
+            form.y += STEP;
+        }
     }
 
     fn labels(&self, form: &mut Form, now: &Settings) {

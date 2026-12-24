@@ -90,6 +90,17 @@ pub fn prefixed(subject: &str, prefix: &str) -> String {
     if start.eq_ignore_ascii_case(prefix) { subject.into() } else { format!("{prefix} {subject}") }
 }
 
+/// The subject without `Re:`, `Fwd:` and the like in front.
+pub fn bare(subject: &str) -> &str {
+    let mut rest = subject.trim();
+    while let Some((start, after)) = rest.split_once(':')
+        && ["re", "fw", "fwd"].iter().any(|one| start.eq_ignore_ascii_case(one))
+    {
+        rest = after.trim_start();
+    }
+    rest
+}
+
 /// Whether something that stands for one person can be written to.
 pub fn is_address(text: &str) -> bool {
     let all = addresses(text);
@@ -407,6 +418,7 @@ mod tests {
         let list = Origin { reply_to: "group@mail.example".into(), ..mail };
         assert_eq!(list.answer(&mine, false), ("group@mail.example".into(), String::new()));
         assert!(list.answer(&mine, true).1.ends_with("r@mail.example"));
+        assert_eq!((bare(" Re: FW: Plan: B "), bare("Report: a"), bare("Re:")), ("Plan: B", "Report: a", ""));
         assert_eq!((prefixed("re: a", "Re:"), prefixed("a", "Fwd:")), ("re: a".into(), "Fwd: a".into()));
     }
 

@@ -395,6 +395,31 @@ pub fn link(page: &Page, x: f64, y: f64) -> Option<&str> {
     Some(&page.scene.addresses[*at as usize])
 }
 
+/// The pictures that nothing cuts off or rounds: their number among all items, which picture it is, and where.
+pub fn free(page: &Page) -> Vec<(usize, usize, CGRect)> {
+    let (mut cuts, mut free) = (0, vec![]);
+    for (n, item) in page.scene.items.iter().enumerate() {
+        match item.what {
+            What::Cut => cuts += 1,
+            What::Uncut => cuts -= 1,
+            What::Picture(at) if cuts == 0 && item.round == SQUARE => {
+                free.push((n, at as usize, rect(item.area.x.into(), item.area.y.into(), item.area.w.into(), item.area.h.into())));
+            }
+            _ => {}
+        }
+    }
+    free
+}
+
+/// Which picture of the mail is at this place.
+pub fn picture(page: &Page, x: f64, y: f64) -> Option<usize> {
+    let (x, y) = (x as f32, y as f32);
+    page.scene.items.iter().rev().find_map(|item| match item.what {
+        What::Picture(at) if (item.area.x..item.area.x + item.area.w).contains(&x) && (item.area.y..item.area.y + item.area.h).contains(&y) => Some(at as usize),
+        _ => None,
+    })
+}
+
 /// The words of the link at this place, as far as they stand in one line.
 pub fn said(page: &Page, x: f64, y: f64) -> Option<String> {
     let (x, y) = (x as f32, y as f32);

@@ -87,6 +87,7 @@ fn read(mail: &[u8]) -> usize {
     }
     let html = if html.is_empty() { text.into_owned() } else { html };
     size += engine::page::tame(&html).len();
+    size += engine::page::older::older(&html).map_or(0, |at| html[..at].len());
     for width in [320.0, 700.0] {
         let scene = Scene::new(&html, width, &mut Fonts::new(Box::new(Plain)), &Sizes::default());
         assert!((0.0..=MOST).contains(&scene.height), "a page {} high", scene.height);

@@ -7,11 +7,11 @@ use engine::guard;
 use engine::changes::Action;
 use engine::invite::Said;
 use objc2::rc::Retained;
-use objc2::runtime::AnyObject;
-use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
-use objc2_app_kit::{NSAutoresizingMaskOptions, NSCursor, NSEvent, NSMenu, NSMenuItem, NSPasteboard, NSPasteboardTypeString, NSScrollElasticity, NSScrollView, NSScrollerStyle, NSView, NSWorkspace, NSViewBoundsDidChangeNotification};
+use objc2::runtime::{AnyObject, ProtocolObject};
+use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
+use objc2_app_kit::{NSAutoresizingMaskOptions, NSCursor, NSEvent, NSImage, NSImageView, NSMenu, NSMenuItem, NSPasteboard, NSPasteboardTypeString, NSScrollElasticity, NSScrollView, NSScrollerStyle, NSView, NSWorkspace, NSViewBoundsDidChangeNotification};
 use objc2_core_foundation::{CGPoint, CGRect};
-use objc2_foundation::{NSPoint, NSRect, NSSize, NSString, NSURL, NSNotification, NSNotificationCenter};
+use objc2_foundation::{NSArray, NSAttributedString, NSPoint, NSRect, NSSize, NSString, NSURL, NSNotification, NSNotificationCenter};
 
 use crate::composer::{self, Start};
 use crate::deed::{self, Deed};
@@ -19,12 +19,13 @@ use crate::draw::{Color, Font, Pen, Theme, rect, rgb, themed};
 use crate::faces;
 use crate::files::{self, Stage, Want};
 use crate::icons::of_file;
+use crate::moving;
 use crate::mails::{INBOX_TAG, Leaving, Letter, Meeting, Missing, Tags, Talk, Warning};
 use crate::pages::Page;
 use crate::reader;
 use crate::scenes::{self, Spot};
 use crate::tiles::{self, Painter};
-use crate::touch::{Touch, fade};
+use crate::touch::{Touch, fade, is_still};
 use crate::web::Web;
 
 /// What a mail without any rules of its own looks like.
@@ -75,6 +76,10 @@ pub enum Press {
     Code(u32),
     /// Waits for no answer any more.
     Unremind(u32),
+    /// Shows the older mail under this one, or leaves it out again.
+    Older(u32),
+    /// Says what the crossed-out eye means.
+    Counted(u32),
     Leave(u32),
     Block(u32),
     /// The sender of this mail is who they say they are.
@@ -150,6 +155,7 @@ fn hint(press: Press) -> Option<String> {
         Press::Reply(_) => "Reply to the sender only",
         Press::ReplyAll(_) => "Reply to everybody in this mail",
         Press::Menu(_) => "More",
+        Press::Counted(_) => "A hidden tracking picture was not loaded",
         Press::File(mail, n) => match files::stage(mail, n).0 {
             Stage::Coming(_) => "Downloading",
             Stage::Failed => "Try again",
@@ -176,6 +182,19 @@ struct Corner {
     reply: CGRect,
     /// Only where it would go to more people.
     reply_all: Option<CGRect>,
+    /// Where a picture was left out that tells the sender when the mail is opened.
+    eye: Option<CGRect>,
+}
+
+impl Corner {
+    /// Where the first of its buttons begins.
+    fn left(&self) -> f64 {
+        self.eye.unwrap_or(self.reply).origin.x
+    }
+}
+
+fn older(folded: bool) -> &'static str {
+    if folded { "Show Quoted Text" } else { "Hide Quoted Text" }
 }
 
 fn copy(code: &str) -> String {
@@ -219,7 +238,8 @@ fn corner(t: &Theme, part: &Part, wide: f64, y: f64) -> Corner {
     };
     let last = rect(x - 44.0, y + 1.0, 28.0, 28.0);
     let (reply, reply_all) = if part.letter.several { (rect(x - 80.0, y + 1.0, 28.0, 28.0), Some(last)) } else { (last, None) };
-    Corner { more, code, waits, images, block, leave, reply, reply_all }
+    let eye = part.page.as_ref().is_some_and(|page| !page.scene.counted.is_empty()).then(|| rect(reply.origin.x - 36.0, y + 1.0, 28.0, 28.0));
+    Corner { more, code, waits, images, block, leave, reply, reply_all, eye }
 }
 
 /// The warning about a sender: its ground, its buttons, and the room for the text.
@@ -282,7 +302,7 @@ const CHECK: f64 = 18.0;
 /// How much room the names of a mail have beside its time.
 fn room_for_names(t: &Theme, part: &Part, wide: f64) -> f64 {
     let clip = if part.letter.files.is_empty() { 0.0 } else { CLIP };
-    (corner(t, part, wide, 0.0).reply.origin.x - clip - 16.0 - t.note.width(&part.letter.time) - 16.0 - SIDE - 56.0).max(40.0)
+    (corner(t, part, wide, 0.0).left() - clip - 16.0 - t.note.width(&part.letter.time) - 16.0 - SIDE - 56.0).max(40.0)
 }
 
 /// The files of a mail, which stand over its text: the words and buttons above several of them, and the cards that are shown.
@@ -352,6 +372,10 @@ pub struct State {
     /// Where the button went down, and whether the hand has clearly moved since.
     from: Cell<NSPoint>,
     moved: Cell<bool>,
+    /// The pictures that move, by their mail and their number in it.
+    moving: RefCell<Vec<(u32, usize, Retained<NSImageView>)>>,
+    /// Where in the window the menu was opened.
+    asked: Cell<NSPoint>,
     web: OnceCell<Retained<Web>>,
     /// The mail whose first picture on the screen has not been told yet.
     fresh: Cell<Option<u32>>,
@@ -420,6 +444,7 @@ define_class!(
         #[unsafe(method(scrolled:))]
         fn scrolled(&self, _note: &NSNotification) {
             self.cover(AHEAD, false);
+            self.play();
         }
 
         /// AppKit would have several windows ahead ready and keep all of it. Half a window on each side is enough, because a page is drawn in a
@@ -551,6 +576,36 @@ define_class!(
             }
         }
 
+        #[unsafe(method(copyImage:))]
+        fn copy_image(&self, item: &NSMenuItem) {
+            with_picture(item, |image, size| {
+                let image = NSImage::initWithCGImage_size(NSImage::alloc(), image, size);
+                let board = NSPasteboard::generalPasteboard();
+                board.clearContents();
+                board.writeObjects(&NSArray::from_retained_slice(&[ProtocolObject::from_retained(image)]));
+            });
+        }
+
+        #[unsafe(method(saveImage:))]
+        fn save_image(&self, item: &NSMenuItem) {
+            with_picture(item, |image, _| files::keep_image(image));
+        }
+
+        /// The dictionary of macOS shows what the word means, right at the word.
+        #[unsafe(method(lookUp:))]
+        fn look_words_up(&self, item: &NSMenuItem) {
+            let Some(words) = item.representedObject().and_then(|words| words.downcast::<NSString>().ok()) else { return };
+            let at = self.convertPoint_fromView(self.ivars().asked.get(), None);
+            self.showDefinitionForAttributedString_atPoint(Some(&NSAttributedString::from_nsstring(&words)), at);
+        }
+
+        #[unsafe(method(searchWeb:))]
+        fn search_web(&self, item: &NSMenuItem) {
+            let Some(words) = item.representedObject().and_then(|words| words.downcast::<NSString>().ok()) else { return };
+            let words: String = words.to_string().bytes().map(|byte| if byte.is_ascii_alphanumeric() { char::from(byte).to_string() } else { format!("%{byte:02X}") }).collect();
+            open_page(&format!("https://www.google.com/search?q={words}"));
+        }
+
         #[unsafe(method(copyLink:))]
         fn copy_link(&self, item: &NSMenuItem) {
             if let Some(address) = item.representedObject().and_then(|address| address.downcast::<NSString>().ok()) {
@@ -617,6 +672,46 @@ define_class!(
         }
     }
 );
+
+/// What can be done with each person in the head of a mail, the sender first.
+fn people(mtm: MainThreadMarker, menu: &NSMenu, mail: u32) {
+    let mut all = vec![];
+    crate::with_mails(|mails| all = mails.named(mail));
+    let add = |menu: &NSMenu, (name, address): &(String, String)| {
+        let short = if name.is_empty() { address } else { name };
+        let entries = [
+            (format!("Copy {address}"), objc2::sel!(copyLink:), address.clone()),
+            (format!("New Email to {short}"), objc2::sel!(openLink:), format!("mailto:{address}")),
+            (format!("Search for {short}"), objc2::sel!(searchFor:), format!("from:{address}")),
+        ];
+        for (words, action, about) in entries {
+            // SAFETY: the methods exist in this class or on the delegate of the app, and take the sender. Any object may be kept with a menu item.
+            unsafe {
+                let item = NSMenuItem::initWithTitle_action_keyEquivalent(NSMenuItem::alloc(mtm), &NSString::from_str(&words), Some(action), &NSString::new());
+                item.setRepresentedObject(Some(&NSString::from_str(&about)));
+                menu.addItem(&item);
+            }
+        }
+    };
+    let Some((sender, others)) = all.split_first() else { return };
+    add(menu, sender);
+    if !others.is_empty() {
+        menu.addItem(&NSMenuItem::separatorItem(mtm));
+    }
+    for one in others.iter().take(30) {
+        let (item, inner) = (NSMenuItem::new(mtm), NSMenu::new(mtm));
+        item.setTitle(&NSString::from_str(if one.0.is_empty() { &one.1 } else { &one.0 }));
+        add(&inner, one);
+        item.setSubmenu(Some(&inner));
+        menu.addItem(&item);
+    }
+}
+
+/// Hands over the picture that a menu item is about.
+fn with_picture(item: &NSMenuItem, f: impl FnOnce(&objc2_core_graphics::CGImage, NSSize)) {
+    let Some(name) = item.representedObject().and_then(|name| name.downcast::<NSString>().ok()) else { return };
+    crate::with_window(|w| _ = w.reader.pictures.with(&name.to_string(), |one| f(&one.image, NSSize::new(one.size.0.into(), one.size.1.into()))));
+}
 
 fn open(address: &str) {
     let address = &*guard::whole(&guard::clean(address));
@@ -751,6 +846,41 @@ impl Paper {
     }
 
     /// Has the part on the screen ready, with `more` windows of it above and below.
+    /// For the tour: whether the older mail under the open one is left out, and how many pictures move.
+    pub fn folds(&self) -> (Option<bool>, usize) {
+        let folded = self.ivars().parts.borrow().iter().filter(|part| part.open).find_map(|part| part.page.as_ref()?.scene.older);
+        (folded, self.ivars().moving.borrow().len())
+    }
+
+    /// Plays the pictures that move and are on the screen, and no others.
+    pub fn play(&self) {
+        let state = self.ivars();
+        let seen = self.visibleRect();
+        let (mut before, mut now) = (state.moving.take(), vec![]);
+        if !is_still() {
+            crate::with_window(|w| for part in state.parts.borrow().iter().filter(|part| part.open && part.high > 0.0) {
+                let Some(page) = part.page.as_ref().filter(|page| !page.scene.unsure) else { continue };
+                for (n, at, area) in scenes::free(page) {
+                    let area = rect(SIDE + area.origin.x, part.text_top() + area.origin.y, area.size.width, area.size.height);
+                    if area.origin.y > seen.origin.y + seen.size.height || area.origin.y + area.size.height < seen.origin.y {
+                        continue;
+                    }
+                    let had = before.iter().position(|(mail, one, _)| (*mail, *one) == (part.letter.id, n)).map(|had| before.swap_remove(had).2);
+                    let view = w.reader.pictures.with(&page.pictures(part.letter.id)[at], |picture| {
+                        let moves = picture.moves.as_ref()?;
+                        had.or_else(|| moving::view(self.mtm(), moves).inspect(|view| self.addSubview(view)))
+                    }).flatten();
+                    if let Some(view) = view {
+                        view.setFrame(area);
+                        now.push((part.letter.id, n, view));
+                    }
+                }
+            });
+        }
+        before.iter().for_each(|(.., view)| view.removeFromSuperview());
+        state.moving.replace(now);
+    }
+
     fn cover(&self, more: f64, again: bool) -> NSRect {
         let seen = self.visibleRect();
         let more = seen.size.height * more;
@@ -896,11 +1026,38 @@ impl Paper {
             }
             menu.addItem(&item);
         };
-        if let Some(address) = self.link(self.at(event)) {
-            add("Open Link", objc2::sel!(openLink:), Some(&address));
-            add("Copy Link", objc2::sel!(copyLink:), Some(&address));
+        let at = self.at(event);
+        if let Some(mail) = self.head_at(at) {
+            people(mtm, &menu, mail);
+            return Some(menu);
         }
-        if self.ivars().chosen.get().is_some_and(|(_, from, till)| from != till) {
+        let link = self.link(at);
+        if let Some(address) = &link {
+            add("Open Link", objc2::sel!(openLink:), Some(address));
+            add("Copy Link", objc2::sel!(copyLink:), Some(address));
+        }
+        if let Some(name) = self.picture(at) {
+            add("Copy Image", objc2::sel!(copyImage:), Some(&name));
+            add("Save Image to Downloads", objc2::sel!(saveImage:), Some(&name));
+        }
+        let is_chosen = || self.ivars().chosen.get().is_some_and(|(_, from, till)| from != till);
+        if !is_chosen() && link.is_none()
+            && let Some((part, spot, true)) = self.text(at)
+            && let Some((_, page, ..)) = self.under(at)
+        {
+            // As everywhere on the Mac, the word under the pointer is meant.
+            let (from, till) = scenes::around(&page, spot, false);
+            self.ivars().chosen.set(Some((part, from, till)));
+            self.setNeedsDisplay(true);
+        }
+        if is_chosen() {
+            let words = self.chosen_text().unwrap_or_default();
+            let words = words.trim();
+            if !words.is_empty() && words.chars().count() <= 60 && !words.contains('\n') {
+                self.ivars().asked.set(event.locationInWindow());
+                add(&format!("Look Up \u{201c}{words}\u{201d}"), objc2::sel!(lookUp:), Some(words));
+                add("Search with Google", objc2::sel!(searchWeb:), Some(words));
+            }
             add("Copy", objc2::sel!(copy:), None);
         }
         add("Select All", objc2::sel!(selectAll:), None);
@@ -961,6 +1118,7 @@ impl Paper {
                     let corner = corner(t, part, wide, y);
                     press.push((corner.reply, Press::Reply(id)));
                     press.extend(corner.reply_all.map(|area| (area, Press::ReplyAll(id))));
+                    press.extend(corner.eye.map(|area| (area, Press::Counted(id))));
                     press.push((corner.more, Press::Menu(id)));
                     press.extend(corner.code.map(|area| (area, Press::Code(id))));
                     press.extend(corner.waits.map(|area| (area, Press::Unremind(id))));
@@ -1017,6 +1175,11 @@ impl Paper {
                     high
                 }));
                 part.high = part.head + text;
+                if let Some(folded) = part.page.as_ref().and_then(|page| page.scene.older) {
+                    let room = themed(|t| t.label.width(older(folded)) + 26.0);
+                    press.push((rect(SIDE, y + part.high + 10.0, room, 28.0), Press::Older(id)));
+                    part.high += 38.0;
+                }
                 y += part.high + 30.0;
             }
             state.foot.set(press.len());
@@ -1047,6 +1210,7 @@ impl Paper {
             self.scrollPoint(NSPoint::new(0.0, to.max(0.0)));
         }
         self.fit_web();
+        self.play();
         self.setNeedsDisplay(true);
     }
 
@@ -1077,15 +1241,22 @@ impl Paper {
         let state = self.ivars();
         let found = self.in_web().map(|at| {
             let part = &state.parts.borrow()[at];
-            (part.letter.id, part.letter.outside, part.text_top(), part.web)
+            (part.letter.id, part.letter.outside, part.text_top(), part.web, part.page.clone())
         });
-        let Some((mail, outside, top, high)) = found else { return };
+        let Some((mail, outside, top, high, page)) = found else { return };
         let frame = rect(SIDE, top, f64::from(self.room()), high.unwrap_or(GUESS));
         let web = state.web.get_or_init(|| Web::new(self.mtm(), self, frame));
         web.setFrame(frame);
         if high.is_none() {
             let mut body = String::new();
             crate::with_mails(|mails| body = mails.body(mail));
+            if page.as_ref().is_some_and(|page| page.scene.older == Some(true)) && let Some(at) = engine::page::older::older(&body) {
+                body.truncate(at);
+            }
+            // Pictures that only tell the sender when a mail is opened lose their address.
+            for address in page.iter().flat_map(|page| &page.scene.counted).filter(|address| address.len() > 8) {
+                body = body.replace(address.as_str(), "");
+            }
             web.show(mail, &body, outside);
             // Shown once its height is known.
             state.parts.borrow_mut().iter_mut().filter(|part| part.letter.id == mail).for_each(|part| part.web = Some(GUESS));
@@ -1141,6 +1312,19 @@ impl Paper {
     fn said(&self, at: NSPoint) -> Option<String> {
         let (_, page, x, y) = self.under(at)?;
         scenes::said(&page, x, y)
+    }
+
+    /// The open mail whose head is at this place, with the names in it.
+    fn head_at(&self, at: NSPoint) -> Option<u32> {
+        let parts = self.ivars().parts.borrow();
+        parts.iter().find(|part| part.open && (part.top - 8.0..part.top + HEAD.min(part.head) - 8.0).contains(&at.y)).map(|part| part.letter.id)
+    }
+
+    /// The picture at this place, by its name in the store.
+    fn picture(&self, at: NSPoint) -> Option<String> {
+        let (part, page, x, y) = self.under(at)?;
+        let mail = self.ivars().parts.borrow().get(part)?.letter.id;
+        scenes::picture(&page, x, y).and_then(|n| page.pictures(mail).get(n).cloned())
     }
 
     /// Whether this mail is open here.
@@ -1285,6 +1469,11 @@ impl Paper {
                 code.iter().for_each(|code| copy_code(code));
             }
             Press::Answer(mail, said) => deed::answer(mail, said),
+            Press::Older(mail) => {
+                state.parts.borrow_mut().iter_mut().filter(|part| part.letter.id == mail).for_each(|part| part.web = None);
+                reader::of(self, |reader| reader.turn_older(mail));
+            }
+            Press::Counted(_) => crate::toast::show("Mailwoot did not load a hidden picture in this message. Senders use them to see when you open their mail.", None, 8.0),
             Press::Unremind(mail) => deed::act(&[mail], engine::changes::Action::Unremind),
             Press::Leave(mail) => deed::run(Deed::Leave, &[mail]),
             Press::Block(mail) => deed::run(Deed::Block, &[mail]),
@@ -1496,7 +1685,7 @@ impl Paper {
                     pen.text(&t.note, &t.faint, &letter.preview.replace('\n', " "), left, y + 21.0, 20.0, right - left);
                     continue;
                 }
-                for (icon, wanted) in [(&t.icons.reply, Press::Reply(letter.id)), (&t.icons.reply_all, Press::ReplyAll(letter.id)), (&t.icons.more, Press::Menu(letter.id))] {
+                for (icon, wanted) in [(&t.icons.reply, Press::Reply(letter.id)), (&t.icons.reply_all, Press::ReplyAll(letter.id)), (&t.icons.more, Press::Menu(letter.id)), (&t.icons.eye, Press::Counted(letter.id))] {
                     // The first one with this meaning belongs to the head, the last mail has it again under its text.
                     if let Some(n) = place(wanted).filter(|n| *n < state.foot.get()) {
                         let area = press[n].0;
@@ -1565,9 +1754,9 @@ impl Paper {
                         }
                     }
                 }
-                let time = pen.text_right(&t.note, &t.grey, &letter.time, corner.reply.origin.x - 16.0, y + 5.0, 20.0);
+                let time = pen.text_right(&t.note, &t.grey, &letter.time, corner.left() - 16.0, y + 5.0, 20.0);
                 if !letter.files.is_empty() {
-                    pen.icon(&t.icons.clip, corner.reply.origin.x - 16.0 - time - CLIP, y + 7.0, 16.0, &t.grey);
+                    pen.icon(&t.icons.clip, corner.left() - 16.0 - time - CLIP, y + 7.0, 16.0, &t.grey);
                 }
                 let room = room_for_names(t, part, wide);
                 let name = pen.text(&t.strong, &t.text, &letter.from, left, y + 1.0, 20.0, room);
@@ -1647,6 +1836,12 @@ impl Paper {
                         pen.border(area, area.size.height / 2.0, &t.line);
                         pen.text(&t.label, &t.text, AGAIN, area.origin.x + (area.size.width - t.label.width(AGAIN)) / 2.0, area.origin.y, area.size.height, area.size.width);
                     }
+                }
+                if let Some((n, folded)) = place(Press::Older(letter.id)).zip(part.page.as_ref().and_then(|page| page.scene.older)) {
+                    let area = press[n].0;
+                    pen.round(area, 14.0, &t.field);
+                    state.touch.draw(pen, t, n, area, 14.0);
+                    pen.text(&t.label, &t.accent, older(folded), area.origin.x + 13.0, area.origin.y, area.size.height, area.size.width);
                 }
                 if let Some(page) = part.page.as_ref().filter(|page| !page.scene.unsure) {
                     let now = state.hit.get();

@@ -96,7 +96,11 @@ pub struct Scene {
     /// Where a click opens something, and which of `addresses`.
     pub links: Vec<(Rect, u32)>,
     pub addresses: Vec<String>,
-    /// The addresses of the pictures, each once, and whether it is one that only tells the sender that the mail was opened.
+    /// The addresses of pictures that only tell the sender when the mail is opened, as they stand in the mail. Nobody asks for them.
+    pub counted: Vec<String>,
+    /// Older mail stands under this one, and whether it was left out here. Whoever lays the mail out says so.
+    pub older: Option<bool>,
+    /// The addresses of the pictures, each once.
     pub pictures: Vec<String>,
     pub shades: Vec<Shade>,
 }
@@ -108,6 +112,14 @@ const THIN: f32 = 4.0;
 /// A picture this small shows nothing to a person. It counts who opens the mail.
 const HIDDEN: f32 = 3.0;
 
+/// Whether this picture is too small to see and comes from the internet.
+fn counts(page: &Page, n: usize) -> bool {
+    let small = |len: Len| len.fixed().map(|px| px <= HIDDEN);
+    let sizes = [small(page.s[n].w), small(page.s[n].h)];
+    let far = |address: &str| address.get(..4).is_some_and(|start| start.eq_ignore_ascii_case("http")) || address.starts_with("//");
+    sizes.contains(&Some(true)) && !sizes.contains(&Some(false)) && page.d.attr(n as u32, "src").is_some_and(|address| far(address.trim()))
+}
+
 impl Scene {
     pub fn new(html: &str, width: f32, fonts: &mut Fonts, sizes: &Sizes) -> Self {
         super::open(html, width, fonts, sizes, |page, height, sheet| {
@@ -117,6 +129,7 @@ impl Scene {
             let mut scene = walk.scene;
             scene.text = std::mem::take(&mut page.buf);
             scene.unsure |= !scene.text.is_ascii() && scene.text.chars().any(strange);
+            scene.counted = (0..page.d.nodes.len()).filter(|n| page.d.nodes[*n].tag == Tag::Img && counts(page, *n)).filter_map(|n| page.d.attr(n as u32, "src")).map(str::to_string).collect();
             scene.order();
             scene.reach();
             scene

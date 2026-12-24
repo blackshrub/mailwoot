@@ -29,6 +29,8 @@ pub struct Picture {
     pub image: CFRetained<CGImage>,
     /// In points, as the mail counts.
     pub size: (f32, f32),
+    /// The whole file of one that moves.
+    pub moves: Option<Vec<u8>>,
     /// What it is known by, for the logos of senders.
     print: Option<Print>,
 }
@@ -283,8 +285,22 @@ fn decode(bytes: &[u8]) -> Option<Picture> {
         let size = (wide as f32, high as f32);
         // A photo is no logo, and bringing it down would take longer.
         let print = (wide <= 1400 && high <= 500).then(|| gray(&image)).flatten().and_then(|gray| logo::print(&gray, size));
-        Some(Picture { image, size, print })
+        // shortcut: one that lets the ground through stays still, because the first picture is drawn under it. Leave that out of the drawing when somebody
+        // misses such a one.
+        let moves = (bytes.starts_with(b"GIF8") && bytes.len() < 12 << 20 && source.count() > 1 && is_full(&image)).then(|| bytes.to_vec());
+        Some(Picture { image, size, moves, print })
     }
+}
+
+/// Whether nothing shows through the picture.
+fn is_full(image: &CGImage) -> bool {
+    const SIDE: usize = 64;
+    let mut dots = [0_u8; SIDE * SIDE];
+    // SAFETY: the dots are one byte each and outlive the canvas.
+    let Some(to) = (unsafe { CGBitmapContextCreate(dots.as_mut_ptr().cast(), SIDE, SIDE, 8, SIDE, None, CGImageAlphaInfo::Only.0) }) else { return false };
+    CGContext::draw_image(Some(&to), rect(0.0, 0.0, SIDE as f64, SIDE as f64), Some(image));
+    drop(to);
+    dots.iter().all(|dot| *dot > 250)
 }
 
 /// The picture in so few shades and dots that two copies of it look the same.

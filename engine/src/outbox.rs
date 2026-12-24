@@ -165,6 +165,12 @@ impl Store {
             .query_map([now], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?.collect()
     }
 
+    /// When the next mail of this conversation leaves that the person scheduled, in seconds since 1970.
+    pub fn leaves(&self, account: u16, thread: u64, now: i64) -> Result<Option<u32>> {
+        self.0.prepare_cached("SELECT min(after) / 1000 FROM outbox WHERE account = ? AND thread = ? AND wish = 0 AND step IN (0, 1, 2) AND after > ?")?
+            .query_row(params![account, format!("{thread:x}"), now + SOON], |row| row.get(0))
+    }
+
     /// When the person wants to be told about a mail that nobody answered, by its marker. 0 for not.
     pub fn reminds(&self, marker: &str) -> u32 {
         self.0.prepare_cached("SELECT remind FROM outbox WHERE marker = ?").and_then(|mut one| one.query_row([marker], |row| row.get(0))).unwrap_or(0)
@@ -355,4 +361,26 @@ impl Out {
 /// Text as a part of an address.
 pub(crate) fn in_address(text: &str) -> String {
     text.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~@".contains(&b) { char::from(b).to_string() } else { format!("%{b:02X}") }).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_scheduled_mail_says_when_it_leaves() {
+        let path = std::env::temp_dir().join(format!("email-leaves-{}.db", std::process::id()));
+        let mut store = Store::open(&path).unwrap();
+        store.0.execute_batch("INSERT INTO accounts (id, name, address, color) VALUES (1, 'a', 'a@mail.example', 0)").unwrap();
+        let written = |marker, thread| Written { account: 1, raw: b"B", marker, thread: Some(thread), old: false, remind: 0 };
+        store.write(&written("a@mail.example", 0xab), Some(9_000_000)).unwrap();
+        store.write(&written("b@mail.example", 0xab), Some(5_000_000)).unwrap();
+        store.write(&written("c@mail.example", 0xcd), None).unwrap();
+        let leaves = |thread, now| store.leaves(1, thread, now).unwrap();
+        assert_eq!((leaves(0xab, 0), leaves(0xab, 6_000_000), leaves(0xab, 9_000_000)), (Some(5000), Some(9000), None));
+        // A draft, and another conversation.
+        assert_eq!((leaves(0xcd, 0), leaves(0xef, 0)), (None, None));
+        drop(store);
+        let _ = std::fs::remove_file(path);
+    }
 }

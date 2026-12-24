@@ -255,10 +255,12 @@ impl Reader {
                 return;
             }
             Tag::Img => {
-                if let Some(source) = attr("src").filter(|source| !source.is_empty()) {
+                let side = |name| attr(name).and_then(|side| side.trim_end_matches("px").parse::<u32>().ok());
+                // One that nobody can see only tells its sender who opens the mail.
+                let hidden = side("width").is_some_and(|side| side <= 3) || side("height").is_some_and(|side| side <= 3);
+                if let Some(source) = attr("src").filter(|source| !source.is_empty() && !hidden) {
                     let name = if source.starts_with("//") { format!("https:{source}") } else { source.strip_prefix("cid:").unwrap_or(&source).to_string() };
-                    let wide = attr("width").and_then(|wide| wide.trim_end_matches("px").parse().ok());
-                    self.line(around).pieces.push(Piece::Picture(name, wide));
+                    self.line(around).pieces.push(Piece::Picture(name, side("width")));
                 }
                 return;
             }
@@ -465,6 +467,7 @@ mod tests {
         assert_eq!(words("<div style=\"white-space:pre-wrap\">x\n\n y</div>"), ["x", "", " y"]);
         assert_eq!(words("<style>p{}</style><b>a</b> <img src=\"cid:1\">"), ["a *"]);
         assert_eq!(from_html("<img src=\"//a.example/1.png\" width=\"30\">")[0].pieces[0], Piece::Picture("https://a.example/1.png".into(), Some(30)));
+        assert!(from_html("a<img src=\"https://a.example/open\" width=\"1\" height=\"1\">")[0].pieces.len() == 1);
         assert!(from_html("").is_empty());
         assert_eq!(from_html("<span style=\"color: rgb(255, 0, 16)\">x</span>")[0].pieces[0], Piece::Text("x".into(), Look { color: Some(0xff0010), ..Look::default() }));
     }

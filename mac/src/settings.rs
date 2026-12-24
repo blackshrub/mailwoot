@@ -103,6 +103,8 @@ pub struct Settings {
     pub templates: Vec<Text>,
     /// Addresses, or `@` and a domain, with the second from which on their mail goes to Trash.
     pub blocked: Vec<(String, u32)>,
+    /// Addresses whose mail comes in without a notification.
+    pub muted: Vec<String>,
     /// Addresses whose mail from a list comes in as read.
     pub quiet: Vec<String>,
     pub rules: Vec<Rule>,
@@ -206,6 +208,7 @@ impl Default for Settings {
             signatures: vec![],
             templates: vec![],
             blocked: vec![],
+            muted: vec![],
             quiet: vec![],
             rules: vec![],
             left: vec![],

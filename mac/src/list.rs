@@ -186,10 +186,15 @@ impl Row {
     }
 }
 
+/// What a row says about a mail in it that is not sent yet.
+fn drafted(mail: &Line) -> Option<String> {
+    mail.draft.then(|| mail.leaves.map_or("Draft".into(), |when| format!("Sends {}", when::in_mail(when, when::now()))))
+}
+
 /// What VoiceOver says about a row.
 fn words(mail: &Line) -> String {
-    let state = [(mail.unread, "Unread"), (mail.flagged, "Flagged"), (mail.pinned, "Pinned"), (mail.draft, "Draft")];
-    let state = state.into_iter().filter(|(on, _)| *on).map(|(_, word)| word.to_string());
+    let state = [(mail.unread, "Unread"), (mail.flagged, "Flagged"), (mail.pinned, "Pinned")];
+    let state = state.into_iter().filter(|(on, _)| *on).map(|(_, word)| word.to_string()).chain(drafted(mail));
     let date = when::in_list(mail.date, when::now());
     let count = mail.count.trim_matches(['(', ')']);
     let count = (!count.is_empty()).then(|| format!("{count} messages"));
@@ -401,7 +406,8 @@ impl Look {
         if self.wide {
             right = right.min(text + NAMES);
         }
-        for (text, font) in [(mail.count.as_str(), &t.plain), (if mail.draft { "Draft" } else { "" }, &t.preview)] {
+        let draft = drafted(mail).unwrap_or_default();
+        for (text, font) in [(mail.count.as_str(), &t.plain), (&*draft, &t.preview)] {
             right -= if text.is_empty() { 0.0 } else { font.width(text) + 4.0 };
         }
         x += pen.text(head, ink, &mail.names, x, 11.5 + down, 18.0, right - x);
@@ -409,7 +415,7 @@ impl Look {
             x += 4.0 + pen.text(&t.plain, grey, &mail.count, x + 4.0, 11.5 + down, 18.0, 60.0);
         }
         if mail.draft {
-            pen.text(&t.preview, if bright { ink } else { &t.draft }, "Draft", x + 4.0, 11.5 + down, 18.0, 60.0);
+            pen.text(&t.preview, if bright { ink } else if mail.leaves.is_some() { &t.accent } else { &t.draft }, &draft, x + 4.0, 11.5 + down, 18.0, 200.0);
         }
 
         // The subject has a line of its own, or it stands beside the names with the mail after it.

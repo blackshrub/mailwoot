@@ -484,6 +484,18 @@ impl Mails {
         addresses(&self.store.head(mail).ok()?.from).into_iter().next()
     }
 
+    /// Everybody in the head of a mail with name and address, the sender first.
+    pub fn named(&self, mail: u32) -> Vec<(String, String)> {
+        let Ok(head) = self.store.head(mail) else { return vec![] };
+        let mut all: Vec<(String, String)> = vec![];
+        for one in addresses(&head.from).into_iter().chain(addresses(&head.to)) {
+            if !all.iter().any(|had| had.1.eq_ignore_ascii_case(&one.1)) {
+                all.push(one);
+            }
+        }
+        all
+    }
+
     /// The heading over the list.
     pub fn title(&self, place: Place) -> String {
         match (place.folder, place.account) {
@@ -552,6 +564,9 @@ impl Mails {
         let mut line = line(row, &mails, &self.accounts.borrow());
         // A logo beside a false sender would help the lie.
         line.trusted = line.flags & SPAM == 0 && self.store.is_checked(line.said_by) && self.known().doubt(&line.who.0, &line.who.1, false).is_none();
+        if line.draft && let Some((mail, _)) = mails.first() {
+            line.leaves = self.store.leaves(mail.account, mail.thread, i64::from(when::now()) * 1000).ok().flatten();
+        }
         if settings::with(|settings| settings.show_important) && let Some(label) = self.important_label(line.account) {
             line.important = mails.iter().any(|(mail, _)| self.store.labels_of(mail.id).is_ok_and(|labels| labels.contains(&label)));
         }
@@ -772,6 +787,9 @@ impl Mails {
     /// Whether the person wants to hear about this mail.
     pub fn is_told(&self, mail: u32) -> bool {
         let Ok(one) = self.store.mail(mail) else { return false };
+        if self.sender(mail).is_some_and(|(_, address)| settings::with(|settings| settings.muted.contains(&address.to_lowercase()))) {
+            return false;
+        }
         let how = self.accounts.borrow().iter().find(|own| own.id == one.account).map(|own| settings::with(|settings| settings.accounts.get(&own.address).map(|own| own.notify.clone()).unwrap_or_default()));
         match how.as_deref() {
             Some("none") => false,

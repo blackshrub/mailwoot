@@ -31,6 +31,9 @@ pub struct Account {
 }
 
 /// Where the invented senders keep their pages, on the port that `tools/mac/tour.sh` opens.
+/// A square that goes from left to right in four pictures.
+const MOVES: &str = "R0lGODlheAAkAIEAAPrw3Nx4KAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQAFAAAACwAAAAAeAAkAAAIlgABCBxIsKDBgwgTKlzIsKHDhxAjSpxIsaLFixgzatzIsaPHjyBDihxJsqTJkyhTqlzJsqXLlzBBBphJs6bNmTFzErzJs6bOnz2D/tQZtOfQnEV5Ho2Z9OZSmE1tPn0Z1efUllVpXsWaNcBWll29flUZdizZrmZTlk17ci3bkm7fjowrt67du3jz6t3Lt6/fv4ADC/YbEAAh+QQBFAACACwIAAoAKwARAIH68NwoWqAAAAAAAAAIaQABCBxIsKBAAQgTJgzAsKHDhwwNSiSosCLEiw4naqyoEKNHjRM5LvR4EaREkQhJljRZEKUAlRBZtkQJ86FMijRrNrw50KXOnTwB+PwZIKjQnD+NDk0adKlOpUifNo1aE6pIokWnXiUaEAAh+QQBFAACACwiAAoAKwARAIH68NzceCgAAAAAAAAIaQABCBxIsKBAAQgTJgzAsKHDhwwNSiSosCLEiw4naqyoEKNHjRM5LvR4EaREkQhJljRZEKUAlRBZtkQJ86FMijRrNrw50KXOnTwB+PwZIKjQnD+NDk0adKlOpUifNo1aE6pIokWnXiUaEAAh+QQBFAACACw8AAoAKwARAIH68NwoWqAAAAAAAAAIaQABCBxIsKBAAQgTJgzAsKHDhwwNSiSosCLEiw4naqyoEKNHjRM5LvR4EaREkQhJljRZEKUAlRBZtkQJ86FMijRrNrw50KXOnTwB+PwZIKjQnD+NDk0adKlOpUifNo1aE6pIokWnXiUaEAA7";
+
 const PAGES: &str = "http://127.0.0.1:48123/leave";
 
 impl Server {
@@ -150,6 +153,14 @@ impl Server {
                 let letter = Letter { from: "Nora Fields <nora@photo-studio.example>".into(), to: address.clone(), subject: "Photos for the winter menu".into(), html: "<p>Hello,</p><p>Here are the fourteen photos. Numbers four and nine are my own choice for the cover.</p><p>Nora</p>".into(), files, ..Letter::default() };
                 gmail.now = now - 21 * 3_600_000;
                 gmail.arrive(&["INBOX"], &String::from_utf8(letter.raw(&format!("mail-photos.{address}"), (gmail.now / 1000) as u32)).expect("the engine writes text"), None);
+                // An answer with the older mail under it, a picture that moves, and one that would tell when it is opened.
+                let html = format!(
+                    "<div>Hello,</div><div>The blue one it is. The painter comes on Thursday.</div><div><img src=\"data:image/gif;base64,{MOVES}\"></div>\
+                     <img src=\"https://post.mail.example/open?id=7\" width=\"1\" height=\"1\"><br><div class=\"gmail_quote\"><div class=\"gmail_attr\">On Monday Ana wrote:<br></div>\
+                     <blockquote class=\"gmail_quote\" style=\"margin:0 0 0 1ex;border-left:1px solid #ccc;padding-left:1ex\"><div>Which colour do you like for the front door?</div></blockquote></div>");
+                let letter = Letter { from: "Olaf Berg <olaf@painters.example>".into(), to: format!("{address}, Priya Raghunathan <priya@office.example>"), subject: "Re: Paint for the front door".into(), html, ..Letter::default() };
+                gmail.now = now - 23 * 3_600_000;
+                gmail.arrive(&["INBOX"], &String::from_utf8(letter.raw(&format!("mail-door.{address}"), (gmail.now / 1000) as u32)).expect("the engine writes text"), None);
                 let letter = Letter { from: "Harbor Bank <hello@harborbank.example>".into(), to: address.clone(), subject: "Sign in to Harbor Bank".into(), html: "<p>Hello,</p><p>Your verification code is:</p><h1>482 913</h1><p>It is valid for ten minutes.</p>".into(), ..Letter::default() };
                 gmail.now = now - 20 * 3_600_000;
                 gmail.arrive(&["INBOX"], &String::from_utf8(letter.raw(&format!("mail-code.{address}"), (gmail.now / 1000) as u32)).expect("the engine writes text"), None);
@@ -448,7 +459,7 @@ mod tests {
         world.pass(120_000);
         let all: Vec<(u32, engine::index::Mail)> = (1..200).filter_map(|id| Some((id, store.mail(id).ok()?))).collect();
         // Sixty in each account, the ones that are there to be tried, and nine of lists that are left on a page. One of the two false ones did not come from the place that it names.
-        assert_eq!(all.len(), 140);
+        assert_eq!(all.len(), 141);
         let unproven: Vec<u32> = all.iter().map(|(id, _)| *id).filter(|id| store.is_unproven(*id)).collect();
         assert!(unproven.len() == 1 && store.head(unproven[0]).unwrap().from.contains("harborgoods"));
         assert!(all.iter().any(|(id, _)| store.leave(*id).unwrap().contains("leave@list.example")));
