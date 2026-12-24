@@ -1,8 +1,8 @@
-//! Lays mails out on a thread of its own, so that no mail, however large or broken, holds up the window.
+//! Lays mails out: the short one that somebody waits for at once, and the rest on a thread of its own, so that no large mail holds up the window.
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, OnceLock, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 use dispatch2::DispatchQueue;
@@ -16,7 +16,7 @@ use objc2_core_foundation::CFRetained;
 use objc2_core_graphics::{CGBitmapContextCreate, CGBitmapContextCreateImage, CGColorSpace, CGImage, CGImageAlphaInfo};
 use objc2_core_text::CTLine;
 
-use crate::letters::{self, Letters};
+use crate::letters;
 use crate::pictures::key;
 
 /// A line as Core Text draws it, or `None` when there is nothing to draw.
@@ -97,7 +97,31 @@ struct Job {
     folds: bool,
 }
 
+/// Longer mails are laid out on the other thread, also when somebody waits for them.
+const AT_ONCE: usize = 64 << 10;
+
+/// What measures the words. It lays out one page at a time, on whichever thread has it.
+struct Desk(Fonts);
+
+// SAFETY: what is in it are typefaces and a language of macOS, which any thread may use, and the lock around it lets in one at a time.
+unsafe impl Send for Desk {}
+
+impl Job {
+    fn lay(mut self, desk: &mut Desk) -> (u32, f32, Scene) {
+        let older = if self.tells { older(&self.html) } else { None };
+        match older {
+            Some(at) if self.folds => self.html.truncate(at),
+            Some(at) => self.html = parted(&self.html, at),
+            None => {}
+        }
+        let mut scene = Scene::new(&self.html, self.width, &mut desk.0, &self.sizes);
+        scene.older = older.map(|_| self.folds);
+        (self.mail, self.width, scene)
+    }
+}
+
 pub struct Pages {
+    desk: Arc<Mutex<Desk>>,
     /// The mails that the person wants to see with the older mail under them.
     whole: RefCell<HashSet<u32>>,
     ask: Sender<Job>,
@@ -113,35 +137,45 @@ impl Pages {
     pub fn new() -> Self {
         let (ask, asked) = channel::<Job>();
         let (answer, done) = channel();
-        let dots = letters::fonts().dots;
+        let desk = Arc::new(Mutex::new(Desk(letters::fonts())));
+        let shared = desk.clone();
         std::thread::Builder::new().name("pages".into()).stack_size(8 << 20)
             .spawn(move || {
                 engine::haste(engine::Haste::Now);
-                let mut fonts = Fonts::new(Box::new(Letters::default()));
-                fonts.dots = dots;
-                for mut job in asked {
-                    let older = if job.tells { older(&job.html) } else { None };
-                    match older {
-                        Some(at) if job.folds => job.html.truncate(at),
-                        Some(at) => job.html = parted(&job.html, at),
-                        None => {}
-                    }
-                    let mut scene = Scene::new(&job.html, job.width, &mut fonts, &job.sizes);
-                    scene.older = older.map(|_| job.folds);
-                    if answer.send((job.mail, job.width, scene)).is_err() {
+                for job in asked {
+                    let page = job.lay(&mut shared.lock().unwrap_or_else(PoisonError::into_inner));
+                    if answer.send(page).is_err() {
                         return;
                     }
                     DispatchQueue::main().exec_async(crate::reader::laid);
                 }
             })
             .expect("macOS starts a thread");
-        Self { whole: RefCell::default(), ask, done, kept: RefCell::default() }
+        Self { desk, whole: RefCell::default(), ask, done, kept: RefCell::default() }
     }
 
-    /// `tells` is false for a mail that is about the older one under it.
-    pub fn ask(&self, mail: u32, html: String, width: f32, sizes: Sizes, tells: bool) {
+    /// `tells` is false for a mail that is about the older one under it. `now` is for a page that somebody waits for: to wake another thread
+    /// and to be woken by it takes several times as long as most pages do.
+    pub fn ask(&self, mail: u32, html: String, width: f32, sizes: Sizes, tells: bool, now: bool) {
         let folds = !self.whole.borrow().contains(&mail);
-        let _ = self.ask.send(Job { mail, html, width, sizes, tells, folds });
+        let job = Job { mail, html, width, sizes, tells, folds };
+        if now && job.html.len() <= AT_ONCE && let Ok(mut desk) = self.desk.try_lock() {
+            let page = job.lay(&mut desk);
+            // What the other thread finished before this is older.
+            self.collect(None);
+            self.keep(page);
+        } else {
+            let _ = self.ask.send(job);
+        }
+    }
+
+    fn keep(&self, (mail, width, scene): (u32, f32, Scene)) {
+        let mut kept = self.kept.borrow_mut();
+        kept.retain(|(one, ..)| *one != mail);
+        if kept.len() >= KEPT {
+            kept.remove(0);
+        }
+        kept.push((mail, width, Arc::new(scene)));
     }
 
     /// From now on the mail comes with the older mail under it, or without. Its page has to be laid out again.
@@ -159,13 +193,9 @@ impl Pages {
                 Some((_, most)) => self.done.recv_timeout(most.saturating_sub(start.elapsed())).ok(),
                 None => self.done.try_recv().ok(),
             };
-            let Some((mail, width, scene)) = next else { return new };
-            let mut kept = self.kept.borrow_mut();
-            kept.retain(|(one, ..)| *one != mail);
-            if kept.len() >= KEPT {
-                kept.remove(0);
-            }
-            kept.push((mail, width, Arc::new(scene)));
+            let Some(page) = next else { return new };
+            let mail = page.0;
+            self.keep(page);
             new.push(mail);
             if wait.is_some_and(|(wanted, _)| wanted == mail) {
                 wait = None;

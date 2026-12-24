@@ -70,7 +70,7 @@ SYMBOLS = {
         __Unwind_GetLanguageSpecificData __Unwind_GetRegionStart __Unwind_GetTextRelBase __Unwind_Resume __Unwind_SetGR __Unwind_SetIP
         ___error ___sincos_stret ___sincosf_stret __dispatch_main_q __dyld_get_image_header __dyld_get_image_name __dyld_get_image_vmaddr_slide
         __dyld_image_count __exit __tlv_atexit __tlv_bootstrap _abort _accept _access _acos _acosf _atan2 _atan2f _bind _bzero _calloc _cbrtf _chdir _chmod _chroot
-        _clock_gettime _close _closedir _confstr _connect _cos _cosf _dirfd _dispatch_after_f _dispatch_async_f _dispatch_get_global_queue
+        _clock_gettime _close _closedir _confstr _connect _cos _cosf _dirfd _dispatch_after_f _dispatch_apply_f _dispatch_async_f _dispatch_get_global_queue
         _dispatch_release _dispatch_retain _dispatch_semaphore_create _dispatch_semaphore_signal _dispatch_semaphore_wait _dispatch_sync_f
         _dispatch_time _dlopen _dlsym _dup _dup2 _environ _execvp _exit _exp _expf _fcntl _fdopendir _flock _fmod _fmodf _fork _free
         _freeaddrinfo _fstat _ftruncate _gai_strerror _getaddrinfo _getcwd _getentropy _getenv _getpid _getsockname _getsockopt _hypot _hypotf _ioctl _kill

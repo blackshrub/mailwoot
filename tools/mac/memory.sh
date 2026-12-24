@@ -72,12 +72,19 @@ main() {
   done
   open -n "$dir/Mailwoot.app" --args --data "$dir/data" --measure "$dir/results/speed.json" --short
   until_there "$dir/results/speed.json" 60
+  # The same without the early call to the threads that draw.
+  open -n "$dir/Mailwoot.app" --args --data "$dir/data" --measure "$dir/results/speed-asleep.json" --short --asleep
+  until_there "$dir/results/speed-asleep.json" 60
   pkill -f "$dir/Mailwoot.app/Contents/MacOS/email"
   # For the next round of work, not a figure: which code the time of a start and the memory go to.
   if [ -z "$SHORT" ]; then
-    email --data "$dir/data" --measure "$dir/results/sampled.json" --start-only 2>/dev/null &
-    sample $! 1 1 -mayDie -file "$dir/results/sampled.txt" >/dev/null 2>&1
+    # The program itself and not `email`, or the number would be that of the shell. It waits until the profiler looks at it.
+    "$dir/Mailwoot.app/Contents/MacOS/email" --data "$dir/data" --measure "$dir/results/sampled.json" --start-only --hold 2000 2>/dev/null &
+    sample $! 3 1 -mayDie -file "$dir/results/sampled.txt" >/dev/null 2>&1
     until_there "$dir/results/sampled.json" 8
+    "$dir/Mailwoot.app/Contents/MacOS/email" --data "$dir/data" --measure "$dir/results/sampled-speed.json" --short 2>/dev/null &
+    sleep 2; sample $! 40 1 -mayDie -file "$dir/results/sampled-speed.txt" >/dev/null 2>&1
+    until_there "$dir/results/sampled-speed.json" 20
     pass stacks "$dir/data" --unseen 3
     pkill -f "$dir/Mailwoot.app/Contents/MacOS/email"
   fi

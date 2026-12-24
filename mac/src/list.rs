@@ -1441,6 +1441,7 @@ impl List {
 
     pub fn choose(&self, n: usize) {
         let Some(mail) = self.mail(n) else { return };
+        tiles::wake();
         self.mark(n);
         crate::with_window(|w| part("reader", || w.reader.open(mail)));
     }
@@ -1497,6 +1498,7 @@ impl List {
     pub fn step(&self, by: isize) {
         let Some(last) = self.len().checked_sub(1) else { return };
         let next = self.ivars().selected.get().map_or(0, |now| now.saturating_add_signed(by).min(last));
+        tiles::wake();
         part("list", || self.reveal(next));
         self.go(next);
     }

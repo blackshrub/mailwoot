@@ -170,6 +170,12 @@ pub fn proof(window: &NSWindow) {
     }
 }
 
+/// With `--asleep` nothing is woken before there is something to draw, to see what the early call is worth.
+pub fn asleep() -> bool {
+    static ASLEEP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ASLEEP.get_or_init(|| std::env::args().any(|a| a == "--asleep"))
+}
+
 fn short() -> bool {
     std::env::args().any(|a| a == "--short")
 }

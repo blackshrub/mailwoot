@@ -136,6 +136,8 @@ pub struct Mails {
     ask: Sender<Ask>,
     events: Sender<Event>,
     answers: Receiver<Answer>,
+    /// Those that came while a list was waited for.
+    aside: RefCell<std::collections::VecDeque<Answer>>,
     /// The latest question about a list. Answers to older ones are dropped.
     number: Cell<u64>,
     /// The list shows drafts.
@@ -343,7 +345,7 @@ impl Mails {
                 let damaged = is_damaged(&trouble.to_string());
                 DispatchQueue::main().exec_async(move || crate::unreadable(damaged));
             })?;
-        Ok(Self { accounts: RefCell::new(accounts), kept_labels: RefCell::default(), logos: RefCell::default(), fetched: RefCell::default(), dir, store, ask, events, answers, number: Cell::new(0), among_drafts: Cell::new(false), first: Cell::new(kept), signing_in: Cell::new(None) })
+        Ok(Self { accounts: RefCell::new(accounts), kept_labels: RefCell::default(), logos: RefCell::default(), fetched: RefCell::default(), dir, store, ask, events, answers, aside: RefCell::default(), number: Cell::new(0), among_drafts: Cell::new(false), first: Cell::new(kept), signing_in: Cell::new(None) })
     }
 
     /// Whether this copy of the program is known to Microsoft.
@@ -628,12 +630,28 @@ impl Mails {
 
     /// The next answer that still matters. Waits for it up to `wait`.
     pub fn answered(&self, wait: Duration) -> Option<Answer> {
+        if let Some(answer) = self.aside.borrow_mut().pop_front() {
+            return Some(answer);
+        }
         loop {
             match self.answers.recv_timeout(wait).ok()? {
                 Answer::List(found) if found.number != self.number.get() => {}
                 answer => return Some(answer),
             }
         }
+    }
+
+    /// The list that was asked for last, if it comes within `wait`. Everything else that is said meanwhile keeps its turn.
+    pub fn list_within(&self, wait: Duration) -> Option<Found> {
+        let since = std::time::Instant::now();
+        while let Ok(answer) = self.answers.recv_timeout(wait.checked_sub(since.elapsed())?) {
+            match answer {
+                Answer::List(found) if found.number == self.number.get() => return Some(found),
+                Answer::List(_) => {}
+                other => self.aside.borrow_mut().push_back(other),
+            }
+        }
+        None
     }
 
     pub fn line(&self, row: Row) -> Line {

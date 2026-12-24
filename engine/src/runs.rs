@@ -18,8 +18,11 @@ pub struct Run {
 /// So many columns and rows are looked at together.
 const CELL: usize = 32;
 const DOWN: usize = 32;
-/// macOS hands out memory in pieces of this size. A part takes about one more for what macOS has to know about it.
+/// macOS hands out memory in pieces of this size.
 const PIECE: usize = 16 << 10;
+/// What a part costs beside its own points of light. macOS needs about one piece for what it has to know about it. To make it and to send it to the
+/// screen takes a trip into the system each, and that time is worth two more: a third fewer parts, for a few hundredths more memory.
+const EACH: usize = 3 * PIECE;
 
 impl Run {
     /// What macOS spends on it, about.
@@ -27,7 +30,7 @@ impl Run {
         if self.flat.is_some() {
             return PIECE / 4;
         }
-        ((self.till - self.from) * (self.bottom - self.top) * if self.gray { 1 } else { 4 }).next_multiple_of(PIECE) + PIECE
+        ((self.till - self.from) * (self.bottom - self.top) * if self.gray { 1 } else { 4 }).next_multiple_of(PIECE) + EACH
     }
 
     /// The part that holds both.
@@ -213,9 +216,16 @@ mod tests {
         band[9 * wide + 2 * CELL + 2] = 0xff00_0000;
         band[5 * wide + wide - 1] = 0xff12_93fd;
         let (_, runs) = check(&band, wide);
-        assert_eq!(runs, [
-            Run { from: CELL, till: 3 * CELL, top: 3, bottom: 10, flat: None, gray: true, solid: true },
-            Run { from: 20 * CELL, till: wide, top: 5, bottom: 6, flat: None, gray: false, solid: true },
+        // Two small parts cost more to make and to send than the ground between them costs to keep.
+        assert_eq!(runs, [Run { from: CELL, till: wide, top: 3, bottom: 10, flat: None, gray: false, solid: true }]);
+        // Black text stays apart from a colour far away, or each of its points would take four bytes.
+        let wide = 64 * CELL;
+        let mut band = vec![WHITE; wide * 256];
+        fill(&mut band, wide, (CELL, 0, 20 * CELL, 256), |x, y| if (x / 3 + y / 5) % 3 == 0 { 0xff33_3333 } else { WHITE });
+        band[5 * wide + wide - 1] = 0xff12_93fd;
+        assert_eq!(check(&band, wide).1, [
+            Run { from: CELL, till: 21 * CELL, top: 0, bottom: 256, flat: None, gray: true, solid: true },
+            Run { from: 63 * CELL, till: wide, top: 5, bottom: 6, flat: None, gray: false, solid: true },
         ]);
         // On a tinted ground no part is gray, also not one with black text only.
         let mut chosen = vec![0xffdf_edf9; wide * 40];

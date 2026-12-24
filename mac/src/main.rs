@@ -228,6 +228,7 @@ impl Window {
     }
 
     pub fn go(&self, place: Place) {
+        tiles::wake();
         self.uncover();
         self.place.set(place);
         self.before.set(None);
@@ -237,10 +238,19 @@ impl Window {
             mails.list(place, "");
         });
         self.tell();
+        self.at_once();
+    }
+
+    /// Most lists are there in a millisecond. Whoever waits for them in the same turn draws the window once and not twice.
+    fn at_once(&self) {
+        let mut found = None;
+        with_mails(|mails| found = mails.list_within(Duration::from_millis(6)));
+        found.into_iter().for_each(|found| self.listed(found));
     }
 
     /// Shows what fits the text. Without a text the place from before comes back.
     pub fn search(&self, text: &str) {
+        tiles::wake();
         let place = self.place.get();
         if text.trim().is_empty() {
             // What is open in the results, or else what was open before them, stays chosen in the list.
@@ -278,6 +288,7 @@ impl Window {
             }
         });
         let _ = DispatchQueue::main().after(DispatchTime::try_from(Duration::from_millis(300)).expect("a moment fits"), ask);
+        self.at_once();
     }
 
     fn open(&self, n: usize) {
@@ -1958,12 +1969,26 @@ pub fn option(name: &str) -> Option<String> {
     std::env::args().skip_while(|a| a != name).nth(1)
 }
 
+/// Parts of macOS that AppKit loads by itself while the window waits: the first when the app starts, the second before the first picture is on the
+/// screen. Loaded here at the same time, they are there when AppKit asks. A macOS that has them elsewhere takes no notice.
+fn load() {
+    engine::haste(engine::Haste::Now);
+    for part in [c"/System/Library/PrivateFrameworks/LinkServices.framework/LinkServices", c"/System/Library/PrivateFrameworks/WritingToolsUI.framework/WritingToolsUI"] {
+        // SAFETY: the name ends with a zero, and nothing of the part is used here.
+        unsafe { libc::dlopen(part.as_ptr(), libc::RTLD_LAZY) };
+    }
+}
+
 fn main() {
     if std::env::args().nth(1).as_deref() == Some(engine::face::PAINTER) {
         return engine::face::be_painter();
     }
     if std::env::args().nth(1).as_deref() == Some(engine::inside::READER) {
         return engine::inside::be_reader(inside::read);
+    }
+    // Trial only: time for the profiler to look at this program before it starts.
+    if let Some(wait) = option("--hold").and_then(|wait| wait.parse().ok()) {
+        std::thread::sleep(Duration::from_millis(wait));
     }
     // Trial only: fills a folder with invented mail and stops.
     if let Some(dir) = option("--sample") {
@@ -1989,6 +2014,9 @@ fn main() {
     let trial = option("--data");
     if trial.is_none() && !quiet::on() {
         place::move_in(mtm);
+    }
+    if !quiet::on() {
+        std::thread::spawn(load);
     }
     let dir = trial.map_or_else(home, PathBuf::from);
     place::hold(&dir);

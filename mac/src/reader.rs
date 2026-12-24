@@ -291,11 +291,11 @@ impl Reader {
         self.room.set(self.paper.room());
         let opened = self.paper.opened();
         part("page", || {
-            for (mail, _) in &opened {
+            for (n, (mail, _)) in opened.iter().enumerate() {
                 match self.pages.get(*mail, self.room.get()) {
                     Some(page) => _ = self.paper.take(*mail, page),
                     None if is_missing(*mail) => fetch(*mail),
-                    None => self.ask(*mail, Sizes::default()),
+                    None => self.ask(*mail, Sizes::default(), n == 0),
                 }
             }
             if let Some((newest, _)) = opened.first()
@@ -304,16 +304,18 @@ impl Reader {
             {
                 self.collect(Some((*newest, PATIENCE)));
             }
+            // The page that was laid out right here has to go on the paper too.
+            self.collect(None);
         });
         part("place", || self.paper.place(start));
         part("pictures", || self.settle());
     }
 
-    fn ask(&self, mail: u32, sizes: Sizes) {
+    fn ask(&self, mail: u32, sizes: Sizes, now: bool) {
         self.asked.borrow_mut().insert(mail, sizes.len());
         crate::with_mails(|mails| {
             let handed = mails.brief(mail).is_some_and(|(_, subject, _)| ["fw:", "fwd:"].iter().any(|start| subject.trim_start().get(..start.len()).is_some_and(|had| had.eq_ignore_ascii_case(start))));
-            self.pages.ask(mail, format!("<!doctype html>{BASE}{}", mails.body(mail)), self.room.get(), sizes, !handed);
+            self.pages.ask(mail, format!("<!doctype html>{BASE}{}", mails.body(mail)), self.room.get(), sizes, !handed, now);
         });
     }
 
@@ -321,7 +323,7 @@ impl Reader {
     pub fn turn_older(&self, mail: u32) {
         let Some((page, folded)) = self.paper.page(mail).and_then(|page| Some((page.clone(), page.scene.older?))) else { return };
         self.pages.turn(mail, folded);
-        self.ask(mail, self.pictures.sizes(mail, &page.scene.pictures));
+        self.ask(mail, self.pictures.sizes(mail, &page.scene.pictures), false);
         self.collect(Some((mail, PATIENCE)));
         self.paper.place(false);
         self.settle();
@@ -333,7 +335,7 @@ impl Reader {
         if is_missing(mail) {
             fetch(mail);
         } else if self.pages.get(mail, self.room.get()).is_none() {
-            self.ask(mail, Sizes::default());
+            self.ask(mail, Sizes::default(), false);
         }
     }
 
@@ -368,7 +370,7 @@ impl Reader {
             self.pictures.fetch(mail, &page.scene.pictures, outside);
             let sizes = self.pictures.sizes(mail, &page.scene.pictures);
             if self.asked.borrow().get(&mail).is_none_or(|known| *known < sizes.len()) {
-                self.ask(mail, sizes);
+                self.ask(mail, sizes, false);
                 again = Some(mail);
             }
             if !self.seen_logo.borrow().contains(&mail) && let Some(print) = self.pictures.first(mail, &page.scene.pictures) {
@@ -404,7 +406,7 @@ impl Reader {
         let opened = self.paper.opened();
         for (mail, _) in &opened {
             let sizes = self.paper.page(*mail).map(|page| self.pictures.sizes(*mail, &page.scene.pictures)).unwrap_or_default();
-            self.ask(*mail, sizes);
+            self.ask(*mail, sizes, false);
         }
         if let Some((newest, _)) = opened.first() {
             self.collect(Some((*newest, PATIENCE)));
