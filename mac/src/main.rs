@@ -50,7 +50,6 @@ mod reader;
 mod settings;
 mod sidebar;
 mod source;
-mod spare;
 mod stack;
 mod strip;
 mod subs;
@@ -1264,10 +1263,12 @@ fn look(seen: bool) {
         let _ = DispatchQueue::main().after(soon, move || if SIGHT.get() == (turn + 1, false) && !in_sight() {
             SIGHT.set((turn + 1, true));
             measure::log("rests");
+            let gone = RefCell::new(vec![]);
             with_window(|w| {
                 w.reader.rest();
                 // SAFETY: a layer may lose its picture at any time.
                 w.grounds().iter().for_each(|pane| each(pane, &|view| {
+                    gone.borrow_mut().extend(tiles::pictures(view));
                     tiles::drop_all(view);
                     view.layer().inspect(|layer| unsafe { layer.setContents(None) });
                 }));
@@ -1275,6 +1276,7 @@ fn look(seen: bool) {
             // Without this macOS holds on to the pictures until the window is seen again.
             // SAFETY: the method takes nothing and gives nothing back.
             let () = unsafe { msg_send![class!(CATransaction), flush] };
+            tiles::empty(&gone.into_inner());
             engine::give_back();
         });
     }

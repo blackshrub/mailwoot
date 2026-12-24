@@ -5,7 +5,6 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use engine::changes::Action;
@@ -188,18 +187,6 @@ pub fn pictured() {
     all().iter().for_each(|reader| reader.pictured());
     composer::pictured();
     crate::prefs::pictured();
-}
-
-/// macOS has taken pictures of an open mail, because it was short of memory. Any thread may notice that, and many at once.
-pub fn lost() {
-    static DUE: AtomicBool = AtomicBool::new(false);
-    if !DUE.swap(true, Ordering::Relaxed) {
-        dispatch2::DispatchQueue::main().exec_async(|| {
-            DUE.store(false, Ordering::Relaxed);
-            crate::with_window(|w| w.reader.pictures.lose());
-            all().iter().for_each(|reader| _ = reader.settle());
-        });
-    }
 }
 
 /// Whether only the first words of this mail are on this Mac.

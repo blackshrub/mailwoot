@@ -8,7 +8,7 @@ email() { "$dir/Mailwoot.app/Contents/MacOS/email" "$@"; }
 until_there() { n=0; while [ ! -f "$1" ] && [ $n -lt $(($2 * 4)) ]; do sleep 0.25; n=$((n + 1)); done; }
 look() {
   footprint "$1" >"$dir/results/$2.txt" 2>&1
-  vmmap "$1" 2>&1 | grep -E 'IOSurface|IOAccelerator|CoreAnimation' >"$dir/results/$2-surfaces.txt"
+  vmmap "$1" 2>&1 | grep -E 'IOSurface|IOAccelerator|CoreAnimation|MALLOC|MallocZone|FRAG' >"$dir/results/$2-surfaces.txt"
 }
 # One look at the memory. The app ends by itself. The pass "stacks" also writes down which code asked for the memory, and is not a figure.
 pass() {

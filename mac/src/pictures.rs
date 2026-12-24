@@ -17,7 +17,6 @@ use objc2::{AnyThread, msg_send, sel};
 use objc2_core_foundation::{CFBoolean, CFData, CFDictionary, CFNumber, CFRetained, CFString, CFType};
 use objc2_core_graphics::{CGBitmapContextCreate, CGColorSpace, CGContext, CGImage, CGImageAlphaInfo, CGInterpolationQuality};
 use crate::draw::rect;
-use crate::spare::Spare;
 use objc2_foundation::{
     NSData, NSError, NSHTTPURLResponse, NSMutableURLRequest, NSString, NSURL, NSURLCache, NSURLRequestCachePolicy, NSURLResponse, NSURLSession, NSURLSessionConfiguration,
 };
@@ -27,7 +26,7 @@ use objc2_image_io::{
 };
 
 pub struct Picture {
-    pub image: Spare,
+    pub image: CFRetained<CGImage>,
     /// In points, as the mail counts.
     pub size: (f32, f32),
     /// The whole file of one that moves.
@@ -123,16 +122,6 @@ impl Pictures {
             Some((_, State::Here(picture))) => Some(f(picture)),
             _ => None,
         }
-    }
-
-    /// The pictures of a mail are drawn by somebody who may look at them at any later time.
-    pub fn keep(&self, names: &[String]) {
-        names.iter().for_each(|name| _ = self.with(name, |picture| _ = picture.image.keep()));
-    }
-
-    /// Forgets those that macOS has taken, so that they are fetched again.
-    pub fn lose(&self) {
-        self.all.borrow_mut().retain(|_, (_, state)| !matches!(state, State::Here(picture) if picture.image.need().is_none()));
     }
 
     /// Gets those that are not there yet. `outside` allows the internet, which tells the sender that the mail was opened.
@@ -299,7 +288,7 @@ fn decode(bytes: &[u8]) -> Option<Picture> {
         // shortcut: one that lets the ground through stays still, because the first picture is drawn under it. Leave that out of the drawing when somebody
         // misses such a one.
         let moves = (bytes.starts_with(b"GIF8") && bytes.len() < 12 << 20 && source.count() > 1 && is_full(&image)).then(|| bytes.to_vec());
-        Some(Picture { image: Spare::new(image), size, moves, print })
+        Some(Picture { image, size, moves, print })
     }
 }
 

@@ -1,10 +1,10 @@
 //! The pictures of our views, made by ourselves. AppKit would keep eight bytes for each point of light, also for plain white.
 //! A view says `wantsUpdateLayer` and calls `show`, which draws it in bands and keeps of each band only what `engine::runs` finds in it.
+use std::collections::VecDeque;
 use std::ops::Range;
 use std::ptr::{from_ref, null_mut};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use dispatch2::{DispatchQoS, DispatchQueue, DispatchRetained, GlobalQueueIdentifier};
 use engine::runs::{Run, split};
@@ -15,7 +15,7 @@ use objc2_core_foundation::{CFDictionary, CFNumber, CFRetained, CGAffineTransfor
 use objc2_core_graphics::{CGBitmapContextCreate, CGColorSpace, CGContext, CGImageAlphaInfo, kCGColorSpaceSRGB};
 use objc2_foundation::NSString;
 use objc2_io_surface::{
-    IOSurfaceLockOptions, IOSurfaceRef, kIOSurfaceBytesPerElement, kIOSurfaceColorSpace, kIOSurfaceHeight, kIOSurfacePixelFormat, kIOSurfaceWidth,
+    IOSurfaceLockOptions, IOSurfacePurgeabilityState, IOSurfaceRef, kIOSurfaceBytesPerElement, kIOSurfaceColorSpace, kIOSurfaceHeight, kIOSurfacePixelFormat, kIOSurfaceWidth,
 };
 use objc2_quartz_core::{CALayer, CATransaction};
 
@@ -131,34 +131,65 @@ impl Sheet {
     }
 }
 
-/// The bands of one turn that any thread may draw. The window's thread draws those that need the window. Each comes back with its number.
+/// The bands of one turn that any thread may draw. The window's thread draws those that need the window. Each comes back with its place in the row.
 struct Work {
-    jobs: Vec<(Sheet, usize, Painter)>,
-    next: AtomicUsize,
+    left: Mutex<Left>,
     free: Pool,
     done: Sender<(usize, Option<Band>)>,
 }
 
+#[derive(Default)]
+struct Left {
+    jobs: VecDeque<(usize, Sheet, usize, Painter)>,
+    given: usize,
+    /// How many threads help now.
+    hands: usize,
+}
+
 impl Work {
-    fn new(jobs: Vec<(Sheet, usize, Painter)>, done: Sender<(usize, Option<Band>)>) -> Arc<Self> {
-        let work = Arc::new(Self { jobs, next: AtomicUsize::new(0), free: Mutex::default(), done });
-        // The thread that asks helps as well, once it is done with its own.
-        for _ in 0..work.jobs.len().min(crew()) {
-            let work = work.clone();
-            others().exec_async(move || work.help());
+    fn new(done: Sender<(usize, Option<Band>)>) -> Arc<Self> {
+        Arc::new(Self { left: Mutex::default(), free: Mutex::default(), done })
+    }
+
+    fn left(&self) -> MutexGuard<'_, Left> {
+        self.left.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// More for the same threads. However often it is called, there are never more of them than the fast cores, and each has one canvas.
+    fn add(self: &Arc<Self>, jobs: impl IntoIterator<Item = (Sheet, usize, Painter)>) {
+        let mut left = self.left();
+        for (sheet, n, paint) in jobs {
+            let at = left.given;
+            left.jobs.push_back((at, sheet, n, paint));
+            left.given += 1;
         }
-        work
+        // The thread that asks helps as well, once it is done with its own.
+        let more = left.jobs.len().min(crew()).saturating_sub(left.hands);
+        left.hands += more;
+        drop(left);
+        for _ in 0..more {
+            let work = self.clone();
+            others().exec_async(move || while work.one(true) {});
+        }
+    }
+
+    /// Draws the next band. `false` when nothing is left, and then this pair of hands goes.
+    fn one(&self, hands: bool) -> bool {
+        let mut left = self.left();
+        let Some((at, sheet, n, paint)) = left.jobs.pop_front() else {
+            left.hands -= usize::from(hands);
+            return false;
+        };
+        drop(left);
+        // What only the window's thread can draw is left to it.
+        let canvas = sheet.draw(n, &self.free, &*paint).filter(|_| !missed());
+        let _ = self.done.send((at, canvas.map(|canvas| sheet.cut(n, &self.free, canvas))));
+        true
     }
 
     /// Draws until nothing is left.
     fn help(&self) {
-        loop {
-            let at = self.next.fetch_add(1, Ordering::Relaxed);
-            let Some((sheet, n, paint)) = self.jobs.get(at) else { return };
-            // What only the window's thread can draw is left to it.
-            let canvas = sheet.draw(*n, &self.free, &**paint).filter(|_| !missed());
-            let _ = self.done.send((at, canvas.map(|canvas| sheet.cut(*n, &self.free, canvas))));
-        }
+        while self.one(false) {}
     }
 }
 
@@ -187,12 +218,14 @@ pub struct Ahead {
 impl Ahead {
     pub fn new(views: Vec<(CGSize, f64, Painter)>) -> Self {
         let (done, ready) = channel();
-        Self { work: Work::new(views.into_iter().map(|(size, scale, paint)| (Sheet::new(size, scale), 0, paint)).collect(), done), ready }
+        let work = Work::new(done);
+        work.add(views.into_iter().map(|(size, scale, paint)| (Sheet::new(size, scale), 0, paint)));
+        Self { work, ready }
     }
 
     /// Helps with what is left. A view that has to be drawn by the window's thread comes back as `None`.
     pub fn finish(self) -> Vec<Option<Band>> {
-        let mut all: Vec<Option<Band>> = self.work.jobs.iter().map(|_| None).collect();
+        let mut all: Vec<Option<Band>> = (0..self.work.left().given).map(|_| None).collect();
         self.work.help();
         for (at, band) in self.ready.iter().take(all.len()) {
             all[at] = band;
@@ -204,7 +237,7 @@ impl Ahead {
 impl Drop for Ahead {
     /// Nobody waits for the rest any more.
     fn drop(&mut self) {
-        self.work.next.store(self.work.jobs.len(), Ordering::Relaxed);
+        self.work.left().jobs.clear();
     }
 }
 
@@ -258,13 +291,15 @@ pub fn show(view: &NSView, area: CGRect, again: &dyn Fn(Range<f64>) -> bool, apa
         }
     }
     let (done, cut) = channel();
-    let work = Work::new(shared, done.clone());
+    let work = Work::new(done);
+    work.add(shared);
     // The others are at it already while this thread takes its notes.
-    let rest = own.first().copied().zip(own.last().copied()).filter(|_| missing.len() > 1).and_then(|(first, last)| {
-        let (top, end) = (first as f64 * sheet.band, (last + 1) as f64 * sheet.band);
-        let painter = part("notes", || noted(rect(0.0, top, size.width, end - top)))?;
-        Some(Work::new(own.drain(..).map(|n| (sheet, n, painter.clone())).collect(), done))
-    });
+    if let (Some(first), Some(last), true) = (own.first(), own.last(), missing.len() > 1) {
+        let (top, end) = (*first as f64 * sheet.band, (last + 1) as f64 * sheet.band);
+        if let Some(painter) = part("notes", || noted(rect(0.0, top, size.width, end - top))) {
+            work.add(own.drain(..).map(|n| (sheet, n, painter.clone())));
+        }
+    }
     let mut new = vec![];
     for n in &own {
         let Some(canvas) = part("draw", || sheet.draw(*n, &work.free, paint)) else {
@@ -279,10 +314,7 @@ pub fn show(view: &NSView, area: CGRect, again: &dyn Fn(Range<f64>) -> bool, apa
             others().exec_async(move || _ = work.done.send((0, Some(sheet.cut(n, &work.free, canvas)))));
         }
     }
-    part("help", || {
-        rest.inspect(|rest| rest.help());
-        work.help();
-    });
+    part("help", || work.help());
     let left = missing.len() - new.len();
     part("cut", || new.extend(cut.iter().take(left).filter_map(|(_, band)| band)));
     part("layers", || change(&layer, |n| missing.contains(&n) || !wanted.contains(&n), &new, sheet));
@@ -363,6 +395,21 @@ pub fn still(view: &NSView, area: CGRect) -> Retained<CALayer> {
 /// Lets go of all of it. The view draws itself again when it is told to.
 pub fn drop_all(view: &NSView) {
     view.layer().inspect(|layer| bands(layer).iter().for_each(|(_, one)| one.removeFromSuperlayer()));
+}
+
+/// The pictures of a view, for `empty`.
+pub fn pictures(view: &NSView) -> Vec<Retained<AnyObject>> {
+    // SAFETY: a layer tells its picture at any time.
+    view.layer().map(|layer| bands(&layer)).unwrap_or_default().iter().filter_map(|(_, one)| unsafe { one.contents() }).collect()
+}
+
+/// Empties pictures that hang nowhere any more. macOS holds on to what it showed last for as long as nobody sees the window, and that counts as
+/// memory of this program. Nobody may show them again.
+pub fn empty(pictures: &[Retained<AnyObject>]) {
+    for one in pictures {
+        // SAFETY: `hang` gives bands nothing but surfaces. The old state is of no interest.
+        unsafe { (*Retained::as_ptr(one).cast::<IOSurfaceRef>()).set_purgeable(IOSurfacePurgeabilityState::PurgeableEmpty.0, null_mut()) };
+    }
 }
 
 /// How far to the right the pictures of a view reach.

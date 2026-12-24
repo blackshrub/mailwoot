@@ -26,7 +26,7 @@ SYMBOLS = {
         _NSWindowDidChangeOcclusionStateNotification _NSWindowDidDeminiaturizeNotification _NSWindowDidMiniaturizeNotification
         _NSWindowDidResignKeyNotification _NSWindowDidResignMainNotification _NSWindowWillCloseNotification''',
     'CoreFoundation': '''
-        _CFDataGetBytePtr _CFDataGetLength _CFArrayCreate _CFAttributedStringCreate _CFDataCreate _CFDictionaryCreate _CFEqual _CFLocaleCreate _CFNumberCreate _CFRelease _CFRetain
+        _CFArrayCreate _CFAttributedStringCreate _CFDataCreate _CFDictionaryCreate _CFEqual _CFLocaleCreate _CFNumberCreate _CFRelease _CFRetain
         _CFStringCreateWithBytes _CFStringCreateWithBytesNoCopy _CFStringGetHyphenationLocationBeforeIndex _CFStringIsHyphenationAvailableForLocale
         _kCFAllocatorNull _kCFBooleanTrue _kCFTypeDictionaryKeyCallBacks _kCFTypeDictionaryValueCallBacks''',
     'CoreGraphics': '''
@@ -39,7 +39,7 @@ SYMBOLS = {
         _CGContextSetFillColorWithColor _CGContextSetInterpolationQuality _CGContextSetLineDash _CGContextSetLineWidth _CGContextSetRGBFillColor
         _CGContextSetRGBStrokeColor _CGContextSetShadowWithColor _CGContextSetStrokeColorWithColor _CGContextSetTextMatrix
         _CGContextSetTextPosition _CGContextStrokePath _CGContextTranslateCTM _CGGradientCreateWithColorComponents _CGImageGetHeight
-        _CGImageIsMask _CGImageGetDecode _CGImageGetDataProvider _CGImageGetBytesPerRow _CGImageGetBitsPerComponent _CGImageGetBitsPerPixel _CGImageGetColorSpace _CGImageGetBitmapInfo _CGImageGetShouldInterpolate _CGImageGetRenderingIntent _CGImageCreate _CGDataProviderCopyData _CGDataProviderCreateWithData _CGImageGetWidth _CGPathAddCurveToPoint _CGPathApply _CGPathAddLineToPoint _CGPathAddQuadCurveToPoint _CGPathCloseSubpath _CGPathCreateMutable
+        _CGImageGetWidth _CGPathAddCurveToPoint _CGPathApply _CGPathAddLineToPoint _CGPathAddQuadCurveToPoint _CGPathCloseSubpath _CGPathCreateMutable
         _CGPathCreateWithRoundedRect _CGPathMoveToPoint _kCGColorSpaceSRGB''',
     'CoreText': '''
         _CTFontCreateCopyWithSymbolicTraits _CTFontCreatePathForGlyph _CTFontGetGlyphsForCharacters _CTFontCreateUIFontForLanguage _CTFontCreateWithName _CTFontGetAscent _CTFontGetDescent
@@ -50,7 +50,7 @@ SYMBOLS = {
     'Foundation': '''
         _NSPointInRect _NSRunLoopCommonModes''',
     'IOSurface': '''
-        _IOSurfaceCreate _IOSurfaceGetBaseAddress _IOSurfaceGetBytesPerRow _IOSurfaceLock _IOSurfaceSetValue _IOSurfaceUnlock
+        _IOSurfaceCreate _IOSurfaceGetBaseAddress _IOSurfaceGetBytesPerRow _IOSurfaceLock _IOSurfaceSetPurgeable _IOSurfaceSetValue _IOSurfaceUnlock
         _kIOSurfaceBytesPerElement _kIOSurfaceColorSpace _kIOSurfaceHeight _kIOSurfacePixelFormat _kIOSurfaceWidth''',
     'ImageIO': '''
         _CGImageSourceCreateImageAtIndex _CGImageSourceCreateThumbnailAtIndex _CGImageSourceCreateWithData _CGImageSourceGetCount
@@ -75,7 +75,7 @@ SYMBOLS = {
         _dispatch_time _dlopen _dlsym _dup _dup2 _environ _execvp _exit _exp _expf _fcntl _fdopendir _flock _fmod _fmodf _fork _free
         _freeaddrinfo _fstat _ftruncate _gai_strerror _getaddrinfo _getcwd _getentropy _getenv _getpid _getsockname _getsockopt _hypot _hypotf _ioctl _kill
         _listen _localtime_r _log _lseek _lstat _malloc _malloc_zone_pressure_relief _memcmp _memcpy _memmove _memset _memset_pattern16
-        _mkdir _mktime _mmap _mprotect _vm_purgable_control _mach_task_self_ _munmap _nanosleep _open _openat _opendir _pause _pipe _poll _posix_memalign _posix_spawn
+        _mkdir _mktime _mmap _mprotect _munmap _nanosleep _open _openat _opendir _pause _pipe _poll _posix_memalign _posix_spawn
         _posix_spawn_file_actions_adddup2 _posix_spawn_file_actions_addinherit_np _posix_spawn_file_actions_destroy
         _posix_spawn_file_actions_init _posix_spawnattr_destroy _posix_spawnattr_init _posix_spawnattr_setflags _posix_spawnattr_setpgroup
         _posix_spawnattr_setsigdefault _posix_spawnp _pow _powf _pread _proc_pid_rusage _proc_pidinfo _pthread_attr_destroy _pthread_attr_init

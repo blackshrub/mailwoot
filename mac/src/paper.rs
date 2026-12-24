@@ -718,7 +718,7 @@ fn people(mtm: MainThreadMarker, menu: &NSMenu, mail: u32) {
 /// Hands over the picture that a menu item is about.
 fn with_picture(item: &NSMenuItem, f: impl FnOnce(&objc2_core_graphics::CGImage, NSSize)) {
     let Some(name) = item.representedObject().and_then(|name| name.downcast::<NSString>().ok()) else { return };
-    crate::with_window(|w| _ = w.reader.pictures.with(&name.to_string(), |one| one.image.keep().map(|image| f(image, NSSize::new(one.size.0.into(), one.size.1.into())))));
+    crate::with_window(|w| _ = w.reader.pictures.with(&name.to_string(), |one| f(&one.image, NSSize::new(one.size.0.into(), one.size.1.into()))));
 }
 
 fn open(address: &str) {

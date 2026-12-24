@@ -89,10 +89,7 @@ impl Sheet {
                     pen.paragraph(&t.note, &t.grey, &row, 0.0, line, 20.0, wide, count);
                     line += 20.0 * count as f64;
                 }
-                with_window(|w| {
-                    w.reader.pictures.keep(page.pictures(letter.id));
-                    scenes::draw(pen, page, &w.reader.pictures, letter.id, (0.0, top + head), dirty, None, &[]);
-                });
+                with_window(|w| scenes::draw(pen, page, &w.reader.pictures, letter.id, (0.0, top + head), dirty, None, &[]));
             }
         });
     }

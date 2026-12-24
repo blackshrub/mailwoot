@@ -354,7 +354,7 @@ Every change here is judged by a figure, so it is easy to see whether yours is a
 
 | Number | Now | Where | A way in |
 | --- | --- | --- | --- |
-| Memory after 60 mails | 66 MB | [`pictures.rs`](mac/src/pictures.rs) | Find out who keeps the ten blocks of 624 KB that `heap` shows after the last mail |
+| Memory after 60 mails | 66 MB | [`tiles.rs`](mac/src/tiles.rs) | The blocks in use add up to 32 MB, and the pages they lie on to 41. Find out what keeps those pages |
 | The most memory at once | 99 MB while 60 mails are read | [`tiles.rs`](mac/src/tiles.rs) | Every core that draws has a canvas of its own. Try smaller bands |
 | Memory of the list index | 4.9 MB for 100,000 mails, 6.6 before | [`index.rs`](engine/src/index.rs) | Read it straight from the file |
 | Mails we hand to WebKit | right-to-left text, and CSS such as `filter` and `mask` | [`page`](engine/src/page) | Order the words of a line in both directions |

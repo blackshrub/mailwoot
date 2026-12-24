@@ -37,10 +37,7 @@ define_class!(
             let Some(pen) = Pen::current() else { return };
             themed(|t| pen.fill(self.bounds(), &t.white));
             if let Some((_, page)) = &*self.ivars().0.borrow() {
-                with_window(|w| {
-                    w.reader.pictures.keep(page.pictures(NO_MAIL));
-                    scenes::draw(&pen, page, &w.reader.pictures, NO_MAIL, (0.0, 0.0), dirty, None, &[]);
-                });
+                with_window(|w| scenes::draw(&pen, page, &w.reader.pictures, NO_MAIL, (0.0, 0.0), dirty, None, &[]));
             }
         }
 
