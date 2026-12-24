@@ -38,6 +38,29 @@ impl Bits {
         }
     }
 
+    /// Does something with each number, rising.
+    #[inline]
+    pub fn each(&self, mut f: impl FnMut(u32)) {
+        for (n, word) in self.0.iter().enumerate() {
+            let mut left = *word;
+            while left != 0 {
+                f(n as u32 * 64 + left.trailing_zeros());
+                left &= left - 1;
+            }
+        }
+    }
+
+    /// The numbers for which `test` says 1. It answers for up to 64 at once, from the one that it is given, so that the processor can look at many together.
+    pub fn of(len: usize, test: impl Fn(usize, &mut [u8; 64])) -> Self {
+        let mut yes = [0; 64];
+        Self((0..len).step_by(64).map(|from| {
+            yes.fill(0);
+            test(from, &mut yes);
+            // The multiplication brings the lowest bits of eight bytes together in the highest byte.
+            yes.as_chunks::<8>().0.iter().rev().fold(0, |all, eight| all << 8 | u64::from_le_bytes(*eight).wrapping_mul(0x0102_0408_1020_4080) >> 56)
+        }).collect())
+    }
+
     pub fn count(&self) -> usize {
         self.0.iter().map(|word| word.count_ones() as usize).sum()
     }
