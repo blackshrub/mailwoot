@@ -18,6 +18,7 @@ mod glass;
 mod header;
 mod icons;
 mod import;
+mod inside;
 mod keys;
 mod leaving;
 mod list;
@@ -1787,6 +1788,9 @@ pub fn option(name: &str) -> Option<String> {
 fn main() {
     if std::env::args().nth(1).as_deref() == Some(engine::face::PAINTER) {
         return engine::face::be_painter();
+    }
+    if std::env::args().nth(1).as_deref() == Some(engine::inside::READER) {
+        return engine::inside::be_reader(inside::read);
     }
     // Trial only: fills a folder with invented mail and stops.
     if let Some(dir) = option("--sample") {

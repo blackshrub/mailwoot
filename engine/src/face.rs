@@ -2,11 +2,9 @@
 //! itself, so nobody else learns who writes to the person. This part knows where to look, how a logo fits into a disc, and keeps what was found.
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::os::unix::fs::FileExt;
 use std::path::Path;
-use std::process::{Command, Stdio};
-use std::sync::mpsc;
 use std::time::Duration;
 
 use crate::doubt::FREE;
@@ -139,18 +137,7 @@ pub const PAINTER: &str = "--paint";
 
 /// The painter itself. A drawing that brings it down brings down nothing else.
 pub fn be_painter() {
-    extern "C" fn stop(_: libc::c_int) {
-        // SAFETY: ends the process at once, which is allowed at any moment.
-        unsafe { libc::_exit(1) };
-    }
-    // A bad drawing is no reason for macOS to tell the person that Mailwoot broke.
-    // SAFETY: the handler does nothing but end.
-    unsafe { libc::signal(libc::SIGABRT, stop as extern "C" fn(libc::c_int) as libc::sighandler_t) };
-    let mut svg = vec![];
-    let _ = io::stdin().take(MOST_SVG as u64 + 1).read_to_end(&mut svg);
-    if let Some(dots) = paint(&svg).and_then(|(dots, wide, high)| dress(&dots, wide, high)) {
-        let _ = io::stdout().write_all(&dots);
-    }
+    crate::apart::answer(MOST_SVG, |svg| paint(svg).and_then(|(dots, wide, high)| dress(&dots, wide, high)));
 }
 
 pub fn is_drawing(bytes: &[u8]) -> bool {
@@ -160,21 +147,7 @@ pub fn is_drawing(bytes: &[u8]) -> bool {
 /// Paints a drawing in a process of its own and fits it into the disc. The library that paints can be stopped by a drawing that somebody broke on
 /// purpose, and nobody may stop this program by sending a mail.
 pub fn paint_apart(program: &Path, svg: &[u8]) -> Option<Vec<u8>> {
-    let mut painter = Command::new(program).arg(PAINTER).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
-    let (mut to, mut from) = (painter.stdin.take()?, painter.stdout.take()?);
-    let (send, wait) = mpsc::channel();
-    let svg = svg.to_vec();
-    std::thread::spawn(move || {
-        let mut dots = vec![];
-        let _ = to.write_all(&svg);
-        drop(to);
-        let _ = from.by_ref().take(BYTES as u64 + 1).read_to_end(&mut dots);
-        let _ = send.send(dots);
-    });
-    let dots = wait.recv_timeout(Duration::from_secs(3));
-    let _ = painter.kill();
-    let _ = painter.wait();
-    dots.ok().filter(|dots| dots.len() == BYTES)
+    crate::apart::ask(program, &[PAINTER], svg.to_vec(), BYTES, Duration::from_secs(3)).filter(|dots| dots.len() == BYTES)
 }
 
 type Dot = [f32; 4];

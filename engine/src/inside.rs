@@ -5,6 +5,8 @@
 //! text shorter. The program that calls this does so in a process of its own.
 use flate2::read::DeflateDecoder;
 use std::io::Read;
+use std::path::Path;
+use std::time::Duration;
 
 /// Larger files are not read. They are films and archives, and nobody waits for them.
 pub const MOST_FILE: usize = 16 << 20;
@@ -48,6 +50,37 @@ pub fn kind(name: &str, media: &str) -> Option<Kind> {
             _ => return None,
         },
     })
+}
+
+/// With this word the program only reads one file, says its words and ends.
+pub const READER: &str = "--read";
+
+/// All kinds, so that one letter can tell the other process which it is.
+const KINDS: [Kind; 7] = [Kind::Packed, Kind::Rtf, Kind::Html, Kind::Plain, Kind::Pdf, Kind::Photo, Kind::Old];
+
+/// The reader itself. `more` reads the kinds that need macOS.
+pub fn be_reader(more: impl FnOnce(&[u8], Kind) -> Option<String>) {
+    // Nobody waits for it, so it leaves the fast cores to those that somebody does wait for.
+    crate::haste(crate::Haste::Later);
+    crate::apart::answer(MOST_FILE + 1, |bytes| {
+        let (kind, bytes) = bytes.split_first()?;
+        let kind = *KINDS.get(usize::from(*kind))?;
+        let mut text = if matches!(kind, Kind::Pdf | Kind::Photo | Kind::Old) { more(bytes, kind)? } else { read(bytes, kind)? };
+        shorten(&mut text);
+        Some(text.into_bytes())
+    });
+}
+
+/// Reads a file in a process of its own. `None` when it has no words, or cannot be read.
+pub fn read_apart(program: &Path, bytes: &[u8], kind: Kind) -> Option<String> {
+    if bytes.len() > MOST_FILE {
+        return None;
+    }
+    let which = KINDS.iter().position(|one| *one == kind)? as u8;
+    // A long scan has many pages to look at.
+    let patience = Duration::from_secs(if matches!(kind, Kind::Pdf | Kind::Photo) { 90 } else { 15 });
+    let text = crate::apart::ask(program, &[READER], [&[which], bytes].concat(), MOST_TEXT, patience)?;
+    String::from_utf8(text).ok().filter(|text| !text.trim().is_empty())
 }
 
 /// The words of a file, with a space or a new line where the file has something between them. `None` when nothing can be read, or not without macOS.
