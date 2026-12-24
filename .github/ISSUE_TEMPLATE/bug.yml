@@ -1,0 +1,41 @@
+name: Something does not work
+description: A button, a list, a search or a mail does something else than you expected.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Everybody can read this. Leave out real names, addresses and the text of real mail.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we see it too?
+      description: The steps from opening the app. Say whether it also happens with the invented mail from CONTRIBUTING.md.
+      placeholder: |
+        1. Open the app with invented mail
+        2. Click ...
+        3. ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version or commit
+      description: What `git rev-parse --short HEAD` says in your copy.
+    validations:
+      required: true
+  - type: input
+    id: mac
+    attributes:
+      label: Mac and macOS
+      placeholder: MacBook Air M3, macOS 27.0
+  - type: textarea
+    id: more
+    attributes:
+      label: Picture, message or measured time
+      description: For something slow, how long it takes and how many mails you have.

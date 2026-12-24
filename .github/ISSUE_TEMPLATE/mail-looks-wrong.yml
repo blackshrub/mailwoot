@@ -1,0 +1,31 @@
+name: A mail looks wrong
+description: Mailwoot draws a mail differently from Safari or Apple Mail.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Mailwoot draws mail with its own layout engine, so one small HTML file that shows the difference is usually enough to repair it.
+  - type: textarea
+    id: html
+    attributes:
+      label: The smallest HTML that shows it
+      description: Take out everything that is not needed for it, and all real names, addresses and tracking links.
+      render: html
+    validations:
+      required: true
+  - type: textarea
+    id: pictures
+    attributes:
+      label: Two pictures
+      description: The mail in Mailwoot, and the same HTML in Safari.
+  - type: input
+    id: maker
+    attributes:
+      label: What made the mail?
+      placeholder: Mailchimp, Outlook for Windows, a shop, ...
+  - type: input
+    id: version
+    attributes:
+      label: Version or commit
+    validations:
+      required: true

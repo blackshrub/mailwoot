@@ -336,7 +336,7 @@ Every change here is judged by a figure, so it is easy to see whether yours is a
 | Memory of the list index | 6.6 MB for 100,000 mails | [`index.rs`](engine/src/index.rs) | Read it straight from the file |
 | Mails we hand to WebKit | right-to-left text, and CSS such as `filter` and `mask` | [`page`](engine/src/page) | Order the words of a line in both directions |
 
-You need no Mac for most of this. The engine, its tests and all races run on Linux too. [CONTRIBUTING.md](CONTRIBUTING.md) shows how to start.
+You need no Mac for most of this. The engine, its tests and all races run on Linux too, and one command takes you from a clone to green tests. [CONTRIBUTING.md](CONTRIBUTING.md) shows how to start, and the [good first issues](https://github.com/blackshrub/mailwoot/labels/good%20first%20issue) each name the file, the way in and the test that proves it. Questions and ideas go to [Discussions](https://github.com/blackshrub/mailwoot/discussions).
 
 ## Licence
 

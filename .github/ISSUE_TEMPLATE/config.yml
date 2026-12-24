@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: A question or an idea
+    url: https://github.com/blackshrub/mailwoot/discussions
+    about: Ask here first when you want to build a new feature, or when you are not sure that something is a bug.
+  - name: A security hole
+    url: https://github.com/blackshrub/mailwoot/security/advisories/new
+    about: Only the maintainers can read this form.
