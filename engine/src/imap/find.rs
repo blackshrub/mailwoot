@@ -1,0 +1,409 @@
+//! Finds the servers of an address, so that a person types the address and the password and nothing else. First what is known here, then what
+//! the domain says about itself, then the list that Mozilla keeps for Thunderbird, and at last the names that most services use.
+use std::ffi::CString;
+use std::sync::Arc;
+
+use rustls::ClientConfig;
+
+use super::talk::{Talk, Trouble};
+use super::wire::Wire;
+use super::{Guard, Host, Secret, Service, smtp};
+use crate::guard;
+use crate::sync::Reply;
+
+/// Why nobody was let in, for the window to say in words.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Why {
+    /// This address signs in on the page of Google or of Microsoft.
+    Google,
+    Microsoft,
+    /// There is no internet, or this service does not answer.
+    Away,
+    /// Nobody knows the servers of this address, so the person has to name them.
+    Unknown,
+    /// Something answers, and cannot prove that it is this server.
+    Unproven(String),
+    /// The name of the service, and what it said.
+    Refused(String, String),
+    /// Reading works. Sending does not, for this reason.
+    Mute(String, String),
+}
+
+/// Services that many people use. Their mail exchangers tell when a domain of a person or a company is at one of them.
+struct Known {
+    name: &'static str,
+    domains: &'static [&'static str],
+    exchangers: &'static [&'static str],
+    incoming: (&'static str, u16, Guard),
+    outgoing: (&'static str, u16, Guard),
+    /// Where the person makes a password for other apps, because their own one is refused.
+    page: &'static str,
+}
+
+const NONE: (&str, u16, Guard) = ("", 0, Guard::Tls);
+const GOOGLE: &str = "Gmail";
+const MICROSOFT: &str = "Outlook";
+
+const KNOWN: &[Known] = &[
+    Known { name: GOOGLE, domains: &["gmail.com", "googlemail.com"], exchangers: &["google.com", "googlemail.com"], incoming: NONE, outgoing: NONE, page: "" },
+    Known {
+        name: MICROSOFT, domains: &["outlook.*", "hotmail.*", "live.*", "msn.com", "passport.com", "windowslive.com"], exchangers: &["outlook.com", "mx.microsoft"], incoming: NONE, outgoing: NONE, page: "",
+    },
+    Known {
+        name: "iCloud", domains: &["icloud.com", "me.com", "mac.com"], exchangers: &["icloud.com"], incoming: ("imap.mail.me.com", 993, Guard::Tls), outgoing: ("smtp.mail.me.com", 587, Guard::Start),
+        page: "https://account.apple.com/account/manage",
+    },
+    Known {
+        name: "Yahoo Mail", domains: &["yahoo.*", "ymail.com", "rocketmail.com", "myyahoo.com"], exchangers: &["yahoodns.net"], incoming: ("imap.mail.yahoo.com", 993, Guard::Tls), outgoing: ("smtp.mail.yahoo.com", 465, Guard::Tls),
+        page: "https://login.yahoo.com/account/security",
+    },
+    Known {
+        name: "AOL Mail", domains: &["aol.com", "aim.com", "love.com", "ygm.com"], exchangers: &[], incoming: ("imap.aol.com", 993, Guard::Tls), outgoing: ("smtp.aol.com", 465, Guard::Tls),
+        page: "https://login.aol.com/account/security",
+    },
+    Known {
+        name: "Fastmail", domains: &["fastmail.com", "fastmail.fm", "fastmail.net", "fastmail.org", "sent.com", "messagingengine.com"], exchangers: &["messagingengine.com"], incoming: ("imap.fastmail.com", 993, Guard::Tls),
+        outgoing: ("smtp.fastmail.com", 465, Guard::Tls), page: "https://app.fastmail.com/settings/security/apps",
+    },
+    Known {
+        name: "Proton Mail", domains: &["proton.me", "protonmail.com", "protonmail.ch", "pm.me"], exchangers: &["protonmail.ch"], incoming: ("127.0.0.1", 1143, Guard::Start), outgoing: ("127.0.0.1", 1025, Guard::Start),
+        page: "https://proton.me/mail/bridge",
+    },
+    Known { name: "GMX", domains: &["gmx.net", "gmx.de", "gmx.at", "gmx.ch"], exchangers: &[], incoming: ("imap.gmx.net", 993, Guard::Tls), outgoing: ("mail.gmx.net", 465, Guard::Tls), page: "" },
+    Known { name: "GMX", domains: &["gmx.com", "gmx.us", "gmx.co.uk", "gmx.fr", "gmx.es"], exchangers: &[], incoming: ("imap.gmx.com", 993, Guard::Tls), outgoing: ("mail.gmx.com", 465, Guard::Tls), page: "" },
+    Known { name: "WEB.DE", domains: &["web.de"], exchangers: &[], incoming: ("imap.web.de", 993, Guard::Tls), outgoing: ("smtp.web.de", 465, Guard::Tls), page: "" },
+    Known { name: "mail.com", domains: &["mail.com", "email.com"], exchangers: &[], incoming: ("imap.mail.com", 993, Guard::Tls), outgoing: ("smtp.mail.com", 465, Guard::Tls), page: "" },
+    Known { name: "Mail.ru", domains: &["mail.ru", "inbox.ru", "list.ru", "bk.ru"], exchangers: &["mail.ru"], incoming: ("imap.mail.ru", 993, Guard::Tls), outgoing: ("smtp.mail.ru", 465, Guard::Tls), page: "https://account.mail.ru/user/2-step-auth/passwords" },
+    Known { name: "Yandex Mail", domains: &["yandex.*", "ya.ru"], exchangers: &["yandex.net", "yandex.ru"], incoming: ("imap.yandex.com", 993, Guard::Tls), outgoing: ("smtp.yandex.com", 465, Guard::Tls), page: "https://id.yandex.com/security/app-passwords" },
+    Known { name: "Zoho Mail", domains: &["zoho.com", "zohomail.com"], exchangers: &[], incoming: ("imap.zoho.com", 993, Guard::Tls), outgoing: ("smtp.zoho.com", 465, Guard::Tls), page: "https://accounts.zoho.com/home#security/app_password" },
+    Known { name: "Posteo", domains: &["posteo.*"], exchangers: &["posteo.de"], incoming: ("posteo.de", 993, Guard::Tls), outgoing: ("posteo.de", 465, Guard::Tls), page: "" },
+    Known { name: "mailbox.org", domains: &["mailbox.org"], exchangers: &["mailbox.org"], incoming: ("imap.mailbox.org", 993, Guard::Tls), outgoing: ("smtp.mailbox.org", 465, Guard::Tls), page: "" },
+];
+
+fn host((name, port, guard): (&str, u16, Guard)) -> Host {
+    Host { name: name.into(), port, guard }
+}
+
+fn domain(address: &str) -> String {
+    address.rsplit_once('@').map_or("", |(_, domain)| domain).trim().trim_end_matches('.').to_ascii_lowercase()
+}
+
+fn at_home(domain: &str) -> Option<&'static Known> {
+    KNOWN.iter().find(|known| known.domains.iter().any(|own| match own.strip_suffix(".*") {
+        // Under any country: `yahoo.co.id` as well as `yahoo.de`.
+        Some(name) => domain.strip_prefix(name).and_then(|rest| rest.strip_prefix('.')).is_some_and(|land| land.len() <= 6 && !land.is_empty()),
+        None => domain == *own,
+    }))
+}
+
+fn exchanged(host: &str) -> Option<&'static Known> {
+    KNOWN.iter().find(|known| known.exchangers.iter().any(|own| host.strip_suffix(own).is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))))
+}
+
+/// Where a person makes a password for this app, if their service wants one. Nothing when it takes the usual one.
+pub fn page(address: &str, service: &str) -> &'static str {
+    at_home(&domain(address)).or_else(|| KNOWN.iter().find(|known| known.name == service)).map_or("", |known| known.page)
+}
+
+/// How this service is called, before anybody was asked. Nothing for an address that is not known here.
+pub fn called(address: &str) -> Option<&'static str> {
+    at_home(&domain(address)).map(|known| known.name)
+}
+
+/// What may be right, the best first.
+#[derive(Debug, Default, PartialEq)]
+struct Maybe {
+    name: String,
+    incoming: Vec<Host>,
+    outgoing: Vec<Host>,
+    /// The name before the `@` alone is how this service knows people.
+    short: bool,
+}
+
+impl Maybe {
+    fn of(known: &Known) -> Self {
+        Self { name: known.name.into(), incoming: vec![host(known.incoming)], outgoing: vec![host(known.outgoing)], short: false }
+    }
+
+    fn is_whole(&self) -> bool {
+        !self.incoming.is_empty() && !self.outgoing.is_empty()
+    }
+}
+
+/// Tries to get in, and gives the servers that let this person read and send. `fetch` gets pages from the internet, all at the same time.
+pub fn join(address: &str, word: &str, by_hand: Option<Service>, config: &Arc<ClientConfig>, fetch: &dyn Fn(&[String]) -> Vec<Reply>) -> Result<Service, Why> {
+    let maybe = match by_hand {
+        Some(service) => {
+            let user = if service.user.is_empty() { address } else { &service.user };
+            let maybe = Maybe { name: domain(address), incoming: vec![service.incoming.clone()], outgoing: vec![service.outgoing.clone()], short: false };
+            return enter(&maybe, &[user], word, config);
+        }
+        None => look_up(&domain(address), config, fetch)?,
+    };
+    let short = address.rsplit_once('@').map_or(address, |(short, _)| short);
+    enter(&maybe, &if maybe.short { [short, address] } else { [address, short] }, word, config)
+}
+
+fn enter(maybe: &Maybe, users: &[&str], word: &str, config: &Arc<ClientConfig>) -> Result<Service, Why> {
+    let secret = Secret::Word(word.into());
+    let (mut why, mut found) = (Why::Away, None);
+    'all: for host in &maybe.incoming {
+        for user in users {
+            match Talk::open(host, user, &secret, config) {
+                Ok(_) => {
+                    found = Some((host, *user));
+                    break 'all;
+                }
+                Err(Trouble::Refused(said) | Trouble::No(said)) => why = Why::Refused(maybe.name.clone(), super::spoken(&said).into()),
+                Err(Trouble::Away(said) | Trouble::Lost(said)) => {
+                    if said.contains("certificate") && !matches!(why, Why::Refused(..)) {
+                        why = Why::Unproven(host.name.clone());
+                    }
+                    // Another name for the person does not wake a server.
+                    break;
+                }
+            }
+        }
+    }
+    let Some((incoming, user)) = found else { return Err(why) };
+    let mut why = Why::Mute(maybe.name.clone(), String::new());
+    for host in &maybe.outgoing {
+        for sender in std::iter::once(user).chain(users.iter().copied().filter(|other| *other != user)) {
+            match smtp::knock(host, sender, &secret, config) {
+                Ok(()) => {
+                    let sender = if sender == user { String::new() } else { sender.into() };
+                    return Ok(Service { name: maybe.name.clone(), user: user.into(), sender, incoming: incoming.clone(), outgoing: host.clone(), keeps: false });
+                }
+                Err(Trouble::Refused(said) | Trouble::No(said)) => why = Why::Mute(maybe.name.clone(), super::spoken(&said).into()),
+                Err(_) => break,
+            }
+        }
+    }
+    Err(why)
+}
+
+fn look_up(domain: &str, config: &Arc<ClientConfig>, fetch: &dyn Fn(&[String]) -> Vec<Reply>) -> Result<Maybe, Why> {
+    let known = |known: &Known| match known.name {
+        GOOGLE => Err(Why::Google),
+        MICROSOFT => Err(Why::Microsoft),
+        _ => Ok(Maybe::of(known)),
+    };
+    if let Some(at_home) = at_home(domain) {
+        return known(at_home);
+    }
+    let exchangers = ask(domain, MX);
+    if let Some(one) = exchangers.iter().find_map(|(_, host)| exchanged(host)) {
+        return known(one);
+    }
+    // The own word of the domain comes first, and only its name goes to Mozilla, never the address.
+    let ours = guard::owned(domain);
+    let mut pages = vec![
+        format!("https://autoconfig.{domain}/mail/config-v1.1.xml"), format!("https://{domain}/.well-known/autoconfig/mail/config-v1.1.xml"), format!("https://autoconfig.thunderbird.net/v1.1/{domain}"),
+    ];
+    pages.extend(exchangers.first().map(|(_, host)| guard::owned(host)).filter(|theirs| *theirs != ours).map(|theirs| format!("https://autoconfig.thunderbird.net/v1.1/{theirs}")));
+    let replies = fetch(&pages);
+    for reply in &replies {
+        if let Reply::Answer(200, page) = reply && let Some(maybe) = read(&String::from_utf8_lossy(page), domain) {
+            return match maybe.incoming[0].name.as_str() {
+                name if name.ends_with(".gmail.com") || name.ends_with(".googlemail.com") => Err(Why::Google),
+                name if name.ends_with(".office365.com") || name.ends_with(".outlook.com") => Err(Why::Microsoft),
+                _ => Ok(maybe),
+            };
+        }
+    }
+    // Anybody on the way can change an answer about names. So what comes from there has to lie in the same domain, where a certificate proves it.
+    let own = |mut hosts: Vec<(u16, String)>, guard: Guard| {
+        hosts.retain(|(port, host)| *port > 0 && guard::owned(host) == ours);
+        hosts.into_iter().map(move |(port, name)| Host { name, port, guard })
+    };
+    let mut maybe = Maybe { name: domain.into(), ..Maybe::default() };
+    maybe.incoming.extend(own(ask(&format!("_imaps._tcp.{domain}"), SRV), Guard::Tls));
+    maybe.outgoing.extend(own(ask(&format!("_submissions._tcp.{domain}"), SRV), Guard::Tls));
+    maybe.outgoing.extend(own(ask(&format!("_submission._tcp.{domain}"), SRV), Guard::Start));
+    if maybe.is_whole() {
+        return Ok(maybe);
+    }
+    let names = |first: &str| {
+        let mut names = vec![format!("{first}.{domain}"), format!("mail.{domain}"), domain.to_string()];
+        names.extend(exchangers.iter().map(|(_, host)| host.clone()).filter(|host| guard::owned(host) == ours && !host.is_empty()));
+        names
+    };
+    let doors = |names: Vec<String>, ports: &[(u16, Guard)]| ports.iter().flat_map(|(port, guard)| names.iter().map(|name| Host { name: name.clone(), port: *port, guard: *guard })).collect::<Vec<_>>();
+    maybe.incoming.extend(doors(names("imap"), &[(993, Guard::Tls)]));
+    maybe.outgoing.extend(doors(names("smtp"), &[(465, Guard::Tls), (587, Guard::Start)]));
+    let mut why = Why::Unknown;
+    for hosts in [&mut maybe.incoming, &mut maybe.outgoing] {
+        let answers = std::thread::scope(|all| {
+            let each: Vec<_> = hosts.iter().map(|host| all.spawn(|| answers(host, config))).collect();
+            each.into_iter().map(|one| one.join().unwrap_or(Ok(false))).collect::<Vec<_>>()
+        });
+        if let Some((host, _)) = hosts.iter().zip(&answers).find(|(_, answer)| answer.is_err()) {
+            why = Why::Unproven(host.name.clone());
+        }
+        let mut open = answers.iter().map(|answer| *answer == Ok(true));
+        hosts.retain(|_| open.next() == Some(true));
+    }
+    if maybe.is_whole() {
+        return Ok(maybe);
+    }
+    // Not one answer to anything means that this Mac has no internet, and not that the address is a strange one.
+    Err(if exchangers.is_empty() && replies.iter().all(|reply| !matches!(reply, Reply::Answer(..))) { Why::Away } else { why })
+}
+
+/// Whether a server is there. An error when it is, and cannot prove who it is.
+fn answers(host: &Host, config: &Arc<ClientConfig>) -> Result<bool, ()> {
+    let Ok(mut wire) = Wire::open(&host.name, host.port) else { return Ok(false) };
+    if host.guard != Guard::Tls {
+        return Ok(true);
+    }
+    match wire.secure(&host.name, config) {
+        Ok(()) => Ok(true),
+        Err(trouble) if trouble.to_string().contains("certificate") => Err(()),
+        Err(_) => Ok(false),
+    }
+}
+
+/// The file that Thunderbird began with and that most services have.
+fn read(page: &str, domain: &str) -> Option<Maybe> {
+    let tag = |text: &str, name: &str| {
+        let (_, rest) = text.split_once(&format!("<{name}>"))?;
+        rest.split_once(&format!("</{name}>")).map(|(value, _)| value.trim().to_string())
+    };
+    let hosts = |kind: &str, is: &str| {
+        let mut found: Vec<(Host, bool)> = page.split(&format!("<{kind} ")).skip(1).filter_map(|block| {
+            let block = block.split(&format!("</{kind}>")).next()?;
+            if !block.split('>').next()?.replace('\'', "\"").contains(&format!("type=\"{is}\"")) {
+                return None;
+            }
+            let ways: Vec<&str> = block.split("<authentication>").skip(1).filter_map(|way| way.split('<').next()).map(str::trim).collect();
+            let guard = match &*tag(block, "socketType")?.to_ascii_uppercase() { "SSL" | "TLS" => Guard::Tls, "STARTTLS" => Guard::Start, _ => return None };
+            let name = tag(block, "hostname")?.replace("%EMAILDOMAIN%", domain).to_ascii_lowercase();
+            let is_name = !name.is_empty() && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || b".-".contains(&byte));
+            (is_name && (ways.is_empty() || ways.iter().any(|way| *way != "OAuth2"))).then_some(())?;
+            Some((Host { name, port: tag(block, "port")?.parse().ok()?, guard }, tag(block, "username").is_some_and(|user| user == "%EMAILLOCALPART%")))
+        }).collect();
+        // The lock from the first word on comes before the one that is asked for.
+        found.sort_by_key(|(host, _)| host.guard == Guard::Start);
+        found
+    };
+    let (incoming, outgoing) = (hosts("incomingServer", "imap"), hosts("outgoingServer", "smtp"));
+    let short = incoming.first()?.1;
+    let name = ["displayShortName", "displayName"].iter().filter_map(|name| tag(page, name)).find(|name| !name.is_empty() && name.len() <= 40 && !name.contains(['<', '%', '&'])).unwrap_or_else(|| domain.into());
+    let maybe = Maybe { name, incoming: incoming.into_iter().map(|(host, _)| host).collect(), outgoing: outgoing.into_iter().map(|(host, _)| host).collect(), short };
+    maybe.is_whole().then_some(maybe)
+}
+
+const MX: u16 = 15;
+const SRV: u16 = 33;
+
+#[link(name = "resolv")]
+unsafe extern "C" {
+    #[cfg_attr(target_vendor = "apple", link_name = "res_9_query")]
+    fn res_query(name: *const libc::c_char, class: libc::c_int, kind: libc::c_int, answer: *mut u8, long: libc::c_int) -> libc::c_int;
+}
+
+/// Asks the servers of names that this computer uses. The best host comes first, with its port when the record has one.
+fn ask(name: &str, kind: u16) -> Vec<(u16, String)> {
+    let Ok(name) = CString::new(name) else { return vec![] };
+    let mut answer = vec![0; 8 << 10];
+    // SAFETY: the name ends with a zero, and the answer has as much room as it says.
+    let long = unsafe { res_query(name.as_ptr(), 1, kind.into(), answer.as_mut_ptr(), answer.len() as libc::c_int) };
+    // It says how long the answer is, also when that is more than there was room for.
+    let long = usize::try_from(long).unwrap_or(0).min(answer.len());
+    records(&answer[..long], kind).unwrap_or_default()
+}
+
+fn records(answer: &[u8], kind: u16) -> Option<Vec<(u16, String)>> {
+    let two = |at: usize| Some(u16::from_be_bytes([*answer.get(at)?, *answer.get(at + 1)?]));
+    let mut at = 12;
+    for _ in 0..two(4)? {
+        at = name(answer, at)?.1 + 4;
+    }
+    let mut found = vec![];
+    for _ in 0..two(6)? {
+        let after = name(answer, at)?.1;
+        let (this, long) = (two(after)?, usize::from(two(after + 8)?));
+        let data = after + 10;
+        if this == kind {
+            let (first, port, host) = if kind == MX { (two(data)?, 0, data + 2) } else { (two(data)?, two(data + 4)?, data + 6) };
+            found.push((first, port, name(answer, host)?.0));
+        }
+        at = data + long;
+    }
+    found.sort_by_key(|(first, ..)| *first);
+    Some(found.into_iter().map(|(_, port, host)| (port, host)).filter(|(_, host)| !host.is_empty()).collect())
+}
+
+/// A name in an answer, which may go on at an earlier place, and where the bytes after it begin.
+fn name(answer: &[u8], mut at: usize) -> Option<(String, usize)> {
+    let (mut found, mut end, mut hops) = (String::new(), None, 0);
+    loop {
+        let long = usize::from(*answer.get(at)?);
+        if long >= 0xc0 {
+            end.get_or_insert(at + 2);
+            at = (long & 0x3f) << 8 | usize::from(*answer.get(at + 1)?);
+            hops += 1;
+            if hops > 20 {
+                return None;
+            }
+            continue;
+        }
+        if long == 0 {
+            return Some((found.to_ascii_lowercase(), end.unwrap_or(at + 1)));
+        }
+        if !found.is_empty() {
+            found.push('.');
+        }
+        found.push_str(&String::from_utf8_lossy(answer.get(at + 1..at + 1 + long)?));
+        at += 1 + long;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn knows_the_large_services() {
+        assert_eq!(called("ana@yahoo.co.id"), Some("Yahoo Mail"));
+        assert_eq!(called("ana@Hotmail.com"), Some(MICROSOFT));
+        assert_eq!((called("ana@yahoo.example.com"), called("ana@liveshop.com"), called("ana@studio.example")), (None, None, None));
+        assert_eq!(exchanged("studio-example.mail.protection.outlook.com").map(|known| known.name), Some(MICROSOFT));
+        assert_eq!(exchanged("aspmx.l.google.com").map(|known| known.name), Some(GOOGLE));
+        assert!(exchanged("mx.notgoogle.com").is_none());
+        assert!(page("ana@me.com", "").starts_with("https://account.apple.com/"));
+    }
+
+    #[test]
+    fn reads_what_a_domain_says_about_itself() {
+        let page = r#"<clientConfig version="1.1"><emailProvider id="studio.example"><domain>studio.example</domain><displayName>Studio Mail</displayName>
+            <incomingServer type="pop3"><hostname>pop.studio.example</hostname><port>995</port><socketType>SSL</socketType></incomingServer>
+            <incomingServer type="imap"><hostname>mail.%EMAILDOMAIN%</hostname><port>143</port><socketType>STARTTLS</socketType><username>%EMAILLOCALPART%</username></incomingServer>
+            <incomingServer type="imap"><hostname>mail.studio.example</hostname><port>993</port><socketType>SSL</socketType><authentication>OAuth2</authentication><authentication>password-cleartext</authentication><username>%EMAILADDRESS%</username></incomingServer>
+            <incomingServer type="imap"><hostname>open.studio.example</hostname><port>143</port><socketType>plain</socketType></incomingServer>
+            <outgoingServer type="smtp"><hostname>mail.studio.example</hostname><port>465</port><socketType>SSL</socketType></outgoingServer></emailProvider></clientConfig>"#;
+        let host = |port, guard| Host { name: "mail.studio.example".into(), port, guard };
+        let maybe = Maybe { name: "Studio Mail".into(), incoming: vec![host(993, Guard::Tls), host(143, Guard::Start)], outgoing: vec![host(465, Guard::Tls)], short: false };
+        assert_eq!(read(page, "studio.example"), Some(maybe));
+        assert_eq!(read(&page.replace("mail.studio.example", "bad host/"), "studio.example"), None);
+        assert_eq!(read("<html>Not found</html>", "studio.example"), None);
+    }
+
+    #[test]
+    fn reads_the_answer_about_names() {
+        let mut answer = vec![0, 1, 0x81, 0x80, 0, 1, 0, 2, 0, 0, 0, 0];
+        answer.extend(b"\x06studio\x07example\0\0\x0f\0\x01");
+        for (first, host) in [(20, &b"\x04mail\xc0\x0c"[..]), (10, b"\x02mx\x04host\x03net\0")] {
+            answer.extend([0xc0, 0x0c, 0, 15, 0, 1, 0, 0, 0, 60, 0, host.len() as u8 + 2, 0, first]);
+            answer.extend(host);
+        }
+        assert_eq!(records(&answer, MX), Some(vec![(0, "mx.host.net".into()), (0, "mail.studio.example".into())]));
+        // Whatever comes, nothing is read outside of it and nothing goes round for ever.
+        for cut in 0..answer.len() {
+            let _ = records(&answer[..cut], MX);
+            let mut other = answer.clone();
+            other[cut] = 0xc0;
+            let _ = (records(&other, MX), records(&other, SRV));
+        }
+    }
+}

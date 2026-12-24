@@ -4,6 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 pub mod books;
+pub mod find;
 pub mod office;
 pub mod smtp;
 pub mod talk;
@@ -53,11 +54,48 @@ pub struct Service {
     /// As the person knows it, such as `Outlook`.
     pub name: String,
     pub user: String,
+    /// How the person is called where mail goes out, when that is something else.
+    #[serde(default)]
+    pub sender: String,
     pub incoming: Host,
     pub outgoing: Host,
     /// The service puts a mail that goes out among the sent ones by itself.
     #[serde(default)]
     pub keeps: bool,
+}
+
+impl Service {
+    fn sender(&self) -> &str {
+        if self.sender.is_empty() { &self.user } else { &self.sender }
+    }
+}
+
+/// What the Keychain holds for an account that is not at Gmail: where its mail is, and the password or the key that stays.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Pass {
+    pub service: Service,
+    #[serde(default)]
+    pub word: String,
+    #[serde(default)]
+    pub key: String,
+}
+
+impl Pass {
+    /// Nothing for the key of a Gmail account, which is a text of its own.
+    pub fn read(text: &str) -> Option<Self> {
+        if text.starts_with('{') { serde_json::from_str(text).ok() } else { None }
+    }
+
+    pub fn text(&self) -> String {
+        serde_json::to_string(self).expect("text can be written as JSON")
+    }
+}
+
+/// What the service says to a person, without the codes for programs before it.
+fn spoken(why: &str) -> &str {
+    let text = why.trim();
+    let text = text.strip_prefix('[').and_then(|text| text.split_once(']')).map_or(text, |(_, text)| text.trim());
+    if text.is_empty() { "The mail service said no without a reason." } else { text }
 }
 
 /// A mail with the line ends that every service expects.

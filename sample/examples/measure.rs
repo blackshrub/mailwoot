@@ -41,7 +41,7 @@ fn main() {
     let words = Words::open(&dir.join("words")).unwrap();
     let now = 1_797_897_600;
     for id in 0..21 {
-        store.add_account(&Account { id, name: String::new(), address: id.to_string(), color: 0 }).unwrap();
+        store.add_account(&Account { id, name: String::new(), address: id.to_string(), color: 0, service: String::new() }).unwrap();
     }
 
     let (mut adding, mut feeding, mut after) = (0.0, 0.0, 0);

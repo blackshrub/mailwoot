@@ -128,6 +128,8 @@ const LEAST: f64 = -50.0;
 /// Answers with whole mails on their way at the same time, and so many of them with a whole conversation, because those can be large.
 const FETCHES: usize = 8;
 const TALKS: usize = 2;
+/// The office fetches many of them with one command, so it hears of them at once.
+const MANY_AT_ONCE: usize = 64;
 /// A whole mail costs 60 units and its head 20. A conversation costs as much as two of its mails, so from three on it is the cheaper one.
 const MANY: i64 = 3;
 /// The same for mails from other programs, and so many bytes of them. A larger one goes alone.
@@ -156,6 +158,8 @@ const CHECK: i64 = 86_400_000;
 
 pub struct Sync {
     account: u16,
+    /// Our own `imap::office` answers and not Gmail. It has no limits, takes many questions at once, and says at once and truly what changed.
+    direct: bool,
     /// How often to ask for changes, in milliseconds.
     pub every: i64,
     calls: u64,
@@ -306,9 +310,14 @@ fn gone(step: &Transaction, account: u16, gmail: u64, news: &mut News) -> Result
 impl Sync {
     pub fn new(account: u16) -> Self {
         Self {
-            account, every: 5_000, calls: 0, open: HashMap::new(), busy: HashSet::new(), posting: vec![], single: HashSet::new(), bringing: HashMap::new(), bring_after: 0, bring_troubles: 0, fetching: HashSet::new(), failed: HashMap::new(), edge: None, units: UNITS,
+            account, direct: false, every: 5_000, calls: 0, open: HashMap::new(), busy: HashSet::new(), posting: vec![], single: HashSet::new(), bringing: HashMap::new(), bring_after: 0, bring_troubles: 0, fetching: HashSet::new(), failed: HashMap::new(), edge: None, units: UNITS,
             spent: VecDeque::new(), now: 0, idle: (0, 0), quiet_until: 0, troubles: 0, troubled: 0, pass: Pass::default(), compare: None, labels_known: false, checked: 0, news: News::default(),
         }
+    }
+
+    /// For an account at another mail service.
+    pub fn direct(account: u16) -> Self {
+        Self { direct: true, ..Self::new(account) }
     }
 
     /// Something may have changed: ask Gmail now. Also ends the wait after trouble, for when the Mac wakes up or the network comes back.
@@ -329,7 +338,7 @@ impl Sync {
 
     /// Forgets the calls underway, for after a disk error. Their answers are ignored when they still come.
     pub fn again(&mut self) {
-        *self = Self { every: self.every, calls: self.calls, units: self.units, spent: std::mem::take(&mut self.spent), ..Self::new(self.account) };
+        *self = Self { direct: self.direct, every: self.every, calls: self.calls, units: self.units, spent: std::mem::take(&mut self.spent), ..Self::new(self.account) };
     }
 
     /// When to call `next` again if nothing comes in and nobody clicks. Asked after `next` had nothing more to do.
@@ -399,7 +408,7 @@ impl Sync {
             return Ok(Some(call));
         }
         let underway = self.open.values().filter(|job| matches!(job, Job::Get(..) | Job::Together(..))).count();
-        if underway >= FETCHES {
+        if underway >= if self.direct { MANY_AT_ONCE } else { FETCHES } {
             return Ok(None);
         }
         // One more than are on their way, so that there is one that is not, if there is any.
@@ -431,7 +440,7 @@ impl Sync {
             return Ok(None);
         }
         // Whoever waits for a mail gets it alone, which is the smaller answer.
-        if rank >= 0 && thread != 0 {
+        if rank >= 0 && thread != 0 && !self.direct {
             let mut others = store.0.prepare_cached("SELECT gmail, rank, files FROM unfetched WHERE account = ? AND thread = ? AND rank < ?")?;
             let others = others.query_map(params![self.account, thread, i64::MAX], |row| Ok((row.get::<_, i64>(0)?.cast_unsigned(), is_whole(row.get(1)?, row.get(2)?))))?.collect::<Result<Vec<_>>>()?;
             let others: Vec<u64> = others.into_iter().filter(|(gmail, same)| *same == whole && !self.fetching.contains(gmail)).map(|(gmail, _)| gmail).collect();
@@ -467,6 +476,9 @@ impl Sync {
 
     /// The person had something fetched, which Gmail counts with the rest.
     pub fn spend(&mut self, units: f64, now: i64) {
+        if self.direct {
+            return;
+        }
         self.units -= units;
         self.spent.push_back((now, units));
     }
@@ -823,13 +835,13 @@ impl Sync {
             self.checked = now;
         }
         let (account, news, busy, pass) = (self.account, &mut self.news, &self.busy, &mut self.pass);
-        let mut seen = HashSet::new();
+        let (mut seen, direct, margin) = (HashSet::new(), self.direct, if self.direct { 0 } else { MARGIN });
         let waiting = store.step(|step| {
             for record in &changes.history {
                 let id = record.id.parse().unwrap_or(u64::MAX);
                 for entry in &record.messages_added {
                     if let Some(gmail) = number(&entry.message.id)
-                        && by_gmail(step, account, gmail)?.is_none()
+                        && by_gmail(step, account, gmail)?.is_none_or(|mail| direct && id > mail.history)
                     {
                         // The newest first, before all old mail.
                         fetch(step, account, gmail, -now, 0)?;
@@ -879,10 +891,10 @@ impl Sync {
                 if pass.top > 0 {
                     pass.marks.push_back((pass.began, pass.top));
                 }
-                while pass.marks.get(1).is_some_and(|(began, _)| *began <= now - MARGIN) {
+                while pass.marks.get(1).is_some_and(|(began, _)| *began <= now - margin) {
                     pass.marks.pop_front();
                 }
-                if let Some((_, top)) = pass.marks.front().filter(|(began, _)| *began <= now - MARGIN) {
+                if let Some((_, top)) = pass.marks.front().filter(|(began, _)| *began <= now - margin) {
                     step.prepare_cached("UPDATE accounts SET history = ?1 WHERE id = ?2 AND history > 0 AND history < ?1")?.execute(params![top.cast_signed(), account])?;
                 }
             }
@@ -903,10 +915,11 @@ impl Sync {
         let (page, next) = match reply {
             Reply::Answer(200, body) => {
                 let Some(page) = read::<Page>(body) else { return Ok(()) };
-                (page.messages, if is_front { String::new() } else { page.next_page_token.unwrap_or(FILED.into()) })
+                let last = (!self.direct).then(|| FILED.into());
+                (page.messages, if is_front { Some(String::new()) } else { page.next_page_token.or(last) })
             }
             // Gmail forgot where the listing was.
-            Reply::Answer(400, _) => (vec![], String::new()),
+            Reply::Answer(400, _) => (vec![], Some(String::new())),
             _ => return Ok(()),
         };
         let first = if is_front { 1 } else { now * 1000 };
@@ -999,7 +1012,7 @@ impl Sync {
             let mut next = None;
             for (n, gmail) in compare.all.iter().rev().filter(|(gmail, _)| !known.contains(gmail)).enumerate() {
                 fetch(step, account, *gmail.0, now * 1000 + n as i64, *gmail.1)?;
-                next = Some(FILED);
+                next = (!self.direct).then_some(FILED);
             }
             // Gmail can show a mail that came just before all this a little later. So the first check after the start is soon.
             step.execute("UPDATE accounts SET listing = ?4, checked = iif(checked > ?1, checked, ?1 + ?2) WHERE id = ?3", params![compare.began, CHECK, account, next]).map(|_| ())

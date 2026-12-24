@@ -86,7 +86,7 @@ pub fn mail(words: &corpus::Words, n: usize, now: u32) -> New {
             files,
         },
         event: Default::default(),
-        unproven: false,
+        unproven: false, unchecked: false,
         sizes: vec![],
         leave: if mine || !person.is_multiple_of(3) { String::new() } else { "1<https://list.example/leave>".into() },
         // The mails at the top are read by people, the others are there to be searched.
@@ -105,7 +105,7 @@ pub fn fill(dir: &Path, count: usize, now: u32) -> Result<(), Box<dyn Error>> {
     let mut store = Store::open(&dir.join("mail.db"))?;
     let index = Words::open(&dir.join("words"))?;
     for (id, (name, color)) in ACCOUNTS.into_iter().enumerate() {
-        store.add_account(&Account { id: id as u16, name: name.into(), address: engine::people::addresses(&address(id)).remove(0).1, color })?;
+        store.add_account(&Account { id: id as u16, name: name.into(), address: engine::people::addresses(&address(id)).remove(0).1, color, service: String::new() })?;
     }
     let words = corpus::Words::new(300_000);
     let mut after = 0;

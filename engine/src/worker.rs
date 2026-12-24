@@ -359,7 +359,7 @@ impl Worker {
             return Ok(&mut self.each[n]);
         }
         let id = self.each.iter().map(|own| own.account.id).max().unwrap_or(0).max(self.last) + 1;
-        let account = Account { id, name: address.into(), address: address.into(), color: COLORS[self.each.len() % COLORS.len()] };
+        let account = Account { id, name: address.into(), address: address.into(), color: COLORS[self.each.len() % COLORS.len()], service: String::new() };
         self.store.add_account(&account)?;
         let own = self.own(account);
         own.next = 0;

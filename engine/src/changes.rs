@@ -400,6 +400,11 @@ impl Undo {
     }
 }
 
+/// Whether the labels of this account are folders, where the trash and a label shut each other out.
+pub(crate) fn has_folders(step: &Transaction, account: u16) -> Result<bool> {
+    step.prepare_cached("SELECT service != '' FROM accounts WHERE id = ?")?.query_row([account], |row| row.get(0))
+}
+
 impl Store {
     /// Does it for the person. Gives back the mails as they are now, and what takes it back.
     pub fn act(&mut self, mails: &[u32], action: Action) -> Result<(Vec<Mail>, Undo)> {
@@ -413,7 +418,7 @@ impl Store {
                 let own = [("SNOOZED".to_string(), false), ("BACK".to_string(), false)];
                 let to = |trash, spam, inbox| [vec![("TRASH".into(), trash), ("SPAM".into(), spam), ("INBOX".into(), inbox)], own.to_vec()].concat();
                 let place = |inbox| to(false, false, inbox);
-                let wants = match action {
+                let mut wants = match action {
                     Action::Archive => place(false),
                     Action::Inbox => place(true),
                     // Who archives a mail still waits for the answer. Who throws it away does not.
@@ -448,6 +453,15 @@ impl Store {
                     Action::Label(number) => vec![(label(number)?, true)],
                     Action::Unlabel(number) => vec![(label(number)?, false)],
                 };
+                if has_folders(step, mail.mail.account)? {
+                    match action {
+                        Action::Trash | Action::Spam => for number in &mail.mail.labels {
+                            wants.push((label(*number)?, false));
+                        },
+                        Action::Label(_) => wants.extend([("TRASH".into(), false), ("SPAM".into(), false)]),
+                        _ => {}
+                    }
+                }
                 let mut back = vec![];
                 for (label, on) in wants {
                     if mail.has(step, &label)? != on {

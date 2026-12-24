@@ -1,8 +1,10 @@
 //! usage: tools/trial.sh <runs> [first seed]   or   trial trace <seed>
 //! Each run is a person who sorts and sends mail while the connection breaks and the program is killed. At the end the mails on this side, the
-//! mails at Gmail and what the person did must agree, and every mail must have gone out exactly once.
+//! mails at Gmail and what the person did must agree, and every mail must have gone out exactly once. `trial imap <runs> [first seed]` and
+//! `trial trace-imap <seed>` do the same with a service that speaks IMAP and SMTP.
 mod fuzz;
 mod gmail;
+mod imap;
 mod mime;
 mod serve;
 
@@ -16,6 +18,121 @@ use engine::store::{Account, Store, stop_after};
 use engine::sync::{Call, Reply, Sync};
 
 use crate::gmail::{Gmail, Labels, OWN, Random};
+use crate::imap::Imap;
+
+/// A mail service, as the trial sees it.
+trait Side {
+    /// The program calls it over a network that loses answers. Otherwise a part of the program itself stands between, and loses nothing.
+    const FAR: bool;
+    /// How the store names a label of the person.
+    const LABEL: &str;
+
+    fn habits(&self) -> String;
+    fn set_now(&mut self, now: i64);
+    fn call(&mut self, call: &Call, part: Option<usize>) -> Reply;
+    fn arrive(&mut self, labels: &[&str], thread: Option<u64>, date: i64) -> u64;
+    /// A mail that never changes.
+    fn fix(&mut self, _: u64) {}
+    fn all(&self) -> Vec<(u64, u64, Labels)>;
+    fn change(&mut self, id: u64, label: &str, on: bool);
+    fn erase(&mut self, id: u64);
+    fn forget(&mut self);
+    /// What is there, for a person who looks for the reason of something.
+    fn show(&self) -> String {
+        String::new()
+    }
+    fn calm(&mut self);
+    /// Labels can get lost on the way through the trash.
+    fn drops(&self) -> bool;
+    /// It shows at once and truly what was done.
+    fn is_steady(&self) -> bool;
+    fn is_since(&self, id: u64, time: i64) -> bool;
+    fn has_file(&self, id: u64) -> bool;
+    /// How often a mail went out, and its words the last time.
+    fn sent(&self, marker: &str) -> (u32, String);
+    fn drafts_of(&self, marker: &str) -> Vec<String>;
+    /// How many drafts there are, if `all` leaves them out.
+    fn drafts(&self) -> Option<usize> {
+        None
+    }
+    /// A mail of the person with these words.
+    fn letter(&mut self, marker: &str, words: &str, thread: Option<u64>) -> Vec<u8>;
+    /// Kills the program after so many more commands. False when it cannot do that.
+    fn fuse(&mut self, _: u32) -> bool {
+        false
+    }
+    /// The part of the program that talks to it has been killed, has to be killed, starts, or has something to say.
+    fn is_dead(&self) -> bool {
+        false
+    }
+    fn die(&mut self) {}
+    fn wake(&mut self) {}
+    fn has_news(&self) -> bool {
+        false
+    }
+    fn log(&self) -> Vec<String> {
+        vec![]
+    }
+}
+
+impl Side for Gmail {
+    const FAR: bool = true;
+    const LABEL: &str = "gmail";
+
+    fn habits(&self) -> String {
+        format!("{:?}", self.habits)
+    }
+    fn set_now(&mut self, now: i64) {
+        self.now = now;
+    }
+    fn call(&mut self, call: &Call, part: Option<usize>) -> Reply {
+        self.call(call, part)
+    }
+    fn arrive(&mut self, labels: &[&str], thread: Option<u64>, date: i64) -> u64 {
+        let id = self.arrive(labels, "", thread);
+        self.date(id, date);
+        id
+    }
+    fn fix(&mut self, id: u64) {
+        self.habits.fixed = id;
+    }
+    fn all(&self) -> Vec<(u64, u64, Labels)> {
+        self.all().into_iter().map(|(id, thread, labels)| (id, thread, labels.clone())).collect()
+    }
+    fn change(&mut self, id: u64, label: &str, on: bool) {
+        if on { self.change(id, &[label.into()], &[]) } else { self.change(id, &[], &[label.into()]) }
+    }
+    fn erase(&mut self, id: u64) {
+        self.erase(id);
+    }
+    fn forget(&mut self) {
+        self.forget();
+    }
+    fn calm(&mut self) {
+        self.calm();
+    }
+    fn drops(&self) -> bool {
+        self.habits.drops
+    }
+    fn is_steady(&self) -> bool {
+        !self.habits.drops && self.habits.lies == 0
+    }
+    fn is_since(&self, id: u64, time: i64) -> bool {
+        self.is_since(id, time)
+    }
+    fn has_file(&self, id: u64) -> bool {
+        self.has_file(id)
+    }
+    fn sent(&self, marker: &str) -> (u32, String) {
+        (self.sent.get(marker).copied().unwrap_or(0), self.said.get(marker).cloned().unwrap_or_default())
+    }
+    fn drafts_of(&self, marker: &str) -> Vec<String> {
+        self.drafts_of(marker).into_iter().map(String::from).collect()
+    }
+    fn letter(&mut self, _: &str, words: &str, _: Option<u64>) -> Vec<u8> {
+        words.into()
+    }
+}
 
 #[derive(Default)]
 struct Report {
@@ -38,10 +155,10 @@ struct App {
     index: Index,
 }
 
-fn open(path: &Path) -> rusqlite::Result<App> {
+fn open(path: &Path, far: bool) -> rusqlite::Result<App> {
     let store = Store::open(path)?;
     let index = store.load()?;
-    Ok(App { store, sync: Sync::new(1), index })
+    Ok(App { store, sync: if far { Sync::new(1) } else { Sync::direct(1) }, index })
 }
 
 impl App {
@@ -65,9 +182,9 @@ fn die(app: &mut Option<App>, path: &Path) {
 }
 
 /// What the store has: number at Gmail, conversation and labels.
-fn kept(path: &Path) -> BTreeMap<u64, (u64, Labels)> {
+fn kept(path: &Path, name: &str) -> BTreeMap<u64, (u64, Labels)> {
     let db = rusqlite::Connection::open(path).unwrap();
-    let names: HashMap<u32, String> = db.prepare("SELECT id, gmail FROM labels").unwrap().query_map([], |row| Ok((row.get(0)?, row.get(1)?))).unwrap().map(Result::unwrap).collect();
+    let names: HashMap<u32, String> = db.prepare(&format!("SELECT id, {name} FROM labels")).unwrap().query_map([], |row| Ok((row.get(0)?, row.get(1)?))).unwrap().map(Result::unwrap).collect();
     let mut all = db.prepare("SELECT gmail, thread, flags, labels FROM mails").unwrap();
     let all = all.query_map([], |row| {
         let flags: u16 = row.get(2)?;
@@ -79,8 +196,18 @@ fn kept(path: &Path) -> BTreeMap<u64, (u64, Labels)> {
     all.unwrap().map(Result::unwrap).collect()
 }
 
+fn is_nameless(path: &Path) -> bool {
+    rusqlite::Connection::open(path).unwrap().query_row("SELECT EXISTS (SELECT 1 FROM labels WHERE name = '')", [], |row| row.get(0)).unwrap()
+}
+
 /// What the person expects to see after a click.
-fn expected(labels: &mut Labels, action: Action, label: &str) {
+fn expected(labels: &mut Labels, action: Action, label: &str, folders: bool) {
+    // Where labels are folders, a mail is in one of them or in the trash.
+    match action {
+        Action::Label(_) if folders => ["TRASH", "SPAM"].iter().for_each(|place| _ = labels.remove(*place)),
+        Action::Trash | Action::Spam if folders => labels.retain(|label| !label.starts_with("Label_")),
+        _ => {}
+    }
     let mut set = |name: &str, on: bool| _ = if on { labels.insert(name.into()) } else { labels.remove(name) };
     match action {
         Action::Archive | Action::Inbox | Action::Trash | Action::Spam => {
@@ -111,15 +238,29 @@ enum Fate {
     Away,
 }
 
-fn run(seed: u64, dir: &Path, trace: bool) -> Report {
+/// Without what may have got lost on the way.
+fn strict(dropped: &BTreeSet<u64>, id: u64, labels: &Labels) -> Labels {
+    labels.iter().filter(|label| !dropped.contains(&id) || !label.starts_with("Label_")).cloned().collect()
+}
+
+fn run<S: Side>(seed: u64, dir: &Path, trace: bool, make: impl Fn(Random, i64, &Path) -> S) -> Report {
     let mut r = Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
     for _ in 0..8 {
         r.below(2);
     }
     let mut now: i64 = 1_800_000_000_000;
-    let mut gmail = Gmail::new(Random(r.below(u64::MAX) | 1), now);
     let mut report = Report::default();
     let path = dir.join(format!("{seed}.db"));
+    let mut gmail = make(Random(r.below(u64::MAX) | 1), now, &path);
+    let kept = |path: &Path| kept(path, S::LABEL);
+    // In the trash of a service with folders nobody sees that a mail was sent. Out of there it is one again.
+    let strict = |dropped: &BTreeSet<u64>, id: u64, labels: &Labels| {
+        let mut labels = strict(dropped, id, labels);
+        if !S::FAR && (labels.contains("TRASH") || labels.contains("SPAM")) {
+            labels.remove("SENT");
+        }
+        labels
+    };
     let clean = || ["", "-wal", "-shm"].iter().for_each(|end| _ = std::fs::remove_file(format!("{}{end}", path.display())));
     clean();
     // Half of the runs have a second device that changes mail as well.
@@ -130,21 +271,21 @@ fn run(seed: u64, dir: &Path, trace: bool) -> Report {
         let labels = if r.chance(30) { vec![place, "UNREAD"] } else { vec![place] };
         // Some of them are long conversations, which come in one answer.
         let talk = if r.chance(60) { gmail.all().last().map(|(_, thread, _)| *thread) } else { None };
-        let id = gmail.arrive(&labels, "", talk);
         // Of the old ones only the head is kept here.
-        gmail.date(id, now - r.below(200) as i64 * 86_400_000);
+        let id = gmail.arrive(&labels, talk, now - r.below(200) as i64 * 86_400_000);
         if phone && r.chance(5) {
-            gmail.habits.fixed = id;
+            gmail.fix(id);
         }
     }
-    log(now, &format!("{:?} phone {phone}", gmail.habits));
+    log(now, &format!("{} phone {phone}", gmail.habits()));
 
     stop_after(u32::MAX);
     let mut app = Some({
-        let app = open(&path).unwrap();
-        app.store.add_account(&Account { id: 1, name: "a".into(), address: "a@mail.example".into(), color: 0 }).unwrap();
+        let app = open(&path, S::FAR).unwrap();
+        app.store.add_account(&Account { id: 1, name: "a".into(), address: "a@mail.example".into(), color: 0, service: if S::FAR { String::new() } else { "Invented".into() } }).unwrap();
         app
     });
+    gmail.wake();
     let mut events: Vec<(i64, Event)> = vec![];
     let (mut life, mut awake_at) = (0, 0);
     let mut expect: BTreeMap<u64, Labels> = BTreeMap::new();
@@ -153,9 +294,12 @@ fn run(seed: u64, dir: &Path, trace: bool) -> Report {
     let mut undo: Option<(Undo, Vec<(u64, Option<Labels>)>)> = None;
     let mut posts: BTreeMap<String, (i64, Fate, u32)> = BTreeMap::new();
     let (mut stuck, mut told) = (0, 0);
+    // Nobody knows whether these went out, and the person saw that before they went on with them.
+    let mut unsure: HashMap<String, u32> = HashMap::new();
+    let is_stuck = |path: &Path, marker: &str| rusqlite::Connection::open(path).unwrap().prepare("SELECT 1 FROM outbox WHERE marker = ? AND step = 4").unwrap().exists([marker]).unwrap();
     let mut left = 4 + r.below(26);
     let mut trouble = true;
-    let mut calm_since = None;
+    let (mut calm_since, mut order) = (None, (0, 0));
     let numbers = |path: &Path| -> BTreeMap<u64, u32> {
         let db = rusqlite::Connection::open(path).unwrap();
         db.prepare("SELECT gmail, id FROM mails").unwrap().query_map([], |row| Ok((row.get::<_, i64>(0)?.cast_unsigned(), row.get(1)?))).unwrap().map(Result::unwrap).collect()
@@ -170,15 +314,23 @@ fn run(seed: u64, dir: &Path, trace: bool) -> Report {
         if !trouble {
             now += 400;
         }
-        gmail.now = now;
+        gmail.set_now(now);
         // The network and Gmail.
         while let Some(n) = events.iter().enumerate().filter(|(_, (at, _))| *at <= now).min_by_key(|(_, (at, _))| *at).map(|(n, _)| n) {
             match events.remove(n).1 {
                 Event::Run { life, call, part, back, answer } => {
                     let reply = gmail.call(&call, part);
+                    if trace {
+                        gmail.log().iter().for_each(|line| println!("{line}"));
+                    }
+                    if gmail.is_dead() && app.is_some() {
+                        die(&mut app, &path);
+                    }
                     log(now, &format!("   gmail {:?} {} {} -> {}", call.method, call.path, call.body.as_deref().unwrap_or(""), match &reply { Reply::Answer(code, body) => format!("{code} {}", String::from_utf8_lossy(body)), other => format!("{other:?}") }));
                     if let Some(back) = back {
-                        events.push((now + back, Event::Back { life, number: call.number, reply: answer.unwrap_or(reply) }));
+                        // A part of the program answers in the order in which it did things.
+                        order.1 = if S::FAR { now + back } else { order.1.max(now + back) };
+                        events.push((order.1, Event::Back { life, number: call.number, reply: answer.unwrap_or(reply) }));
                     }
                 }
                 Event::Back { life: of, number, reply } if of == life && app.is_some() => {
@@ -189,6 +341,9 @@ fn run(seed: u64, dir: &Path, trace: bool) -> Report {
                 }
                 Event::Back { .. } => {}
             }
+        }
+        if let Some(a) = app.as_mut().filter(|_| gmail.has_news()) {
+            a.sync.poke();
         }
         // The program makes its calls.
         while let Some(a) = &mut app {
@@ -203,7 +358,7 @@ fn run(seed: u64, dir: &Path, trace: bool) -> Report {
             log(now, &format!("call {} {:?} {} {}", call.number, call.method, call.path, call.body.as_deref().unwrap_or("")));
             let (go, back) = (1 + r.below(150) as i64, 1 + r.below(150) as i64);
             let number = call.number;
-            let bad = if trouble { r.below(100) } else { 99 };
+            let bad = if trouble && S::FAR { r.below(100) } else { 99 };
             report.lost += u32::from(bad < 8);
             let lost = |back| Event::Back { life, number, reply: back };
             match bad {
@@ -218,7 +373,10 @@ fn run(seed: u64, dir: &Path, trace: bool) -> Report {
                     events.push((now + go, lost(Reply::Lost)));
                     events.push((now + go + r.below(68_000) as i64, Event::Run { life, call, part: None, back: None, answer: None }));
                 }
-                _ => events.push((now + go, Event::Run { life, call, part: None, back: Some(back), answer: None })),
+                _ => {
+                    order.0 = if S::FAR { now + go } else { order.0.max(now + go) };
+                    events.push((order.0, Event::Run { life, call, part: None, back: Some(back), answer: None }));
+                }
             }
         }
         if let Some(a) = &mut app {
@@ -228,12 +386,17 @@ fn run(seed: u64, dir: &Path, trace: bool) -> Report {
         }
         // It is killed, now or after the next few steps that it writes.
         if trouble && app.is_some() && r.below(400) == 0 {
-            if r.chance(50) { die(&mut app, &path) } else { stop_after(r.below(12) as u32) }
+            match r.below(4) {
+                0 | 1 => stop_after(r.below(12) as u32),
+                2 if gmail.fuse(r.below(12) as u32) => {}
+                _ => die(&mut app, &path),
+            }
         }
         if app.is_none() {
             if awake_at == 0 {
                 log(now, "killed");
                 (report.kills, life) = (report.kills + 1, life + 1);
+                gmail.die();
                 stop_after(u32::MAX);
                 undo = None;
                 awake_at = now + *r.of(&[0, 1_000, 30_000, 200_000]);
@@ -243,11 +406,14 @@ fn run(seed: u64, dir: &Path, trace: bool) -> Report {
             }
             if now >= awake_at {
                 awake_at = 0;
-                app = Some(open(&path).unwrap());
+                app = Some(open(&path, S::FAR).unwrap());
+                gmail.wake();
             }
         }
         // The person.
         if left > 0 && r.below(12) == 0
+            // Without the names of the folders this cannot tell what a click should show.
+            && (S::FAR || !is_nameless(&path))
             && let Some(a) = &mut app
         {
             left -= 1;
@@ -268,7 +434,7 @@ fn run(seed: u64, dir: &Path, trace: bool) -> Report {
                     let thread = if ids.is_empty() || r.chance(50) { None } else { Some(seen[r.of(&ids)].0) };
                     let send = r.chance(50);
                     let text = format!("{marker}#0");
-                    let written = Written { account: 1, raw: text.as_bytes(), marker: &marker, thread, old: false, remind: 0 };
+                    let written = Written { account: 1, raw: &gmail.letter(&marker, &text, thread), marker: &marker, thread, old: false, remind: 0 };
                     let id = a.store.write(&written, send.then_some(now + *r.of(&[5_000, 5_000, 200_000]))).unwrap().expect("a new marker is free");
                     log(now, &format!("write {text} {thread:?}, send {send}"));
                     posts.insert(marker, (id, if send { Fate::Sent } else { Fate::Kept }, 0));
@@ -278,7 +444,8 @@ fn run(seed: u64, dir: &Path, trace: bool) -> Report {
                     let marker = r.of(&posts.keys().cloned().collect::<Vec<_>>()).clone();
                     let (id, fate, version) = posts[&marker];
                     match fate {
-                        Fate::Sent => if a.store.take_back(id).unwrap() {
+                        Fate::Sent => if let was = is_stuck(&path, &marker) && a.store.take_back(id).unwrap() {
+                            *unsure.entry(marker.clone()).or_default() += u32::from(was);
                             log(now, &format!("take back {marker}"));
                             posts.insert(marker, (id, Fate::Kept, version));
                         },
@@ -294,7 +461,7 @@ fn run(seed: u64, dir: &Path, trace: bool) -> Report {
                             let send = r.chance(40);
                             let text = format!("{marker}#{}", version + 1);
                             log(now, &format!("change {text}, old {old}, send {send}"));
-                            let id = a.store.write(&Written { account: 1, raw: text.as_bytes(), marker: &marker, thread: None, old, remind: 0 }, send.then_some(now + *r.of(&[5_000, 5_000, 200_000]))).unwrap().expect("a draft can be changed");
+                            let id = a.store.write(&Written { account: 1, raw: &gmail.letter(&marker, &text, None), marker: &marker, thread: None, old, remind: 0 }, send.then_some(now + *r.of(&[5_000, 5_000, 200_000]))).unwrap().expect("a draft can be changed");
                             posts.insert(marker, (id, if send { Fate::Sent } else { Fate::Kept }, version + 1));
                         }
                         Fate::Away => {}
@@ -306,7 +473,7 @@ fn run(seed: u64, dir: &Path, trace: bool) -> Report {
                     a.store.undo(&back).unwrap().iter().for_each(|mail| a.index.put(mail));
                     for (id, labels) in before {
                         let labels = labels.unwrap();
-                        if gmail.habits.drops && (labels.contains("TRASH") || labels.contains("SPAM")) {
+                        if gmail.drops() && (labels.contains("TRASH") || labels.contains("SPAM")) {
                             dropped.insert(id);
                         }
                         expect.insert(id, labels);
@@ -317,7 +484,7 @@ fn run(seed: u64, dir: &Path, trace: bool) -> Report {
                     chosen.sort_unstable();
                     chosen.dedup();
                     let own = *r.of(&OWN);
-                    let label = rusqlite::Connection::open(&path).unwrap().query_row("SELECT id FROM labels WHERE gmail = ?", [own], |row| row.get(0));
+                    let label = rusqlite::Connection::open(&path).unwrap().query_row(&format!("SELECT id FROM labels WHERE {} = ?", S::LABEL), [own], |row| row.get(0));
                     let mut actions = vec![Action::Archive, Action::Archive, Action::Trash, Action::Trash, Action::Inbox, Action::Inbox, Action::Spam, Action::Read, Action::Unread, Action::Flag, Action::Unflag, Action::Pin, Action::Unpin, Action::Snooze(u32::MAX)];
                     if let Ok(label) = label {
                         actions.extend([Action::Label(label), Action::Label(label), Action::Unlabel(label), Action::Move(label, None), Action::Move(label, Some(label))]);
@@ -331,16 +498,17 @@ fn run(seed: u64, dir: &Path, trace: bool) -> Report {
                     let before: Vec<_> = chosen.iter().map(|id| (*id, expect.get(id).cloned())).collect();
                     for id in &chosen {
                         let labels = expect.get_mut(id).unwrap();
-                        if gmail.habits.drops && matches!(action, Action::Trash | Action::Spam) {
+                        if gmail.drops() && matches!(action, Action::Trash | Action::Spam) {
                             dropped.insert(*id);
                         }
-                        expected(labels, action, own);
+                        expected(labels, action, own, !S::FAR);
                     }
                     undo = Some((back, before));
                     report.clicks += 1;
                     // The list shows the click at once.
                     let shown = kept(&path);
-                    if !phone && chosen.iter().any(|id| shown[id].1.iter().filter(|l| !l.starts_with("Label_")).ne(expect[id].iter().filter(|l| !l.starts_with("Label_")))) {
+                    let plain = |labels: &Labels| -> Vec<String> { labels.iter().filter(|label| !label.starts_with("Label_") && (S::FAR || **label != "SENT")).cloned().collect() };
+                    if !phone && chosen.iter().any(|id| plain(&shown[id].1) != plain(&expect[id])) {
                         let off: Vec<_> = chosen.iter().map(|id| format!("{id:x} is {:?}, was {:?}, not {:?}", shown[id].1, seen[id].1, expect[id])).collect();
                         report.bad.push(format!("a click does not show at {:.1}: {action:?} {}", (now - 1_800_000_000_000) as f64 / 1000.0, off.join("; ")));
                     }
@@ -350,16 +518,16 @@ fn run(seed: u64, dir: &Path, trace: bool) -> Report {
         }
         // New mail, and the other device.
         if left > 0 && r.below(150) == 0 {
-            let id = gmail.arrive(&["INBOX", "UNREAD"], "", None);
+            let id = gmail.arrive(&["INBOX", "UNREAD"], None, now);
             log(now, &format!("new mail {id:x}"));
         }
         if left > 0 && phone && r.below(60) == 0 {
-            let all: Vec<(u64, Labels)> = gmail.all().into_iter().filter(|(_, _, labels)| !labels.contains("DRAFT")).map(|(id, _, labels)| (id, labels.clone())).collect();
+            let all: Vec<(u64, Labels)> = gmail.all().into_iter().filter(|(_, _, labels)| !labels.contains("DRAFT")).map(|(id, _, labels)| (id, labels)).collect();
             if !all.is_empty() {
                 let (id, labels) = r.of(&all).clone();
                 let label: String = (*r.of(&["INBOX", "INBOX", "UNREAD", "STARRED", "TRASH", "Label_1"])).into();
                 log(now, &format!("phone {id:x} {label}"));
-                if labels.contains("TRASH") && r.chance(30) { gmail.erase(id) } else if labels.contains(&label) { gmail.change(id, &[], &[label]) } else { gmail.change(id, &[label], &[]) }
+                if labels.contains("TRASH") && r.chance(30) { gmail.erase(id) } else { gmail.change(id, &label, !labels.contains(&label)) }
             }
         }
         if left == 0 && trouble && r.below(100) == 0 {
@@ -369,9 +537,11 @@ fn run(seed: u64, dir: &Path, trace: bool) -> Report {
             gmail.calm();
         }
         // What the person did stays on the screen, whatever comes in late. This is so when nobody else changes anything.
-        if !phone && !gmail.habits.drops && gmail.habits.lies == 0 && turn % 16 == 0 && report.bad.is_empty() {
-            for (id, (_, labels)) in kept(&path) {
-                if expect.get(&id).is_some_and(|want| *want != labels && !want.contains("DRAFT")) {
+        if !phone && gmail.is_steady() && turn % 16 == 0 && report.bad.is_empty() {
+            for (id, (_, mut labels)) in kept(&path) {
+                // Back out of the trash, it takes a moment until it is a sent mail again.
+                labels.extend(expect.get(&id).filter(|want| !S::FAR && want.contains("SENT")).map(|_| "SENT".to_string()));
+                if expect.get(&id).is_some_and(|want| strict(&dropped, id, want) != strict(&dropped, id, &labels) && !want.contains("DRAFT")) {
                     report.bad.push(format!("{id:x} shows {labels:?} for a while and the person wants {:?}", expect[&id]));
                 }
             }
@@ -384,16 +554,23 @@ fn run(seed: u64, dir: &Path, trace: bool) -> Report {
             match calm_since {
                 _ if busy > 0 => calm_since = None,
                 None => calm_since = Some(now),
-                Some(since) if now - since > 200_000 => break,
+                Some(since) if now - since > if S::FAR { 200_000 } else { 700_000 } => break,
                 Some(_) => {}
             }
         }
     }
 
     // The judgement.
-    let here = kept(&path);
-    let there: BTreeMap<u64, (u64, Labels)> = gmail.all().into_iter().map(|(id, thread, labels)| (id, (thread, labels.clone()))).collect();
+    let mut here = kept(&path);
+    let drafts: Vec<String> = here.iter().filter(|(_, (_, labels))| labels.contains("DRAFT")).map(|(id, _)| format!("{id:x}")).collect();
+    if gmail.drafts().is_some() {
+        here.retain(|_, (_, labels)| !labels.contains("DRAFT"));
+    }
+    let there: BTreeMap<u64, (u64, Labels)> = gmail.all().into_iter().map(|(id, thread, labels)| (id, (thread, labels))).collect();
     let mut bad = std::mem::take(&mut report.bad);
+    if gmail.drafts().is_some_and(|there| there != drafts.len()) {
+        bad.push(format!("drafts {drafts:?} here and {:?} there", gmail.drafts()));
+    }
     for id in there.keys().chain(here.keys()).collect::<BTreeSet<_>>() {
         if here.get(id) != there.get(id) {
             bad.push(format!("{id:x} is {:?} here and {:?} at Gmail", here.get(id), there.get(id)));
@@ -414,28 +591,35 @@ fn run(seed: u64, dir: &Path, trace: bool) -> Report {
     }
     if !phone {
         for (id, want) in &expect {
-            let strict = |labels: &Labels| labels.iter().filter(|label| !dropped.contains(id) || !label.starts_with("Label_")).cloned().collect::<Labels>();
             match there.get(id) {
                 _ if want.contains("DRAFT") => {}
                 None => bad.push(format!("{id:x} is lost")),
-                Some((_, labels)) if strict(labels) != strict(want) => bad.push(format!("{id:x} has {labels:?} and the person wants {want:?}")),
+                Some((_, labels)) if strict(&dropped, *id, labels) != strict(&dropped, *id, want) => bad.push(format!("{id:x} has {labels:?} and the person wants {want:?}")),
                 Some(_) => {}
             }
         }
-        if told + stuck > 0 {
+        if told + if S::FAR { stuck } else { 0 } > 0 {
             bad.push(format!("told of {told} changes and {stuck} mails that failed, for no reason"));
         }
     }
     for (marker, (_, fate, version)) in &posts {
-        let (sent, last) = (gmail.sent.get(marker).copied().unwrap_or(0), format!("{marker}#{version}"));
+        let ((sent, said), last) = (gmail.sent(marker), format!("{marker}#{version}"));
+        // When an answer is lost for good, nobody can say whether that one went out. It never goes twice by itself.
+        let open = unsure.get(marker).copied().unwrap_or(0) + u32::from(is_stuck(&path, marker));
+        if open > 0 {
+            if S::FAR && !phone || sent > open + u32::from(*fate == Fate::Sent && !is_stuck(&path, marker)) {
+                bad.push(format!("{marker} went out {sent} times, and {open} times nobody knew"));
+            }
+            continue;
+        }
         if sent != u32::from(*fate == Fate::Sent) {
             bad.push(format!("{marker} went out {sent} times, wanted {fate:?}"));
         }
-        if sent > 0 && gmail.said[marker] != last {
-            bad.push(format!("{} went out and the person wrote {last}", gmail.said[marker]));
+        if sent > 0 && said != last {
+            bad.push(format!("{said} went out and the person wrote {last}"));
         }
         let drafts = gmail.drafts_of(marker);
-        if if *fate == Fate::Kept { drafts != [&last] } else { !drafts.is_empty() } {
+        if if *fate == Fate::Kept { drafts != [&*last] } else { !drafts.is_empty() } {
             bad.push(format!("the drafts are {drafts:?} and the person wrote {last}, wanted {fate:?}"));
         }
     }
@@ -452,6 +636,9 @@ fn run(seed: u64, dir: &Path, trace: bool) -> Report {
     report.bad = bad;
     drop(app);
     clean();
+    if trace {
+        println!("{}", gmail.show());
+    }
     report
 }
 
@@ -476,13 +663,17 @@ fn main() {
     }
     let dir: PathBuf = std::env::temp_dir().join(format!("trial-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    if args.first().is_some_and(|a| a == "trace") {
-        let report = run(args[1].parse().unwrap(), &dir, true);
+    let gmail = |r: Random, now: i64, _: &Path| Gmail::new(r, now);
+    if let Some(how @ ("trace" | "trace-imap")) = args.first().map(|a| &**a) {
+        let seed = args[1].parse().unwrap();
+        let report = if how == "trace" { run(seed, &dir, true, gmail) } else { run(seed, &dir, true, Imap::new) };
         return report.bad.iter().for_each(|line| println!("BAD {line}"));
     }
+    let is_imap = args.first().is_some_and(|a| a == "imap");
+    let args = if is_imap { &args[1..] } else { &args[..] };
     let runs: u64 = args.first().map_or(1000, |n| n.parse().unwrap());
     let first: u64 = args.get(1).map_or(1, |n| n.parse().unwrap());
-    let reports: Vec<(u64, Report)> = (first..first + runs).map(|seed| (seed, run(seed, &dir, false))).collect();
+    let reports: Vec<(u64, Report)> = (first..first + runs).map(|seed| (seed, if is_imap { run(seed, &dir, false, Imap::new) } else { run(seed, &dir, false, gmail) })).collect();
     let sum = |f: fn(&Report) -> u32| reports.iter().map(|(_, r)| u64::from(f(r))).sum::<u64>();
     println!("{runs} runs: {} clicks, {} mails sent, {} answers lost, {} times killed", sum(|r| r.clicks), sum(|r| r.posts), sum(|r| r.lost), sum(|r| r.kills));
     let bad: Vec<_> = reports.iter().filter(|(_, r)| !r.bad.is_empty()).collect();
@@ -512,7 +703,7 @@ mod tests {
             }
         }
         let mut store = Store::open(&path).unwrap();
-        store.add_account(&Account { id: 1, name: "a".into(), address: "a@mail.example".into(), color: 0 }).unwrap();
+        store.add_account(&Account { id: 1, name: "a".into(), address: "a@mail.example".into(), color: 0, service: String::new() }).unwrap();
         let (mut sync, start, mut calls) = (Sync::new(1), now, vec![]);
         let here = |store: &Store| store.gmails(1).unwrap().values().filter(|mail| store.has_text(**mail)).count();
         while here(&store) < mails as usize {
@@ -573,7 +764,7 @@ mod tests {
             }
         }
         let mut store = Store::open(&path).unwrap();
-        store.add_account(&Account { id: 1, name: "a".into(), address: "a@mail.example".into(), color: 0 }).unwrap();
+        store.add_account(&Account { id: 1, name: "a".into(), address: "a@mail.example".into(), color: 0, service: String::new() }).unwrap();
         let (mut sync, mut now, mut answers, mut out) = (Sync::new(1), start, BTreeMap::new(), Arrival::default());
         while now < start + minutes * 60_000 && out.everything == 0 {
             while let Some(call) = sync.next(&mut store, now).unwrap() {
@@ -639,7 +830,7 @@ mod tests {
         let mut all: Vec<u64> = (0..2).map(|_| gmail.arrive(&["INBOX"], "", Some(first))).chain([first]).collect();
         all.extend((0..20).map(|_| gmail.arrive(&["INBOX"], "", None)));
         let mut store = Store::open(&path).unwrap();
-        store.add_account(&Account { id: 1, name: "a".into(), address: "a@mail.example".into(), color: 0 }).unwrap();
+        store.add_account(&Account { id: 1, name: "a".into(), address: "a@mail.example".into(), color: 0, service: String::new() }).unwrap();
         let (mut sync, mut now, mut answers) = (Sync::new(1), start, BTreeMap::new());
         let (mut failed, mut fixed, mut clicks, mut waits) = (0, 0, vec![], vec![]);
         let mut new: Option<(u64, i64)> = None;

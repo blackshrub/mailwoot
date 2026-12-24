@@ -30,7 +30,8 @@ impl std::fmt::Debug for Asks {
 impl ServerCertVerifier for Asks {
     fn verify_server_cert(&self, own: &CertificateDer, others: &[CertificateDer], name: &ServerName, _: &[u8], _: UnixTime) -> Result<ServerCertVerified, rustls::Error> {
         let all: Vec<&[u8]> = std::iter::once(own).chain(others).map(|one| &**one).collect();
-        if (self.0)(&all, &name.to_str()) { Ok(ServerCertVerified::assertion()) } else { Err(CertificateError::ApplicationVerificationFailure.into()) }
+        // A bridge on this computer makes its own certificate, and nobody can stand in between.
+        if ["127.0.0.1", "::1", "localhost"].contains(&&*name.to_str()) || (self.0)(&all, &name.to_str()) { Ok(ServerCertVerified::assertion()) } else { Err(CertificateError::ApplicationVerificationFailure.into()) }
     }
 
     fn verify_tls12_signature(&self, message: &[u8], cert: &CertificateDer, signed: &DigitallySignedStruct) -> Result<HandshakeSignatureValid, rustls::Error> {

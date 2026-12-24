@@ -291,6 +291,7 @@ impl Message<'_> {
             // The first of these headers is from the mail service itself. Whatever stands below it may have come with the mail.
             sizes,
             unproven: crate::doubt::failed(self.payload.header("Authentication-Results"), self.payload.header("List-Id")),
+            unchecked: crate::doubt::unchecked(self.payload.header("Authentication-Results")),
         })
     }
 }

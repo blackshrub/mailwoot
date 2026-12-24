@@ -518,7 +518,7 @@ impl Mails {
         let mails = self.store.conversation(row.mail).unwrap_or_default();
         let mut line = line(row, &mails, &self.accounts.borrow());
         // A logo beside a false sender would help the lie.
-        line.trusted = line.flags & SPAM == 0 && self.known().doubt(&line.who.0, &line.who.1, self.store.is_unproven(line.said_by)).is_none();
+        line.trusted = line.flags & SPAM == 0 && self.store.is_checked(line.said_by) && self.known().doubt(&line.who.0, &line.who.1, false).is_none();
         if settings::with(|settings| settings.show_important) && let Some(label) = self.important_label(line.account) {
             line.important = mails.iter().any(|(mail, _)| self.store.labels_of(mail.id).is_ok_and(|labels| labels.contains(&label)));
         }
@@ -689,7 +689,7 @@ impl Mails {
                 short: when::in_list(one.date, now),
                 letter,
                 disc,
-                who: (address.clone(), one.flags & SPAM == 0 && warning.is_none()),
+                who: (address.clone(), one.flags & SPAM == 0 && warning.is_none() && self.store.is_checked(one.id)),
                 preview: head.preview.clone(),
                 files: head.files.lines().map(str::to_owned).collect(),
                 unread: one.flags & UNREAD != 0,

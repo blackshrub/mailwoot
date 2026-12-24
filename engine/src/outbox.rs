@@ -266,6 +266,8 @@ impl Out {
             }
             Ask::Find | Ask::Leftovers => (Method::Get, found, None, None),
             Ask::Look => (Method::Get, format!("drafts/{}?format=minimal", self.draft), None, None),
+            // Our own office knows which mail is meant. Gmail tells only what else is in the conversation.
+            Ask::Proof if changes::has_folders(step, step.query_row("SELECT account FROM outbox WHERE id = ?", [self.id], |row| row.get(0))?)? => (Method::Get, format!("threads/{}?format=minimal&of={}", self.thread, in_address(&self.marker)), None, None),
             Ask::Proof => (Method::Get, format!("threads/{}?format=minimal", self.thread), None, None),
             Ask::Remove => (Method::Delete, format!("drafts/{}", self.draft), None, None),
         })
@@ -318,7 +320,7 @@ impl Out {
             (Ask::Look, Reply::Answer(404, _)) => self.step = Step::Gone,
             (Ask::Proof, Reply::Answer(200 | 404, body)) => {
                 let thread: Thread = serde_json::from_slice(body).unwrap_or_default();
-                // shortcut: a mail that the person sent into the same conversation from another device within these minutes would count as well.
+                // shortcut: at Gmail a mail that the person sent into the same conversation from another device within these minutes would count as well.
                 let sent = |m: &Message| m.label_ids.iter().any(|label| label == "SENT") && m.internal_date.parse().is_ok_and(|at: i64| at >= self.first - SEARCH);
                 if let Some(mail) = thread.messages.iter().find(|m| sent(m)) {
                     self.wait(step, &mail.id)?;

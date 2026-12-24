@@ -151,7 +151,7 @@ mod tests {
 
     #[test]
     fn shows_a_conversation_as_edison_does() {
-        let mine = [Account { id: 0, name: "Office".into(), address: "me@mail.example".into(), color: 0 }];
+        let mine = [Account { id: 0, name: "Office".into(), address: "me@mail.example".into(), color: 0, service: String::new() }];
         let me = "Me Myself <me@mail.example>";
         let row = |mails: &[(u16, &str, &str, &str)]| {
             let mails: Vec<_> = mails.iter().enumerate().map(|(n, (flags, from, to, files))| {

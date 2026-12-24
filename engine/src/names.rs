@@ -91,7 +91,7 @@ mod tests {
             let of = |only_first| shown(name, "a.b@mail.example", only_first, 0, &[]);
             assert_eq!((of(false).as_str(), of(true).as_str()), (full, short));
         }
-        let own = |id, name: &str| Account { id, name: name.into(), address: format!("{id}@mail.example"), color: 0 };
+        let own = |id, name: &str| Account { id, name: name.into(), address: format!("{id}@mail.example"), color: 0, service: String::new() };
         let mine = [own(0, "Office"), own(1, "Shop")];
         assert_eq!(shown("Mine", "0@mail.example", true, 0, &mine), "Me");
         assert_eq!(shown("Mine", "1@mail.example", true, 0, &mine), "Shop (Me)");

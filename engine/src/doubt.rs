@@ -411,7 +411,13 @@ impl Known {
 pub fn failed(results: &str, list: &str) -> bool {
     let small = results.to_ascii_lowercase();
     let has = |wanted: &str| small.split([' ', ';', '\t', '\r', '\n', '(', ')']).any(|word| word == wanted);
-    has("dmarc=fail") && (has("p=quarantine") || has("p=reject") || list.is_empty() && !has("arc=pass"))
+    let strict = ["p=quarantine", "p=reject", "action=quarantine", "action=oreject", "action=reject"].into_iter().any(has);
+    has("dmarc=fail") && (strict || list.is_empty() && !has("arc=pass"))
+}
+
+/// Whether the mail service says that it did not check who sent a mail.
+pub fn unchecked(results: &str) -> bool {
+    results.split_once(';').is_some_and(|(_, said)| said.trim() == "none")
 }
 
 #[cfg(test)]

@@ -100,6 +100,8 @@ pub enum Sending {
     Nobody = 2,
     /// It went out. The copy for the folder of sent mail is still to be put there.
     Gone = 3,
+    /// The copy is there too.
+    Done = 4,
 }
 
 pub enum What {
@@ -119,6 +121,10 @@ pub struct Books {
     folders: Vec<Folder>,
     /// How each mail was before the changes that are not in the journal yet. `None` for one that was not there.
     was: BTreeMap<i64, (u64, Option<Labels>)>,
+    /// The ones among them that were not there.
+    new: BTreeSet<i64>,
+    /// When this was opened, in milliseconds.
+    opened: i64,
 }
 
 /// A number for a text, always the same one. The top bit stays free, for SQLite and for whoever writes it as a number with a sign.
@@ -237,7 +243,7 @@ impl Books {
             CREATE TABLE IF NOT EXISTS sending (mark INTEGER PRIMARY KEY, step INTEGER NOT NULL, raw BLOB NOT NULL);")?;
         // A new file starts at a number that no earlier one can have reached, so nobody goes on from a place that this one does not know.
         db.execute("INSERT OR IGNORE INTO facts VALUES ('first', ?)", [now])?;
-        let mut this = Self { db, folders: vec![], was: BTreeMap::new() };
+        let mut this = Self { db, folders: vec![], was: BTreeMap::new(), new: BTreeSet::new(), opened: now };
         this.read_folders()?;
         Ok(this)
     }
@@ -252,6 +258,7 @@ impl Books {
             return Ok(());
         }
         self.was.clear();
+        self.new.clear();
         self.db.execute_batch("ROLLBACK")?;
         self.read_folders()
     }
@@ -424,6 +431,7 @@ impl Books {
                     self.db.prepare_cached("INSERT INTO mails (id, mark, thread, date) VALUES (?, ?, ?, ?)")?.execute(params![id.cast_signed(), mark(&marker).cast_signed(), thread.cast_signed(), date])?;
                     let n = self.db.last_insert_rowid();
                     self.was.insert(n, (id, None));
+                    self.new.insert(n);
                     n
                 }
             };
@@ -470,11 +478,13 @@ impl Books {
     /// Writes down what became of the mails that something happened to. Quietly while all mail is listed for the first time: new mails are then
     /// told by the list.
     pub fn settle(&mut self, quiet: bool) -> Result<bool> {
-        let mut any = false;
+        let (mut any, listed, new) = (false, self.fact("listed")? == 1, std::mem::take(&mut self.new));
         for (n, (id, was)) in std::mem::take(&mut self.was) {
             let now = self.labels(n)?;
             let (kind, added, removed) = match (&was, &now) {
-                (None, Some(_)) if quiet => continue,
+                (None, Some(_)) if quiet && new.contains(&n) => continue,
+                // While some folders are still to be listed it may lie in one of these. `finish` tells.
+                (Some(_), None) if !listed => continue,
                 (None, Some(_)) => (0, String::new(), String::new()),
                 (_, None) => {
                     // A place that is only marked still belongs to it.
@@ -495,13 +505,35 @@ impl Books {
                 continue;
             }
             any = true;
-            let next = self.top()? + 1;
-            self.db.prepare_cached("INSERT INTO journal VALUES (?, ?, ?, ?, ?)")?.execute(params![next, id.cast_signed(), kind, added, removed])?;
-            if next % 1000 == 0 {
-                self.db.prepare_cached("DELETE FROM journal WHERE n <= ?")?.execute([next - REMEMBERED])?;
-            }
+            self.write(id, kind, &added, &removed)?;
         }
         Ok(any)
+    }
+
+    fn write(&self, id: u64, kind: u8, added: &str, removed: &str) -> Result<()> {
+        // When the Mac lost its power, the last lines may be gone although somebody has read them. So each start has numbers of its own.
+        let next = (self.top()? + 1).max(self.opened);
+        self.db.prepare_cached("INSERT INTO journal VALUES (?, ?, ?, ?, ?)")?.execute(params![next, id.cast_signed(), kind, added, removed])?;
+        if next % 1000 == 0 {
+            self.db.prepare_cached("DELETE FROM journal WHERE n < (SELECT n FROM journal ORDER BY n DESC LIMIT 1 OFFSET ?)")?.execute([REMEMBERED])?;
+        }
+        Ok(())
+    }
+
+    /// All folders are listed. What was nowhere until now is gone.
+    pub fn finish(&mut self) -> Result<()> {
+        self.begin()?;
+        let done = (|| {
+            let away = "FROM mails WHERE NOT EXISTS (SELECT 1 FROM places WHERE mail = n AND flags & ?1 = 0)";
+            let gone = self.db.prepare(&format!("SELECT id {away}"))?.query_map([DOOMED], |row| row.get::<_, i64>(0))?.collect::<Result<Vec<_>>>()?;
+            for id in gone {
+                self.write(id.cast_unsigned(), 1, "", "")?;
+            }
+            self.db.execute(&format!("DELETE {away} AND NOT EXISTS (SELECT 1 FROM places WHERE mail = n)"), [DOOMED])?;
+            self.set_fact("listed", 1)
+        })();
+        self.end(done.is_ok())?;
+        done
     }
 
     /// The number of the newest change.
@@ -563,7 +595,8 @@ impl Books {
     pub fn listed(&self, label: Option<&str>, after: i64, most: usize) -> Result<Vec<(i64, u64)>> {
         let mut all = self.db.prepare_cached("SELECT places.mail, mails.id, places.folder, places.flags FROM places JOIN mails ON mails.n = places.mail WHERE places.mail > ? ORDER BY places.mail")?;
         let mut rows = all.query([after])?;
-        let (mut found, mut places): (Vec<(i64, u64)>, Vec<(i64, u8)>) = (vec![], vec![]);
+        let mut found: Vec<(i64, u64)> = vec![];
+        let mut places: Vec<(i64, u8)> = vec![];
         let mut one: Option<(i64, u64)> = None;
         let mut end = |one: Option<(i64, u64)>, places: &mut Vec<(i64, u8)>| {
             if let Some(one) = one
@@ -597,10 +630,14 @@ impl Books {
         self.db.prepare_cached("INSERT OR REPLACE INTO origins VALUES (?, ?)")?.execute(params![id.cast_signed(), folder]).map(drop)
     }
 
+    pub fn no_origin(&self, id: u64) -> Result<()> {
+        self.db.prepare_cached("DELETE FROM origins WHERE id = ?")?.execute([id.cast_signed()]).map(drop)
+    }
+
     /// How far a mail is on its way out.
     pub fn sending(&self, mark: u64) -> Result<Sending> {
         let step: Option<u8> = self.db.prepare_cached("SELECT step FROM sending WHERE mark = ?")?.query_row([mark.cast_signed()], |row| row.get(0)).optional()?;
-        Ok(match step { None => Sending::Not, Some(1) => Sending::Maybe, Some(2) => Sending::Nobody, Some(_) => Sending::Gone })
+        Ok(match step { None => Sending::Not, Some(1) => Sending::Maybe, Some(2) => Sending::Nobody, Some(3) => Sending::Gone, Some(_) => Sending::Done })
     }
 
     /// Is on the disk when this returns.
@@ -662,6 +699,7 @@ mod tests {
         let (inbox, sent, trash) = (of(&books, Role::Inbox), of(&books, Role::Sent), of(&books, Role::Trash));
         books.put(&inbox, &[head(1, 0, "a", &[]), head(2, SEEN, "b", &[("References", "<a> <x>")])]).unwrap();
         books.settle(true).unwrap();
+        books.finish().unwrap();
         let start = books.top().unwrap();
         assert_eq!(start, 5_000, "the first list tells nothing");
         books.put(&sent, &[head(7, SEEN, "a", &[])]).unwrap();

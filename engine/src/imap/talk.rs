@@ -303,7 +303,7 @@ impl Talk {
         let values = self.values(rest.to_vec())?;
         let word = |n: usize| values.get(n).map(Value::text).unwrap_or_default().to_uppercase();
         let number = values.first().and_then(Value::number).map(|n| n as u32);
-        let pairs = |list: &[Value]| list.chunks_exact(2).map(|two| (two[0].text().to_uppercase(), two[1].clone())).collect::<Vec<_>>();
+        let pairs = |list: &[Value]| list.as_chunks::<2>().0.iter().map(|two| (two[0].text().to_uppercase(), two[1].clone())).collect::<Vec<_>>();
         Ok(match (number, &*word(0), &*word(1)) {
             (Some(n), _, "EXISTS") => Some(Told::Exists(n)),
             (Some(n), _, "EXPUNGE") => Some(Told::Gone(n)),
@@ -332,8 +332,7 @@ impl Talk {
     fn values(&mut self, mut line: Vec<u8>) -> Result<Vec<Value>> {
         let mut open: Vec<Vec<Value>> = vec![vec![]];
         let mut at = 0;
-        loop {
-            let Some(&byte) = line.get(at) else { break };
+        while let Some(&byte) = line.get(at) {
             match byte {
                 b' ' => at += 1,
                 b'(' => {
@@ -414,7 +413,7 @@ pub fn plain(name: &str) -> String {
             out.push('&');
         } else {
             let bytes = crate::mime::unpack(code.replace(',', "/").as_bytes(), "base64");
-            let letters: Vec<u16> = bytes.chunks_exact(2).map(|two| u16::from_be_bytes([two[0], two[1]])).collect();
+            let letters: Vec<u16> = bytes.as_chunks::<2>().0.iter().map(|two| u16::from_be_bytes(*two)).collect();
             out.push_str(&String::from_utf16_lossy(&letters));
         }
         rest = end;

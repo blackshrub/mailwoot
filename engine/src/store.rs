@@ -35,6 +35,14 @@ pub struct Account {
     pub address: String,
     /// Red, green and blue of the bar beside its mails.
     pub color: u32,
+    /// The mail service, as a person knows it. Empty for Gmail.
+    pub service: String,
+}
+
+impl Account {
+    pub fn service(&self) -> &str {
+        if self.service.is_empty() { "Gmail" } else { &self.service }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -53,6 +61,8 @@ pub struct New {
     pub event: (String, String),
     /// The mail service found that it does not come from the place that its sender names.
     pub unproven: bool,
+    /// The mail service did not check that.
+    pub unchecked: bool,
     /// The bytes of each file that its head names, in the same order.
     pub sizes: Vec<u32>,
 }
@@ -209,6 +219,11 @@ const BLANK: &str = "INSERT OR IGNORE INTO unfetched (account, gmail, rank, thre
 const SIZES: &str = "CREATE TABLE IF NOT EXISTS sizes (mail INTEGER PRIMARY KEY REFERENCES mails (id) ON DELETE CASCADE, sizes BLOB NOT NULL);
     PRAGMA user_version = 12;";
 
+/// To the thirteenth: accounts of other services than Gmail, some of which do not check who sent a mail.
+const SERVICES: &str = "ALTER TABLE accounts ADD COLUMN service TEXT NOT NULL DEFAULT '';
+    ALTER TABLE unproven ADD COLUMN checked INTEGER NOT NULL DEFAULT 1;
+    PRAGMA user_version = 13;";
+
 /// The text of a mail stays on this Mac for so long, in seconds. Older mail is listed and can be searched like any other, and its text is fetched
 /// when somebody opens it, because nobody wants their disk full of mail that they no longer read.
 pub const RECENT: u32 = 90 * 86_400;
@@ -262,17 +277,17 @@ impl Store {
         }
         db.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON; PRAGMA mmap_size = 268435456;")?;
         // The steps from each version to the next one.
-        let steps = [TABLES, DRAFTS, LATER, UNPROVEN, LISTS, WAITING, EVENTS, TABLE, TALKS, HEADS, BLANK, SIZES];
+        let steps = [TABLES, DRAFTS, LATER, UNPROVEN, LISTS, WAITING, EVENTS, TABLE, TALKS, HEADS, BLANK, SIZES, SERVICES];
         match version {
             // What the first one makes has all up to the seventh.
-            0 => db.execute_batch(&format!("BEGIN; {TABLES} {TABLE} {TALKS} {HEADS} {BLANK} {SIZES} COMMIT;"))?,
-            old @ 1..12 => {
+            0 => db.execute_batch(&format!("BEGIN; {TABLES} {TABLE} {TALKS} {HEADS} {BLANK} {SIZES} {SERVICES} COMMIT;"))?,
+            old @ 1..13 => {
                 let mut store = Self(db);
                 store.begin_rows()?;
                 store.0.execute_batch(&format!("BEGIN; {} COMMIT;", steps[old as usize..].concat()))?;
                 return Ok(store);
             }
-            12 => {}
+            13 => {}
             newer => return Err(rusqlite::Error::IntegralValueOutOfRange(0, newer)),
         }
         Ok(Self(db))
@@ -306,13 +321,13 @@ impl Store {
     }
 
     pub fn accounts(&self) -> Result<Vec<Account>> {
-        let mut all = self.0.prepare("SELECT id, name, address, color FROM accounts ORDER BY id")?;
-        let accounts = all.query_map([], |row| Ok(Account { id: row.get(0)?, name: row.get(1)?, address: row.get(2)?, color: row.get(3)? }))?;
+        let mut all = self.0.prepare("SELECT id, name, address, color, service FROM accounts ORDER BY id")?;
+        let accounts = all.query_map([], |row| Ok(Account { id: row.get(0)?, name: row.get(1)?, address: row.get(2)?, color: row.get(3)?, service: row.get(4)? }))?;
         accounts.collect()
     }
 
     pub fn add_account(&self, account: &Account) -> Result<()> {
-        self.0.execute("INSERT INTO accounts (id, name, address, color) VALUES (?, ?, ?, ?)", params![account.id, account.name, account.address, account.color]).map(|_| ())
+        self.0.execute("INSERT INTO accounts (id, name, address, color, service) VALUES (?, ?, ?, ?, ?)", params![account.id, account.name, account.address, account.color, account.service]).map(|_| ())
     }
 
     /// Takes an account and all its mail off this Mac. Gives the mails that went, or nothing at all when some mail of it has not reached Gmail yet.
@@ -479,7 +494,12 @@ impl Store {
     }
 
     pub fn is_unproven(&self, mail: u32) -> bool {
-        self.0.prepare_cached("SELECT 1 FROM unproven WHERE mail = ?").and_then(|mut find| find.exists([mail])).unwrap_or(false)
+        self.0.prepare_cached("SELECT 1 FROM unproven WHERE mail = ? AND checked").and_then(|mut find| find.exists([mail])).unwrap_or(false)
+    }
+
+    /// Whether the mail service checked that a mail comes from the place that its sender names, and found nothing against it.
+    pub fn is_checked(&self, mail: u32) -> bool {
+        self.0.prepare_cached("SELECT 1 FROM unproven WHERE mail = ?").and_then(|mut find| find.exists([mail])).is_ok_and(|not| !not)
     }
 
     pub fn mail(&self, mail: u32) -> Result<Mail> {
@@ -662,8 +682,8 @@ pub(crate) fn add(step: &Transaction, new: &mut New) -> Result<bool> {
     if new.event != Default::default() {
         step.prepare_cached("INSERT INTO events (mail, calendar, at) VALUES (?, ?, ?)")?.execute(params![m.id, new.event.0, new.event.1])?;
     }
-    if new.unproven {
-        step.prepare_cached("INSERT INTO unproven VALUES (?)")?.execute([m.id])?;
+    if new.unproven || new.unchecked {
+        step.prepare_cached("INSERT INTO unproven VALUES (?, ?)")?.execute(params![m.id, new.unproven])?;
     }
     keep_sizes(step, m.id, &new.sizes)?;
     step.prepare_cached("INSERT INTO unread_words VALUES (?)")?.execute([m.id])?;
@@ -746,7 +766,7 @@ mod tests {
 
     fn new(gmail: u64, subject: &str, body: &str) -> New {
         let mail = Mail { id: 0, account: 2, thread: u64::MAX - gmail / 2, date: 1000 + (gmail % 100) as u32, flags: INBOX | UNREAD, labels: vec![4, 9] };
-        New { gmail, mail, history: 0, head: Head { subject: subject.into(), from: if gmail < 9 { "Shop <Shop@mail.example>" } else { "" }.into(), ..Head::default() }, body: Some(body.into()), leave: String::new(), event: Default::default(), unproven: false, sizes: vec![] }
+        New { gmail, mail, history: 0, head: Head { subject: subject.into(), from: if gmail < 9 { "Shop <Shop@mail.example>" } else { "" }.into(), ..Head::default() }, body: Some(body.into()), leave: String::new(), event: Default::default(), unproven: false, unchecked: false, sizes: vec![] }
     }
 
     #[test]
@@ -819,7 +839,7 @@ mod tests {
     fn tells_who_writes_through_a_list() {
         let mut store = Store::open(Path::new(":memory:")).unwrap();
         for (id, address) in [(1, "me@mail.example"), (2, "us@mail.example")] {
-            store.add_account(&Account { id, name: String::new(), address: address.into(), color: 0 }).unwrap();
+            store.add_account(&Account { id, name: String::new(), address: address.into(), color: 0, service: String::new() }).unwrap();
         }
         const DAY: u32 = 86_400;
         let mail = |gmail: u64, account, day: u32, flags, from: &str| {
@@ -935,7 +955,7 @@ mod tests {
         assert!(store.step(|step| fill(step, id, &old)).unwrap() && !store.step(|step| fill(step, id, &old)).unwrap());
         assert!(!store.has_text(id) && store.head(id).unwrap().preview == "Your delivery is ready.");
         // A store with blank rows mends itself: from the text that is here, or by fetching the mail.
-        store.0.execute_batch("UPDATE heads SET preview = ''; PRAGMA user_version = 10;").unwrap();
+        store.0.execute_batch("UPDATE heads SET preview = ''; ALTER TABLE accounts DROP COLUMN service; ALTER TABLE unproven DROP COLUMN checked; PRAGMA user_version = 10;").unwrap();
         drop(store);
         let store = Store::open(&path).unwrap();
         assert_eq!(store.head(mails[1].mail.id).unwrap().preview, "Your delivery is ready.");
@@ -951,7 +971,7 @@ mod tests {
         let clean = || ["", "-wal", "-shm"].iter().for_each(|end| drop(std::fs::remove_file(format!("{}{end}", path.display()))));
         clean();
         let mut store = Store::open(&path).unwrap();
-        store.add_account(&Account { id: 1, name: "a".into(), address: "a@mail.example".into(), color: 0 }).unwrap();
+        store.add_account(&Account { id: 1, name: "a".into(), address: "a@mail.example".into(), color: 0, service: String::new() }).unwrap();
         store.step(|step| {
             step.query_row("SELECT count(*) FROM accounts", [], |row| row.get::<_, i64>(0))?;
             // Until now this wrote a line of its own, and then the write below was refused.
@@ -970,7 +990,7 @@ mod tests {
         let clean = || ["", "-wal", "-shm"].iter().for_each(|end| drop(std::fs::remove_file(format!("{}{end}", path.display()))));
         clean();
         let store = Store::open(&path).unwrap();
-        store.0.execute_batch("DROP INDEX talks; ALTER TABLE unfetched DROP COLUMN thread; ALTER TABLE unfetched DROP COLUMN files; PRAGMA user_version = 8;
+        store.0.execute_batch("DROP INDEX talks; ALTER TABLE unfetched DROP COLUMN thread; ALTER TABLE unfetched DROP COLUMN files; ALTER TABLE accounts DROP COLUMN service; ALTER TABLE unproven DROP COLUMN checked; PRAGMA user_version = 8;
             INSERT INTO accounts (id, name, address, color) VALUES (1, 'a', 'a@mail.example', 0); INSERT INTO unfetched VALUES (1, 7, 7);").unwrap();
         drop(store);
         let mut store = Store::open(&path).unwrap();
@@ -983,7 +1003,7 @@ mod tests {
     fn an_older_store_learns_about_drafts() {
         let path = std::env::temp_dir().join(format!("email-older-{}.db", std::process::id()));
         let store = Store::open(&path).unwrap();
-        store.0.execute_batch("ALTER TABLE outbox DROP COLUMN wish; ALTER TABLE outbox DROP COLUMN version; ALTER TABLE outbox DROP COLUMN known; ALTER TABLE outbox DROP COLUMN remind; PRAGMA user_version = 1;
+        store.0.execute_batch("ALTER TABLE outbox DROP COLUMN wish; ALTER TABLE outbox DROP COLUMN version; ALTER TABLE outbox DROP COLUMN known; ALTER TABLE outbox DROP COLUMN remind; ALTER TABLE accounts DROP COLUMN service; PRAGMA user_version = 1;
             DROP TABLE later; DROP TABLE leave; DROP TABLE unproven; DROP TABLE wait; DROP TABLE events; DROP TABLE bring;
             DROP INDEX talks; ALTER TABLE unfetched DROP COLUMN thread; ALTER TABLE unfetched DROP COLUMN files;
             INSERT INTO accounts (id, name, address, color) VALUES (1, 'a', 'a@mail.example', 0); INSERT INTO unfetched VALUES (1, 7, 7);
