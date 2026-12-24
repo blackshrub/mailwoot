@@ -311,10 +311,15 @@ const ARROW: f64 = 18.0;
 /// The mark before the answer that was given.
 const CHECK: f64 = 18.0;
 
-/// How much room the names of a mail have beside its time.
-fn room_for_names(t: &Theme, part: &Part, wide: f64) -> f64 {
+/// With less room than this for a name, the time goes down to the line of the people.
+const TIGHT: f64 = 200.0;
+
+/// How much room there is beside the time for the name of the sender, and under it for the people, and how much lower the time stands than the name.
+fn room_for_names(t: &Theme, part: &Part, wide: f64) -> (f64, f64, f64) {
     let clip = if part.letter.files.is_empty() { 0.0 } else { CLIP };
-    (corner(t, part, wide, 0.0).left() - clip - 16.0 - t.note.width(&part.letter.time) - 16.0 - SIDE - 56.0).max(40.0)
+    let whole = corner(t, part, wide, 0.0).left() - 16.0 - SIDE - 56.0;
+    let beside = whole - t.note.width(&part.letter.time) - 16.0;
+    if beside - clip >= TIGHT { (beside - clip, beside - clip, 0.0) } else { ((whole - clip).max(40.0), beside.max(40.0), 16.0) }
 }
 
 /// The files of a mail, which stand over its text: the words and buttons above several of them, and the cards that are shown.
@@ -1227,7 +1232,7 @@ impl Paper {
                     press.extend(corner.block.map(|area| (area, Press::Block(id))));
                     // While it goes on, and once it is done, the words are no button.
                     press.extend(corner.leave.filter(|_| part.letter.list.is_some_and(is_open)).map(|area| (area, Press::Leave(id))));
-                    let room = room_for_names(t, part, wide);
+                    let (_, room, _) = room_for_names(t, part, wide);
                     let long = t.note.width(&part.letter.crowd.line(&t.note, room - ARROW)).min(room - ARROW);
                     press.push((rect(SIDE + 50.0, y + 20.0, long + ARROW + 10.0, 22.0), Press::To(at)));
                     (part.head, part.crowd) = (HEAD, 0.0);
@@ -1873,11 +1878,12 @@ impl Paper {
                         }
                     }
                 }
-                let time = pen.text_right(&t.note, &t.grey, &letter.time, corner.left() - 16.0, y + 5.0, 20.0);
+                let (room, people, lower) = room_for_names(t, part, wide);
+                let time = pen.text_right(&t.note, &t.grey, &letter.time, corner.left() - 16.0, y + 5.0 + lower, 20.0);
                 if !letter.files.is_empty() {
-                    pen.icon(&t.icons.clip, corner.left() - 16.0 - time - CLIP, y + 7.0, 16.0, &t.grey);
+                    let beside = if lower > 0.0 { 0.0 } else { time };
+                    pen.icon(&t.icons.clip, corner.left() - 16.0 - beside - CLIP, y + 7.0, 16.0, &t.grey);
                 }
-                let room = room_for_names(t, part, wide);
                 let name = pen.text(&t.strong, &t.text, &letter.from, left, y + 1.0, 20.0, room);
                 // A name says what its writer wants. Only the address tells where a mail comes from, and its end most of all, so the middle is cut.
                 if !letter.address.is_empty() && room - name > 80.0 {
@@ -1885,7 +1891,7 @@ impl Paper {
                 }
                 if let Some(n) = place(Press::To(at)) {
                     state.touch.draw(pen, t, n, press[n].0, 6.0);
-                    let long = pen.text(&t.note, &t.grey, &letter.crowd.line(&t.note, room - ARROW), left, y + 21.0, 20.0, room - ARROW);
+                    let long = pen.text(&t.note, &t.grey, &letter.crowd.line(&t.note, people - ARROW), left, y + 21.0, 20.0, people - ARROW);
                     pen.icon(if part.wide { &t.icons.up } else { &t.icons.below }, left + long + 5.0, y + 25.0, 12.0, &t.grey);
                 }
                 if part.wide {

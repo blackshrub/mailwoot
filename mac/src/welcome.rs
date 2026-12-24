@@ -429,14 +429,14 @@ impl Welcome {
                 let (name, about) = trouble.clone().unwrap_or_else(|| ("The Servers of Your Mail".into(), "The help pages of your mail service name them, often under IMAP.".into()));
                 let top = words(&name, &title, &ink, 44.0, 420.0);
                 form.y = words(&about, &plain, &grey, top + 6.0, 400.0) + 18.0;
-                (form.x, form.column) = (30.0, 116.0);
+                (form.x, form.column) = (30.0, 80.0);
                 let till = WIDE - 30.0;
                 let y = (form.y + 4.0 * STEP + 14.0).max(330.0);
                 let main = button("Add Account", (till - 150.0, y, 150.0), true, Box::new(join));
                 button("Back", (30.0, y, 110.0), false, Box::new(|| go(Step::Address(None))));
                 let guards = [Guard::Tls, Guard::Start, Guard::None];
                 let names = ["SSL/TLS", "STARTTLS", "None"].map(String::from);
-                for (label, host, out) in [("Incoming (IMAP)", &typed.incoming, false), ("Outgoing (SMTP)", &typed.outgoing, true)] {
+                for (label, host, out) in [("Incoming", &typed.incoming, false), ("Outgoing", &typed.outgoing, true)] {
                     let of = move |typed: &mut Typed, change: &dyn Fn(&mut Host)| change(if out { &mut typed.outgoing } else { &mut typed.incoming });
                     let line = form.y;
                     let tell = whole(&main);

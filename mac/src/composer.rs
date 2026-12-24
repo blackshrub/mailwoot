@@ -1809,13 +1809,17 @@ pub fn in_front() -> (String, bool) {
     sheet.map_or_else(Default::default, |sheet| (sheet.text.string().to_string(), sheet.drafting.borrow().is_some()))
 }
 
+/// For the tour: how high the text in front is. A quote that is one letter wide would make it very high.
+pub fn text_height() -> f64 {
+    OPEN.with_borrow(|all| all.iter().find(|sheet| sheet.window.isKeyWindow()).map_or(0.0, |sheet| sheet.text.frame().size.height))
+}
+
 /// For the tour: which of To, Cc and Bcc the window in front has a line for.
 pub fn heads() -> [bool; 3] {
     OPEN.with_borrow(|all| all.iter().find(|sheet| sheet.window.isKeyWindow()).map(|sheet| sheet.shown.get()).unwrap_or_default())
 }
 
 /// For the tour: puts files into the window in front, and tells how many of its cards show a photo.
-
 pub fn attach(paths: &[PathBuf]) {
     OPEN.with_borrow(|all| all.iter().find(|sheet| sheet.window.isKeyWindow()).cloned()).inspect(|sheet| sheet.attach(paths));
 }

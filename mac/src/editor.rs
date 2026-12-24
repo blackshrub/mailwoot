@@ -12,7 +12,7 @@ use objc2_app_kit::{
     NSUnderlineStyleAttributeName, NSBitmapImageRep, NSBitmapImageFileType,
 };
 use objc2_foundation::{
-    NSValue, NSArray, NSAttributedString, NSDictionary, NSMutableAttributedString, NSMutableDictionary, NSNumber, NSRange, NSRect, NSRectEdge, NSSize, NSString, NSURL,
+    NSValue, NSArray, NSAttributedString, NSDictionary, NSMutableAttributedString, NSMutableDictionary, NSNumber, NSPoint, NSRange, NSRect, NSRectEdge, NSSize, NSString, NSURL,
 };
 
 use crate::draw::themed;
@@ -142,6 +142,45 @@ fn font(look: &Look) -> Retained<NSFont> {
     font
 }
 
+/// The bar at the left of a quote, and the room between it and the words.
+const BAR: (f64, f64) = (1.0, 10.0);
+
+define_class!(
+    // SAFETY: NSTextBlock is made to be subclassed for its place on the page, and has nothing that we would have to keep.
+    #[unsafe(super(NSTextBlock))]
+    #[name = "EmailQuote"]
+    struct Quoted;
+
+    impl Quoted {
+        /// A block that says nothing about its width gets the width of one letter. A quote takes all that is left beside its bar, in every size of the window.
+        #[unsafe(method(rectForLayoutAtPoint:inRect:textContainer:characterRange:))]
+        fn room(&self, at: NSPoint, within: NSRect, container: &AnyObject, range: NSRange) -> NSRect {
+            // SAFETY: the method of the class above takes the same.
+            let mut room: NSRect = unsafe { msg_send![super(self), rectForLayoutAtPoint: at, inRect: within, textContainer: container, characterRange: range] };
+            room.origin.x = within.origin.x + BAR.0 + BAR.1;
+            room.size.width = (within.size.width - BAR.0 - BAR.1).max(1.0);
+            room
+        }
+    }
+);
+
+impl Quoted {
+    fn new() -> Retained<Self> {
+        // SAFETY: the usual way to make an object.
+        let this: Retained<Self> = unsafe { msg_send![super(Self::alloc().set_ivars(())), init] };
+        this.setContentWidth_type(100.0, NSTextBlockValueType::PercentageValueType);
+        this.setWidth_type_forLayer_edge(BAR.0, NSTextBlockValueType::AbsoluteValueType, NSTextBlockLayer::Border, NSRectEdge::MinX);
+        this.setWidth_type_forLayer_edge(BAR.1, NSTextBlockValueType::AbsoluteValueType, NSTextBlockLayer::Padding, NSRectEdge::MinX);
+        this.setBorderColor(Some(&ns(0xcccccc)));
+        this
+    }
+}
+
+thread_local! {
+    /// One for all, because lines that follow each other in the same block have one bar without gaps.
+    static QUOTED: Retained<Quoted> = Quoted::new();
+}
+
 fn paragraph(line: &Line) -> Retained<NSParagraphStyle> {
     let style = NSMutableParagraphStyle::new();
     style.setAlignment(match line.side { Side::Left => NSTextAlignment::Left, Side::Center => NSTextAlignment::Center, Side::Right => NSTextAlignment::Right });
@@ -159,11 +198,7 @@ fn paragraph(line: &Line) -> Retained<NSParagraphStyle> {
         style.setTabStops(Some(&NSArray::from_retained_slice(&tabs)));
     }
     if line.quote {
-        let block = NSTextBlock::new();
-        block.setWidth_type_forLayer_edge(1.0, NSTextBlockValueType::AbsoluteValueType, NSTextBlockLayer::Border, NSRectEdge::MinX);
-        block.setWidth_type_forLayer_edge(10.0, NSTextBlockValueType::AbsoluteValueType, NSTextBlockLayer::Padding, NSRectEdge::MinX);
-        block.setBorderColor(Some(&ns(0xcccccc)));
-        style.setTextBlocks(&NSArray::from_retained_slice(&[block]));
+        QUOTED.with(|block| style.setTextBlocks(&NSArray::from_slice(&[&***block])));
     }
     Retained::into_super(style)
 }

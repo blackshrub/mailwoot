@@ -38,8 +38,9 @@ pub(super) struct Files {
     /// Accounts that cannot be reached, and until when the others go first.
     aside: BTreeSet<u16>,
     until: i64,
-    /// How many mails were still to come at the last look.
+    /// How many mails are still to come, and since when it is that many.
     left: u64,
+    since: i64,
     /// The way into the net costs money by the byte.
     pub(super) dear: bool,
 }
@@ -77,9 +78,12 @@ impl Worker {
             self.files.next = now + LATER;
             return Ok(self.files.next);
         }
-        // Mail that comes goes first. When it is as much as at the last look nothing comes, because its account cannot be reached.
-        if std::mem::replace(&mut self.files.left, self.doing.left) != self.doing.left && self.doing.left > 0 {
-            self.files.next = now + TROUBLE;
+        // Mail that comes goes first. When it stays as much for a while nothing comes, because its account cannot be reached.
+        if std::mem::replace(&mut self.files.left, self.doing.left) != self.doing.left {
+            self.files.since = now;
+        }
+        if self.files.left > 0 && now < self.files.since + TROUBLE {
+            self.files.next = now + LATER;
             return Ok(self.files.next);
         }
         if now >= self.files.until {

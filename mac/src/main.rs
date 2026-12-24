@@ -316,6 +316,9 @@ impl Window {
             self.list.clear();
             self.reader.stop_seeking();
         }
+        if let Some(by) = self.list.enclosingScrollView().map(|scroll| panes::zoom() / scroll.magnification()).filter(|by| (by - 1.0).abs() > 0.001) {
+            self.panes.stretch(by);
+        }
         let moved = self.panes.fit(&of_mail);
         if moved {
             self.reader.stand();
@@ -375,13 +378,13 @@ impl Window {
         let took = found.took;
         self.known.set(true);
         let next = self.acting.take() && settings::with(|settings| settings.action_after_remove != "return");
-        match self.list.show(found) {
+        match measure::part("list shown", || self.list.show(found)) {
             Shown::Same => reader::all().iter().for_each(|reader| reader.relabel()),
             Shown::Gone(n) if next && self.list.len() > 0 => {
                 let before = settings::with(|settings| settings.action_after_remove == "previous");
                 self.list.go(n.saturating_sub(before.into()).min(self.list.len() - 1));
             }
-            Shown::Gone(_) | Shown::Other => self.reader.close(self.list.mail(0)),
+            Shown::Gone(_) | Shown::Other => measure::part("mail closed", || self.reader.close(self.list.mail(0))),
         }
         measure::listed(took);
         if let Some(n) = self.list.find(&self.wanted.take()) {

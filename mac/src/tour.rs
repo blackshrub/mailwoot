@@ -10,7 +10,7 @@ use engine::imap::find::Why;
 use engine::place::Folder;
 use objc2::rc::Retained;
 use objc2::{MainThreadMarker, msg_send, sel};
-use objc2_app_kit::{NSAccessibility, NSApplication, NSEvent, NSEventModifierFlags as Held, NSEventType, NSMenu, NSSplitViewController, NSToolbarItem, NSView, NSWindow};
+use objc2_app_kit::{NSAccessibility, NSApplication, NSButton, NSEvent, NSEventModifierFlags as Held, NSEventType, NSMenu, NSSplitViewController, NSTextField, NSToolbarItem, NSView, NSWindow};
 use objc2_foundation::{NSObjectProtocol, NSPoint, NSRect, NSSize, NSString};
 use serde_json::{Value, json};
 
@@ -488,7 +488,7 @@ const STEPS: [Step; 155] = [
     // SAFETY: `goToBcc:` takes any sender or none.
     ("a line for Bcc", || _ = unsafe { app().sendAction_to_from(sel!(goToBcc:), None, None) }, Here(|| composer::heads()[2]), Front),
     ("the original message", || older(), Here(|| older_says("Edit Original Message")), Front),
-    ("it becomes text", || older(), Here(|| composer::in_front().0.contains("wrote:") && composer::original().is_none()), Front),
+    ("it becomes text", || older(), Here(|| composer::in_front().0.contains("wrote:") && composer::original().is_none() && (100.0..300.0).contains(&composer::text_height())), Front),
     // SAFETY: `undo:` takes any sender or none.
     ("it is as before", || _ = unsafe { app().sendAction_to_from(sel!(undo:), None, None) }, Here(|| !composer::in_front().0.contains("wrote:") && older_says("Edit Original Message")), Front),
     ("the answer closed", shut, Here(|| !other()), Nothing),
@@ -561,7 +561,7 @@ const STEPS: [Step; 155] = [
     ("an address at Google", || crate::welcome::refused("ana@gmail.com", &Why::Google), Here(crate::welcome::is_open), Front),
     ("another address at Microsoft", || crate::welcome::refused("ana@outlook.com", &Why::Microsoft), Here(crate::welcome::is_open), Front),
     ("the mail under the list", || { crate::welcome::done(); pane("bottom"); click(2, Held::empty()); }, Here(|| is_open(2) && stand(|list, mail, away| !away && list.size.width > 700.0 && mail.origin.y + mail.size.height <= list.origin.y + 2.0)), Main),
-    ("a larger interface", || prefs::choose(|settings| settings.zoom = 130), Here(|| is_open(2) && fills(1.3)), Main),
+    ("a larger interface", || prefs::choose(|settings| settings.zoom = 130), Here(|| is_open(2) && fills(1.3) && sidebar() > 290.0), Main),
     ("a smaller interface", || { prefs::choose(|settings| (settings.zoom, settings.reading_pane) = (80, "right".into())); click(3, Held::empty()); }, Here(|| is_open(3) && fills(0.8) && stand(|list, mail, away| !away && mail.origin.x >= list.origin.x + list.size.width - 2.0)), Main),
     ("the mail over the list", || { prefs::choose(|settings| settings.zoom = 100); pane("off"); }, Here(|| is_open(3) && fills(1.0) && veiled() && stand(|list, mail, away| !away && (list.size.width - mail.size.width).abs() < 2.0)), Main),
     ("back to the list", || { with_window(|w| _ = w.window.makeFirstResponder(Some(&w.list))); key(53); }, Here(|| !veiled() && stand(|_, _, away| away)), Main),
@@ -655,6 +655,23 @@ fn fills(zoom: f64) -> bool {
     is
 }
 
+/// How wide the sidebar is.
+fn sidebar() -> f64 {
+    let mut wide = 0.0;
+    with_window(|w| wide = w.places.enclosingScrollView().map_or(0.0, |scroll| scroll.frame().size.width));
+    wide
+}
+
+/// What a question over the window says and offers. macOS keeps such a sheet out of our pictures.
+fn words(view: &NSView, all: &mut Vec<String>) {
+    if let Some(button) = view.downcast_ref::<NSButton>() {
+        all.push(format!("[{}]", button.title()));
+    } else if let Some(text) = view.downcast_ref::<NSTextField>() {
+        all.push(text.stringValue().to_string());
+    }
+    view.subviews().to_vec().iter().for_each(|inner| words(inner, all));
+}
+
 fn pane(name: &str) {
     prefs::choose(|settings| settings.reading_pane = name.into());
 }
@@ -702,6 +719,11 @@ fn picture(of: Of, path: String) {
             Front => sheet().or_else(front).or(main),
             Nothing => None,
         };
+        if let Some(view) = window.as_ref().filter(|window| window.sheetParent().is_some()).and_then(|sheet| sheet.contentView()) {
+            let mut all = vec![];
+            words(&view, &mut all);
+            println!("{}: {}", path.rsplit('/').next().unwrap_or_default(), all.join(" | "));
+        }
         window.inspect(|window| measure::shoot(window, &path));
     });
 }

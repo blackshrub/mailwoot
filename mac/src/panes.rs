@@ -8,7 +8,7 @@ use objc2::runtime::AnyObject;
 use objc2::{MainThreadMarker, MainThreadOnly, msg_send};
 use objc2_app_kit::{
     NSAutoresizingMaskOptions as Fit, NSClipView, NSScrollView, NSSplitView, NSSplitViewController, NSSplitViewDividerStyle, NSSplitViewItem, NSTitlebarSeparatorStyle,
-    NSView, NSViewBoundsDidChangeNotification, NSViewController, NSViewFrameDidChangeNotification,
+    NSView, NSViewController, NSViewFrameDidChangeNotification,
 };
 use objc2_foundation::{NSNotification, NSNotificationCenter, NSPoint, NSSize, NSString, NSUserDefaults};
 
@@ -30,6 +30,19 @@ pub const ALL: [(Kind, &str, &str); 3] = [(Kind::Right, "right", "Right"), (Kind
 pub fn kind() -> Kind {
     settings::with(|settings| ALL.iter().find(|one| one.1 == settings.reading_pane).map(|one| one.0)).unwrap_or_default()
 }
+
+/// The size of the interface that the person has chosen, where 1 is the usual one.
+pub fn zoom() -> f64 {
+    f64::from(settings::with(|settings| settings.zoom.clamp(80, 140))) / 100.0
+}
+
+/// The most that a pane may take. In a larger interface the same words need more room.
+fn most(usual: f64) -> f64 {
+    usual * zoom().max(1.0)
+}
+
+const SIDE: (f64, f64) = (200.0, 340.0);
+const LIST: (f64, f64) = (320.0, 640.0);
 
 /// The list has the whole width, so everything in a row stands side by side.
 pub fn is_wide() -> bool {
@@ -71,7 +84,7 @@ impl Panes {
         mtm: MainThreadMarker, side: &NSViewController, list: (Retained<NSViewController>, Retained<Root>), mail: (Retained<NSViewController>, Retained<Root>), trial: bool,
     ) -> Self {
         let outer = NSSplitViewController::new(mtm);
-        let first = item(|view| NSSplitViewItem::sidebarWithViewController(view), side, 200.0, Some(340.0));
+        let first = item(|view| NSSplitViewItem::sidebarWithViewController(view), side, SIDE.0, Some(most(SIDE.1)));
         first.setTitlebarSeparatorStyle(NSTitlebarSeparatorStyle::None);
         outer.addSplitViewItem(&first);
         let this = Self { outer, inner: OnceCell::new(), list, mail, now: Cell::new(Kind::Right), trial };
@@ -104,7 +117,7 @@ impl Panes {
         let (list, mail) = (&self.list.0, &self.mail.0);
         match kind {
             Kind::Right => {
-                outer.addSplitViewItem(&item(listing, list, 320.0, Some(640.0)));
+                outer.addSplitViewItem(&item(listing, list, LIST.0, Some(most(LIST.1))));
                 outer.addSplitViewItem(&item(content, mail, 340.0, None));
             }
             Kind::Bottom => {
@@ -127,7 +140,7 @@ impl Panes {
     pub fn measure(&self) {
         let kept = |name: &str| !self.trial && NSUserDefaults::standardUserDefaults().objectForKey(&NSString::from_str(&format!("NSSplitView Subview Frames {name}"))).is_some();
         let wide = self.split().arrangedSubviews().firstObject().map_or(sidebar::WIDTH, |side| side.frame().size.width);
-        let wide = if (200.0..=340.0).contains(&wide) { wide } else { sidebar::WIDTH };
+        let wide = if (SIDE.0..=most(SIDE.1)).contains(&wide) { wide } else { sidebar::WIDTH };
         let names = match self.now.get() { Kind::Right => ["mail", ""], Kind::Bottom => ["mail wide", "mail under"], Kind::Off => ["mail wide", ""] };
         let inner = self.inner.get().filter(|_| self.now.get() == Kind::Bottom).map(|inner| inner.splitView());
         for (split, name) in [(Some(self.split()), names[0]), (inner, names[1])] {
@@ -142,12 +155,28 @@ impl Panes {
                 } else {
                     split.setPosition_ofDividerAtIndex(wide, 0);
                     if name == "mail" {
-                        split.setPosition_ofDividerAtIndex(wide + list::WIDTH, 1);
+                        split.setPosition_ofDividerAtIndex(wide + (list::WIDTH * zoom()).max(LIST.0), 1);
                     }
                 }
             }
             if !self.trial {
                 split.setAutosaveName(Some(&NSString::from_str(name)));
+            }
+        }
+    }
+
+    /// The words in the sidebar and in the list grow with the interface, so their panes do too. Else an address that fitted is cut.
+    pub fn stretch(&self, by: f64) {
+        let (split, items) = (self.split(), self.outer.splitViewItems().to_vec());
+        let panes = split.arrangedSubviews().to_vec();
+        let mut end = 0.0;
+        for (n, (least, usual)) in [SIDE, LIST].into_iter().enumerate().take(if self.now.get() == Kind::Right { 2 } else { 1 }) {
+            let (Some(item), Some(pane)) = (items.get(n), panes.get(n)) else { return };
+            item.setMaximumThickness(most(usual));
+            if !item.isCollapsed() {
+                end += (pane.frame().size.width * by).round().clamp(least, most(usual));
+                split.setPosition_ofDividerAtIndex(end, n as isize);
+                end += split.dividerThickness();
             }
         }
     }
@@ -179,7 +208,7 @@ impl Panes {
 
 /// Shows what stands in a scroll view in the size that the person has chosen for the interface.
 pub fn enlarge(scroll: &NSScrollView) {
-    let to = f64::from(settings::with(|settings| settings.zoom.clamp(80, 140))) / 100.0;
+    let to = zoom();
     if (scroll.magnification() - to).abs() < 0.001 {
         return;
     }
@@ -189,41 +218,40 @@ pub fn enlarge(scroll: &NSScrollView) {
     scroll.setMagnification(to);
     let clip = scroll.contentView();
     if first {
-        // From here on only we say how wide the inside is. When a pane gets another width, macOS first tells the new frame, while the bounds still are
-        // those of 100 %, and then the bounds. Whoever listens to the frame alone keeps the inside too narrow.
+        // From here on only we say how wide the inside is.
         if let Some(inside) = clip.documentView() {
             inside.setAutoresizingMask(inside.autoresizingMask() & !Fit::ViewWidthSizable);
         }
-        clip.setPostsBoundsChangedNotifications(true);
-        // SAFETY: the names are of AppKit, the object is the view that posts them, the note lives for the call, and all of it is on the main thread.
-        for change in unsafe { [NSViewFrameDidChangeNotification, NSViewBoundsDidChangeNotification] } {
-            let kept: Retained<AnyObject> = unsafe {
-                let block = RcBlock::new(|note: NonNull<NSNotification>| {
-                    if let Some(clip) = note.as_ref().object().and_then(|clip| clip.downcast::<NSClipView>().ok()) {
-                        fill(&clip);
-                    }
-                });
-                let queue: Option<&AnyObject> = None;
-                msg_send![&NSNotificationCenter::defaultCenter(), addObserverForName: change, object: &*clip, queue: queue, usingBlock: &*block]
-            };
-            // They are two for each scroll view, and do nothing any more once that is gone.
-            std::mem::forget(kept);
-        }
+        clip.setPostsFrameChangedNotifications(true);
+        // SAFETY: the name is of AppKit, the object is the view that posts it, the note lives for the call, and all of it is on the main thread.
+        let kept: Retained<AnyObject> = unsafe {
+            let block = RcBlock::new(|note: NonNull<NSNotification>| {
+                if let Some(clip) = note.as_ref().object().and_then(|clip| clip.downcast::<NSClipView>().ok()) {
+                    fill(&clip);
+                }
+            });
+            let queue: Option<&AnyObject> = None;
+            msg_send![&NSNotificationCenter::defaultCenter(), addObserverForName: NSViewFrameDidChangeNotification, object: &*clip, queue: queue, usingBlock: &*block]
+        };
+        // It is one for each scroll view, and does nothing any more once that is gone.
+        std::mem::forget(kept);
     }
     fill(&clip);
 }
 
 /// What is inside is as wide as its pane shows. macOS alone leaves it as wide as it was.
 fn fill(clip: &NSClipView) {
-    let Some(inside) = clip.documentView() else { return };
-    let (wide, was) = (clip.bounds().size.width, inside.frame());
+    let Some((inside, scroll)) = clip.documentView().zip(clip.enclosingScrollView()) else { return };
+    let (wide, was) = (seen(&scroll).width, inside.frame());
     if (was.size.width - wide).abs() > 0.5 || was.origin.x != 0.0 {
         inside.setFrameOrigin(NSPoint::new(0.0, was.origin.y));
         inside.setFrameSize(NSSize::new(wide, was.size.height));
     }
 }
 
-/// What a scroll view shows at once, in the points of what stands in it.
+/// What a scroll view shows at once, in the points of what stands in it. The bounds of the clip say the same, but not at every moment: when a pane gets
+/// another size, macOS tells it while they still are those of 100 %, and says nothing more when they go back to what they were.
 pub fn seen(scroll: &NSScrollView) -> NSSize {
-    scroll.contentView().bounds().size
+    let (room, by) = (scroll.contentView().frame().size, scroll.magnification());
+    NSSize::new(room.width / by, room.height / by)
 }

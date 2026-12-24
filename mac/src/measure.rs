@@ -61,6 +61,8 @@ struct Run {
     acts: Vec<Act>,
     /// From the key or the click to the finished picture, and the part of it that the engine took.
     lists: Vec<(Act, f64, f64)>,
+    /// What the window did for each of them.
+    listed: Vec<Vec<(&'static str, f64)>>,
     near: Vec<f64>,
     far: Vec<f64>,
     /// What each of those clicks was made of.
@@ -292,7 +294,7 @@ pub fn start(mtm: MainThreadMarker) {
     acts.push(Act::Picture(4));
     acts.push(Act::Go(START));
     let run = Run {
-        acts, lists: vec![], step: Step::Start(0), near: vec![], far: vec![], parts: [vec![], vec![]], rolled: vec![], frames: vec![vec![]; SPEEDS.len()], last: 0.0, period: 0.0, start: 0.0, memory: Value::Null, idle: vec![],
+        acts, lists: vec![], listed: vec![], step: Step::Start(0), near: vec![], far: vec![], parts: [vec![], vec![]], rolled: vec![], frames: vec![vec![]; SPEEDS.len()], last: 0.0, period: 0.0, start: 0.0, memory: Value::Null, idle: vec![],
     };
     let this = Ticker::alloc(mtm).set_ivars(Meter { out, run: RefCell::new(run), link: OnceCell::new() });
     // SAFETY: the usual way to make an object.
@@ -342,10 +344,11 @@ pub fn listed(engine: f64) {
         let Some(meter) = m.get() else { return };
         let Step::Listing { act, since } = meter.ivars().run.borrow().step else { return };
         // Drawing now instead of at the end of this turn makes it part of the figure.
-        crate::with_window(|w| w.window.displayIfNeeded());
+        crate::with_window(|w| part("window drawn", || w.window.displayIfNeeded()));
         let mut run = meter.ivars().run.borrow_mut();
         let done = run.acts[act].clone();
         run.lists.push((done, since.elapsed().as_secs_f64() * 1000.0, engine));
+        run.listed.push(PARTS.take());
         run.step = rest(0.06, Step::Act(act + 1));
     });
 }
@@ -414,6 +417,7 @@ impl Ticker {
                     }
                     Some(next) => {
                         act = Some(next.clone());
+                        PARTS.take();
                         Step::Listing { act: n, since: Instant::now() }
                     }
                 },
@@ -525,10 +529,11 @@ impl Ticker {
             let names: std::collections::BTreeSet<_> = clicks.iter().flatten().map(|part| part.0).collect();
             names.into_iter().map(|name| (name.to_string(), spread(&clicks.iter().map(|click| click.iter().find(|part| part.0 == name).map_or(0.0, |part| part.1)).collect::<Vec<_>>()))).collect::<serde_json::Map<_, _>>()
         };
+        let listed = |typed: bool| parts(&run.lists.iter().zip(&run.listed).filter(|((act, ..), _)| matches!(act, Act::Type(_)) == typed).map(|(_, parts)| parts.clone()).collect::<Vec<_>>());
         let slowest = run.lists.iter().filter_map(|(act, all, _)| if let Act::Type(text) = act { Some((text, all)) } else { None }).max_by(|a, b| a.1.total_cmp(b.1));
         let result = json!({
             "search_ms": lists(true, |l| l.1), "search_engine_part_ms": lists(true, |l| l.2), "search_slowest": slowest.map(|s| s.0),
-            "change_place_ms": lists(false, |l| l.1),
+            "change_place_ms": lists(false, |l| l.1), "change_place_engine_part_ms": lists(false, |l| l.2), "change_place_parts": listed(false), "search_parts": listed(true),
             "start_ms": run.start.round(), "start_steps": steps(), "screen_hz": (1.0 / run.period).round(), "window": size(),
             "click_first_ms": spread(run.near.get(..1).unwrap_or_default()), "click_next_ms": spread(run.near.get(1..).unwrap_or_default()), "click_far_ms": spread(&run.far),
             "click_next_parts": parts(run.parts[0].get(1..).unwrap_or_default()), "click_far_parts": parts(&run.parts[1]),
