@@ -77,6 +77,49 @@ pub fn hold(dir: &Path) {
     std::process::exit(0);
 }
 
+/// The name of a file that says what the next start takes away before it opens the mail: `mail`, or `all`.
+const CLEAN: &str = "clean";
+
+/// The next start takes the mail off this Mac, and with `all` the accounts and settings too.
+pub fn clean_next(dir: &Path, all: bool) -> bool {
+    std::fs::write(dir.join(CLEAN), if all { "all" } else { "mail" }).is_ok()
+}
+
+/// Does what was wanted before this start. It goes on after a start that was cut short, because the word about it goes last.
+pub fn clean(mtm: MainThreadMarker, dir: &Path) {
+    let Ok(what) = std::fs::read_to_string(dir.join(CLEAN)) else { return };
+    let drop = |name: &std::ffi::OsStr| {
+        let path = dir.join(name);
+        if path.is_dir() { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) }.is_ok() || !path.exists()
+    };
+    let mut good = true;
+    if what == "all" {
+        // Trials have the keys in a file of their own.
+        good = crate::option("--keys").is_some() || crate::net::forget();
+        for one in std::fs::read_dir(dir).into_iter().flatten().flatten().filter(|one| one.file_name() != "lock" && one.file_name() != CLEAN) {
+            good &= drop(&one.file_name());
+        }
+    } else {
+        for name in MAIL {
+            good &= drop(name.as_ref());
+        }
+    }
+    drop(CLEAN.as_ref());
+    if !good {
+        ask(mtm, "Some of it could not be removed", "macOS did not let Mailwoot remove everything. Restart this Mac, open Settings and try again.", &["OK"]);
+    }
+}
+
+/// Everything that is a copy of the mail.
+const MAIL: [&str; 5] = ["mail.db", "mail.db-wal", "mail.db-shm", "words", crate::mails::FIRST];
+
+/// So many bytes the copy of the mail takes.
+pub fn room(dir: &Path) -> usize {
+    let of = |path: PathBuf| std::fs::metadata(path).map_or(0, |file| file.len() as usize);
+    let words = std::fs::read_dir(dir.join("words")).into_iter().flatten().flatten().map(|one| of(one.path())).sum::<usize>();
+    MAIL.iter().filter(|name| **name != "words").map(|name| of(dir.join(name))).sum::<usize>() + words
+}
+
 /// Something went wrong that is no fault of the files, so a new start helps.
 pub fn stumbled(mtm: MainThreadMarker) {
     if ask(mtm, "Mailwoot has to start again", "It could not go on reading your mail. Nothing is lost.", &["Start Again", "Quit"]) != 0 {
@@ -100,7 +143,7 @@ pub fn mend(mtm: MainThreadMarker, dir: &Path, newer: bool) {
     }
     let aside = dir.join(format!("damaged-{}", engine::when::now()));
     let moved = std::fs::create_dir_all(&aside).is_ok()
-        && ["mail.db", "mail.db-wal", "mail.db-shm", "words", crate::mails::FIRST].iter().all(|name| !dir.join(name).exists() || std::fs::rename(dir.join(name), aside.join(name)).is_ok());
+        && MAIL.iter().all(|name| !dir.join(name).exists() || std::fs::rename(dir.join(name), aside.join(name)).is_ok());
     if !moved {
         ask(mtm, "The mail could not be set aside", "macOS did not let Mailwoot change its folder. Restart this Mac and try again.", &["Quit"]);
         std::process::exit(0);

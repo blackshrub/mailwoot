@@ -388,9 +388,18 @@ impl Mails {
         self.send(Ask::Gmail);
     }
 
+    /// All mails of the conversation of `mail`, oldest first, or that one alone where the person wants each mail by itself.
+    fn around(&self, mail: u32) -> Vec<(Mail, Head)> {
+        let mut mails = self.store.conversation(mail).unwrap_or_default();
+        if settings::is_apart() {
+            mails.retain(|(one, _)| one.id == mail);
+        }
+        mails
+    }
+
     /// The mails of the conversation of `mail`, oldest first. In Trash and Spam that means the ones that lie there, elsewhere all the others.
     fn together(&self, mail: u32) -> Vec<Mail> {
-        let mut mails: Vec<_> = self.store.conversation(mail).unwrap_or_default().into_iter().map(|(mail, _)| mail).collect();
+        let mut mails: Vec<_> = self.around(mail).into_iter().map(|(mail, _)| mail).collect();
         let aside = |mail: &Mail| mail.flags & (TRASH | SPAM) != 0;
         let here = mails.iter().find(|one| one.id == mail).is_some_and(aside);
         mails.retain(|mail| aside(mail) == here);
@@ -539,7 +548,7 @@ impl Mails {
     }
 
     pub fn line(&self, row: Row) -> Line {
-        let mails = self.store.conversation(row.mail).unwrap_or_default();
+        let mails = self.around(row.mail);
         let mut line = line(row, &mails, &self.accounts.borrow());
         // A logo beside a false sender would help the lie.
         line.trusted = line.flags & SPAM == 0 && self.store.is_checked(line.said_by) && self.known().doubt(&line.who.0, &line.who.1, false).is_none();
@@ -592,7 +601,7 @@ impl Mails {
 
     /// The account of a mail, and all mails of its conversation.
     pub fn conversation(&self, mail: u32) -> Option<(u16, Vec<u32>)> {
-        let mails = self.store.conversation(mail).ok()?;
+        let mails = self.around(mail);
         Some((mails.first()?.0.account, mails.iter().map(|(mail, _)| mail.id).collect()))
     }
 
@@ -659,7 +668,7 @@ impl Mails {
     /// The invitation in a conversation that the person can answer, with what they have said to it.
     pub fn asks(&self, mail: u32) -> Option<(u32, Said)> {
         // Most conversations have no invitation, and then nothing more is read.
-        self.store.conversation(mail).ok()?.iter().any(|(one, _)| self.store.event(one.id).is_some()).then_some(())?;
+        self.around(mail).iter().any(|(one, _)| self.store.event(one.id).is_some()).then_some(())?;
         self.talk(mail, false).mails.into_iter().rev().find_map(|letter| letter.meeting.filter(|meeting| meeting.asks).map(|meeting| (letter.id, meeting.said)))
     }
 
@@ -676,7 +685,7 @@ impl Mails {
     /// The conversation of a mail. What lies in Trash or Spam is only in it when the mail itself does, or when `all` of it is wanted.
     pub fn talk(&self, mail: u32, all: bool) -> Talk {
         let (accounts, now) = (self.accounts.borrow(), when::now());
-        let found = self.store.conversation(mail).unwrap_or_default();
+        let found = self.around(mail);
         let aside = |mail: &Mail| mail.flags & (TRASH | SPAM) != 0;
         let here = found.iter().find(|(one, _)| one.id == mail).is_some_and(|(one, _)| aside(one));
         let subject = found.first().map(|(_, head)| head.subject.clone()).unwrap_or_default();
@@ -865,7 +874,8 @@ struct Gmail {
 /// The thread of the engine. While a person types, only the last question gets an answer.
 fn work(dir: &Path, asked: &Receiver<Ask>, answer: &Sender<Answer>, gmail: Gmail) -> Result<(), Box<dyn Error>> {
     let store = Store::open(&dir.join("mail.db"))?;
-    let mut index = store.load()?;
+    let mut apart = settings::is_apart();
+    let mut index = store.load(apart)?;
     let mut words = None;
     let mut gmail = Some(gmail);
     let (mut number, mut place, mut text) = (0, START, String::new());
@@ -886,6 +896,13 @@ fn work(dir: &Path, asked: &Receiver<Ask>, answer: &Sender<Answer>, gmail: Gmail
             return Ok(());
         }
         let (mut list, mut counts, mut senders) = (false, false, false);
+        if settings::is_apart() != apart {
+            // The person wants the rows to be conversations, or single mails. All of it is here, so nothing has to come again.
+            apart = !apart;
+            index = store.load(apart)?;
+            (shown, list, counts) = (Arc::default(), true, true);
+            (read.clear(), risen.clear(), filled.clear());
+        }
         for ask in next.into_iter().chain(asked.try_iter()) {
             match ask {
                 Ask::List { number: n, place: p, text: t } => {
@@ -948,6 +965,10 @@ fn work(dir: &Path, asked: &Receiver<Ask>, answer: &Sender<Answer>, gmail: Gmail
                     let threads = index.place(&place.folder.filter(place.account, when::midnight(when::now(), 0)));
                     let mut unread = vec![];
                     for row in threads.iter().filter(|row| row.flags & UNREAD != 0) {
+                        if apart {
+                            unread.push(row.mail);
+                            continue;
+                        }
                         unread.extend(store.conversation(row.mail)?.into_iter().map(|(mail, _)| mail).filter(|mail| mail.flags & UNREAD != 0).map(|mail| mail.id));
                     }
                     let _ = events.send(Event::Act(unread, Action::Read));
@@ -958,7 +979,7 @@ fn work(dir: &Path, asked: &Receiver<Ask>, answer: &Sender<Answer>, gmail: Gmail
                         return Err(trouble.into());
                     }
                     // What came just before may not have been saved.
-                    index = store.load()?;
+                    index = store.load(apart)?;
                     stale = true;
                     answer.send(Answer::Trouble(format!("Mail cannot be saved on this Mac right now. Look whether its disk is full. Mailwoot tries again every ten seconds. ({trouble})")))?;
                 }

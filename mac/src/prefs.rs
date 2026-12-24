@@ -31,7 +31,7 @@ use crate::keys::{self, KEYS};
 use crate::settings::{self, Own, Rule, Settings, Text};
 use crate::sidebar::{delete_label, make_label, rename_label};
 use crate::touch::{Touch, fade};
-use crate::with_mails;
+use crate::{login, panes, place, with_mails};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Tab {
@@ -303,6 +303,12 @@ fn all() -> Vec<Account> {
     let mut all = vec![];
     with_mails(|mails| all.clone_from(&mails.accounts.borrow()));
     all
+}
+
+/// From the menu bar. The page follows, if it is open.
+pub fn choose(change: impl FnOnce(&mut Settings)) {
+    set(change);
+    with(|_| again());
 }
 
 fn set(change: impl FnOnce(&mut Settings)) {
@@ -1398,6 +1404,14 @@ fn general(form: &mut Form, now: &Settings) {
         form.y += STEP;
     }
     form.head("Email");
+    form.check("Open Mailwoot at login", login::state() == login::State::On, |on| {
+        let done = login::set(on);
+        set(|settings| settings.opens_at_login = on && done);
+        if !done {
+            again();
+            crate::ask("macOS has to allow this", "To let Mailwoot open at login, open System Settings, choose General, then Login Items, and turn on Mailwoot.", &["Open System Settings".into()], |_| login::open_system_settings());
+        }
+    });
     form.check("Show Mailwoot in the menu bar", now.menu_bar_icon, |on| {
         set(|settings| settings.menu_bar_icon = on);
         again();
@@ -1420,9 +1434,17 @@ fn general(form: &mut Form, now: &Settings) {
     const READ: [i64; 4] = [0, 500, 2000, -1];
     form.choice("When reading messages, mark as read after:", &names(&["Instantly", "After \u{bd} Second", "After 2 Seconds", "Manually"]), among(&READ, &now.mark_as_read_delay), |n| set(|settings| settings.mark_as_read_delay = READ[n]));
     form.check("Automatically load images in open emails", now.autoload_images, |on| set(|settings| settings.autoload_images = on));
-    form.check("Include original email when replying to a message", now.include_original, |on| set(|settings| settings.include_original = on));
+    form.check("Include original email when replying to a message", now.include_original, |on| {
+        set(|settings| settings.include_original = on);
+        again();
+    });
     const COPIES: [&str; 3] = ["none", "cc", "cc+bcc"];
     form.choice("Show CC, BCC when composing new draft:", &names(&["None", "CC", "CC and BCC"]), among(&COPIES, &&*now.show_cc_and_bcc), |n| set(|settings| settings.show_cc_and_bcc = COPIES[n].into()));
+    if now.include_original {
+        form.check("Show the original message while writing a reply", now.show_original, |on| set(|settings| settings.show_original = on));
+    }
+    form.check("Allow editing the original message when replying or forwarding", now.edit_original, |on| set(|settings| settings.edit_original = on));
+    form.check("Group messages by conversation", now.conversations, |on| set(|settings| settings.conversations = on));
     form.check("Display conversations in descending chronological order", now.newest_first, |on| set(|settings| settings.newest_first = on));
     form.check("Allow system text replacement when typing", now.autocorrect, |on| set(|settings| settings.autocorrect = on));
     form.check("Check messages for spelling", now.spellcheck, |on| set(|settings| settings.spellcheck = on));
@@ -1444,6 +1466,24 @@ fn general(form: &mut Form, now: &Settings) {
             again();
         }
     });
+    form.head("Mail on This Mac");
+    let mut room = 0;
+    with_mails(|mails| room = place::room(mails.dir()));
+    form.say(&format!("Mailwoot uses {} on this Mac and tidies up by itself once a day. The text of mail older than 90 days stays at your mail service until you open it.", engine::compose::size(room)), 560.0);
+    form.y += 6.0;
+    for (words, button, all) in [("Get a fresh copy of all mail", "Get All Mail Again\u{2026}", false), ("Start as on the first day", "Remove Accounts and Settings\u{2026}", true)] {
+        form.row();
+        form.before(words);
+        press(form, WIDE - LEFT, form.y - 3.0, true, button, move || crate::clean(all));
+        form.y += STEP;
+    }
+    form.head("Privacy");
+    form.row();
+    form.before("Your mail goes only between this Mac and your mail service");
+    press(form, WIDE - LEFT, form.y - 3.0, true, "Privacy Policy", || if let Some(page) = NSURL::URLWithString(&NSString::from_str("https://mailwoot.com/privacy/")) {
+        NSWorkspace::sharedWorkspace().openURL(&page);
+    });
+    form.y += STEP;
 }
 
 fn choose_folder() {
@@ -1484,10 +1524,32 @@ fn cards(form: &mut Form, wide: f64, high: f64, all: &[(&'static str, &'static s
 }
 
 fn appearance(form: &mut Form, now: &Settings) {
+    form.head("Reading Pane");
+    cards(form, 176.0, 146.0, &panes::ALL.map(|one| (one.1, one.2)), panes::ALL.iter().find(|one| one.0 == panes::kind()).map_or("", |one| one.1), |pen, t, x, y, value, mine| {
+        // A small window: the sidebar, rows of the list, and the mail as a darker sheet.
+        let (color, window) = (if mine { &t.accent } else { &t.grey }, rect(x + 28.0, y + 20.0, 120.0, 78.0));
+        let sheet = match value { "right" => rect(x + 86.0, y + 26.0, 56.0, 66.0), "bottom" => rect(x + 56.0, y + 60.0, 86.0, 32.0), _ => rect(0.0, 0.0, 0.0, 0.0) };
+        let (wide, rows) = match value { "right" => (24.0, 6), "bottom" => (86.0, 3), _ => (86.0, 6) };
+        pen.fill(rect(window.origin.x + 22.0, window.origin.y, 1.0, 78.0), &t.line);
+        for n in 0..4 {
+            pen.round(rect(window.origin.x + 6.0, window.origin.y + 8.0 + 11.0 * f64::from(n), 11.0, 4.0), 2.0, &t.pill);
+        }
+        for n in 0..rows {
+            pen.round(rect(x + 56.0, y + 28.0 + 11.0 * f64::from(n), wide, 5.0), 2.5, &t.pill);
+        }
+        pen.round(sheet, 4.0, color);
+        pen.border(window, 8.0, color);
+    }, |settings, value| settings.reading_pane = value.into());
+    form.say("Off gives the list the whole window. A message opens over it, and Escape leads back to the list.", 560.0);
     form.head("General");
+    let sizes: Vec<u8> = (80..=140).step_by(5).collect();
+    let shown: Vec<String> = sizes.iter().map(|size| if *size == 100 { "100% (Default)".into() } else { format!("{size}%") }).collect();
+    form.choice("Interface size:", &shown, among(&sizes, &now.zoom), move |n| set(|settings| settings.zoom = sizes[n]));
     form.check("Show icons in the sidebar", now.sidebar_icons, |on| set(|settings| settings.sidebar_icons = on));
     form.check("Show attachment cards in the email list", now.attachment_cards, |on| set(|settings| settings.attachment_cards = on));
-    form.choice("Preview lines:", &names(&["None", "1 line", "2 lines", "3 lines", "4 lines"]), usize::from(now.preview_lines.min(4)), |n| set(|settings| settings.preview_lines = n as u8));
+    if !panes::is_wide() {
+        form.choice("Preview lines:", &names(&["None", "1 line", "2 lines", "3 lines", "4 lines"]), usize::from(now.preview_lines.min(4)), |n| set(|settings| settings.preview_lines = n as u8));
+    }
     form.head("Date and Time");
     const ORDER: [&str; 3] = ["dmy", "mdy", "ymd"];
     form.choice("Date format:", &names(&["DD/MM/YY", "MM/DD/YY", "YY/MM/DD"]), among(&ORDER, &&*now.date_format), |n| set(|settings| settings.date_format = ORDER[n].into()));

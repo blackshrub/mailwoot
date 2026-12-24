@@ -346,6 +346,11 @@ impl Store {
         })
     }
 
+    /// Whether nothing waits here that a mail service does not know yet: no mail that was written, and nothing that was done with one.
+    pub fn is_settled(&self) -> Result<bool> {
+        self.0.query_row("SELECT NOT EXISTS (SELECT 1 FROM outbox) AND NOT EXISTS (SELECT 1 FROM changes WHERE done = 0)", [], |row| row.get(0))
+    }
+
     /// The person's own labels of one account, by name: number, Gmail's name for it, and the name.
     pub fn labels(&self, account: u16) -> Result<Vec<(u32, String, String)>> {
         let mut all = self.0.prepare_cached("SELECT id, gmail, name FROM labels WHERE account = ? AND gmail LIKE 'Label!_%' ESCAPE '!' AND name != '' ORDER BY name COLLATE NOCASE")?;
@@ -367,8 +372,9 @@ impl Store {
         self.0.prepare_cached("SELECT how FROM leave WHERE mail = ?")?.query_row([mail], |row| row.get(0)).optional().map(Option::unwrap_or_default)
     }
 
-    pub fn load(&self) -> Result<Index> {
-        let mut index = Index::default();
+    /// Every mail in the lists. `apart` gives each a line of its own, not one to a conversation.
+    pub fn load(&self, apart: bool) -> Result<Index> {
+        let mut index = Index::new(apart);
         let mut all = self.0.prepare("SELECT id, account, thread, date, flags, labels FROM mails")?;
         let mut rows = all.query([])?;
         while let Some(row) = rows.next()? {
@@ -786,7 +792,7 @@ mod tests {
 
         drop(store);
         let mut store = Store::open(&dir.join("mail.db")).unwrap();
-        let mut index = store.load().unwrap();
+        let mut index = store.load(false).unwrap();
         assert_eq!(index.place(&Filter { account: Some(2), label: Some(9), ..Filter::default() }).len(), 2);
         assert_eq!(store.head(mails[1].mail.id).unwrap().subject, "Stock");
         assert_eq!(store.body(mails[1].mail.id).unwrap().unwrap(), long);
@@ -824,6 +830,7 @@ mod tests {
         let mut other = [New { mail: Mail { account: 3, ..new(8, "Else", "kept").mail }, ..new(8, "Else", "kept") }];
         store.add(&mut other).unwrap();
         store.0.execute_batch("INSERT INTO outbox (account, after, marker, raw, thread) VALUES (2, 0, 'm', '', '')").unwrap();
+        assert!(!store.is_settled().unwrap());
         assert_eq!(store.forget(2).unwrap(), None);
         store.0.execute_batch("DELETE FROM outbox").unwrap();
         assert_eq!(store.forget(2).unwrap(), Some(vec![1, 2, 3]));

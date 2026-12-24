@@ -1,0 +1,197 @@
+//! Where the mail stands: at the right of the list, under it, or over it.
+use std::cell::{Cell, OnceCell};
+
+use objc2::rc::Retained;
+use objc2::{MainThreadMarker, MainThreadOnly};
+use objc2_app_kit::{
+    NSAutoresizingMaskOptions as Fit, NSScrollView, NSSplitView, NSSplitViewController, NSSplitViewDividerStyle, NSSplitViewItem, NSTitlebarSeparatorStyle,
+    NSView, NSViewController,
+};
+use objc2_foundation::{NSPoint, NSSize, NSString, NSUserDefaults};
+
+use crate::{Root, list, settings, sidebar};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Kind {
+    #[default]
+    Right,
+    Bottom,
+    /// The list has all the room, and a mail lies over it while it is open.
+    Off,
+}
+
+/// Each with its name in the settings, and what the person calls it.
+pub const ALL: [(Kind, &str, &str); 3] = [(Kind::Right, "right", "Right"), (Kind::Bottom, "bottom", "Bottom"), (Kind::Off, "off", "Off")];
+
+/// What the person has chosen.
+pub fn kind() -> Kind {
+    settings::with(|settings| ALL.iter().find(|one| one.1 == settings.reading_pane).map(|one| one.0)).unwrap_or_default()
+}
+
+/// The list has the whole width, so everything in a row stands side by side.
+pub fn is_wide() -> bool {
+    kind() != Kind::Right
+}
+
+pub struct Panes {
+    outer: Retained<NSSplitViewController>,
+    /// The list above the mail. Made when it is wanted for the first time.
+    inner: OnceCell<Retained<NSSplitViewController>>,
+    list: (Retained<NSViewController>, Retained<Root>),
+    mail: (Retained<NSViewController>, Retained<Root>),
+    now: Cell<Kind>,
+    /// A trial starts the same each time, or its figures say nothing.
+    trial: bool,
+}
+
+/// Room for a pane: its view, the least it needs and the most it may take.
+fn item(kind: fn(&NSViewController) -> Retained<NSSplitViewItem>, view: &NSViewController, least: f64, most: Option<f64>) -> Retained<NSSplitViewItem> {
+    let item = kind(view);
+    item.setMinimumThickness(least);
+    if let Some(most) = most {
+        item.setMaximumThickness(most);
+    }
+    item.setTitlebarSeparatorStyle(NSTitlebarSeparatorStyle::Line);
+    item
+}
+
+fn content(view: &NSViewController) -> Retained<NSSplitViewItem> {
+    NSSplitViewItem::splitViewItemWithViewController(view)
+}
+
+fn listing(view: &NSViewController) -> Retained<NSSplitViewItem> {
+    NSSplitViewItem::contentListWithViewController(view)
+}
+
+impl Panes {
+    pub fn new(
+        mtm: MainThreadMarker, side: &NSViewController, list: (Retained<NSViewController>, Retained<Root>), mail: (Retained<NSViewController>, Retained<Root>), trial: bool,
+    ) -> Self {
+        let outer = NSSplitViewController::new(mtm);
+        let first = item(|view| NSSplitViewItem::sidebarWithViewController(view), side, 200.0, Some(340.0));
+        first.setTitlebarSeparatorStyle(NSTitlebarSeparatorStyle::None);
+        outer.addSplitViewItem(&first);
+        let this = Self { outer, inner: OnceCell::new(), list, mail, now: Cell::new(Kind::Right), trial };
+        this.arrange(kind());
+        this
+    }
+
+    pub fn whole(&self) -> &NSViewController {
+        &self.outer
+    }
+
+    pub fn split(&self) -> Retained<NSSplitView> {
+        self.outer.splitView()
+    }
+
+    /// Where the mail stands now, which is not yet what the person has just chosen.
+    pub fn kind(&self) -> Kind {
+        self.now.get()
+    }
+
+    /// Hangs the panes up in this way. What is in them stays as it is.
+    fn arrange(&self, kind: Kind) {
+        let outer = &self.outer;
+        for old in outer.splitViewItems().to_vec().iter().skip(1) {
+            outer.removeSplitViewItem(old);
+        }
+        if let Some(inner) = self.inner.get() {
+            inner.splitViewItems().to_vec().iter().for_each(|old| inner.removeSplitViewItem(old));
+        }
+        let (list, mail) = (&self.list.0, &self.mail.0);
+        match kind {
+            Kind::Right => {
+                outer.addSplitViewItem(&item(listing, list, 320.0, Some(640.0)));
+                outer.addSplitViewItem(&item(content, mail, 340.0, None));
+            }
+            Kind::Bottom => {
+                let inner = self.inner.get_or_init(|| {
+                    let inner = NSSplitViewController::new(outer.mtm());
+                    inner.splitView().setVertical(false);
+                    inner.splitView().setDividerStyle(NSSplitViewDividerStyle::Thin);
+                    inner
+                });
+                inner.addSplitViewItem(&item(content, list, 150.0, None));
+                inner.addSplitViewItem(&item(content, mail, 200.0, None));
+                outer.addSplitViewItem(&item(content, inner, 560.0, None));
+            }
+            Kind::Off => outer.addSplitViewItem(&item(content, list, 560.0, None)),
+        }
+        self.now.set(kind);
+    }
+
+    /// Gives every pane its room: as the person left it, or as we think best. The window has its size by now.
+    pub fn measure(&self) {
+        let kept = |name: &str| !self.trial && NSUserDefaults::standardUserDefaults().objectForKey(&NSString::from_str(&format!("NSSplitView Subview Frames {name}"))).is_some();
+        let wide = self.split().arrangedSubviews().firstObject().map_or(sidebar::WIDTH, |side| side.frame().size.width);
+        let wide = if (200.0..=340.0).contains(&wide) { wide } else { sidebar::WIDTH };
+        let names = match self.now.get() { Kind::Right => ["mail", ""], Kind::Bottom => ["mail wide", "mail under"], Kind::Off => ["mail wide", ""] };
+        let inner = self.inner.get().filter(|_| self.now.get() == Kind::Bottom).map(|inner| inner.splitView());
+        for (split, name) in [(Some(self.split()), names[0]), (inner, names[1])] {
+            let Some(split) = split else { continue };
+            // Else it would write the room of these panes down under the name of the ones before.
+            split.setAutosaveName(None);
+            if !kept(name) {
+                split.window().inspect(|window| window.layoutIfNeeded());
+                crate::measure::mark("laid out");
+                if name == "mail under" {
+                    split.setPosition_ofDividerAtIndex((split.bounds().size.height * 0.42).round(), 0);
+                } else {
+                    split.setPosition_ofDividerAtIndex(wide, 0);
+                    if name == "mail" {
+                        split.setPosition_ofDividerAtIndex(wide + list::WIDTH, 1);
+                    }
+                }
+            }
+            if !self.trial {
+                split.setAutosaveName(Some(&NSString::from_str(name)));
+            }
+        }
+    }
+
+    /// Hangs everything where the settings want it, if that is somewhere else than now. `of_mail` are the views that belong to the mail.
+    /// Says whether anything moved.
+    pub fn fit(&self, of_mail: &[&NSView]) -> bool {
+        let kind = kind();
+        if kind == self.now.get() {
+            return false;
+        }
+        self.arrange(kind);
+        self.split().layoutSubtreeIfNeeded();
+        self.hang(of_mail);
+        self.measure();
+        true
+    }
+
+    /// Puts the views that belong to the mail where the mail stands now.
+    pub fn hang(&self, of_mail: &[&NSView]) {
+        let to = if self.now.get() == Kind::Off { &self.list.1 } else { &self.mail.1 };
+        for view in of_mail {
+            to.addSubview(view);
+            view.setFrame(to.bounds());
+            view.setAutoresizingMask(Fit::ViewWidthSizable | Fit::ViewHeightSizable);
+        }
+    }
+}
+
+/// Shows what stands in a scroll view in the size that the person has chosen for the interface.
+pub fn enlarge(scroll: &NSScrollView) {
+    let to = f64::from(settings::with(|settings| settings.zoom.clamp(80, 140))) / 100.0;
+    if (scroll.magnification() - to).abs() < 0.001 {
+        return;
+    }
+    scroll.setMinMagnification(0.8);
+    scroll.setMaxMagnification(1.4);
+    scroll.setMagnification(to);
+    // macOS leaves the width of what is inside as it was, and ours goes with the pane.
+    if let Some(inside) = scroll.documentView() {
+        let (wide, was) = (scroll.contentView().bounds().size.width, inside.frame());
+        inside.setFrameOrigin(NSPoint::new(0.0, was.origin.y));
+        inside.setFrameSize(NSSize::new(wide, was.size.height));
+    }
+}
+
+/// What a scroll view shows at once, in the points of what stands in it.
+pub fn seen(scroll: &NSScrollView) -> NSSize {
+    scroll.contentView().bounds().size
+}

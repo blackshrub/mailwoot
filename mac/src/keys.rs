@@ -295,6 +295,9 @@ pub fn run(what: What) {
         }
         What::Open => with_window(|w| w.list.open_chosen()),
         What::Back => with_window(|w| {
+            if w.back_to_list() {
+                return;
+            }
             if !w.list.clear() && !w.header.typed().is_empty() {
                 w.header.search("");
             }

@@ -256,7 +256,7 @@ impl Reader {
             }
             Tag::Img => {
                 if let Some(source) = attr("src").filter(|source| !source.is_empty()) {
-                    let name = source.strip_prefix("cid:").unwrap_or(&source).to_string();
+                    let name = if source.starts_with("//") { format!("https:{source}") } else { source.strip_prefix("cid:").unwrap_or(&source).to_string() };
                     let wide = attr("width").and_then(|wide| wide.trim_end_matches("px").parse().ok());
                     self.line(around).pieces.push(Piece::Picture(name, wide));
                 }
@@ -387,9 +387,31 @@ pub fn forwarded(origin: &Origin, date: &str, html: &str) -> String {
     format!("<div class=\"gmail_quote\"><div dir=\"ltr\" class=\"gmail_attr\">---------- Forwarded message ---------<br>{head}</div><br>{}</div>", inside(html))
 }
 
+/// Whether this older mail is one that is handed on, and not one that is answered.
+pub fn hands_on(quote: &str) -> bool {
+    quote.get(..200).unwrap_or(quote).contains("Forwarded message")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_older_mail_becomes_text() {
+        let origin = Origin { from: "Ann <ann@mail.example>".into(), subject: "Lunch".into(), ..Origin::default() };
+        let html = "<html><head><style>p { color: red }</style></head><body><p>Shall we <b>eat</b>?</p><ul><li>Soup</li></ul></body></html>";
+        let (answer, handed) = (quoted(&origin, "Monday", html), forwarded(&origin, "Monday", html));
+        assert!(!hands_on(&answer) && hands_on(&handed));
+        let words = |line: &Line| line.pieces.iter().map(|piece| if let Piece::Text(text, _) = piece { &**text } else { "" }).collect::<String>();
+        let lines = from_html(&answer);
+        let all: Vec<_> = lines.iter().map(|line| (words(line), line.quote, line.list)).collect();
+        assert_eq!(all[0], ("On Monday, Ann <ann@mail.example> wrote:".into(), false, List::None));
+        assert!(all.contains(&("Shall we eat?".into(), true, List::None)) && all.contains(&("Soup".into(), true, List::Bullets)));
+        // Once it is text, nothing takes it for the older mail again.
+        let written = to_html(&lines);
+        assert_eq!(apart(&written), (&*written, "", ""));
+        assert_eq!(from_html(&written), lines);
+    }
 
     fn text(text: &str) -> Piece {
         Piece::Text(text.into(), Look::default())
@@ -442,6 +464,7 @@ mod tests {
         assert_eq!(words("<p>a</p><p>b<br>c</p>"), ["a", "b", "c"]);
         assert_eq!(words("<div style=\"white-space:pre-wrap\">x\n\n y</div>"), ["x", "", " y"]);
         assert_eq!(words("<style>p{}</style><b>a</b> <img src=\"cid:1\">"), ["a *"]);
+        assert_eq!(from_html("<img src=\"//a.example/1.png\" width=\"30\">")[0].pieces[0], Piece::Picture("https://a.example/1.png".into(), Some(30)));
         assert!(from_html("").is_empty());
         assert_eq!(from_html("<span style=\"color: rgb(255, 0, 16)\">x</span>")[0].pieces[0], Piece::Text("x".into(), Look { color: Some(0xff0010), ..Look::default() }));
     }

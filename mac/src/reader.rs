@@ -19,6 +19,7 @@ use crate::draw::rect;
 use crate::find::{self, Finder};
 use crate::header::Header;
 use crate::measure::part;
+use crate::panes;
 use crate::pages::Pages;
 use crate::paper::{BASE, Paper};
 use crate::pictures::Pictures;
@@ -207,6 +208,7 @@ impl Reader {
     fn beside(mtm: MainThreadMarker, area: NSRect, pictures: Rc<Pictures>, pages: Rc<Pages>, window: Option<Retained<NSWindow>>) -> Self {
         let header = window.as_deref().map(|window| Header::new(window, None));
         let (scroll, paper) = Paper::new(mtm, area);
+        panes::enlarge(&scroll);
         let room = Cell::new(paper.room());
         Self { scroll, paper, pictures, pages, window, header, finder: RefCell::default(), under: RefCell::default(), stack: RefCell::default(), open: Cell::new(None), all: Cell::new(false), room, asked: RefCell::default(), seen_logo: RefCell::default() }
     }
@@ -222,6 +224,7 @@ impl Reader {
     pub fn open(&self, mail: u32) {
         part("toolbar", || self.has_mail(true));
         self.open.set(Some(mail));
+        self.stand();
         self.stop_seeking();
         self.pictures.retry();
         crate::with_mails(|mails| mails.fetch_again());
@@ -245,9 +248,25 @@ impl Reader {
         self.has_mail(false);
         self.paper.show(None, None);
         self.paper.place(true);
+        self.stand();
         self.pictures.retry();
         self.settle();
         next.into_iter().for_each(|mail| self.prepare(mail));
+    }
+
+    /// Where the mail lies over the list, it is only there while one is open. The panes go along with its toolbar.
+    pub fn stand(&self) {
+        if self.window.is_some() {
+            return;
+        }
+        let away = panes::kind() == panes::Kind::Off && self.open.get().is_none();
+        if self.scroll.isHidden() != away {
+            self.scroll.setHidden(away);
+        }
+        crate::with_window(|w| {
+            w.header.place();
+            w.veil();
+        });
     }
 
     /// Fills the open mails with their pages, after one more was opened.
@@ -433,6 +452,11 @@ impl Reader {
     }
 
     fn count(&self, count: usize) {
+        if count > 0 && self.window.is_none() && panes::kind() == panes::Kind::Off {
+            // The list has all the room, and the person goes on picking in it. The toolbar says how many there are.
+            crate::with_window(|w| w.tell());
+            return self.has_mail(true);
+        }
         if count == 0 {
             if let Some(stack) = self.stack.take() {
                 stack.removeFromSuperview();
@@ -524,7 +548,7 @@ impl Reader {
 
     /// For trials: so far down the mail, and up again from its end.
     pub fn scroll_to(&self, y: f64) {
-        let end = (self.paper.frame().size.height - self.scroll.contentSize().height).max(1.0);
+        let end = (self.paper.frame().size.height - crate::panes::seen(&self.scroll).height).max(1.0);
         let turn = y % (2.0 * end);
         self.paper.scrollPoint(objc2_foundation::NSPoint::new(0.0, if turn > end { 2.0 * end - turn } else { turn }));
     }

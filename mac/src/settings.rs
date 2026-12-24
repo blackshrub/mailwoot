@@ -115,9 +115,12 @@ pub struct Settings {
 
     /// Where a new mail leaves from when the list shows all accounts. Empty for the first one.
     pub default_account: String,
-    /// The usual answer goes to everybody.
     /// The older mail stands under an answer.
     pub include_original: bool,
+    /// It is in sight at once while the person writes, and not only after a press.
+    pub show_original: bool,
+    /// The person may take it into their text and change it there.
+    pub edit_original: bool,
     /// Seconds in which a sent mail can be taken back.
     pub undo_send_delay: i64,
     /// `none`, `cc` or `cc+bcc`: the lines that a new mail shows.
@@ -154,6 +157,8 @@ pub struct Settings {
     pub notification_sound: bool,
     /// `unread`, `total` or `hide`.
     pub count_badge: String,
+    /// What macOS was told last, so that the start need not ask it. A window that nobody wants does not flash up then.
+    pub opens_at_login: bool,
     pub menu_bar_icon: bool,
     /// The number of unread mails stands beside that icon.
     pub menu_bar_count: bool,
@@ -169,6 +174,12 @@ pub struct Settings {
     pub sidebar_icons: bool,
     pub attachment_cards: bool,
     pub preview_lines: u8,
+    /// Where the mail stands: at the `right` of the list, at the `bottom` of it, or `off`, which is over the list.
+    pub reading_pane: String,
+    /// A row of the list is a conversation, or else a single mail.
+    pub conversations: bool,
+    /// How large the list, the mail and the sidebar are, in percent.
+    pub zoom: u8,
     pub account_colors: bool,
     pub profile_pictures: bool,
     /// The photos of people come from the Contacts of this Mac too.
@@ -202,6 +213,8 @@ impl Default for Settings {
             keys: BTreeMap::new(),
             default_account: String::new(),
             include_original: true,
+            show_original: false,
+            edit_original: true,
             undo_send_delay: 5,
             show_cc_and_bcc: "cc".into(),
             send_sound: true,
@@ -223,6 +236,7 @@ impl Default for Settings {
             download_folder: String::new(),
             notification_sound: true,
             count_badge: "unread".into(),
+            opens_at_login: false,
             menu_bar_icon: true,
             menu_bar_count: false,
             knows_silence: false,
@@ -232,6 +246,9 @@ impl Default for Settings {
             sidebar_icons: true,
             attachment_cards: true,
             preview_lines: 3,
+            reading_pane: "right".into(),
+            conversations: true,
+            zoom: 100,
             account_colors: true,
             profile_pictures: true,
             contact_photos: false,
@@ -290,16 +307,24 @@ thread_local! {
     static NOW: RefCell<(PathBuf, Settings)> = RefCell::default();
 }
 
-/// What the thread of the engine has to know of it: how many lines of a mail a row shows, and whether it shows cards.
+/// What the thread of the engine has to know of it: how many lines of a mail a row shows, whether it shows cards, whether everything in it stands
+/// side by side, and whether each mail has a row of its own.
 static LOOKS: AtomicU8 = AtomicU8::new(0);
 
-pub fn looks() -> (u8, bool) {
+/// The lines of a mail in a row, or none where everything stands side by side, and whether there are cards.
+pub fn looks() -> (Option<u8>, bool) {
     let looks = LOOKS.load(Relaxed);
-    (looks & 15, looks & 16 != 0)
+    ((looks & 32 == 0).then_some(looks & 15), looks & 16 != 0)
+}
+
+pub fn is_apart() -> bool {
+    LOOKS.load(Relaxed) & 64 != 0
 }
 
 fn tell(settings: &Settings) {
-    LOOKS.store(settings.preview_lines.min(4) | if settings.attachment_cards { 16 } else { 0 }, Relaxed);
+    let wide = matches!(settings.reading_pane.as_str(), "bottom" | "off");
+    let on = [(settings.attachment_cards, 16), (wide, 32), (!settings.conversations, 64)].iter().filter(|(on, _)| *on).map(|(_, bit)| bit).sum::<u8>();
+    LOOKS.store(settings.preview_lines.min(4) | on, Relaxed);
     let order = match settings.date_format.as_str() { "mdy" => 1, "ymd" => 2, _ => 0 };
     engine::when::write_as(order, settings.hours_24);
 }

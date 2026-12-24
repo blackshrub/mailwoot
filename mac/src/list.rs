@@ -30,12 +30,17 @@ use crate::files::{self, Stage, Want};
 use crate::icons::of_file;
 use crate::mails::Found;
 use crate::measure::part;
+use crate::panes;
 use crate::settings;
 use crate::tiles::{self, Band, Painter};
 use crate::touch::{Touch, fade, glide, slide, spring, stop};
 
 /// So wide the list is until the person moves its edge.
 pub const WIDTH: f64 = 420.0;
+/// Where everything stands side by side: the first line of a row is so much lower, the names have so much room, and the subject comes after them.
+const LOWER: f64 = 7.0;
+const NAMES: f64 = 200.0;
+const GAP: f64 = 16.0;
 /// A row until it is laid out.
 const ROW: f64 = 126.0;
 /// Rows kept ready above and below the part that is visible.
@@ -211,6 +216,8 @@ struct Look {
     bare: bool,
     /// The list has the keyboard.
     keys: bool,
+    /// Everything stands side by side, because the list has the whole width.
+    wide: bool,
     lines: u8,
     cards: bool,
     pictures: bool,
@@ -241,11 +248,12 @@ impl Row {
             down: state.down.get(),
             bare: state.bare.get(),
             keys: KEYS.get(),
+            wide: panes::is_wide(),
             lines,
             cards,
             pictures,
             size,
-            scale: self.window().map_or(2.0, |window| window.backingScaleFactor()),
+            scale: tiles::dots(self),
         }
     }
 
@@ -267,14 +275,22 @@ impl Row {
 }
 
 impl Look {
+    /// Where the words begin.
+    fn start(&self) -> f64 {
+        if self.pictures { TEXT } else { 28.0 }
+    }
+
     /// Where the cards of its files stand. One always shows, and more of them as long as there is room.
     /// Each with the name as it fits. As many as there is room for, and then their names are as long as the rest of the room allows.
     fn files(&self, t: &Theme) -> Vec<(NSRect, String)> {
         if !self.cards || self.line.files.is_empty() {
             return vec![];
         }
-        let mut x = if self.pictures { TEXT } else { 28.0 };
-        let (top, right) = (65.0 + LINE * f64::from(self.lines), self.size.width - 2.0 * EDGE);
+        let (mut x, right) = (self.start(), self.size.width - 2.0 * EDGE);
+        let top = if self.wide { 50.0 } else { 65.0 + LINE * f64::from(self.lines) };
+        if self.wide {
+            x += NAMES + GAP;
+        }
         let mut room = right - x;
         let mut all: Vec<(NSRect, String)> = vec![];
         for (n, card) in self.line.files.iter().enumerate() {
@@ -312,7 +328,7 @@ impl Look {
     fn draw(&self, pen: &mut Pen) {
         let (mail, selected, over, t) = (&*self.line, self.selected || self.picked, self.over, self.theme.wear());
         let (wide, height) = (self.size.width, self.size.height);
-        let text = if self.pictures { TEXT } else { 28.0 };
+        let (text, down) = (self.start(), if self.wide { LOWER } else { 0.0 });
         pen.fill(rect(0.0, 0.0, wide, height), &t.white);
         let ground = rect(EDGE, 1.0, wide - 2.0 * EDGE, height - 3.0);
         // On the accent colour everything is white, and a little less so what matters less.
@@ -329,17 +345,20 @@ impl Look {
                 pen.fill(rect(text, height - 1.0, wide - text - 2.0 * EDGE, 1.0), &t.line);
             }
         }
-        if self.pictures {
-            let disc = rect(22.0, 12.0, 38.0, 38.0);
+        let ringed = over.is_some() || self.picked;
+        // In a low row the ring takes the place of the picture.
+        if self.pictures && !(self.wide && ringed) {
+            let disc = if self.wide { rect(24.0, 10.0, 34.0, 34.0) } else { rect(22.0, 12.0, 38.0, 38.0) };
             if let Some(face) = &self.face {
                 pen.face(face, disc, &t.line);
             } else {
                 pen.gradient(disc, mail.colors.0, (mail.colors.1, 1.0), true, false, 1.0);
-                pen.text(&t.initial, &t.on_accent, &mail.letter, 41.0 - t.initial.width(&mail.letter) / 2.0, 12.0, 38.0, 38.0);
+                pen.text(&t.initial, &t.on_accent, &mail.letter, 41.0 - t.initial.width(&mail.letter) / 2.0, disc.origin.y, disc.size.height, 38.0);
             }
         }
-        if over.is_some() || self.picked {
-            let ring = rect(if self.pictures { 32.0 } else { 10.0 }, if self.pictures && height >= 80.0 { 58.0 } else if self.pictures { 52.0 } else { 36.0 }, 18.0, 18.0);
+        if ringed {
+            let top = if self.wide { 18.0 } else if self.pictures && height >= 80.0 { 58.0 } else if self.pictures { 52.0 } else { 36.0 };
+            let ring = rect(if self.pictures { 32.0 } else { 10.0 }, top, 18.0, 18.0);
             if self.picked {
                 pen.disc(ring, accent);
                 pen.icon(&t.icons.check, ring.origin.x + 3.0, ring.origin.y + 3.0, 12.0, if bright { &t.accent } else { &t.on_accent });
@@ -351,59 +370,68 @@ impl Look {
             }
         }
         // What nobody has read yet, and what has a flag, shows at the very edge.
-        if mail.unread || mail.flagged {
-            pen.disc(rect(EDGE + 3.0, if self.pictures { 27.0 } else { 16.0 }, 8.0, 8.0), if mail.flagged { &t.flagged } else { accent });
+        if (mail.unread || mail.flagged) && (self.pictures || !self.wide || !ringed) {
+            pen.disc(rect(EDGE + 3.0, if self.wide { 23.0 } else if self.pictures { 27.0 } else { 16.0 }, 8.0, 8.0), if mail.flagged { &t.flagged } else { accent });
         }
 
         let mut right = wide - 2.0 * EDGE;
         if let Some(color) = self.bar {
-            pen.round(rect(right - 3.0, 11.0, 3.0, 18.0), 1.5, &crate::draw::account(color, t.dark));
+            pen.round(rect(right - 3.0, 11.0 + down, 3.0, 18.0), 1.5, &crate::draw::account(color, t.dark));
             right -= 9.0;
         }
         if mail.pinned && over.is_none() {
             right -= 16.0;
-            pen.icon(&t.icons.pin, right, 12.0, 15.0, accent);
+            pen.icon(&t.icons.pin, right, 12.0 + down, 15.0, accent);
             right -= 6.0;
         }
         if over.is_some() {
             // The time gives way to the buttons.
             for (n, (deed, x)) in self.quick.iter().enumerate() {
                 if over == Some(n) {
-                    pen.disc(rect(x - 16.0, 4.0, 32.0, 32.0), if self.down || selected { &t.down } else { &t.over });
+                    pen.disc(rect(x - 16.0, 4.0 + down, 32.0, 32.0), if self.down || selected { &t.down } else { &t.over });
                 }
-                pen.icon(deed.icon(mail.flags)(&t.icons), x - 9.0, 11.0, 18.0, grey);
+                pen.icon(deed.icon(mail.flags)(&t.icons), x - 9.0, 11.0 + down, 18.0, grey);
                 right = right.min(x - 20.0);
             }
         } else {
-            right -= pen.text_right(&t.time, grey, &when::in_list(mail.date, when::now()), right, 13.0, 14.0) + 12.0;
+            right -= pen.text_right(&t.time, grey, &when::in_list(mail.date, when::now()), right, 13.0 + down, 14.0) + 12.0;
         }
         let head = if mail.unread { &t.strong } else { &t.plain };
-        let mut x = text;
+        let (mut x, end) = (text, right);
+        if self.wide {
+            right = right.min(text + NAMES);
+        }
         for (text, font) in [(mail.count.as_str(), &t.plain), (if mail.draft { "Draft" } else { "" }, &t.preview)] {
             right -= if text.is_empty() { 0.0 } else { font.width(text) + 4.0 };
         }
-        x += pen.text(head, ink, &mail.names, x, 11.5, 18.0, right - x);
+        x += pen.text(head, ink, &mail.names, x, 11.5 + down, 18.0, right - x);
         if !mail.count.is_empty() {
-            x += 4.0 + pen.text(&t.plain, grey, &mail.count, x + 4.0, 11.5, 18.0, 60.0);
+            x += 4.0 + pen.text(&t.plain, grey, &mail.count, x + 4.0, 11.5 + down, 18.0, 60.0);
         }
         if mail.draft {
-            pen.text(&t.preview, if bright { ink } else { &t.draft }, "Draft", x + 4.0, 11.5, 18.0, 60.0);
+            pen.text(&t.preview, if bright { ink } else { &t.draft }, "Draft", x + 4.0, 11.5 + down, 18.0, 60.0);
         }
 
-        let (clip, right) = (!mail.files.is_empty(), wide - 2.0 * EDGE);
+        // The subject has a line of its own, or it stands beside the names with the mail after it.
+        let (clip, text, y, right) = (!mail.files.is_empty(), if self.wide { text + NAMES + GAP } else { text }, if self.wide { 18.5 } else { 35.5 }, if self.wide { end } else { wide - 2.0 * EDGE });
         // The marks of a search are made for dark words.
         if !bright {
             pen.1.clone_from(&self.marks);
         }
         let ahead = if mail.important { 22.0 } else { 0.0 };
         if mail.important {
-            pen.icon(&t.icons.important, text - 1.0, 36.0, 18.0, &t.important);
+            pen.icon(&t.icons.important, text - 1.0, y + 0.5, 18.0, &t.important);
         }
-        pen.text(if mail.unread { &t.chosen } else { &t.side }, ink, &mail.subject, text + ahead, 35.5, 18.0, right - text - ahead - if clip { 24.0 } else { 0.0 });
+        let used = pen.text(if mail.unread { &t.chosen } else { &t.side }, ink, &mail.subject, text + ahead, y, 18.0, right - text - ahead - if clip { 24.0 } else { 0.0 });
         if clip {
-            pen.icon(&t.icons.clip, right - 16.0, 36.0, 16.0, grey);
+            pen.icon(&t.icons.clip, right - 16.0, y + 0.5, 16.0, grey);
         }
-        if self.lines > 0 {
+        if self.wide {
+            let (x, end) = (text + ahead + used + 10.0, right - if clip { 24.0 } else { 0.0 });
+            if end - x > 40.0 {
+                pen.text(&t.preview, grey, &mail.preview, x, y, 18.0, end - x);
+            }
+        } else if self.lines > 0 {
             pen.paragraph(&t.preview, grey, &mail.preview, text, 57.5, LINE, right - text, self.lines.into());
         }
         pen.1.clear();
@@ -745,10 +773,12 @@ impl List {
         if !(0.0..self.wide()).contains(&at.x) || y < 0.0 || y >= found.heights.top(n + 1) - found.heights.top(n) {
             return None;
         }
-        let part = if (4.0..36.0).contains(&y) { quick(row.flags, self.wide()).iter().position(|(_, x)| (at.x - x).abs() <= 17.0) } else { None };
-        let ring = if settings::with(|settings| settings.profile_pictures) { (22.0..60.0).contains(&at.x) && (50.0..80.0).contains(&y) } else { (4.0..26.0).contains(&at.x) && (30.0..60.0).contains(&y) };
+        let (wide, pictures) = (panes::is_wide(), settings::with(|settings| settings.profile_pictures));
+        let down = if wide { LOWER } else { 0.0 };
+        let part = if (4.0 + down..36.0 + down).contains(&y) { quick(row.flags, self.wide()).iter().position(|(_, x)| (at.x - x).abs() <= 17.0) } else { None };
+        let ring = if wide { (if pictures { 22.0..60.0 } else { 4.0..26.0 }).contains(&at.x) && (8.0..46.0).contains(&y) } else if pictures { (22.0..60.0).contains(&at.x) && (50.0..80.0).contains(&y) } else { (4.0..26.0).contains(&at.x) && (30.0..60.0).contains(&y) };
         let part = part.or(ring.then_some(RING)).or_else(|| {
-            let look = self.row(n).filter(|_| y >= 57.0)?.look();
+            let look = self.row(n).filter(|_| y >= if wide { 50.0 } else { 57.0 })?.look();
             themed(|t| look.files(t)).iter().position(|(area, _)| (area.origin.x..area.origin.x + area.size.width).contains(&at.x) && (area.origin.y..area.origin.y + area.size.height).contains(&y)).map(|n| FILE + n)
         });
         Some((n, part.unwrap_or(REST)))
@@ -970,7 +1000,7 @@ impl List {
     pub fn redraw(&self) {
         {
             let mut found = self.ivars().found.borrow_mut();
-            let (lines, cards) = settings::with(|settings| (settings.preview_lines, settings.attachment_cards));
+            let (lines, cards) = settings::looks();
             found.heights = Heights::new(&found.rows, lines, cards);
         }
         let end = self.ivars().found.borrow().heights.top(self.len()).max(1.0);
@@ -1194,7 +1224,9 @@ impl List {
             state.rows.borrow().iter().for_each(|row| row.ivars().n.set(usize::MAX));
         }
         let found = state.found.borrow();
-        let seen = self.visibleRect();
+        let (seen, dots) = (self.visibleRect(), tiles::dots(self));
+        // Rows begin at a whole point of light, also where the interface is shown larger, or their letters would blur.
+        let sharp = |y: f64| (y * dots).round() / dots;
         let first = found.heights.at((seen.origin.y - AHEAD).max(0.0));
         let last = (found.heights.at(seen.origin.y + seen.size.height + AHEAD) + 1).min(found.rows.len());
         let mut rows = state.rows.borrow_mut();
@@ -1213,7 +1245,7 @@ impl List {
                     rows.push(row);
                     rows.len() - 1
                 });
-                let (row, top) = (&rows[slot], found.heights.top(n));
+                let (row, top, end) = (&rows[slot], sharp(found.heights.top(n)), sharp(found.heights.top(n + 1)));
                 let shown = row.ivars();
                 shown.n.set(n);
                 if shown.thread.replace(found.rows[n].thread) != found.rows[n].thread {
@@ -1228,7 +1260,7 @@ impl List {
                 shown.waits.set(true);
                 shown.ready.take();
                 shown.marks.borrow_mut().clone_from(&found.marks);
-                row.setFrame(rect(0.0, top, wide, found.heights.top(n + 1) - top));
+                row.setFrame(rect(0.0, top, wide, end - top));
                 row.setHidden(false);
                 row.setNeedsDisplay(true);
             }
@@ -1285,6 +1317,23 @@ impl List {
 
     pub fn choose(&self, n: usize) {
         let Some(mail) = self.mail(n) else { return };
+        self.mark(n);
+        crate::with_window(|w| part("reader", || w.reader.open(mail)));
+    }
+
+    /// Goes to a row. Where the mail would lie over the list and none is open, the row is only marked, and Return opens it.
+    pub fn go(&self, n: usize) {
+        let mut opens = true;
+        crate::with_window(|w| opens = panes::kind() != panes::Kind::Off || w.reader.opened().is_some());
+        if opens {
+            self.choose(n);
+        } else if self.mail(n).is_some() {
+            self.mark(n);
+            crate::with_window(|w| w.header.opened(true));
+        }
+    }
+
+    fn mark(&self, n: usize) {
         let before = self.ivars().selected.replace(Some(n));
         for row in self.ivars().rows.borrow().iter() {
             let state = row.ivars();
@@ -1297,14 +1346,22 @@ impl List {
         if objc2_app_kit::NSWorkspace::sharedWorkspace().isVoiceOverEnabled() && let Some(row) = self.ivars().rows.borrow().iter().find(|row| row.ivars().n.get() == n) {
             crate::toast::speak(self, &words(&row.ivars().line.borrow()));
         }
-        crate::with_window(|w| part("reader", || w.reader.open(mail)));
+    }
+
+    /// The mail over the list is closed: the keys and the eyes are at its row again.
+    pub fn back(&self) {
+        if let Some(n) = self.ivars().selected.get() {
+            self.reveal(n);
+            crate::with_window(|w| w.header.opened(true));
+        }
+        self.window().inspect(|window| _ = window.makeFirstResponder(Some(self)));
     }
 
     pub fn step(&self, by: isize) {
         let Some(last) = self.len().checked_sub(1) else { return };
         let next = self.ivars().selected.get().map_or(0, |now| now.saturating_add_signed(by).min(last));
         part("list", || self.reveal(next));
-        self.choose(next);
+        self.go(next);
     }
 
     pub fn reveal(&self, n: usize) {

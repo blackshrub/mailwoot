@@ -1035,7 +1035,7 @@ impl Paper {
         state.press.replace(press);
         self.look_up();
         // SAFETY: the view is inside its scroll view for as long as the program runs.
-        let window = self.enclosingScrollView().map_or(0.0, |scroll| scroll.contentSize().height);
+        let window = self.enclosingScrollView().map_or(0.0, |scroll| crate::panes::seen(&scroll).height);
         self.setFrameSize(NSSize::new(wide, y.max(window)));
         let to = if start {
             // The newest mail is what the person came for, with the one before it still in view.

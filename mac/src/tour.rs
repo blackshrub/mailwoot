@@ -11,7 +11,7 @@ use engine::place::Folder;
 use objc2::rc::Retained;
 use objc2::{MainThreadMarker, msg_send, sel};
 use objc2_app_kit::{NSAccessibility, NSApplication, NSEvent, NSEventModifierFlags as Held, NSEventType, NSMenu, NSSplitViewController, NSToolbarItem, NSView, NSWindow};
-use objc2_foundation::{NSPoint, NSObjectProtocol, NSSize, NSString};
+use objc2_foundation::{NSObjectProtocol, NSPoint, NSRect, NSSize, NSString};
 use serde_json::{Value, json};
 
 use crate::button::Button;
@@ -352,7 +352,7 @@ fn logos() {
     crate::faced(&|_| true);
 }
 
-const STEPS: [Step; 125] = [
+const STEPS: [Step; 137] = [
     ("start", || (), Here(|| { let mut any = false; with_window(|w| any = w.list.len() > 10); any }), Main),
     ("logos beside those who have one", logos, Here(|| crate::faces::face("harbor.goods@post.example", true).is_some() && crate::faces::face("harbor.goods@post.example", false).is_none()), Main),
     ("each row says how its mail begins", || (), Here(|| { let mut all = false; with_window(|w| { let rows = w.list.beginnings(); all = rows.len() > 3 && rows.iter().all(|row| !row.is_empty()); }); all }), Main),
@@ -417,6 +417,10 @@ const STEPS: [Step; 125] = [
     ("a card in the list", || with_window(|w| tap_all(w.list.first_card(0))), Here(|| crate::files::looks() && is_here()), Main),
     ("the preview closed", crate::files::stop_looking, Here(|| !crate::files::looks()), Nothing),
     ("an answer to everybody", || press("Reply All"), Here(other), Front),
+    ("the original message", || older(), Here(|| older_says("Edit Original Message")), Front),
+    ("it becomes text", || older(), Here(|| composer::in_front().0.contains("wrote:") && composer::original().is_none()), Front),
+    // SAFETY: `undo:` takes any sender or none.
+    ("it is as before", || _ = unsafe { app().sendAction_to_from(sel!(undo:), None, None) }, Here(|| !composer::in_front().0.contains("wrote:") && older_says("Edit Original Message")), Front),
     ("the answer closed", shut, Here(|| !other()), Nothing),
     ("only unread has a number", || with_window(|w| { w.header.search(""); w.places.choose(UNREAD); }), Late(numbers), Main),
     ("all inboxes again", || with_window(|w| w.places.choose(START)), Here(|| { let mut back = false; with_window(|w| back = w.place() == START); back }), Nothing),
@@ -486,6 +490,15 @@ const STEPS: [Step; 125] = [
     ("no servers are found", || crate::welcome::refused("ana@studionorte.example", &Why::Unknown), Here(crate::welcome::is_open), Front),
     ("an address at Google", || crate::welcome::refused("ana@gmail.com", &Why::Google), Here(crate::welcome::is_open), Front),
     ("another address at Microsoft", || crate::welcome::refused("ana@outlook.com", &Why::Microsoft), Here(crate::welcome::is_open), Front),
+    ("the mail under the list", || { crate::welcome::done(); pane("bottom"); click(2, Held::empty()); }, Here(|| stand(|list, mail, away| !away && list.size.width > 700.0 && mail.origin.y + mail.size.height <= list.origin.y + 2.0)), Main),
+    ("a larger interface", || prefs::choose(|settings| settings.zoom = 130), Here(|| { let mut is = false; with_window(|w| is = w.list.enclosingScrollView().is_some_and(|scroll| (w.list.frame().size.width * 1.3 - scroll.frame().size.width).abs() < 20.0)); is }), Main),
+    ("a smaller interface", || { prefs::choose(|settings| (settings.zoom, settings.reading_pane) = (80, "right".into())); click(3, Held::empty()); }, Here(|| stand(|list, mail, away| !away && mail.origin.x >= list.origin.x + list.size.width - 2.0)), Main),
+    ("the mail over the list", || { prefs::choose(|settings| settings.zoom = 100); pane("off"); }, Here(|| veiled() && stand(|list, mail, away| !away && (list.size.width - mail.size.width).abs() < 2.0)), Main),
+    ("back to the list", || { with_window(|w| _ = w.window.makeFirstResponder(Some(&w.list))); key(53); }, Here(|| !veiled() && stand(|_, _, away| away)), Main),
+    ("an arrow only marks", || key(125), Here(|| chosen() == 1 && stand(|_, _, away| away)), Nothing),
+    ("return opens it", || key(36), Here(|| stand(|_, _, away| !away)), Main),
+    ("each mail for itself", || { pane("right"); with_window(|w| ROWS.set(w.list.len())); prefs::choose(|settings| settings.conversations = false); }, Here(|| rows() > ROWS.get()), Main),
+    ("conversations again", || prefs::choose(|settings| settings.conversations = true), Here(|| rows() == ROWS.get()), Nothing),
     ("narrow", || with_window(|w| { crate::welcome::done(); w.window.makeFirstResponder(Some(&w.list)); w.window.setContentSize(NSSize::new(960.0, 620.0)); }), Here(|| true), Main),
     // SAFETY: `toggleSidebar:` takes any sender or none.
     ("no sidebar", || _ = unsafe { app().sendAction_to_from(sel!(toggleSidebar:), None, None) }, Here(|| true), Main),
@@ -509,6 +522,47 @@ fn is_drawn(wide: f64) -> bool {
     with_window(|w| {
         let own = w.places.frame().size.width;
         is = (own - wide).abs() < 2.0 && (own - 10.5..own + 0.5).contains(&crate::tiles::reach(&w.places));
+    });
+    is
+}
+
+/// Presses the button for the older mail under an answer.
+fn older() {
+    composer::original().inspect(|button| _ = button.accessibilityPerformPress());
+}
+
+fn older_says(words: &str) -> bool {
+    composer::original().is_some_and(|button| button.words() == words)
+}
+
+thread_local! {
+    /// How long the list was when each row was a conversation.
+    static ROWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn rows() -> usize {
+    let mut rows = 0;
+    with_window(|w| rows = w.list.len());
+    rows
+}
+
+/// Whether the list is out of sight, because something lies over it.
+fn veiled() -> bool {
+    let mut is = false;
+    with_window(|w| is = w.list.enclosingScrollView().is_some_and(|scroll| scroll.alphaValue() < 0.5));
+    is
+}
+
+fn pane(name: &str) {
+    prefs::choose(|settings| settings.reading_pane = name.into());
+}
+
+/// Whether the list and the mail are where they should be, counted from the lower left corner of the window, and whether the mail is out of sight.
+fn stand(good: fn(NSRect, NSRect, bool) -> bool) -> bool {
+    let mut is = false;
+    with_window(|w| if let Some(list) = w.list.enclosingScrollView() {
+        let mail = &w.reader.scroll;
+        is = good(list.convertRect_toView(list.bounds(), None), mail.convertRect_toView(mail.bounds(), None), mail.isHidden());
     });
     is
 }

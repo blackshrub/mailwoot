@@ -80,6 +80,8 @@ pub(crate) const NONE: u32 = u32::MAX;
 
 #[derive(Default)]
 pub struct Index {
+    /// Each mail is a line of its own, as if nobody ever answered anybody.
+    apart: bool,
     account: Vec<u16>,
     date: Vec<u32>,
     flags: Vec<u16>,
@@ -99,6 +101,11 @@ pub struct Index {
 }
 
 impl Index {
+    /// `apart` lists each mail by itself, not with its conversation.
+    pub fn new(apart: bool) -> Self {
+        Self { apart, ..Self::default() }
+    }
+
     /// How many numbers are in use, which is the length that `Bits` need.
     pub fn len(&self) -> usize {
         self.flags.len()
@@ -125,7 +132,8 @@ impl Index {
             self.older.resize(n + 1, NONE);
         }
         let next = self.newest.len() as u32;
-        let thread = *self.threads.entry((mail.account, mail.thread)).or_insert(next);
+        let own = if self.apart { mail.id.into() } else { mail.thread };
+        let thread = *self.threads.entry((mail.account, own)).or_insert(next);
         if thread == next {
             self.newest.push(NONE);
         }
@@ -299,7 +307,9 @@ mod tests {
                 state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
                 (state >> 33) % n
             };
-            let mut index = Index::default();
+            // Where each mail is a line of its own, it may say any conversation that it likes.
+            let apart = seed % 3 == 2;
+            let mut index = Index::new(apart);
             let mut real: Vec<Option<Mail>> = vec![None; 300];
             for step in 0..900 {
                 let id = random(300) as usize;
@@ -314,9 +324,10 @@ mod tests {
                     Some(mail) => (mail.flags, mail.labels) = (flags, labels),
                     // A number is used once, so a mail that is gone stays gone.
                     None if id < index.len() && index.thread[id] != NONE => continue,
-                    empty => *empty = Some(Mail { id: id as u32, account: random(3) as u16, thread: random(60), date: 1000 + random(50) as u32, flags, labels }),
+                    empty => *empty = Some(Mail { id: id as u32, account: random(3) as u16, thread: if apart { id as u64 } else { random(60) }, date: 1000 + random(50) as u32, flags, labels }),
                 }
-                index.put(real[id].as_ref().unwrap());
+                let mail = real[id].as_ref().unwrap();
+                index.put(&Mail { thread: if apart { random(5) } else { mail.thread }, ..mail.clone() });
                 if step % 60 != 0 {
                     continue;
                 }

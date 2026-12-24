@@ -96,7 +96,9 @@ struct Sheet {
 impl Sheet {
     fn new(size: CGSize, scale: f64) -> Self {
         let band = if size.height <= 2.0 * BAND { size.height.ceil().max(1.0) } else { BAND };
-        Self { size, band, scale, wide: (size.width * scale).round() as usize, high: (band * scale) as usize }
+        // A band ends with a whole point of light, also where the interface is shown larger, or there would be a seam to the next one.
+        let high = (band * scale - 0.01).ceil();
+        Self { size, band: high / scale, scale, wide: (size.width * scale).round() as usize, high: high as usize }
     }
 
     fn draw(&self, n: usize, free: &Pool, paint: &dyn Fn(&mut Pen, CGRect)) -> Option<Canvas> {
@@ -188,10 +190,15 @@ pub fn draw_all(views: Vec<(CGSize, f64, Painter)>) -> Vec<Option<Band>> {
     all
 }
 
+/// How many points of light the screen has for a point of this view, which are more where the interface is shown larger.
+pub fn dots(view: &NSView) -> f64 {
+    if view.window().is_none() { 2.0 } else { view.convertSizeToBacking(CGSize::new(1.0, 1.0)).width.abs() }
+}
+
 /// Puts a band that is ready into its view, in place of the old one.
 pub fn put(view: &NSView, band: &Band) {
     if let Some(layer) = view.layer() {
-        let sheet = Sheet::new(view.bounds().size, view.window().map_or(2.0, |window| window.backingScaleFactor()));
+        let sheet = Sheet::new(view.bounds().size, dots(view));
         change(&layer, |_| true, std::slice::from_ref(band), sheet);
     }
 }
@@ -210,7 +217,7 @@ pub fn warm() {
 /// `apart` says for which heights of the view a painter needs nothing of the window: such bands are drawn on several threads at once.
 pub fn show(view: &NSView, area: CGRect, again: bool, apart: &[(Range<f64>, Painter)], paint: &dyn Fn(&mut Pen, CGRect)) {
     let (Some(layer), size) = (view.layer(), view.bounds().size) else { return };
-    let sheet = Sheet::new(size, view.window().map_or(2.0, |window| window.backingScaleFactor()));
+    let sheet = Sheet::new(size, dots(view));
     let end = (area.origin.y + area.size.height).min(size.height);
     let wanted = (area.origin.y.max(0.0) / sheet.band) as usize..if sheet.wide == 0 { 0 } else { (end.max(0.0) / sheet.band).ceil() as usize };
     let there = bands(&layer);

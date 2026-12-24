@@ -37,6 +37,8 @@ pub enum Do {
     /// Opens the menu with everything else.
     More,
     Sidebar,
+    /// From the mail that lies over the list to the list.
+    Back,
 }
 
 #[derive(Default)]
@@ -217,6 +219,7 @@ impl Header {
     pub fn run(&self, does: Do) {
         match does {
             Do::Compose => composer::open(Start::New),
+            Do::Back => crate::with_window(|w| _ = w.back_to_list()),
             Do::Refresh => crate::with_mails(|mails| mails.tell(engine::worker::Event::Check)),
             Do::Deed(deed) => deed::run(deed, &self.mails()),
             Do::More => {
@@ -232,6 +235,11 @@ impl Header {
     /// Trial only: presses a button by its name.
     pub fn press(&self, name: &str) -> bool {
         self.ivars().strip.get().and_then(|strip| strip.button(name)).is_some_and(|button| button.accessibilityPerformPress())
+    }
+
+    /// The panes stand somewhere else now.
+    pub fn place(&self) {
+        self.ivars().strip.get().inspect(|strip| strip.place());
     }
 
     /// Everything looks different now.

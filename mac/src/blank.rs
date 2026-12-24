@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{DefinedClass, MainThreadOnly, class, define_class, msg_send};
-use objc2_app_kit::{NSAutoresizingMaskOptions as Fit, NSView, NSWorkspace};
+use objc2_app_kit::{NSAutoresizingMaskOptions as Fit, NSView, NSWindowOrderingMode, NSWorkspace};
 use objc2_foundation::{NSNumber, NSRect, NSString};
 
 use crate::button::Pick;
@@ -146,7 +146,8 @@ pub fn show(list: &List, what: Option<What>) {
         let blank: Retained<Blank> = unsafe { msg_send![super(Blank::alloc(list.mtm()).set_ivars(State::default())), initWithFrame: root.bounds()] };
         blank.setWantsLayer(true);
         blank.setAutoresizingMask(Fit::ViewWidthSizable | Fit::ViewHeightSizable);
-        root.addSubview(&blank);
+        // Right over the list, and under a page or a mail that lies over it.
+        root.addSubview_positioned_relativeTo(&blank, NSWindowOrderingMode::Above, list.enclosingScrollView().as_deref().map(|scroll| &**scroll));
         blank
     }).clone());
     breathe(&blank, matches!(what, What::Coming));

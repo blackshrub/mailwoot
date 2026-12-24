@@ -114,6 +114,8 @@ pub enum Event {
     StopBringing,
     /// The person no longer wants this account here. At Gmail everything stays as it is.
     Forget(u16),
+    /// Asks whether the mail services have everything that the person did here, so that nothing is lost when this copy goes.
+    Settled(Box<dyn FnOnce(bool) + Send>),
     /// Leaves a list with one call. Gives what their server answered, or that the call never left.
     Leave(String, Done),
     /// The person looks for this in one account or in all. Without a text they no longer do.
@@ -1027,6 +1029,7 @@ impl Worker {
                     }
                 }
             }
+            Event::Settled(give) => give(self.store.is_settled()?),
             Event::Leave(url, give) => {
                 if !self.online || !url.starts_with("https://") {
                     give(Reply::Unsent);

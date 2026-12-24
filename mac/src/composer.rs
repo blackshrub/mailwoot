@@ -26,7 +26,7 @@ use objc2_app_kit::{
     NSEvent, NSFocusRingType, NSFont, NSImage, NSMenu, NSMenuItem, NSModalResponse, NSModalResponseOK, NSOpenPanel, NSPopUpButton, NSScrollView, NSScrollerStyle, NSSound, NSTextField, NSTextFieldDelegate, NSTextView, NSTokenField,
     NSTokenFieldDelegate, NSTokenStyle, NSView, NSWindow, NSWindowDelegate, NSWindowStyleMask,
 };
-use objc2_foundation::{NSArray, NSData, NSInteger, NSNotification, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, ns_string};
+use objc2_foundation::{NSArray, NSData, NSInteger, NSNotification, NSObjectProtocol, NSPoint, NSRange, NSRect, NSSize, NSString, ns_string};
 
 use crate::bar::{Bar, Item};
 use crate::button::{Button, Style};
@@ -35,7 +35,7 @@ use crate::draw::{Pen, rect, themed};
 use crate::editor::{Editor, Format, Given, hex};
 use crate::pages::Page;
 use crate::paper::BASE;
-use crate::{scenes, settings, with_mails, with_window};
+use crate::{pictures, scenes, settings, with_mails, with_window};
 
 /// What to begin with.
 #[derive(Clone, Copy, PartialEq)]
@@ -49,6 +49,8 @@ pub enum Start {
 }
 
 const ROW: f64 = 44.0;
+/// The button for the older mail.
+const UNDER: f64 = 28.0;
 const FILES: f64 = 52.0;
 const SIDE: f64 = 20.0;
 /// Where the text of a field starts.
@@ -93,7 +95,14 @@ pub struct Sheet {
     files: RefCell<Vec<File>>,
     /// The older mail under the text, as HTML, and as it is drawn.
     quote: RefCell<String>,
-    page: RefCell<Option<Arc<Page>>>,
+    /// It goes along although only a button stands for it.
+    folded: Cell<bool>,
+    /// The signature and the older mail as they were before the person took them into the text.
+    lifted: RefCell<(String, String)>,
+    /// The signature, and under it the older mail.
+    pages: RefCell<[Option<Arc<Page>>; 2]>,
+    /// Shows the older mail, or lets the person change it.
+    original: OnceCell<Retained<Button>>,
     quoted: Cell<u32>,
     people: OnceCell<People>,
     /// Counts the changes, and what was saved last.
@@ -304,6 +313,10 @@ define_class!(
         fn make_link(&self, _sender: Option<&AnyObject>) { self.with(Sheet::ask_link); }
         #[unsafe(method(makeQuote:))]
         fn make_quote(&self, _sender: Option<&AnyObject>) { self.with(|sheet| sheet.format(Format::Quote)); }
+        #[unsafe(method(quoteBack:))]
+        fn quote_back(&self, _object: Option<&AnyObject>) { self.with(|sheet| sheet.swap_original(true)); }
+        #[unsafe(method(quoteAway:))]
+        fn quote_away(&self, _object: Option<&AnyObject>) { self.with(|sheet| sheet.swap_original(false)); }
         #[unsafe(method(makeNumbers:))]
         fn make_numbers(&self, _sender: Option<&AnyObject>) { self.with(|sheet| sheet.format(Format::Numbers)); }
         #[unsafe(method(makeBullets:))]
@@ -413,9 +426,13 @@ define_class!(
         #[unsafe(method(drawRect:))]
         fn draw_rect(&self, dirty: NSRect) {
             let Some(sheet) = self.ivars().borrow().upgrade() else { return };
-            let (Some(pen), Some(page)) = (Pen::current(), sheet.page.borrow().clone()) else { return };
-            let top = sheet.quote_top();
-            with_window(|w| scenes::draw(&pen, &page, &w.reader.pictures, sheet.quoted.get(), (SIDE, top), dirty, None, &[]));
+            let Some(pen) = Pen::current() else { return };
+            let pages = sheet.pages.borrow().clone();
+            for (page, top) in pages.iter().zip(sheet.tops()) {
+                if let Some(page) = page {
+                    with_window(|w| scenes::draw(&pen, page, &w.reader.pictures, sheet.quoted.get(), (SIDE, top), dirty, None, &[]));
+                }
+            }
         }
 
         /// A click under the text goes to its end.
@@ -626,12 +643,13 @@ impl Sheet {
         scroll.setDrawsBackground(false);
         scroll.setDocumentView(Some(&desk));
         ground.addSubview(&scroll);
+        crate::panes::enlarge(&scroll);
         window.setDelegate(Some(ProtocolObject::from_ref(&*ground)));
 
         let this = Rc::new(Self {
             mtm, window, fields, from, subject, scroll, desk, text, buttons: OnceCell::new(), bar: OnceCell::new(), shown: Cell::new([true, true, false]), accounts, account: Cell::new(0),
             marker: RefCell::default(), thread: Cell::new(None), origin: RefCell::default(), old: Cell::new(false), files: RefCell::default(), quote: RefCell::default(),
-            page: RefCell::default(), quoted: Cell::new(0), people: OnceCell::new(), version: Cell::new(0), saved: Cell::new(0), written: Cell::new(false), written_here: Cell::new(false),
+            folded: Cell::new(false), lifted: RefCell::default(), pages: RefCell::default(), original: OnceCell::new(), quoted: Cell::new(0), people: OnceCell::new(), version: Cell::new(0), saved: Cell::new(0), written: Cell::new(false), written_here: Cell::new(false),
             waiting: Cell::new(0), due: Cell::new(None), away: Cell::new(false), signed: RefCell::default(), typed: RefCell::default(), lines: RefCell::default(), leaves: Cell::new(0), later: Cell::new(None), remind: Cell::new(0), drafting: RefCell::default(),
         });
         *ground.ivars().borrow_mut() = Rc::downgrade(&this);
@@ -678,6 +696,11 @@ impl Sheet {
     }
 
     fn make_buttons(self: &Rc<Self>, ground: &NSView) {
+        let there = Rc::downgrade(self);
+        let original = Button::new(self.mtm, rect(SIDE, 0.0, 100.0, UNDER), None, "", "", Style::Framed, false, move || if let Some(sheet) = there.upgrade() { sheet.press_original() });
+        original.setHidden(true);
+        self.desk.addSubview(&original);
+        let _ = self.original.set(original);
         let mtm = self.mtm;
         let act = |f: fn(&Self)| {
             let weak = Rc::downgrade(self);
@@ -802,6 +825,7 @@ impl Sheet {
                     }
                 }
                 self.sign(settings::with(|settings| settings.signature_of(&self.account().2)));
+                self.fold();
                 self.load(about.expect("a mail is answered"), start);
                 let first = if forward { &*self.fields[TO] as &NSView } else { &self.text };
                 self.window.makeFirstResponder(Some(first));
@@ -855,6 +879,7 @@ impl Sheet {
             Start::Draft(_) => {
                 let (typed, signature, quote) = rich::apart(&letter.html);
                 *self.quote.borrow_mut() = quote.into();
+                self.fold();
                 *self.signed.borrow_mut() = signature.into();
                 fill(&self.fields[TO], &letter.to);
                 fill(&self.fields[CC], &letter.cc);
@@ -936,12 +961,19 @@ impl Sheet {
 
     fn source(&self) -> impl Fn(&str) -> Option<Retained<NSImage>> + '_ {
         |name| {
-            let files = self.files.borrow();
-            let file = files.iter().find(|file| file.id == name)?;
-            NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(&file.bytes))
+            if let Some(file) = self.files.borrow().iter().find(|file| file.id == name) {
+                return NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(&file.bytes));
+            }
+            // A picture of the older mail, which the reader has shown already.
+            let address = if name.contains(':') { name.to_string() } else { format!("cid:{name}") };
+            let mut found = None;
+            with_window(|w| found = w.reader.pictures.with(&pictures::key(self.quoted.get(), &address), |one| {
+                NSImage::initWithCGImage_size(NSImage::alloc(), &one.image, NSSize::new(one.size.0.into(), one.size.1.into()))
+            }));
+            // One that is not here keeps its place, so that whoever gets the mail still sees it.
+            found.or_else(|| name.starts_with("http").then(|| NSImage::initWithSize(NSImage::alloc(), NSSize::new(320.0, 40.0))))
         }
     }
-
 
     /// Puts one of the signatures under the text, or none.
     fn sign(&self, which: Option<usize>) {
@@ -951,8 +983,7 @@ impl Sheet {
 
     /// Lays out what stands under the text.
     fn lay_quote(&self) {
-        let html = format!("{}{}", self.signed.borrow(), self.quote.borrow());
-        let page = (!html.is_empty()).then(|| {
+        let page = |html: &str| (!html.is_empty()).then(|| {
             let (mail, wide) = (self.quoted.get(), (self.desk.frame().size.width - 2.0 * SIDE).max(100.0) as f32);
             let whole = format!("<!doctype html>{BASE}{html}");
             let mut fonts = crate::letters::fonts();
@@ -966,20 +997,82 @@ impl Sheet {
             }
             Arc::new(Page::new(scene))
         });
-        self.page.replace(page);
+        let (folded, there) = (self.folded.get(), !self.quote.borrow().is_empty());
+        let older = if folded { None } else { page(&self.quote.borrow()) };
+        self.pages.replace([page(&self.signed.borrow()), older]);
+        let Some(original) = self.original.get() else { return };
+        original.setHidden(!(there && (folded || settings::with(|settings| settings.edit_original))));
+        let words = if folded { "Show Original Message" } else { "Edit Original Message" };
+        original.says(words);
+        original.setFrameSize(NSSize::new(original.room(), UNDER));
+        original.setToolTip((!folded).then(|| NSString::from_str("Puts it into your text, where you can shorten or change it. Its layout becomes simpler.")).as_deref());
         self.desk.setNeedsDisplay(true);
     }
 
-    fn quote_top(&self) -> f64 {
+    /// The older mail of an answer stays out of the way until the person wants to see it. One that is handed on is in sight, because it is the point of the mail.
+    fn fold(&self) {
+        let quote = self.quote.borrow();
+        self.folded.set(!quote.is_empty() && !rich::hands_on(&quote) && !settings::with(|settings| settings.show_original));
+    }
+
+    fn press_original(&self) {
+        if self.folded.replace(false) {
+            self.lay_quote();
+            return self.fit();
+        }
+        // As text it can be changed like everything else that stands there, and one Undo brings the message back as it was.
+        let (signed, quote) = (self.signed.take(), self.quote.take());
+        let mut lines = vec![Line::default()];
+        lines.extend(rich::from_html(&signed));
+        lines.push(Line::default());
+        lines.extend(rich::from_html(&quote));
+        self.lifted.replace((signed, quote));
+        self.window.makeFirstResponder(Some(&self.text));
+        let had = self.text.selectedRange();
+        self.text.setSelectedRange(NSRange::new(self.text.string().length(), 0));
+        self.on_undo(sel!(quoteBack:));
+        self.text.insert(&lines, &self.source());
+        self.text.setSelectedRange(had);
+        self.lay_quote();
+        self.fit();
+        self.touched();
+    }
+
+    /// The person took back that the older mail went into the text, or did it once more.
+    fn swap_original(&self, back: bool) {
+        let lifted = if back { self.lifted.take() } else { (self.signed.take(), self.quote.take()) };
+        if back {
+            (*self.signed.borrow_mut(), *self.quote.borrow_mut()) = lifted;
+        } else {
+            self.lifted.replace(lifted);
+        }
+        self.on_undo(if back { sel!(quoteAway:) } else { sel!(quoteBack:) });
+        self.lay_quote();
+        self.fit();
+        self.touched();
+    }
+
+    fn on_undo(&self, what: Sel) {
+        if let (Some(undo), Some(ground)) = (self.text.undoManager(), self.window.contentView()) {
+            // SAFETY: the ground of this window has the method, and lives as long as the window with its undo manager.
+            unsafe { undo.registerUndoWithTarget_selector_object(&ground, what, None) };
+        }
+    }
+
+    /// Where the signature begins, and where the older mail does.
+    fn tops(&self) -> [f64; 2] {
         let text = self.text.frame();
-        text.origin.y + text.size.height + 10.0
+        let first = text.origin.y + text.size.height + 10.0;
+        let signed = self.pages.borrow()[0].as_ref().map_or(0.0, |page| f64::from(page.scene.height) + 10.0);
+        [first, first + signed + if self.original.get().is_none_or(|original| original.isHidden()) { 0.0 } else { UNDER + 12.0 }]
     }
 
     /// The text has another height, or there is something else under it.
     fn fit(&self) {
-        let room = self.scroll.contentSize();
-        let under = self.page.borrow().as_ref().map_or(0.0, |page| f64::from(page.scene.height) + 20.0);
-        self.desk.setFrameSize(NSSize::new(room.width, (self.quote_top() + under).max(room.height)));
+        let room = crate::panes::seen(&self.scroll);
+        let (top, under) = (self.tops()[1], self.pages.borrow()[1].as_ref().map_or(0.0, |page| f64::from(page.scene.height)));
+        self.original.get().inspect(|original| original.setFrameOrigin(NSPoint::new(SIDE, top - UNDER - 12.0)));
+        self.desk.setFrameSize(NSSize::new(room.width, (top + under + 20.0).max(room.height)));
         self.desk.setNeedsDisplay(true);
     }
 
@@ -1038,10 +1131,12 @@ impl Sheet {
         let end = high - if files.is_empty() { 0.0 } else { FILES };
         self.scroll.setFrame(rect(0.0, y, wide, (end - y).max(60.0)));
         let text = self.text.frame();
-        let room = wide - 2.0 * (SIDE - INSIDE);
+        // What is written is shown larger or smaller too, so it has less or more room in its own points.
+        let inner = crate::panes::seen(&self.scroll).width;
+        let room = inner - 2.0 * (SIDE - INSIDE);
         if (text.size.width - room).abs() > 0.5 {
             self.text.setFrame(rect(SIDE - INSIDE, 12.0, room, text.size.height));
-            self.desk.setFrameSize(NSSize::new(wide, self.desk.frame().size.height));
+            self.desk.setFrameSize(NSSize::new(inner, self.desk.frame().size.height));
             self.lay_quote();
         }
         let mut x = SIDE;
@@ -1626,13 +1721,27 @@ impl Sheet {
 
 /// The names of the pictures in quoted mails.
 pub fn seen() -> HashSet<String> {
-    OPEN.with_borrow(|all| all.iter().flat_map(|sheet| sheet.page.borrow().iter().flat_map(|page| page.pictures(sheet.quoted.get()).to_vec()).collect::<Vec<_>>()).collect())
+    OPEN.with_borrow(|all| all.iter().flat_map(|sheet| sheet.pages.borrow().iter().flatten().flat_map(|page| page.pictures(sheet.quoted.get()).to_vec()).collect::<Vec<_>>()).collect())
 }
 
 /// For the tour: the text of the window in front, and whether the model writes in it.
 pub fn in_front() -> (String, bool) {
     let sheet = OPEN.with_borrow(|all| all.iter().find(|sheet| sheet.window.isKeyWindow()).cloned());
     sheet.map_or_else(Default::default, |sheet| (sheet.text.string().to_string(), sheet.drafting.borrow().is_some()))
+}
+
+/// For the tour: what the button for the older mail says in the window in front, if it is in sight.
+pub fn original() -> Option<Retained<Button>> {
+    let sheet = OPEN.with_borrow(|all| all.iter().find(|sheet| sheet.window.isKeyWindow()).cloned())?;
+    sheet.original.get().filter(|button| !button.isHidden()).cloned()
+}
+
+/// The person wants the interface larger or smaller.
+pub fn enlarge() {
+    OPEN.with_borrow(|all| all.iter().for_each(|sheet| {
+        crate::panes::enlarge(&sheet.scroll);
+        sheet.place();
+    }));
 }
 
 /// Pictures of a mail have come, which may stand in a quote.

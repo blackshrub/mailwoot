@@ -23,7 +23,7 @@ use crate::blank::wrap;
 use crate::bulk::{Bulk, NARROW, Now};
 use crate::draw::{Pen, rect, themed};
 use crate::touch::{Touch, at_once, fade};
-use crate::{deed, grouped, leaving, settings, tiles, toast, with_mails, with_window};
+use crate::{deed, grouped, leaving, panes, settings, tiles, toast, with_mails, with_window};
 
 pub const SIDE: f64 = 30.0;
 const TOP: f64 = 6.0;
@@ -592,7 +592,7 @@ impl Subs {
         state.rows.replace(rows);
         state.spots.replace(spots);
         self.turn_wheels(turning);
-        let window = self.enclosingScrollView().map_or(0.0, |scroll| scroll.contentSize().height);
+        let window = self.enclosingScrollView().map_or(0.0, |scroll| panes::seen(&scroll).height);
         self.setFrameSize(NSSize::new(wide, (y + 24.0).max(window)));
         self.setNeedsDisplay(true);
         self.tell(tabs);
@@ -994,8 +994,23 @@ pub fn moved() {
     }
 }
 
+/// The person wants the interface larger or smaller.
+pub fn enlarge() {
+    PAGE.with_borrow(|page| page.as_ref().and_then(|(_, page)| page.enclosingScrollView()).inspect(|scroll| panes::enlarge(scroll)));
+}
+
+/// The page, if it stands beside the list or over it.
+pub fn view() -> Option<Retained<NSView>> {
+    PAGE.with_borrow(|page| page.as_ref().map(|(bulk, _)| Retained::into_super(bulk.clone())))
+}
+
 /// Brings the page, or takes it away, after the place, the open mail or what is picked became another one.
 pub fn settle() {
+    bring();
+    with_window(|w| w.veil());
+}
+
+fn bring() {
     let mut now = None;
     with_window(|w| now = Some((w.place().folder == Folder::Subscriptions, w.reader.is_free(), w.reader.scroll.clone(), w.list.clone())));
     let Some((here, free, under, list)) = now else { return };
@@ -1016,6 +1031,7 @@ pub fn settle() {
         // SAFETY: the pane has been in its window since it was made.
         let Some(root) = (unsafe { under.superview() }) else { return };
         let (scroll, page) = Subs::new(under.mtm(), under.frame());
+        panes::enlarge(&scroll);
         let bulk = Bulk::new(under.mtm(), under.frame(), scroll);
         // Until somebody is there to show, the list says what is going on.
         bulk.setHidden(true);
@@ -1028,8 +1044,10 @@ pub fn settle() {
     if let Some(tab) = WANT.take() {
         page.turn(tab);
     }
-    // Without anybody to show, the list says so.
-    let hidden = !free || page.ivars().senders.borrow().is_empty();
+    // Without anybody to show, the list says so. Where the page lies over the list, a search shows what it found.
+    let mut searches = false;
+    with_window(|w| searches = panes::kind() == panes::Kind::Off && !w.header.typed().trim().is_empty());
+    let hidden = !free || searches || page.ivars().senders.borrow().is_empty();
     if bulk.isHidden() != hidden {
         bulk.setHidden(hidden);
         // The keys go where the eyes are, unless the person is typing.

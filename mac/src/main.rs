@@ -20,6 +20,7 @@ mod import;
 mod keys;
 mod leaving;
 mod list;
+mod login;
 mod measure;
 mod mails;
 mod moment;
@@ -29,6 +30,7 @@ mod notify;
 mod gallery;
 mod letters;
 mod pages;
+mod panes;
 mod paper;
 mod picker;
 mod pictures;
@@ -71,7 +73,7 @@ use objc2::runtime::{ProtocolObject, Sel};
 use objc2::{MainThreadMarker, MainThreadOnly, Message, class, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSApplicationTerminateReply, NSApplicationDidHideNotification, NSApplicationDidUnhideNotification, NSAutoresizingMaskOptions as Fit, NSBackingStoreType, NSEventModifierFlags as Held, NSLayoutConstraint, NSMenu,
-    NSMenuItem, NSModalResponse, NSRunningApplication, NSScreen, NSSplitViewController, NSSplitViewItem, NSSystemColorsDidChangeNotification, NSText, NSTextField, NSTitlebarSeparatorStyle, NSView, NSViewController, NSWindow, NSWindowDidBecomeKeyNotification, NSWindowDidResignKeyNotification, NSWindowDidChangeOcclusionStateNotification, NSWindowDidDeminiaturizeNotification,
+    NSMenuItem, NSModalResponse, NSRunningApplication, NSScreen, NSSystemColorsDidChangeNotification, NSText, NSTextField, NSView, NSViewController, NSWindow, NSWindowDidBecomeKeyNotification, NSWindowDidResignKeyNotification, NSWindowDidChangeOcclusionStateNotification, NSWindowDidDeminiaturizeNotification,
     NSWindowDidMiniaturizeNotification, NSWindowOcclusionState, NSWindowStyleMask, NSWindowWillCloseNotification,
 };
 use objc2_foundation::{NSArray, NSNotification, NSNotificationCenter, NSObject, NSObjectProtocol, NSSize, NSString, NSURL, NSUserDefaults, ns_string};
@@ -89,6 +91,7 @@ pub struct Window {
     pub places: Retained<Places>,
     pub list: Retained<List>,
     pub reader: Rc<Reader>,
+    panes: panes::Panes,
     /// Where the person is, or was before they started to search.
     place: Cell<Place>,
     /// The conversation to open as soon as the list with it is there.
@@ -112,13 +115,18 @@ impl Window {
     }
 
     /// What we draw ourselves: the places, the list and the mail. The toolbar and what lies behind the places belong to macOS.
-    fn panes(&self) -> Vec<Retained<NSView>> {
+    fn grounds(&self) -> Vec<Retained<NSView>> {
         [&**self.places as &NSView, &self.list, &self.reader.scroll].into_iter().filter_map(ground).collect()
     }
 
     /// The small line under the name of the place says how much of it is unread and what goes on. In a search it says how far that is.
     fn tell(&self) {
         let doing = DOING.get();
+        // Where nothing stands beside the list, nobody else says how many are picked.
+        let picked = if panes::kind() == panes::Kind::Off { self.list.meant().len() } else { 0 };
+        if picked > 1 {
+            return self.header.tell(&format!("{} selected", grouped(picked as u64)));
+        }
         if !self.header.typed().trim().is_empty() {
             return self.header.tell(&if doing.offline {
                 "Offline, so only mail on this Mac is searched".into()
@@ -200,6 +208,7 @@ impl Window {
     }
 
     pub fn go(&self, place: Place) {
+        self.uncover();
         self.place.set(place);
         self.before.set(None);
         self.header.write("");
@@ -226,6 +235,7 @@ impl Window {
             if self.before.get().is_none() {
                 self.before.set(Some(self.reader.opened()));
             }
+            self.uncover();
             self.back.take();
             let named = text.split_once("in:").map(|(_, rest)| rest.trim_start().trim_start_matches('"'));
             let named = named.map_or("", |rest| rest.split(['"', ' ', ')']).next().unwrap_or_default());
@@ -253,6 +263,56 @@ impl Window {
     fn open(&self, n: usize) {
         self.list.show_from(n);
         self.list.choose(n);
+    }
+
+    /// The person wants to see another list, so no mail may lie over it.
+    fn uncover(&self) {
+        if panes::kind() == panes::Kind::Off && self.reader.opened().is_some() {
+            self.reader.close(None);
+        }
+    }
+
+    /// Closes a mail that lies over the list. Says whether there was one.
+    pub fn back_to_list(&self) -> bool {
+        let over = panes::kind() == panes::Kind::Off && self.reader.opened().is_some();
+        if over {
+            self.reader.close(None);
+            self.list.back();
+            subs::settle();
+        }
+        over
+    }
+
+    /// The list is out of sight while something lies over it, or it would show through where that has nothing drawn yet. The keys stay with it.
+    pub fn veil(&self) {
+        let covered = self.panes.kind() == panes::Kind::Off && (self.reader.opened().is_some() || subs::view().is_some_and(|page| !page.isHidden()));
+        let light = if covered { 0.0 } else { 1.0 };
+        if let Some(scroll) = self.list.enclosingScrollView().filter(|scroll| scroll.alphaValue() != light) {
+            scroll.setAlphaValue(light);
+            // SAFETY: every view knows this, and it takes a truth value.
+            unsafe {
+                let () = msg_send![&scroll, setAccessibilityHidden: covered];
+            }
+        }
+    }
+
+    /// Hangs the panes where the settings want them, and shows them as large as they say.
+    fn arrange(&self) {
+        let page = subs::view();
+        let mut of_mail: Vec<&NSView> = vec![&self.reader.scroll];
+        of_mail.extend(page.as_deref());
+        if panes::kind() != self.panes.kind() {
+            // What stands over the mail for a moment belongs to the place where the mail was.
+            self.list.clear();
+            self.reader.stop_seeking();
+        }
+        if self.panes.fit(&of_mail) {
+            self.reader.stand();
+        }
+        [self.places.enclosingScrollView(), self.list.enclosingScrollView()].into_iter().flatten().for_each(|scroll| panes::enlarge(&scroll));
+        reader::all().iter().for_each(|reader| panes::enlarge(&reader.scroll));
+        composer::enlarge();
+        subs::enlarge();
     }
 
     /// Brings the window up, with the conversation of a mail if there is one to open.
@@ -307,7 +367,7 @@ impl Window {
             Shown::Same => reader::all().iter().for_each(|reader| reader.relabel()),
             Shown::Gone(n) if next && self.list.len() > 0 => {
                 let before = settings::with(|settings| settings.action_after_remove == "previous");
-                self.list.choose(n.saturating_sub(before.into()).min(self.list.len() - 1));
+                self.list.go(n.saturating_sub(before.into()).min(self.list.len() - 1));
             }
             Shown::Gone(_) | Shown::Other => self.reader.close(self.list.mail(0)),
         }
@@ -331,6 +391,8 @@ thread_local! {
     static LOST: RefCell<Vec<String>> = const { RefCell::new(vec![]) };
     /// The person is asked about one of them now, or wanted to do it later.
     static ASKED: Cell<bool> = const { Cell::new(false) };
+    /// Whether each mail had a row of its own when the list was last asked for.
+    static APART: Cell<bool> = const { Cell::new(false) };
     /// The program ends and starts again.
     static RESTARTS: Cell<bool> = const { Cell::new(false) };
 }
@@ -504,6 +566,32 @@ pub fn restart() {
     if let Some(mtm) = MainThreadMarker::new() {
         NSApplication::sharedApplication(mtm).terminate(None);
     }
+}
+
+/// Says something that the person only has to know.
+fn tell_person(title: &str, text: &str) {
+    ask(title, text, &[], |_| ());
+}
+
+/// Takes the mail off this Mac and gets it again, or takes the accounts and settings away too. Nothing at the mail services changes.
+pub fn clean(all: bool) {
+    if composer::busy() {
+        return tell_person("You are still writing a mail", "Send it or close its window first, so that nothing you wrote is lost.");
+    }
+    let (title, text, button) = if all {
+        ("Remove all accounts and settings from this Mac?", "Your mail stays at your mail service. Accounts, settings, signatures, templates and rules go, and so do pins, snoozes and reminders, because they are kept only on this Mac. This cannot be undone.", "Remove All")
+    } else {
+        ("Get all mail again?", "Mailwoot removes its copy of your mail from this Mac and gets it again from your mail service, which can take hours. Accounts and settings stay. Pins, snoozes and reminders go, because they are kept only on this Mac.", "Get All Mail Again")
+    };
+    ask(title, text, &[button.into()], move |_| with_mails(|mails| {
+        let dir = mails.dir().to_path_buf();
+        mails.tell(Event::Settled(Box::new(move |good| DispatchQueue::main().exec_async(move || {
+            if !good {
+                return tell_person("Not everything has reached your mail service yet", "Something you wrote or changed is still waiting on this Mac. Connect to the internet, wait a minute and try again.");
+            }
+            if place::clean_next(&dir, all) { restart() } else { tell_person("Nothing was removed", "macOS did not let Mailwoot write to its folder. Restart this Mac and try again.") }
+        }))));
+    }));
 }
 
 /// Whether the mail links on web pages open here. `None` when the program runs without its app.
@@ -792,6 +880,15 @@ define_class!(
         fn launched(&self, _note: &NSNotification) {
             let mtm = self.mtm();
             measure::mark("app ready");
+            if settings::with(|settings| settings.opens_at_login) && !quiet::on() {
+                // Nobody asked for a window at that moment. The mail is kept in step without one until somebody does.
+                if login::started() {
+                    quiet::start_over(true);
+                }
+                if has_accounts() {
+                    show(mtm);
+                }
+            }
             if !quiet::on() {
                 NSApplication::sharedApplication(mtm).activate();
             }
@@ -989,6 +1086,17 @@ define_class!(
             prefs::open(prefs::Tab::Templates, None);
         }
 
+        #[unsafe(method(placeMail:))]
+        fn place_mail(&self, item: &NSMenuItem) {
+            let Some((_, name, _)) = panes::ALL.get(item.tag() as usize) else { return };
+            prefs::choose(|settings| settings.reading_pane = (*name).into());
+        }
+
+        #[unsafe(method(joinMails:))]
+        fn join_mails(&self, _sender: Option<&NSObject>) {
+            prefs::choose(|settings| settings.conversations = !settings.conversations);
+        }
+
         #[unsafe(method(openPage:))]
         fn open_page(&self, item: &NSMenuItem) {
             let Some((_, page)) = PAGES.get(item.tag() as usize) else { return };
@@ -1008,6 +1116,14 @@ define_class!(
             match item.action() {
                 Some(action) if action == sel!(deed:) => deed::validate(item),
                 Some(action) if action == sel!(stopImport:) => DOING.get().bringing > 0,
+                Some(action) if action == sel!(placeMail:) => {
+                    item.setState(isize::from(panes::ALL.get(item.tag() as usize).is_some_and(|one| one.0 == panes::kind())));
+                    true
+                }
+                Some(action) if action == sel!(joinMails:) => {
+                    item.setState(isize::from(!settings::is_apart()));
+                    true
+                }
                 _ => true,
             }
         }
@@ -1098,7 +1214,7 @@ fn look(seen: bool) {
     SIGHT.set((turn + 1, rests && !seen));
     if seen && rests {
         with_window(|w| {
-            w.panes().iter().for_each(|pane| each(pane, &|view| view.setNeedsDisplay(true)));
+            w.grounds().iter().for_each(|pane| each(pane, &|view| view.setNeedsDisplay(true)));
             w.reader.wake();
         });
     } else if !seen && !rests {
@@ -1112,7 +1228,7 @@ fn look(seen: bool) {
             with_window(|w| {
                 w.reader.rest();
                 // SAFETY: a layer may lose its picture at any time.
-                w.panes().iter().for_each(|pane| each(pane, &|view| {
+                w.grounds().iter().for_each(|pane| each(pane, &|view| {
                     tiles::drop_all(view);
                     view.layer().inspect(|layer| unsafe { layer.setContents(None) });
                 }));
@@ -1163,10 +1279,17 @@ pub fn settle() {
     with_mails(Mails::dress);
     menu();
     with_window(|w| {
+        w.arrange();
         w.places.fit();
         // The heights of the rows may be others now.
         let (place, typed) = (w.place(), w.header.typed());
         with_mails(|mails| {
+            // The rows are others now, and what is open stays open.
+            if APART.replace(settings::is_apart()) != settings::is_apart()
+                && let Some((_, all)) = w.reader.opened().and_then(|mail| mails.conversation(mail))
+            {
+                *w.back.borrow_mut() = all;
+            }
             if typed.trim().is_empty() {
                 w.header.name(&mails.title(place));
             }
@@ -1291,7 +1414,7 @@ pub fn ask(title: &str, text: &str, buttons: &[String], then: impl Fn(usize) + '
     alert.setMessageText(&NSString::from_str(title));
     alert.setInformativeText(&NSString::from_str(text));
     buttons.iter().for_each(|name| _ = alert.addButtonWithTitle(&NSString::from_str(name)));
-    alert.addButtonWithTitle(&NSString::from_str("Cancel"));
+    alert.addButtonWithTitle(&NSString::from_str(if buttons.is_empty() { "OK" } else { "Cancel" }));
     let count = buttons.len();
     let chosen = RcBlock::new(move |button: NSModalResponse| {
         let n = (button - NSAlertFirstButtonReturn) as usize;
@@ -1386,50 +1509,35 @@ fn build(mtm: MainThreadMarker) -> Window {
     add(&at_mail, &reader.scroll);
 
     measure::mark("our views");
-    let panes = NSSplitViewController::new(mtm);
-    let items = [
-        (NSSplitViewItem::sidebarWithViewController(&side), 200.0, Some(340.0)),
-        (NSSplitViewItem::contentListWithViewController(&middle), 320.0, Some(640.0)),
-        (NSSplitViewItem::splitViewItemWithViewController(&right), 340.0, None),
-    ];
-    for (item, least, most) in &items {
-        item.setMinimumThickness(*least);
-        if let Some(most) = most {
-            item.setMaximumThickness(*most);
-        }
-        item.setTitlebarSeparatorStyle(if most == &Some(340.0) { NSTitlebarSeparatorStyle::None } else { NSTitlebarSeparatorStyle::Line });
-        panes.addSplitViewItem(item);
-    }
-    let split = panes.splitView();
-    window.setContentViewController(Some(&panes));
+    // A trial starts the same each time, or its figures say nothing.
+    let trial = measure::on() || option("--tour").is_some();
+    let panes = panes::Panes::new(mtm, &side, (middle, at_list), (right, at_mail), trial);
+    window.setContentViewController(Some(panes.whole()));
     measure::mark("panes");
-    let header = Header::new(&window, Some(split.clone()));
+    let header = Header::new(&window, Some(panes.split()));
     measure::mark("toolbar");
     // The window takes the size of what it holds, and here it is the other way round.
     window.setFrame_display(area, false);
     measure::mark("frame");
-    // As wide as the person left them, and the first time as we think best. A trial starts the same each time, or its figures say nothing.
-    let trial = measure::on() || option("--tour").is_some();
-    let kept = "NSSplitView Subview Frames mail";
-    if trial || NSUserDefaults::standardUserDefaults().objectForKey(&NSString::from_str(kept)).is_none() {
-        window.layoutIfNeeded();
-        measure::mark("laid out");
-        split.setPosition_ofDividerAtIndex(sidebar::WIDTH, 0);
-        split.setPosition_ofDividerAtIndex(sidebar::WIDTH + list::WIDTH, 1);
+    if panes.kind() == panes::Kind::Off {
+        panes.hang(&[&reader.scroll]);
+        reader.scroll.setHidden(true);
     }
+    panes.measure();
+    [places.enclosingScrollView(), list.enclosingScrollView()].into_iter().flatten().for_each(|scroll| panes::enlarge(&scroll));
     if !trial {
-        split.setAutosaveName(Some(ns_string!("mail")));
         window.setFrameAutosaveName(ns_string!("mail"));
     }
-    Window { window, header, places, list, reader, place: Cell::new(START), wanted: RefCell::default(), back: RefCell::default(), before: Cell::new(None), searches: Cell::new(0), acting: Cell::new(false), asking: Cell::new(false), known: Cell::new(false) }
+    Window { window, header, places, list, reader, panes, place: Cell::new(START), wanted: RefCell::default(), back: RefCell::default(), before: Cell::new(None), searches: Cell::new(0), acting: Cell::new(false), asking: Cell::new(false), known: Cell::new(false) }
 }
 
 /// Pages of this project, and one file inside the app.
-const PAGES: [(&str, &str); 4] = [
+const PAGES: [(&str, &str); 5] = [
     ("Mailwoot Help", "https://github.com/blackshrub/mailwoot#readme"),
     ("Report a Problem\u{2026}", concat!("https://github.com/blackshrub/mailwoot/issues/new?body=Mailwoot%20", env!("CARGO_PKG_VERSION"), "%0A%0AWhat%20happened%3A%0A%0AWhat%20I%20expected%3A%0A")),
     ("View License", "https://github.com/blackshrub/mailwoot/blob/main/LICENSE"),
     ("Licenses of Its Libraries", "Licences.txt"),
+    ("Privacy Policy", "https://mailwoot.com/privacy/"),
 ];
 
 /// The menu bar after a change of the accounts or the keys. macOS puts entries of its own into it, and would do so once more in a new one.
@@ -1469,11 +1577,15 @@ pub fn menu() {
         Deed(Deed),
         Key(&'static str, What),
         Page(usize),
+        /// A place for the mail.
+        Pane(usize),
+        /// Whether a row is a conversation.
+        Talks,
         Grey(String),
         Services,
         Accounts,
     }
-    use Entry::{Accounts, Do, Grey, Key, Line, Page, Services};
+    use Entry::{Accounts, Do, Grey, Key, Line, Page, Pane, Services, Talks};
     let Some(mtm) = MainThreadMarker::new() else { return };
     let app = NSApplication::sharedApplication(mtm);
     let (none, cmd) = (Held::empty(), Held::Command);
@@ -1517,7 +1629,7 @@ pub fn menu() {
         ]),
         ("View", vec![
             Key("Previous Message", What::Step(-1)), Key("Next Message", What::Step(1)), Line, Key("Go to All Inboxes", What::Go(Folder::Inbox)), Key("Go to Unread", What::Go(Folder::Unread)),
-            Key("Go to Sent", What::Go(Folder::Sent)), Line, Do("Show Sidebar", sel!(toggleSidebar:), "s", more(Held::Control)),
+            Key("Go to Sent", What::Go(Folder::Sent)), Line, Pane(0), Pane(1), Pane(2), Line, Talks, Line, Do("Show Sidebar", sel!(toggleSidebar:), "s", more(Held::Control)),
         ]),
         ("Thread", vec![
             Entry::Deed(Deed::Reply), Entry::Deed(Deed::ReplyAll), Entry::Deed(Deed::Forward), Line, Entry::Deed(Deed::Accept), Entry::Deed(Deed::Maybe), Entry::Deed(Deed::Decline), Line, Entry::Deed(Deed::Archive), Entry::Deed(Deed::Flag), Entry::Deed(Deed::Trash), Entry::Deed(Deed::Move),
@@ -1528,7 +1640,7 @@ pub fn menu() {
             Do("Minimize", sel!(performMiniaturize:), "m", cmd), Do("Zoom", sel!(performZoom:), "m", more(Held::Control | Held::Option)), Line, Do("Message Viewer", sel!(messageViewer:), "0", cmd), Line,
             Accounts, Do("Add Account\u{2026}", sel!(addAccount:), "", none), Line, Do("Bring All to Front", sel!(arrangeInFront:), "", none),
         ]),
-        ("Help", vec![Page(0), Do("Keyboard Shortcuts", sel!(showKeys:), "", none), Line, Page(1)]),
+        ("Help", vec![Page(0), Do("Keyboard Shortcuts", sel!(showKeys:), "", none), Line, Page(1), Page(4)]),
     ];
     for (name, entries) in menus {
         let menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str(name));
@@ -1569,6 +1681,12 @@ pub fn menu() {
                     item.setTag(n as isize);
                     item
                 }
+                Pane(n) => {
+                    let item = make(&format!("Reading Pane: {}", panes::ALL[n].2), Some(sel!(placeMail:)));
+                    item.setTag(n as isize);
+                    item
+                }
+                Talks => make("Group by Conversation", Some(sel!(joinMails:))),
                 Grey(title) => make(&title, None),
                 Services => {
                     let (item, services) = (make("Services", None), NSMenu::new(mtm));
@@ -1670,6 +1788,7 @@ fn main() {
     }
     let dir = trial.map_or_else(home, PathBuf::from);
     place::hold(&dir);
+    place::clean(mtm, &dir);
     settings::open(&dir);
     measure::mark("program");
     if !quiet::on() {
@@ -1683,6 +1802,7 @@ fn main() {
     }
     let mails = opened.expect("a new folder can be opened");
     measure::mark("mail opened");
+    APART.set(settings::is_apart());
     MAILS.with(|m| m.set(mails).ok());
 
     let app = NSApplication::sharedApplication(mtm);
@@ -1695,7 +1815,7 @@ fn main() {
     measure::mark("colours");
     if quiet::on() {
         measure::log("runs without a window");
-    } else if has_accounts() {
+    } else if has_accounts() && !settings::with(|settings| settings.opens_at_login) {
         show(mtm);
     }
     // Nobody opens a menu before there is a window, so the window comes first.

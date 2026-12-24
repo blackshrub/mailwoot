@@ -16,6 +16,7 @@ use crate::button::{Button, Pick, Style};
 use crate::draw::{Pen, rect, themed};
 use crate::glass;
 use crate::header::{Do, Header};
+use crate::panes;
 use crate::touch::fade;
 
 /// A button and the capsule that it shares with its neighbours are so high, and a button is so wide.
@@ -28,6 +29,8 @@ const FIRST: f64 = 96.0;
 /// The search field, and the least that it is of use with. Where even that does not fit it is a button.
 const FIELD: f64 = 300.0;
 const LEAST: f64 = 140.0;
+/// The room for the name of the place where the list goes on under the buttons of the mail.
+const TITLE: f64 = 230.0;
 pub const SEARCH: &str = "Search all emails";
 
 #[derive(Default)]
@@ -257,6 +260,8 @@ pub struct StripState {
     words: Retained<Words>,
     /// The one for the sidebar, those of the list, and those of the mail.
     side: Retained<Pill>,
+    /// Leads from a mail that lies over the list to the list.
+    back: Retained<Pill>,
     list: Retained<Pill>,
     mail: Vec<Retained<Pill>>,
     search: Retained<Search>,
@@ -323,7 +328,7 @@ fn pill(mtm: MainThreadMarker, header: &Weak<Header>, buttons: &[(&str, Do, Pick
                 header.run(does);
             }
         });
-        let needs = !matches!(does, Do::Sidebar | Do::Compose | Do::Refresh);
+        let needs = !matches!(does, Do::Sidebar | Do::Compose | Do::Refresh | Do::Back);
         button.is_off(needs);
         pill.addSubview(&button);
         all.push((needs, button));
@@ -342,6 +347,7 @@ impl Strip {
         let mut buttons = vec![];
         let mut pill = |ours: &[(&str, Do, Pick)]| pill(mtm, &owner, ours, &mut buttons);
         let side = pill(&[("Show or Hide the Sidebar", Do::Sidebar, |i| &i.sidebar)]);
+        let back = pill(&[("Back to the List", Do::Back, |i| &i.back)]);
         let list = pill(&[("Refresh", Do::Refresh, |i| &i.refresh), ("Compose", Do::Compose, |i| &i.compose)]);
         let mail = vec![
             pill(&[("Mark as Spam", Do::Deed(Deed::Spam), |i| &i.spam), ("Mark as Read or Unread", Do::Deed(Deed::Read), |i| &i.unread), ("Trash", Do::Deed(Deed::Trash), |i| &i.trash)]),
@@ -357,7 +363,7 @@ impl Strip {
         };
         search.ivars().header.set(owner.clone()).ok();
         let line = CALayer::new();
-        let state = StripState { split: split.clone(), words, side, list, mail, search, buttons, line };
+        let state = StripState { split: split.clone(), words, side, back, list, mail, search, buttons, line };
         // SAFETY: as above.
         let this: Retained<Self> = unsafe { msg_send![super(Self::alloc(mtm).set_ivars(state)), initWithFrame: bar.bounds()] };
         this.setWantsLayer(true);
@@ -366,7 +372,7 @@ impl Strip {
         this.layer().inspect(|layer| layer.addSublayer(&state.line));
         state.words.setWantsLayer(true);
         state.search.setWantsLayer(true);
-        let views = [&*state.words as &NSView, &state.side, &state.list].into_iter().chain(state.mail.iter().map(|pill| &***pill as &NSView)).chain([&*state.search as &NSView]);
+        let views = [&*state.words as &NSView, &state.side, &state.back, &state.list].into_iter().chain(state.mail.iter().map(|pill| &***pill as &NSView)).chain([&*state.search as &NSView]);
         views.for_each(|view| this.addSubview(view));
         window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
         bar.addSubview(&this);
@@ -384,11 +390,14 @@ impl Strip {
     }
 
     /// Everything stands by the panes under it, so it goes along when the person moves a line between them.
-    fn place(&self) {
+    pub fn place(&self) {
         let (state, size) = (self.ivars(), self.bounds().size);
-        let panes = state.split.arrangedSubviews().to_vec();
-        let [_, list, mail] = &panes[..] else { return };
-        let (list, mail) = (list.frame().origin.x, mail.frame().origin.x);
+        let there = state.split.arrangedSubviews().to_vec();
+        let Some(list) = there.get(1).map(|list| list.frame().origin.x) else { return };
+        let (mut over, wide_list) = (false, state.list.frame().size.width - 2.0 * EDGE);
+        crate::with_window(|w| over = panes::kind() == panes::Kind::Off && w.reader.opened().is_some());
+        // Where the mail stands under the list or over it, its buttons follow those of the list.
+        let mail = there.get(2).map_or(list.max(FIRST + HIGH) + if over { HIGH + 12.0 } else { 0.0 } + TITLE + wide_list, |mail| mail.frame().origin.x);
         let y = (size.height - HIGH) / 2.0;
         // `x` is where the capsule starts to be seen.
         let put = |view: &NSView, x: f64| view.setFrameOrigin(NSPoint::new((x - EDGE).round(), (y - EDGE).round()));
@@ -396,7 +405,10 @@ impl Strip {
         put(&state.side, FIRST);
         let of_list = mail - 9.0 - wide(&state.list);
         put(&state.list, of_list);
-        let words = list.max(FIRST + HIGH) + 12.0;
+        let first = list.max(FIRST + HIGH) + 12.0;
+        state.back.setHidden(!over);
+        put(&state.back, first);
+        let words = if over { first + HIGH + 12.0 } else { first };
         state.words.setFrame(rect(words, y, (of_list - 8.0 - words).max(0.0), HIGH));
         let mut x = mail + 8.0;
         let mut ends = vec![];
@@ -425,6 +437,7 @@ impl Strip {
         CATransaction::begin();
         CATransaction::setDisableActions(true);
         state.line.setFrame(rect(mail - 1.0, 0.0, 1.0, size.height));
+        state.line.setHidden(there.len() < 3);
         CATransaction::commit();
     }
 
@@ -432,7 +445,7 @@ impl Strip {
     pub fn redress(&self) {
         let state = self.ivars();
         themed(|t| state.line.setBackgroundColor(Some(&t.line)));
-        let pills = [&state.side, &state.list].into_iter().chain(&state.mail).map(|pill| &***pill as &NSView);
+        let pills = [&state.side, &state.back, &state.list].into_iter().chain(&state.mail).map(|pill| &***pill as &NSView);
         let buttons = state.buttons.iter().map(|(_, button)| &***button as &NSView);
         pills.chain(buttons).chain([&*state.words as &NSView, &state.search]).for_each(|view| view.setNeedsDisplay(true));
     }

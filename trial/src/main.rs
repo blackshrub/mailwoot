@@ -157,7 +157,7 @@ struct App {
 
 fn open(path: &Path, far: bool) -> rusqlite::Result<App> {
     let store = Store::open(path)?;
-    let index = store.load()?;
+    let index = store.load(false)?;
     Ok(App { store, sync: if far { Sync::new(1) } else { Sync::direct(1) }, index })
 }
 
@@ -625,7 +625,7 @@ fn run<S: Side>(seed: u64, dir: &Path, trace: bool, make: impl Fn(Random, i64, &
     }
     // The lists in memory are those of a fresh start.
     if let Some(a) = &mut app {
-        let mut fresh = a.store.load().unwrap();
+        let mut fresh = a.store.load(false).unwrap();
         for filter in [Filter { all: INBOX, ..Filter::default() }, Filter::default(), Filter { all: TRASH, none: SPAM, ..Filter::default() }] {
             let rows = |index: &mut Index| index.place(&filter).iter().map(|row| (row.mail, row.count, row.flags)).collect::<Vec<_>>();
             if rows(&mut a.index) != rows(&mut fresh) {

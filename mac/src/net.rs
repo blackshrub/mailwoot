@@ -32,6 +32,7 @@ unsafe extern "C" {
     static kSecValueData: &'static NSString;
     fn SecItemCopyMatching(query: &NSDictionary<NSString, AnyObject>, result: *mut *mut NSData) -> i32;
     fn SecItemAdd(item: &NSDictionary<NSString, AnyObject>, result: *mut *mut AnyObject) -> i32;
+    fn SecItemDelete(query: &NSDictionary<NSString, AnyObject>) -> i32;
     fn SecItemUpdate(query: &NSDictionary<NSString, AnyObject>, change: &NSDictionary<NSString, AnyObject>) -> i32;
     fn SecCertificateCreateWithData(allocator: *const c_void, data: &NSData) -> *mut AnyObject;
     fn SecPolicyCreateSSL(server: u8, host: &NSString) -> *mut AnyObject;
@@ -188,6 +189,14 @@ pub fn keep(more: &Keys) -> bool {
 fn add(keys: &Keys) -> bool {
     // SAFETY: the entry holds what its names say.
     unsafe { SecItemAdd(&with(kSecValueData, packed(keys).into()), null_mut()) == 0 }
+}
+
+/// Takes every key out, for whoever wants to start as new. Says no when macOS kept them.
+pub fn forget() -> bool {
+    const NOT_THERE: i32 = -25300;
+    let (names, values) = entry();
+    // SAFETY: the entry holds what its names say.
+    matches!(unsafe { SecItemDelete(&NSDictionary::from_retained_objects(&names, &values)) }, 0 | NOT_THERE)
 }
 
 fn packed(keys: &Keys) -> Retained<NSData> {
