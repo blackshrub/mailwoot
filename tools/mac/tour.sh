@@ -10,7 +10,15 @@ main() {
   # The invented Gmail has no certificate, and this copy gets an identity of its own.
   plutil -insert NSAppTransportSecurity -json '{"NSAllowsLocalNetworking":true}' "$app/Contents/Info.plist"
   plutil -replace CFBundleIdentifier -string com.mailwoot.trial "$app/Contents/Info.plist"
-  codesign --force -s - "$app" 2>/dev/null
+  # The program for the model of macOS answers three invented mails, in English, German and Indonesian. For a language that it does not know it says so.
+  mkdir "$app/Contents/Helpers"; ssh -T "$server" "cat /scratch/work/mail_app-out/apple.swift" </dev/null >"$dir/apple.swift"
+  if xcrun swiftc -O -target arm64-apple-macos26.0 "$dir/apple.swift" -o "$app/Contents/Helpers/apple" >"$dir/results/apple.txt" 2>&1; then
+    echo '[{"what":"English","me":"Laura Chen","from":"Mark","mail":"Hi Laura, could we move our call on Thursday to 3 pm? Also, did you look at the draft contract? Thanks, Mark","notes":"3pm ok. section 4 needs the new address, rest is fine"},
+      {"what":"German","me":"Laura Chen","from":"Jonas","mail":"Hallo Laura, kannst du mir bitte bis Freitag die Fotos vom Messestand schicken? Und wie viele Prospekte haben wir noch?","notes":"fotos morgen. prospekte ca 200"},
+      {"what":"Indonesian","me":"Bima Prakoso","from":"Sari","mail":"Mas Bima, pelatihan besok jam berapa dan di mana ya? Perlu bawa apa? Makasih, Sari","notes":"jam 8, aula lantai 2, bawa laptop"}]' >"$dir/mails.json"
+    "$app/Contents/MacOS/email" --draft-race "$dir/mails.json" >>"$dir/results/apple.txt" 2>&1
+  fi
+  codesign --force --deep -s - "$app" 2>/dev/null
   echo "{\"installed\":{\"client_id\":\"trial\",\"client_secret\":\"trial\",\"auth_uri\":\"$at/auth\",\"token_uri\":\"$at/token\",\"api_uri\":\"$at\"}}" >"$dir/data/google.json"
   echo '{"user0@mail.example":"key-0","user1@mail.example":"key-1","user2@mail.example":"key-2"}' >"$dir/keys.json"
   # A round that was stopped in the middle leaves its invented Gmail behind, and that one would answer this round until it ends.

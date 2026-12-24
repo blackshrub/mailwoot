@@ -6,8 +6,9 @@ use std::time::{Duration, Instant};
 use engine::index::{FLAGGED, UNREAD};
 use engine::place::Folder;
 use engine::worker::Event;
-use objc2_app_kit::{NSEvent, NSEventModifierFlags as Held, NSMenuItem};
-use objc2_foundation::NSString;
+use objc2::{MainThreadMarker, msg_send, sel};
+use objc2_app_kit::{NSApplication, NSEvent, NSEventModifierFlags as Held, NSMenuItem, NSView};
+use objc2_foundation::{NSObject, NSString};
 
 use crate::composer::{self, Start};
 use crate::deed::{self, Deed};
@@ -26,6 +27,14 @@ pub enum What {
     Back,
     Step(isize),
     Place(isize),
+    /// The open mail goes on by one window full.
+    Page(isize),
+    /// The same for the list.
+    Leaf(isize),
+    /// The next place that has the words in the field for finding.
+    Hit(isize),
+    /// The list of all of these.
+    Keys,
     Toggle,
     /// All, none, or the conversations that have this flag or do not have it.
     Select(Option<(u16, bool)>),
@@ -47,11 +56,12 @@ const fn key(group: &'static str, name: &'static str, usual: &'static str, what:
     Key { group, name, usual, what }
 }
 
-pub const KEYS: [Key; 53] = [
+pub const KEYS: [Key; 61] = [
     key("Application", "New Message", "c,d,cmd+n", What::New),
     key("Application", "Search", "/,cmd+k", What::Search),
     key("Application", "Undo", "cmd+z", What::Undo),
     key("Application", "Get new emails", "shift+cmd+n", What::Refresh),
+    key("Application", "Keyboard Shortcuts", "?", What::Keys),
     key("Actions", "Reply", "r,cmd+r", What::Deed(Deed::Reply)),
     key("Actions", "Reply All", "a,shift+cmd+r", What::Deed(Deed::ReplyAll)),
     key("Actions", "Forward", "f,shift+cmd+f", What::Deed(Deed::Forward)),
@@ -68,6 +78,8 @@ pub const KEYS: [Key; 53] = [
     key("Actions", "Pin or Unpin", "", What::Deed(Deed::Pin)),
     key("Actions", "Print", "cmd+p", What::Deed(Deed::Print)),
     key("Actions", "Find in Thread", "cmd+f", What::Deed(Deed::Find)),
+    key("Actions", "Find Next", "cmd+g", What::Hit(1)),
+    key("Actions", "Find Previous", "shift+cmd+g", What::Hit(-1)),
     key("Composer", "Send Message", "cmd+return", What::Write("sendMail:")),
     key("Composer", "Focus the To field", "shift+cmd+t", What::Write("goToTo:")),
     key("Composer", "Focus the Cc field", "shift+cmd+c", What::Write("goToCc:")),
@@ -81,11 +93,16 @@ pub const KEYS: [Key; 53] = [
     key("Composer", "Underline", "cmd+u", What::Write("makeUnderlined:")),
     key("Composer", "Bold", "cmd+b", What::Write("makeBold:")),
     key("Composer", "Italic", "cmd+i", What::Write("makeItalic:")),
+    key("Composer", "Paste without Style", "shift+cmd+v", What::Write("pastePlainly:")),
     key("Composer", "Attach File", "shift+cmd+a", What::Write("attachFiles:")),
     key("Navigation", "Return to thread list", "escape,u", What::Back),
     key("Navigation", "Open selected thread", "return,o", What::Open),
     key("Navigation", "Move to newer thread", "up,k", What::Step(-1)),
     key("Navigation", "Move to older thread", "down,j", What::Step(1)),
+    key("Navigation", "Scroll the message down", "space,pagedown", What::Page(1)),
+    key("Navigation", "Scroll the message up", "shift+space,pageup", What::Page(-1)),
+    key("Navigation", "Scroll the list down", "shift+pagedown", What::Leaf(1)),
+    key("Navigation", "Scroll the list up", "shift+pageup", What::Leaf(-1)),
     key("Navigation", "Previous folder", "cmd+up", What::Place(-1)),
     key("Navigation", "Next folder", "cmd+down,cmd+j", What::Place(1)),
     key("Selection", "Select thread", "x", What::Toggle),
@@ -128,7 +145,9 @@ pub fn pressed(event: &NSEvent) -> String {
         53 => "escape",
         49 => "space",
         48 => "tab",
+        116 => "pageup",
         117 => "delete",
+        121 => "pagedown",
         123 => "left",
         124 => "right",
         125 => "down",
@@ -169,6 +188,9 @@ pub fn words(keys: &str) -> String {
             "backspace" => "\u{232b}".into(),
             "delete" => "\u{2326}".into(),
             "escape" => "esc".into(),
+            "space" => "Space".into(),
+            "pageup" => "Page Up".into(),
+            "pagedown" => "Page Down".into(),
             "up" => "\u{2191}".into(),
             "down" => "\u{2193}".into(),
             "left" => "\u{2190}".into(),
@@ -234,7 +256,7 @@ pub fn down(event: &NSEvent) -> bool {
 
 /// The same in a window with a single conversation, where only what is done with it counts.
 pub fn alone(event: &NSEvent) -> bool {
-    let found = find(&pressed(event), |what| matches!(what, What::Deed(_) | What::New | What::Undo));
+    let found = find(&pressed(event), |what| matches!(what, What::Deed(_) | What::New | What::Undo | What::Page(_) | What::Hit(_) | What::Keys));
     found.into_iter().for_each(run);
     found.is_some()
 }
@@ -244,6 +266,16 @@ pub fn writing(event: &NSEvent) -> Option<&'static str> {
     match find(&pressed(event), |what| matches!(what, What::Write(_)))? {
         What::Write(name) => Some(name),
         _ => None,
+    }
+}
+
+/// Moves what stands in a scroll view by one window full. macOS does it, with the overlap and the motion that people know from other apps.
+pub fn turn(view: &NSView, by: isize) {
+    if let Some(scroll) = view.enclosingScrollView() {
+        // SAFETY: a scroll view has both methods, and they take any sender or none.
+        unsafe {
+            let () = if by > 0 { msg_send![&scroll, pageDown: None::<&NSObject>] } else { msg_send![&scroll, pageUp: None::<&NSObject>] };
+        }
     }
 }
 
@@ -270,6 +302,16 @@ pub fn run(what: What) {
         }),
         What::Step(by) => with_window(|w| w.list.step(by)),
         What::Place(by) => with_window(|w| w.places.step(by)),
+        What::Page(by) if crate::subs::is_shown() && crate::reader::front().is_none() => crate::subs::turn(by),
+        What::Page(by) => crate::reader::with_front(|reader| turn(&reader.paper, by)),
+        What::Leaf(by) => with_window(|w| turn(&w.list, by)),
+        What::Hit(by) => crate::reader::with_front(|reader| reader.seek_next(by)),
+        What::Keys => {
+            if let Some(mtm) = MainThreadMarker::new() {
+                // SAFETY: the delegate has this method, and it takes any sender or none.
+                _ = unsafe { NSApplication::sharedApplication(mtm).sendAction_to_from(sel!(showKeys:), None, None) };
+            }
+        }
         What::Toggle => with_window(|w| w.list.toggle_open()),
         What::Select(which) => with_window(|w| w.list.select(which)),
         What::None => with_window(|w| _ = w.list.clear()),

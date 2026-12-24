@@ -111,6 +111,8 @@ pub struct Theme {
     pub note: Font,
     /// What stands before a field.
     pub label: Font,
+    /// In the word about what was just done.
+    pub said: Font,
     pub icons: Icons,
 }
 
@@ -277,6 +279,7 @@ impl Theme {
             heading: Font::system(13.0, bold, 0.0),
             note: Font::system(13.0, regular, 0.0),
             label: Font::system(13.0, half, 0.0),
+            said: Font::system(15.0, half, 0.0),
             icons: Icons::load(),
         }
     }

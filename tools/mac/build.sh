@@ -34,6 +34,8 @@ cp "$root/mac/Info.plist" "$app/Contents/Info.plist"
 # Assets.car is the layered icon, which only Apple's actool can make: tools/mac/tour.sh does so from Mailwoot.icon.
 cp "$root/mac/Mailwoot.icns" "$root/mac/Assets.car" "$out/Licences.txt" "$app/Contents/Resources/"
 rm -rf "$out/Mailwoot.icon"; cp -R "$root/mac/Mailwoot.icon" "$out/"
+# Only Xcode can build the program that asks the model of macOS, so tour.sh and release.sh do so on a Mac.
+cp "$root/mac/apple.swift" "$out/"
 tar -C "$out" -czf "$out/Mailwoot.tgz" "Mailwoot.app"
 # What the window of Mailwoot.dmg looks like, for tools/mac/release.sh.
 tar -C "$root/tools/mac/disk" -czf "$out/Disk.tgz" lay.py ground.png ground@2x.png

@@ -26,5 +26,5 @@ Libraries: the names, versions and licences of everything that is built into the
 writes at each build. Among them are SQLite (public domain), rustls and graviola (Apache-2.0, ISC or MIT) for connections to mail servers, and
 resvg, usvg (Apache-2.0 or MIT) and tiny-skia (BSD 3-Clause) for the logos of senders.
 
-Drafts of answers: only when a person asks for it, Mailwoot downloads two files that are not part of the app: the language model Gemma 4 E2B of
-Google (Apache-2.0), in the form that Unsloth packed, from huggingface.co, and the program llama.cpp (MIT) from its releases on github.com.
+Drafts of answers: only when a person asks for it, Mailwoot downloads two files that are not part of the app: the language model Qwen3.5 of Alibaba
+(Apache-2.0), in the form that Unsloth packed, from huggingface.co, and the program llama.cpp (MIT) from its releases on github.com.

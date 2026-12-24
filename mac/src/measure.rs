@@ -1,5 +1,6 @@
 //! Measures the running window. Does nothing unless the program was started with `--measure <file>`.
 use std::cell::{OnceCell, RefCell};
+use std::ffi::c_void;
 use std::io::Write;
 use std::process::Command;
 use std::ptr::NonNull;
@@ -8,7 +9,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use objc2::rc::Retained;
 use objc2::{AllocAnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep, NSWindow};
-use objc2_core_foundation::{CFRetained, CGPoint, CGRect, CGSize};
+use objc2_core_foundation::{CFArray, CFRetained, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::CGImage;
 use objc2_foundation::{NSDictionary, NSObject, NSRunLoop, NSRunLoopCommonModes};
 use objc2_quartz_core::CADisplayLink;
@@ -511,20 +512,22 @@ impl Ticker {
     }
 }
 
-/// Saves a picture of our own window, which needs no permission. Newer systems may have dropped the call, so it is looked up first.
+/// Saves a picture of our own window with the word over its lower edge, which needs no permission. Newer systems may have dropped the call, so it is
+/// looked up first.
 pub fn shoot(window: &NSWindow, path: &str) {
-    type Call = unsafe extern "C" fn(CGRect, u32, u32, u32) -> *mut CGImage;
-    const ONLY_THIS_WINDOW: u32 = 1 << 3;
+    type Call = unsafe extern "C" fn(CGRect, *const CFArray, u32) -> *mut CGImage;
     const WITHOUT_SHADOW_AND_SHARP: u32 = 1 | 1 << 3;
     let all = CGRect::new(CGPoint::new(f64::INFINITY, f64::INFINITY), CGSize::new(0.0, 0.0));
-    // SAFETY: the call has this signature in CGWindow.h, and it hands over an image that we own.
+    let over = crate::toast::window().filter(|over| over.parentWindow().is_some_and(|under| *under == *window));
+    // The numbers themselves stand in the list where a list usually has pointers, the one on top first.
+    let mut numbers: Vec<*const c_void> = over.iter().map(|over| over.windowNumber()).chain([window.windowNumber()]).map(|n| n as usize as *const c_void).collect();
+    // SAFETY: the calls have these signatures in CFArray.h and CGWindow.h. A list without callbacks never follows what it holds, and the image is ours.
     unsafe {
-        let call = libc::dlsym(libc::RTLD_DEFAULT, c"CGWindowListCreateImage".as_ptr());
-        if call.is_null() {
-            return eprintln!("this system has no CGWindowListCreateImage");
-        }
+        let call = libc::dlsym(libc::RTLD_DEFAULT, c"CGWindowListCreateImageFromArray".as_ptr());
+        let list = CFArray::new(None, numbers.as_mut_ptr(), numbers.len() as isize, std::ptr::null());
+        let (false, Some(list)) = (call.is_null(), list) else { return eprintln!("this system has no CGWindowListCreateImageFromArray") };
         let call: Call = std::mem::transmute(call);
-        let Some(image) = NonNull::new(call(all, ONLY_THIS_WINDOW, window.windowNumber() as u32, WITHOUT_SHADOW_AND_SHARP)) else {
+        let Some(image) = NonNull::new(call(all, &*list, WITHOUT_SHADOW_AND_SHARP)) else {
             // macOS keeps some of its sheets to itself. They can still draw themselves.
             let view = window.contentView();
             let bitmap = view.as_ref().and_then(|view| view.bitmapImageRepForCachingDisplayInRect(view.bounds()));

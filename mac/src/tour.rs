@@ -142,7 +142,7 @@ fn first_of(words: &'static str) {
     });
 }
 
-/// The button that takes back what was just done, in the note under the list.
+/// The button that takes back what was just done, in the note over the lower edge.
 fn undo() -> Option<Retained<Button>> {
     fn of(view: &NSView) -> Option<Retained<Button>> {
         view.subviews().to_vec().into_iter().find_map(|one| match one.downcast::<Button>() {
@@ -150,9 +150,14 @@ fn undo() -> Option<Retained<Button>> {
             Err(one) => of(&one),
         })
     }
-    let mut found = None;
-    with_window(|w| found = w.window.contentView().and_then(|all| of(&all)));
-    found
+    of(&*crate::toast::window()?.contentView()?)
+}
+
+/// How much of the list lies above what can be seen.
+fn above() -> f64 {
+    let mut above = 0.0;
+    with_window(|w| above = w.list.visibleRect().origin.y);
+    above
 }
 
 /// Presses the main button of the sheet.
@@ -347,7 +352,7 @@ fn logos() {
     crate::faced(&|_| true);
 }
 
-const STEPS: [Step; 122] = [
+const STEPS: [Step; 125] = [
     ("start", || (), Here(|| { let mut any = false; with_window(|w| any = w.list.len() > 10); any }), Main),
     ("logos beside those who have one", logos, Here(|| crate::faces::face("harbor.goods@post.example", true).is_some() && crate::faces::face("harbor.goods@post.example", false).is_none()), Main),
     ("each row says how its mail begins", || (), Here(|| { let mut all = false; with_window(|w| { let rows = w.list.beginnings(); all = rows.len() > 3 && rows.iter().all(|row| !row.is_empty()); }); all }), Main),
@@ -383,7 +388,10 @@ const STEPS: [Step; 122] = [
     ("somebody to write to", || typed("somebody@mail.example, "), Here(other), Front),
     ("the new mail goes away", || press("Delete"), Here(|| !other()), Front),
     ("find in the mail", || { click(1, Held::empty()); keys::run(What::Deed(Deed::Find)); typed("the"); }, Here(|| true), Main),
+    ("the next place with the word", || keys::run(What::Hit(1)), Here(|| true), Main),
     ("find ends", || reader::with_front(|reader| reader.stop_seeking()), Here(|| true), Nothing),
+    ("the list goes on by a page", || keys::run(What::Leaf(1)), Here(|| above() > 100.0), Main),
+    ("the list goes back", || keys::run(What::Leaf(-1)), Here(|| above() < 1.0), Nothing),
     ("a window of its own", || crate::deed::run(Deed::Popout, &mails()), Here(|| reader::all().len() == 2 && other()), Front),
     ("it closes", shut, Here(|| reader::all().len() == 1), Nothing),
     ("snooze", || crate::deed::run(Deed::Snooze, &mails()), Here(|| sheet().is_some()), Front),

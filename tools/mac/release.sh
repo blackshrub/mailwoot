@@ -34,13 +34,15 @@ main() {
   echo "1/5 Fetching the app"
   ssh -T "$server" "cat /scratch/work/mail_app-out/Mailwoot.tgz" </dev/null | tar -xzf - -C "$dir/disk" && [ -x "$app/Contents/MacOS/email" ] || { echo "The app could not be fetched."; return 1; }
   ssh -T "$server" "cat /scratch/work/mail_app-out/Disk.tgz" </dev/null | tar -xzf - -C "$dir/tools" && [ -f "$dir/tools/lay.py" ] || { echo "What the disk looks like could not be fetched."; return 1; }
+  ssh -T "$server" "cat /scratch/work/mail_app-out/apple.swift" </dev/null >"$dir/tools/apple.swift" && mkdir "$app/Contents/Helpers" &&
+    xcrun swiftc -O -target arm64-apple-macos26.0 "$dir/tools/apple.swift" -o "$app/Contents/Helpers/apple" >"$log" 2>&1 || { cat "$log"; echo "The program for the model of macOS could not be built. It needs Xcode 26 or newer."; return 1; }
   cp "$google" "$app/Contents/Resources/google.json" && chmod 644 "$app/Contents/Resources/google.json" && xattr -cr "$app" || return 1
 
   echo "2/5 Signing"
   # Without this macOS does not even ask the person whether the photos in Contacts may be used.
   printf '%s\n' '<?xml version="1.0" encoding="UTF-8"?>' '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">' \
     '<plist version="1.0"><dict><key>com.apple.security.personal-information.addressbook</key><true/></dict></plist>' >"$dir/rights.plist"
-  { codesign --force --options runtime --entitlements "$dir/rights.plist" --timestamp --sign "$name" "$app" && codesign --verify --strict "$app"; } >"$log" 2>&1 || { cat "$log"; return 1; }
+  { codesign --force --options runtime --timestamp --sign "$name" "$app/Contents/Helpers/apple" && codesign --force --options runtime --entitlements "$dir/rights.plist" --timestamp --sign "$name" "$app" && codesign --verify --strict "$app"; } >"$log" 2>&1 || { cat "$log"; return 1; }
   # The signed app has to start under the stricter rules of a download. It gets an empty folder and its own file for keys, so it touches no mail and no Keychain.
   "$app/Contents/MacOS/email" --data "$dir/data" --keys "$dir/keys" >"$log" 2>&1 & run=$!
   sleep 4

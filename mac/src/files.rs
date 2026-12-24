@@ -245,7 +245,7 @@ const EARLY: u32 = 20 << 20;
 pub fn get(mail: u32, n: usize, want: Want) {
     if want == Want::SaveAll {
         // It goes when all of them are there, however long that takes.
-        toast::show("Fetching\u{2026}", None, 900.0);
+        toast::wait("Fetching\u{2026}", 900.0);
         return fetch(mail, n, want);
     }
     // It was looked at before, or fetched when the pointer came near.

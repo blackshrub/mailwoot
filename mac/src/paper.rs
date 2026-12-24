@@ -625,7 +625,7 @@ fn open(address: &str) {
     }
     if !open_page(address) {
         // Silence would look as if the click was lost.
-        crate::toast::show("This link does not lead anywhere", None, 5.0);
+        crate::toast::warn("This link does not lead anywhere");
     }
 }
 

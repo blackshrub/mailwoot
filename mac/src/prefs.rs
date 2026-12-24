@@ -1355,10 +1355,10 @@ fn drafts(form: &mut Form) {
     form.row();
     let state = drafts::state();
     let (words, button, act): (String, _, fn()) = match state {
-        State::Missing => ("Let a language model on this Mac write drafts".into(), "Download", drafts::get),
-        State::Coming(_) => (format!("Getting the model, {}", drafts::size()), "Stop", drafts::stop),
-        State::Here => (format!("The model is on this Mac and takes {}", drafts::size()), "Delete", drafts::remove),
-        State::Failed(_) => ("The model is not here yet".into(), "Try Again", drafts::get),
+        State::Missing => ("Qwen, for more languages".into(), "Download", drafts::get),
+        State::Coming(_) => (format!("Getting Qwen, {}", drafts::size()), "Stop", drafts::stop),
+        State::Here => (format!("Qwen is on this Mac and takes {}", drafts::size()), "Delete", drafts::remove),
+        State::Failed(_) => ("Qwen is not here yet".into(), "Try Again", drafts::get),
     };
     let ends = form.before(&words);
     let button = press(form, WIDE - LEFT, form.y - 3.0, true, button, act);
@@ -1372,7 +1372,7 @@ fn drafts(form: &mut Form) {
         COMING.set(Some(bar));
     }
     form.y += STEP;
-    let about = format!("Press Draft Reply in an answer, and it writes one from the mail and from the notes that you have typed. The model is downloaded once, {} large, and runs on this Mac: no mail leaves it. You send each answer yourself.", drafts::size());
+    let about = format!("Press Draft Reply in an answer, and a model on this Mac writes one from the mail and from the notes that you have typed. Apple Intelligence comes first, where it is on and knows the language of the mail. For other languages you can download Qwen, an open model, once: {}. No mail leaves this Mac, and you send each answer yourself.", drafts::size());
     form.say(if let State::Failed(why) = state { why } else { &about }, WIDE - 2.0 * LEFT);
 }
 

@@ -20,8 +20,6 @@ pub enum Style {
     Full,
     /// On a grey ground.
     Framed,
-    /// Words in the accent colour on glass.
-    Toast,
     /// In the toolbar.
     Bar,
 }
@@ -229,7 +227,7 @@ impl Button {
                 Style::Bar if state.off.get() => &t.faint,
                 _ if state.off.get() && !full => &t.grey,
                 Style::Full => &t.on_accent,
-                Style::Main | Style::Toast => &t.accent,
+                Style::Main => &t.accent,
                 _ if state.on.get() => &t.accent,
                 Style::Framed | Style::Bar => &t.text,
                 Style::Quiet => &t.grey,

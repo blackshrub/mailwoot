@@ -316,7 +316,7 @@ pub fn has_text(mails: &[u32], then: impl FnOnce() + Send + 'static) -> bool {
     if missing.is_empty() {
         return true;
     }
-    toast::show("Getting the text of this mail\u{2026}", None, 30.0);
+    toast::wait("Getting the text of this mail\u{2026}", 30.0);
     // Whoever reads one of them may have asked for it already, so this looks at what is here instead of counting answers.
     with_mails(|own| missing.iter().for_each(|mail| own.fetch(*mail, || reader::all().iter().for_each(|reader| reader.relabel()))));
     wait_for(missing, Instant::now(), then);

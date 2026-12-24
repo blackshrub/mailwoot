@@ -636,7 +636,7 @@ fn take_answer(wait: Duration) -> bool {
         Some(Answer::Sent(marker)) => composer::sent(&marker),
         Some(Answer::Late(marker)) => {
             composer::sent(&marker);
-            toast::show("Too late to take back. The mail has been sent.", None, 6.0);
+            toast::warn("Too late to take back. The mail has been sent.");
         }
         Some(Answer::Unsent(marker, why)) => {
             if !composer::unsent(&marker, &why) {
@@ -1509,7 +1509,7 @@ pub fn menu() {
         ("Edit", vec![
             Do("Undo", sel!(undo:), "z", cmd), Do("Redo", sel!(redo:), "z", more(Held::Shift)), Line, Do("Cut", sel!(cut:), "x", cmd), Do("Copy", sel!(copy:), "c", cmd),
             Do("Paste", sel!(paste:), "v", cmd), Do("Paste without Style", sel!(pasteAsPlainText:), "v", more(Held::Option | Held::Shift)), Do("Select All", sel!(selectAll:), "a", cmd), Line,
-            Entry::Deed(Deed::Find), Key("Search All Emails", What::Search), Line,
+            Entry::Deed(Deed::Find), Key("Find Next", What::Hit(1)), Key("Find Previous", What::Hit(-1)), Key("Search All Emails", What::Search), Line,
             Do("Start Dictation\u{2026}", sel!(startDictation:), "", none), Do("Emoji & Symbols", sel!(orderFrontCharacterPalette:), " ", more(Held::Control)),
         ]),
         ("View", vec![
@@ -1553,7 +1553,7 @@ pub fn menu() {
                             What::New => "square.and.pencil",
                             What::Refresh => "arrow.clockwise",
                             What::Search => "text.magnifyingglass",
-                            What::Step(by) => if by < 0 { "chevron.up" } else { "chevron.down" },
+                            What::Step(by) | What::Hit(by) => if by < 0 { "chevron.up" } else { "chevron.down" },
                             What::Go(Folder::Inbox) => "tray.2",
                             What::Go(Folder::Unread) => "envelope.badge",
                             _ => "paperplane",

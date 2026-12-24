@@ -288,6 +288,12 @@ define_class!(
         fn go_to_cc(&self, _sender: Option<&AnyObject>) { self.with(|sheet| sheet.go_to(CC)); }
         #[unsafe(method(goToBcc:))]
         fn go_to_bcc(&self, _sender: Option<&AnyObject>) { self.with(|sheet| sheet.go_to(BCC)); }
+        /// Goes to the field that has the keyboard, which can be an address too.
+        #[unsafe(method(pastePlainly:))]
+        fn paste_plainly(&self, _sender: Option<&AnyObject>) {
+            // SAFETY: a text view has this method, and it takes any sender or none.
+            _ = unsafe { NSApplication::sharedApplication(self.mtm()).sendAction_to_from(sel!(pasteAsPlainText:), None, None) };
+        }
         #[unsafe(method(makeBold:))]
         fn make_bold(&self, _sender: Option<&AnyObject>) { self.with(|sheet| sheet.format(Format::Bold)); }
         #[unsafe(method(makeItalic:))]
@@ -1136,16 +1142,8 @@ impl Sheet {
         if let Some((stop, _)) = &*self.drafting.borrow() {
             return stop.store(true, Ordering::Relaxed);
         }
-        match drafts::state() {
-            State::Here => {}
-            State::Coming(part) => return self.tell("The model is still on its way", &format!("{part}% of {} is here. You can go on writing and close this window. Mailwoot tells you when it is ready.", drafts::size())),
-            State::Missing | State::Failed(_) => {
-                let words = format!(
-                    "Mailwoot gets a language model once, {} large. It runs on this Mac, so no mail leaves it. The draft uses the mail that you answer and what you have typed as notes. You read it, change it, and send it yourself.\n\nYou can delete the model again in Settings.",
-                    drafts::size()
-                );
-                return self.ask("Write drafts of answers on this Mac?", &words, Some(("Download", Box::new(|_| drafts::get()))));
-            }
+        if !drafts::may_begin() {
+            return self.offer();
         }
         let mut about = None;
         with_mails(|mails| about = mails.about(self.quoted.get()));
@@ -1157,12 +1155,25 @@ impl Sheet {
         let from = addresses(&origin.from).into_iter().next().map(|(name, address)| if name.is_empty() { address } else { name }).unwrap_or_default();
         let ask = engine::draft::ask(me, &from, &engine::text::from_html(&html), &notes.join("\n"));
         self.text.setEditable(false);
-        *self.drafting.borrow_mut() = Some((drafts::write(self.marker.borrow().clone(), ask, me.into()), before));
+        *self.drafting.borrow_mut() = Some((drafts::write(self.marker.borrow().clone(), ask), before));
         self.window.setSubtitle(ns_string!("Writing a draft on this Mac\u{2026}"));
         if let Some(bar) = self.bar.get() {
             bar.change(&self.window, DRAFT.0, "Stop writing", "stop.fill");
         }
         crate::toast::speak(&self.text, "Writing a draft");
+    }
+
+    /// Asks whether Qwen may come, for the languages that the model of macOS does not know.
+    fn offer(&self) {
+        if let State::Coming(part) = drafts::state() {
+            let words = format!("{part}% of {} is here. You can go on writing and close this window. Mailwoot tells you when it is ready.", drafts::size());
+            return self.tell("The model is still on its way", &words);
+        }
+        let words = format!(
+            "Apple Intelligence is off on this Mac, or it does not know the language of this mail. Mailwoot can use Qwen instead, an open model that knows many languages. It is downloaded once, {} large.\n\nIt runs on this Mac, so no mail leaves it. The draft uses the mail that you answer, and what you have typed as notes. You read it, change it, and send it yourself. You can delete the model again in Settings.",
+            drafts::size()
+        );
+        self.ask("Download a model that writes drafts?", &words, Some(("Download", Box::new(|_| drafts::get()))));
     }
 
     /// Puts the text back as it was before the model began, and gives it to the person again.
@@ -1195,6 +1206,7 @@ impl Sheet {
             }
             // Stopped before the first word.
             Ok(_) => {}
+            Err(engine::draft::MISSING) => self.offer(),
             Err(why) => self.tell("There is no draft this time", why),
         }
     }
@@ -1244,7 +1256,9 @@ impl Sheet {
                 return self.tell("Files are still coming", "This mail is saved as soon as they are here. Please wait a moment before you close it.");
             }
             self.save();
-            crate::toast::show("Draft saved", None, 3.0);
+            self.forget();
+            // It belongs to the window that is in front after this one.
+            return crate::toast::show("Draft saved", None, 4.0);
         }
         self.forget();
     }
@@ -1258,8 +1272,8 @@ impl Sheet {
         }
         let marker = self.marker.borrow().clone();
         let undo = marker.clone();
-        crate::toast::show("Draft deleted", Some(("Undo", Box::new(move || if let Some(sheet) = find(&undo) { sheet.come_back() }))), 5.0);
-        later(Duration::from_millis(5_300), move || if let Some(sheet) = find(&marker).filter(|sheet| sheet.away.get()) {
+        crate::toast::until("Draft deleted", ("Undo", Box::new(move || if let Some(sheet) = find(&undo) { sheet.come_back() })), 8.0);
+        later(Duration::from_millis(8_300), move || if let Some(sheet) = find(&marker).filter(|sheet| sheet.away.get()) {
             if sheet.written.get() {
                 let (account, marker) = (sheet.account().0, marker.clone());
                 with_mails(|mails| mails.tell(Event::Away(account, marker)));
@@ -1303,7 +1317,7 @@ impl Sheet {
         self.window.makeFirstResponder(None);
         if self.waiting.get() > 0 {
             self.due.set(Some(after));
-            return crate::toast::show("Waiting for the files of this mail", None, 3.0);
+            return crate::toast::wait("The mail leaves as soon as its files are here", 60.0);
         }
         let shown = self.shown.get();
         let typed: Vec<String> = self.fields.iter().zip(shown).filter(|(_, shown)| *shown).map(|(field, _)| line(field)).collect();
@@ -1351,7 +1365,7 @@ impl Sheet {
         let text = after.map_or(now.into(), |when| format!("Leaves {}", when::in_mail((when / 1000) as u32, when::now())));
         let shown = if after.is_some() { 6 } else { wait };
         if shown > 0 {
-            crate::toast::show(&text, Some(("Undo", Box::new(move || take_back(&undo)))), shown as f64);
+            crate::toast::until(&text, ("Undo", Box::new(move || take_back(&undo))), shown as f64);
         }
         if after.is_some() {
             // It is among the drafts until it leaves, so this window is no longer needed once it cannot be taken back here.

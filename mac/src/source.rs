@@ -10,7 +10,7 @@ use crate::draw::rect;
 use crate::{toast, with_mails};
 
 pub fn open(mail: u32) {
-    toast::show("Fetching\u{2026}", None, 900.0);
+    toast::wait("Fetching\u{2026}", 900.0);
     with_mails(|mails| mails.tell(Event::Raw(mail, Box::new(move |raw| DispatchQueue::main().exec_async(move || {
         toast::hide();
         match raw {

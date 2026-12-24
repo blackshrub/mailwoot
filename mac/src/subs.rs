@@ -941,6 +941,11 @@ pub fn is_shown() -> bool {
     PAGE.with_borrow(|page| page.as_ref().is_some_and(|(bulk, _)| !bulk.isHidden()))
 }
 
+/// Moves the page by one window full.
+pub fn turn(by: isize) {
+    PAGE.with_borrow(|page| if let Some((_, page)) = page { crate::keys::turn(page, by) });
+}
+
 /// The page shows this tab when it comes.
 pub fn want(tab: Tab) {
     WANT.set(Some(tab));

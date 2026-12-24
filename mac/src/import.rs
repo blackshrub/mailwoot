@@ -43,7 +43,7 @@ pub fn open() {
 
 /// Reads them beside everything else, because there can be many gigabytes.
 pub fn look(paths: Vec<PathBuf>) {
-    toast::show("Looking for mail\u{2026}", None, 600.0);
+    toast::wait("Looking for mail\u{2026}", 600.0);
     std::thread::spawn(move || {
         engine::haste(engine::Haste::Soon);
         let looked = bring::look(&paths, &mut |_| true);

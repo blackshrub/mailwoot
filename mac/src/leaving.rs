@@ -85,7 +85,7 @@ pub fn start(mails: &[u32]) {
     let one = QUEUE.with_borrow(|queue| queue.of_round().len()) == 1;
     if one && !subs::is_shown() && let Some(name) = mails.first().and_then(|mail| name_of(*mail)) {
         let words = if crate::is_offline() { format!("This Mac is offline. {name} is asked as soon as it is online again.") } else { format!("Asking {name} to take you off their list\u{2026}") };
-        toast::show(&words, None, 60.0);
+        toast::wait(&words, 60.0);
     }
     go();
 }

@@ -13,7 +13,7 @@ fn main() {
         let text = |name: &str| mail[name].as_str().unwrap_or_default();
         let (start, first) = (Instant::now(), std::cell::Cell::new(None));
         let ask = draft::ask(text("me"), text("from"), text("mail"), text("notes"));
-        let answer = draft::write(Path::new(&of[0]), ask, text("me"), &AtomicBool::new(false), &|_| first.set(first.get().or(Some(start.elapsed()))));
+        let answer = draft::write(Path::new(&of[0]), &draft::LARGE, &ask, &AtomicBool::new(false), &|_| first.set(first.get().or(Some(start.elapsed()))));
         println!("#{n} {} | first word {:.1} s, all {:.1} s\n{}\n", text("what"), first.get().unwrap_or_default().as_secs_f32(), start.elapsed().as_secs_f32(), answer.unwrap_or_else(str::to_string));
     }
 }
