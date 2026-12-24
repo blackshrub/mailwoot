@@ -42,6 +42,7 @@ main() {
   plutil -replace CFBundleShortVersionString -string "$next" "$dir/new/Mailwoot.app/Contents/Info.plist"
   { sign "$dir/old/Mailwoot.app" "$id" && sign "$dir/new/Mailwoot.app" "$id"; } >"$dir/results/sign.txt" 2>&1 || { cat "$dir/results/sign.txt"; return 1; }
   "$dir/old/Mailwoot.app/Contents/MacOS/email" --sample "$dir/data" --count 2000 2>"$dir/results/fill.txt" || return 1
+  echo '{}' >"$dir/keys"
   offer
   echo "A test window opens and closes by itself a few times. Please leave the Mac alone for a minute."
 

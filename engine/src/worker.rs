@@ -63,6 +63,8 @@ pub enum Event {
     /// The two steps of signing in with Microsoft.
     Admit(Microsoft, Code),
     Admitted(Reply),
+    /// The keys that macOS did not give yet when the program started.
+    Unlocked(Keys),
     /// What became of the try with this number. With the key for the next hour, and when it ends.
     Joined(u64, String, std::result::Result<Pass, WhyNot>, Option<(String, i64)>),
     /// The person does not want to wait for that any more.
@@ -383,21 +385,26 @@ impl Worker {
             this.store.feed_all()?;
         }
         let known = this.store.accounts()?;
-        for account in known {
-            let own = this.own(account);
-            if own.key.is_empty() {
-                let address = own.account.address.clone();
-                (this.around.tell)(Tell::SignIn(address));
-            }
-        }
-        // An address with a key and no account, for when the folder with the mail was thrown away.
-        for (address, key) in this.keys.clone() {
-            this.account(&address, &Pass::read(&key).map_or_else(String::new, |pass| pass.service.name))?;
-        }
+        this.enter_all(known)?;
         if !this.each.is_empty() && (this.google.is_some() || this.each.iter().any(|own| own.pass.is_some())) {
             this.tell_accounts();
         }
         Ok(this)
+    }
+
+    fn enter_all(&mut self, known: Vec<Account>) -> Result<()> {
+        for account in known {
+            let own = self.own(account);
+            if own.key.is_empty() {
+                let address = own.account.address.clone();
+                (self.around.tell)(Tell::SignIn(address));
+            }
+        }
+        // An address with a key and no account, for when the folder with the mail was thrown away.
+        for (address, key) in self.keys.clone() {
+            self.account(&address, &Pass::read(&key).map_or_else(String::new, |pass| pass.service.name))?;
+        }
+        Ok(())
     }
 
     fn own(&mut self, account: Account) -> &mut Own {
@@ -834,6 +841,16 @@ impl Worker {
                 Reply::Answer(..) => self.not_signed_in("Microsoft did not finish signing in. Please try again."),
             },
             Event::Unjoin => self.joining += 1,
+            Event::Unlocked(keys) => {
+                // Whoever has signed in meanwhile has the newer key.
+                keys.into_iter().for_each(|(address, key)| _ = self.keys.entry(address).or_insert(key));
+                let order: Vec<u16> = self.each.iter().map(|own| own.account.id).collect();
+                let (open, locked): (Vec<_>, Vec<_>) = std::mem::take(&mut self.each).into_iter().partition(|own| !own.key.is_empty());
+                self.each = open;
+                self.enter_all(locked.into_iter().map(|own| own.account).collect())?;
+                self.each.sort_by_key(|own| order.iter().position(|id| *id == own.account.id).unwrap_or(usize::MAX));
+                self.tell_accounts();
+            }
             Event::Joined(number, ..) if number != self.joining => {}
             Event::Joined(_, address, found, token) => {
                 let name = found.as_ref().map_or("", |pass| &pass.service.name);

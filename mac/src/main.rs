@@ -719,8 +719,24 @@ struct Word {
     help: Option<(&'static str, fn())>,
 }
 
-/// Tells it now, or as soon as there is a window again.
+/// macOS has not unlocked the sign-in for a while. It is said once in the window, and again when the person has tried it in vain.
+fn is_locked(again: bool) {
+    thread_local! {
+        static SAID: Cell<bool> = const { Cell::new(false) };
+    }
+    let mut there = false;
+    with_window(|w| there = w.window.isVisible());
+    if there && (!SAID.replace(true) || again) {
+        say("Your accounts are still locked", "macOS has not unlocked your saved sign-in yet, so no new mail comes. Mailwoot keeps trying by itself. The mail on this Mac is safe.", Some(("Unlock", mails::unlock)));
+    }
+}
+
+/// Tells it now, or as soon as there is a window again. What comes by itself while a new version may take over is told by that one.
 fn say(title: &str, text: &str, help: Option<(&'static str, fn())>) {
+    if update::is_deciding() {
+        let (title, text) = (title.to_string(), text.to_string());
+        return update::after(Duration::from_millis(500), move || say(&title, &text, help));
+    }
     let mut told = false;
     with_window(|w| {
         w.alert(title, text, help);

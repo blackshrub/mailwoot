@@ -47,6 +47,7 @@ json.dump({"installed": {name: own[name] for name in ("client_id", "client_secre
     '<plist version="1.0"><dict><key>com.apple.security.personal-information.addressbook</key><true/></dict></plist>' >"$dir/rights.plist"
   { codesign --force --options runtime --timestamp --sign "$name" "$app/Contents/Helpers/apple" && codesign --force --options runtime --entitlements "$dir/rights.plist" --timestamp --sign "$name" "$app" && codesign --verify --strict "$app"; } >"$log" 2>&1 || { cat "$log"; return 1; }
   # The signed app has to start under the stricter rules of a download. It gets an empty folder and its own file for keys, so it touches no mail and no Keychain.
+  echo '{}' >"$dir/keys"
   "$app/Contents/MacOS/email" --data "$dir/data" --keys "$dir/keys" >"$log" 2>&1 & run=$!
   sleep 4
   kill "$run" 2>/dev/null || { echo "The signed app does not stay open."; cat "$log"; return 1; }

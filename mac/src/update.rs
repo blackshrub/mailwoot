@@ -385,6 +385,10 @@ fn landed() {
     }
     let Some(before) = option("--updated").filter(|_| !SAID.replace(true)) else { return };
     crate::measure::log(&format!("update: {before} became {}", own_version()));
+    // The person had Mailwoot in front of them a moment ago.
+    if !crate::is_looked_at() {
+        crate::bring();
+    }
     after(Duration::from_secs(1), || crate::measure::log(if crate::is_looked_at() { "update: in front" } else { "update: behind another app" }));
     if is_newer(own_version(), &before) {
         say_here(own_version());

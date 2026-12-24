@@ -166,13 +166,18 @@ const NOT_THERE: i32 = -25300;
 
 /// `None` when macOS or the person does not let us read them. The app that made the entry reads it without a question, and so does each later
 /// version, because macOS goes by the signature. An entry of a copy with another signature, such as one built from source, brings up the question
-/// each time it is read. So it is asked once: after that the entry is made anew and belongs to this signature.
-pub fn keys() -> Option<Keys> {
+/// each time it is read. So it is asked once: after that the entry is made anew and belongs to this signature. Without `asks` no question comes up,
+/// and `None` also means that the Mac is locked.
+pub fn keys(asks: bool) -> Option<Keys> {
     if is_trial() {
         return Some(KNOWN.lock().unwrap_or_else(PoisonError::into_inner).clone().unwrap_or_default());
     }
     let (code, mut keys) = without_question(read);
     if code != 0 && code != NOT_THERE {
+        crate::measure::log(&format!("the sign-in is locked: {code}"));
+        if !asks {
+            return None;
+        }
         keys = read().1;
         keys.as_ref().inspect(|keys| _ = renew(keys));
     }
@@ -237,11 +242,11 @@ fn read() -> (i32, Option<Keys>) {
 
 /// Adds these to the ones that are kept already, and takes those out that are empty. Says no when macOS did not take them.
 pub fn keep(more: &Keys) -> bool {
-    let (code, found) = if is_trial() { (0, keys()) } else { without_question(read) };
+    let (code, found) = if is_trial() { (0, keys(false)) } else { without_question(read) };
     let is_ours = code == 0 || code == NOT_THERE;
     let known = || KNOWN.lock().unwrap_or_else(PoisonError::into_inner).clone();
     // Never over keys that could not be read: every one of them would mean signing in again.
-    let Some(mut keys) = (if is_ours { found } else { known().or_else(keys) }) else { return false };
+    let Some(mut keys) = (if is_ours { found } else { known().or_else(|| keys(true)) }) else { return false };
     keys.extend(more.clone());
     keys.retain(|_, key| !key.is_empty());
     let done = is_trial() || if is_ours { change(&keys) || add(&keys) } else { renew(&keys) };

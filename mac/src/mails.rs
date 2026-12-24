@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
@@ -38,7 +38,7 @@ use objc2_app_kit::NSWorkspace;
 use objc2_foundation::{NSString, NSURL};
 
 use crate::crowd::Crowd;
-use crate::{net, settings};
+use crate::{net, quiet, settings};
 
 /// Where the person is: a folder of one account or of all of them.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1234,22 +1234,52 @@ fn microsoft(dir: &Path) -> Option<Microsoft> {
 
 /// The thread that keeps the accounts the same as Gmail. Only this one writes to the disk.
 fn ask_gmail(dir: &Path, words: Arc<Words>, gmail: &Gmail) {
-    let ask = gmail.ask.clone();
-    let tell = move |tell| drop(ask.send(Ask::Tell(tell)));
-    let mut google = google(dir);
     // A trial that needs keys has them in a file.
     let trial = crate::option("--keys");
     let keys = match &trial {
-        Some(file) => std::fs::read(file).ok().and_then(|keys| serde_json::from_slice(&keys).ok()),
-        None => net::keys(),
+        Some(file) => Some(std::fs::read(file).ok().and_then(|keys| serde_json::from_slice(&keys).ok()).unwrap_or_default()),
+        // Without a window nobody knows where a question would come from.
+        None => net::keys(!quiet::on()),
     };
+    let locked = Arc::new(AtomicBool::new(keys.is_none()));
     if keys.is_none() {
-        google = None;
-        tell(Tell::Trouble("macOS did not give Mailwoot its saved sign-in, so no new mail comes. Quit Mailwoot and open it again. The mail on this Mac is safe.".into()));
+        wait_for_keys(gmail.events.clone(), locked.clone());
     }
+    let ask = gmail.ask.clone();
+    // Nobody has to sign in again because the Mac is locked.
+    let tell = move |tell| if !(matches!(tell, Tell::SignIn(_)) && locked.load(Ordering::Relaxed)) { drop(ask.send(Ask::Tell(tell))) };
     let around = Around { send: Box::new(net::sender()), tell: Box::new(tell), keep: Box::new(move |keys| trial.is_some() || net::keep(keys)), trust: net::trusts, microsoft: microsoft(dir), dir: dir.to_path_buf(), read: Some(crate::inside::read_later) };
     let store = Store::open(&dir.join("mail.db")).expect("it was open a moment ago");
-    Worker::new(store, words, google, keys.unwrap_or_default(), around, gmail.events.clone()).expect("the accounts can be read").run(&gmail.come);
+    Worker::new(store, words, google(dir), keys.unwrap_or_default(), around, gmail.events.clone()).expect("the accounts can be read").run(&gmail.come);
+}
+
+/// The person wants macOS to unlock the sign-in now, with its question if need be.
+static UNLOCK: Mutex<Option<Sender<()>>> = Mutex::new(None);
+
+pub fn unlock() {
+    if let Some(unlock) = &*UNLOCK.lock().unwrap_or_else(PoisonError::into_inner) {
+        _ = unlock.send(());
+    }
+}
+
+/// Tries by itself until macOS gives the keys, and says so in the window only when that takes longer. The mail on this Mac can be read meanwhile, and
+/// what the person does with it goes out later.
+fn wait_for_keys(events: Sender<Event>, locked: Arc<AtomicBool>) {
+    let (unlock, wanted) = channel();
+    *UNLOCK.lock().unwrap_or_else(PoisonError::into_inner) = Some(unlock);
+    std::thread::spawn(move || {
+        for n in 0_u32.. {
+            let asks = wanted.recv_timeout(Duration::from_secs(if n < 5 { 2 } else { 10 })).is_ok();
+            if let Some(keys) = net::keys(asks) {
+                locked.store(false, Ordering::Relaxed);
+                _ = events.send(Event::Unlocked(keys));
+                return;
+            }
+            if n >= 4 {
+                DispatchQueue::main().exec_async(move || crate::is_locked(asks));
+            }
+        }
+    });
 }
 
 fn tell_window() {

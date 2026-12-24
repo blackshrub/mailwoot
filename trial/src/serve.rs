@@ -484,6 +484,48 @@ mod tests {
         (World { worker, words, server, sent, told, events, now: START, new: Cell::new(0), lose: 0, busy: false, files: 0, away: None, leaves: None }, store, back, dir)
     }
 
+    /// A Mac that is still locked gives the keys later. Then all mail comes as after any other start, and what was done meanwhile reaches Gmail.
+    #[test]
+    fn keys_that_come_later_open_every_account() {
+        let (mut world, store, back, dir) = world("locked", Server::shown(3, 60, START), 3);
+        world.pass(60_000);
+        let mail = (1..300).find(|id| store.mail(*id).is_ok_and(|mail| mail.account == 2 && mail.flags & engine::index::UNREAD != 0)).unwrap();
+        let (_, number) = store.gmail(mail).unwrap();
+        let count = || (1..400).filter(|id| store.mail(*id).is_ok()).count();
+        let before = count();
+        let file = Google::read(&dir.join("google.json"));
+        let (sent, told) = (world.sent.clone(), world.told.clone());
+        let around = Around {
+            send: Box::new(move |request, done| sent.borrow_mut().push((request, done))),
+            tell: Box::new(move |tell| told.borrow_mut().push(tell)),
+            keep: Box::new(|_| true),
+            trust: |_, _| false,
+            microsoft: None,
+            dir: dir.clone(),
+            read: None,
+        };
+        world.told();
+        world.worker = Worker::new(Store::open(&dir.join("mail.db")).unwrap(), world.words.clone(), file, Keys::new(), around, back.clone()).unwrap();
+        assert_eq!(world.told().1.iter().filter(|word| word.starts_with("sign in")).count(), 3);
+        back.send(Event::Act(vec![mail], Action::Read)).unwrap();
+        assert_eq!(world.pass(60_000), 0, "without a key nothing goes out");
+
+        back.send(Event::Unlocked((0..3).map(|n| (format!("user{n}@mail.example"), format!("key-{n}"))).collect())).unwrap();
+        world.server.accounts[0].gmail.arrive(&["INBOX", "UNREAD"], "terkunci", None);
+        assert!(world.pass(60_000) > 0);
+        let rest = world.told().1;
+        assert!(rest.contains(&"3 accounts".into()) && !rest.iter().any(|word| word.starts_with("sign in")), "{rest:?}");
+        // What was there already is no news, as after any start. What comes from now on is.
+        assert_eq!(world.new.get(), 0);
+        world.server.accounts[2].gmail.arrive(&["INBOX", "UNREAD"], "terbuka", None);
+        world.pass(20_000);
+        world.told();
+        assert_eq!(world.new.get(), 1);
+        assert_eq!(count(), before + 2);
+        assert!(!world.server.accounts[1].gmail.labels(number).unwrap().iter().any(|label| **label == *"UNREAD"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// Whoever opens many mails in one minute still hears at once whether there is new mail.
     #[test]
     fn new_mail_is_asked_for_in_a_busy_minute() {
