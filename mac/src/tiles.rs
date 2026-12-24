@@ -20,7 +20,7 @@ use objc2_io_surface::{
 use objc2_quartz_core::{CALayer, CATransaction};
 
 use crate::draw::{Pen, letters, missed, rect, rgb};
-use crate::measure::part;
+use crate::measure::{lap, part};
 
 /// The height of a band. A view that is hardly higher is one band, so that nothing in it is drawn twice.
 const BAND: f64 = 128.0;
@@ -218,6 +218,7 @@ pub fn warm() {
 /// What `apart` has no drawing for is drawn here by `paint`, or goes to the other threads too where `noted` can tell them about it.
 pub fn show(view: &NSView, area: CGRect, again: bool, apart: &[(Range<f64>, Painter)], noted: &dyn Fn(CGRect) -> Option<Painter>, paint: &dyn Fn(&mut Pen, CGRect)) {
     let (Some(layer), size) = (view.layer(), view.bounds().size) else { return };
+    lap("before drawing");
     let sheet = Sheet::new(size, dots(view));
     let end = (area.origin.y + area.size.height).min(size.height);
     let wanted = (area.origin.y.max(0.0) / sheet.band) as usize..if sheet.wide == 0 { 0 } else { (end.max(0.0) / sheet.band).ceil() as usize };
@@ -263,6 +264,7 @@ pub fn show(view: &NSView, area: CGRect, again: bool, apart: &[(Range<f64>, Pain
     let left = missing.len() - new.len();
     part("cut", || new.extend(cut.iter().take(left).filter_map(|(_, band)| band)));
     part("layers", || change(&layer, |n| again || !wanted.contains(&n), &new, sheet));
+    lap("bands");
 }
 
 /// Takes the bands away that `goes` names, and hangs up the new ones.

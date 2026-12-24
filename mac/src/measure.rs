@@ -1,5 +1,5 @@
 //! Measures the running window. Does nothing unless the program was started with `--measure <file>`.
-use std::cell::{OnceCell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::ffi::c_void;
 use std::io::Write;
 use std::process::Command;
@@ -85,6 +85,8 @@ thread_local! {
     static STEPS: RefCell<Vec<(&'static str, f64)>> = const { RefCell::new(vec![]) };
     /// The parts of the work since the last click.
     static PARTS: RefCell<Vec<(&'static str, f64)>> = const { RefCell::new(vec![]) };
+    /// When the last part of a click ended whose time is known.
+    static LAP: Cell<Option<Instant>> = const { Cell::new(None) };
     static METER: OnceCell<Retained<Ticker>> = const { OnceCell::new() };
 }
 
@@ -130,12 +132,23 @@ pub fn part<R>(name: &'static str, work: impl FnOnce() -> R) -> R {
     }
     let since = Instant::now();
     let done = work();
-    let took = since.elapsed().as_secs_f64() * 1000.0;
+    note(name, since.elapsed().as_secs_f64() * 1000.0);
+    done
+}
+
+fn note(name: &'static str, took: f64) {
     PARTS.with_borrow_mut(|parts| match parts.iter_mut().find(|part| part.0 == name) {
         Some(part) => part.1 += took,
         None => parts.push((name, took)),
     });
-    done
+}
+
+/// The time since the last lap of a click, as a part of the work. It finds what lies between the parts that are measured by themselves.
+pub fn lap(name: &'static str) {
+    if let Some(since) = LAP.get() {
+        LAP.set(Some(Instant::now()));
+        note(name, since.elapsed().as_secs_f64() * 1000.0);
+    }
 }
 
 /// With `--log <file>` what happens to the window and to the program, each with its time.
@@ -295,6 +308,8 @@ pub fn painted(shown: u32) {
         if let Step::Wait { far, done, mail, since } = run.step
             && mail == shown
         {
+            lap("after drawing");
+            LAP.set(None);
             let took = since.elapsed().as_secs_f64() * 1000.0;
             if far { run.far.push(took) } else { run.near.push(took) }
             run.parts[usize::from(far)].push(PARTS.take());
@@ -464,6 +479,8 @@ impl Ticker {
                 } else {
                     w.list.step(1);
                 }
+                // What the click itself does is in the other parts.
+                LAP.set(Some(Instant::now()));
             }
             if let Some((speed, frame)) = scroll {
                 let step = SPEEDS[speed].1;

@@ -1393,6 +1393,7 @@ fn show(mtm: MainThreadMarker) {
         w.window.makeFirstResponder(Some(&w.list));
         measure::mark("list filled");
         w.window.displayIfNeeded();
+        measure::mark("drawn");
         // SAFETY: the method takes nothing and gives nothing back.
         let () = unsafe { msg_send![class!(CATransaction), flush] };
         measure::mark("picture sent");
@@ -1826,23 +1827,30 @@ fn main() {
     if !quiet::on() {
         std::thread::spawn(tiles::warm);
     }
-    let mut opened = Mails::open(dir.clone(), START);
-    if let Err(trouble) = &opened {
-        eprintln!("The mail cannot be opened: {trouble}");
-        place::mend(mtm, &dir, trouble.to_string().contains("out of range"));
-        opened = Mails::open(dir, START);
-    }
-    let mails = opened.expect("a new folder can be opened");
-    measure::mark("mail opened");
-    APART.set(settings::is_apart());
-    MAILS.with(|m| m.set(mails).ok());
-
+    // Until macOS knows the app, this thread is busy for some forty milliseconds, and the mail needs nothing of that.
+    let opening = std::thread::spawn({
+        let dir = dir.clone();
+        move || {
+            engine::haste(engine::Haste::Now);
+            Mails::open(dir, START).map_err(|trouble| trouble.to_string())
+        }
+    });
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
     // SAFETY: the usual way to make an object.
     let delegate: Retained<Delegate> = unsafe { msg_send![Delegate::alloc(mtm), init] };
     app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
     measure::mark("known to macOS");
+    let mut opened = opening.join().expect("the mail opens, or says why not");
+    if let Err(trouble) = &opened {
+        eprintln!("The mail cannot be opened: {trouble}");
+        place::mend(mtm, &dir, trouble.contains("out of range"));
+        opened = Mails::open(dir, START).map_err(|trouble| trouble.to_string());
+    }
+    let mails = opened.expect("a new folder can be opened");
+    measure::mark("mail opened");
+    APART.set(settings::is_apart());
+    MAILS.with(|m| m.set(mails).ok());
     dress();
     measure::mark("colours");
     if quiet::on() {
