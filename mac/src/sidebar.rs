@@ -52,7 +52,7 @@ define_class!(
 
         #[unsafe(method(updateLayer))]
         fn update_layer(&self) {
-            crate::with_mails(|mails| tiles::show(self, self.bounds(), true, &[], &|pen, dirty| self.draw(pen, dirty, &mails.accounts.borrow())));
+            crate::with_mails(|mails| tiles::show(self, self.bounds(), true, &[], &|_| None, &|pen, dirty| self.draw(pen, dirty, &mails.accounts.borrow())));
         }
 
         /// The rows reach from edge to edge, so they are drawn again when somebody drags the column wider or narrower.

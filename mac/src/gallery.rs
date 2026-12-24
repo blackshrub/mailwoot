@@ -124,7 +124,7 @@ fn draw(page: &Page, pictures: &Pictures, mail: u32, high: f64) -> Option<(CFRet
     let start = Instant::now();
     let area = rect(0.0, 0.0, WIDE, high);
     themed(|t| pen.fill(area, &t.white));
-    scenes::draw(&pen, page, pictures, mail, (0.0, 0.0), area, None, &[]);
+    scenes::draw_with(&pen, page, &scenes::Look::new(page, pictures, mail), (0.0, 0.0), area, None, &[]);
     let took = start.elapsed().as_secs_f64() * 1e3;
     CGBitmapContextCreateImage(Some(&to)).map(|image| (image, took))
 }

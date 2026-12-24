@@ -1,7 +1,7 @@
 //! Colours, fonts and drawing with Core Graphics and Core Text. Every view that uses this has its y axis pointing down.
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
-use std::ptr::null;
+use std::ptr::{null, null_mut};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -26,6 +26,7 @@ use objc2_core_text::{
 use engine::words::marked;
 
 use crate::icons::{Icon, Icons};
+use crate::notes::{Kept, Line, Notes, Outline};
 
 pub type Color = CFRetained<CGColor>;
 
@@ -339,7 +340,7 @@ fn width(line: &CTLine) -> f64 {
 }
 
 /// Draws into the view that is being drawn now. Words that begin like one of the marks get a yellow ground.
-pub struct Pen(pub CFRetained<CGContext>, pub Vec<String>);
+pub struct Pen(pub CFRetained<CGContext>, pub Vec<String>, Option<Notes>);
 
 impl Pen {
     pub fn current() -> Option<Self> {
@@ -349,7 +350,28 @@ impl Pen {
     /// Draws into any context whose y axis points down.
     pub fn on(to: CFRetained<CGContext>) -> Self {
         CGContext::set_text_matrix(Some(&to), CGAffineTransform { a: 1.0, b: 0.0, c: 0.0, d: -1.0, tx: 0.0, ty: 0.0 });
-        Self(to, vec![])
+        Self(to, vec![], None)
+    }
+
+    /// Goes through a drawing without drawing it. What comes back can be drawn by any thread, as often as it is needed.
+    pub fn noted(draw: impl FnOnce(&Self)) -> Option<Kept> {
+        // Nothing is drawn into this one. It is there because every pen has one.
+        // SAFETY: without memory from us, Core Graphics takes its own for the one point.
+        let to = unsafe { CGBitmapContextCreate(null_mut(), 1, 1, 8, 4, CGColorSpace::with_name(Some(kCGColorSpaceSRGB)).as_deref(), CGImageAlphaInfo::PremultipliedLast.0) }?;
+        let mut pen = Self::on(to);
+        pen.2 = Some(Notes::default());
+        draw(&pen);
+        pen.2.map(Notes::done)
+    }
+
+    /// Whether this pen only takes notes.
+    pub fn notes(&self) -> bool {
+        self.2.is_some()
+    }
+
+    /// Where this pen only takes notes, `step` becomes one of them, and there is nothing to draw now.
+    pub fn later(&self, area: CGRect, step: impl FnOnce() -> Box<dyn Fn(&Self, CGRect) + Send + Sync>) -> bool {
+        self.2.as_ref().inspect(|notes| notes.keep(area, step())).is_some()
     }
 
     fn color(&self, color: &CGColor) {
@@ -357,12 +379,18 @@ impl Pen {
     }
 
     pub fn fill(&self, area: CGRect, color: &CGColor) {
+        if self.later(area, || { let color = kept(color); Box::new(move |pen, _| pen.fill(area, &color)) }) {
+            return;
+        }
         self.color(color);
         CGContext::fill_rect(Some(&self.0), area);
     }
 
     /// A part of a circle, from its top and with the clock.
     pub fn ring(&self, area: CGRect, line: f64, share: f64, color: &CGColor) {
+        if self.later(area, || { let color = kept(color); Box::new(move |pen, _| pen.ring(area, line, share, &color)) }) {
+            return;
+        }
         use std::f64::consts::{FRAC_PI_2, TAU};
         let to = Some(&*self.0);
         CGContext::set_stroke_color_with_color(to, Some(color));
@@ -381,6 +409,9 @@ impl Pen {
     }
 
     pub fn disc(&self, area: CGRect, color: &CGColor) {
+        if self.later(area, || { let color = kept(color); Box::new(move |pen, _| pen.disc(area, &color)) }) {
+            return;
+        }
         self.color(color);
         CGContext::fill_ellipse_in_rect(Some(&self.0), area);
     }
@@ -393,6 +424,9 @@ impl Pen {
     }
 
     pub fn round(&self, area: CGRect, radius: f64, color: &CGColor) {
+        if self.later(area, || { let color = kept(color); Box::new(move |pen, _| pen.round(area, radius, &color)) }) {
+            return;
+        }
         self.color(color);
         self.shape(area, radius);
         CGContext::fill_path(Some(&self.0));
@@ -400,6 +434,10 @@ impl Pen {
 
     /// The middle of a photo, so large that it fills the area.
     pub fn photo(&self, photo: &CGImage, area: CGRect, radius: f64) {
+        // SAFETY: the reference is valid, and this counts one more that keeps it.
+        if self.later(area, || { let photo = unsafe { CFRetained::retain(photo.into()) }; Box::new(move |pen, _| pen.photo(&photo, area, radius)) }) {
+            return;
+        }
         let (wide, high) = (CGImage::width(Some(photo)) as f64, CGImage::height(Some(photo)) as f64);
         let scale = (area.size.width / wide.max(1.0)).max(area.size.height / high.max(1.0));
         let (wide, high) = (wide * scale, high * scale);
@@ -417,6 +455,9 @@ impl Pen {
     }
 
     pub fn border(&self, area: CGRect, radius: f64, color: &CGColor) {
+        if self.later(area, || { let color = kept(color); Box::new(move |pen, _| pen.border(area, radius, &color)) }) {
+            return;
+        }
         CGContext::set_stroke_color_with_color(Some(&self.0), Some(color));
         CGContext::set_line_width(Some(&self.0), 1.0);
         self.shape(rect(area.origin.x + 0.5, area.origin.y + 0.5, area.size.width - 1.0, area.size.height - 1.0), radius);
@@ -434,6 +475,9 @@ impl Pen {
 
     /// From `from` to `to`, downwards or to the right, inside a disc or a rectangle.
     pub fn gradient(&self, area: CGRect, from: u32, to: (u32, f64), disc: bool, sideways: bool, alpha: f64) {
+        if self.later(area, || Box::new(move |pen, _| pen.gradient(area, from, to, disc, sideways, alpha))) {
+            return;
+        }
         let part = |hex: u32, shift: u32| f64::from(hex >> shift & 255) / 255.0;
         let parts = [
             part(from, 16), part(from, 8), part(from, 0), alpha,
@@ -459,7 +503,7 @@ impl Pen {
     }
 
     /// Paints the ground of what is marked in `line`, which shows a part of `text` or all of it.
-    fn mark(&self, line: &CTLine, text: &str, color: &CGColor, x: f64, y: f64, height: f64) {
+    fn mark(&self, line: &CTLine, text: &str, x: f64, y: f64, height: f64) {
         if self.1.is_empty() {
             return;
         }
@@ -471,11 +515,22 @@ impl Pen {
                 themed(|t| self.round(rect(at(from), y, at(to) - at(from), height), 3.0, &t.mark));
             }
         }
-        self.color(color);
     }
 
-    fn put(&self, line: &CTLine, font: &Font, x: f64, y: f64, height: f64) {
-        CGContext::set_text_position(Some(&self.0), x, y + (height - font.ascent - font.descent) / 2.0 + font.ascent);
+    fn put(&self, line: &CTLine, font: &Font, color: &CGColor, x: f64, y: f64, height: f64) {
+        self.set(line, color, x, y + (height - font.ascent - font.descent) / 2.0 + font.ascent, rect(x, y, 0.0, height));
+    }
+
+    /// `base` is the height that its letters stand on.
+    fn set(&self, line: &CTLine, color: &CGColor, x: f64, base: f64, area: CGRect) {
+        if self.later(area, || {
+            let (line, color) = (Line::new(line), kept(color));
+            Box::new(move |pen, _| line.with(|line| pen.set(line, &color, x, base, area)))
+        }) {
+            return;
+        }
+        self.color(color);
+        CGContext::set_text_position(Some(&self.0), x, base);
         // SAFETY: the context is the one of the view being drawn.
         unsafe { line.draw(&self.0) };
     }
@@ -483,18 +538,17 @@ impl Pen {
     /// One line in a box `height` high from `y`, cut with "…" at `max`. Returns its width.
     #[expect(clippy::too_many_arguments)]
     pub fn text(&self, font: &Font, color: &CGColor, s: &str, x: f64, y: f64, height: f64, max: f64) -> f64 {
-        self.color(color);
         let line = font.shape(s);
         let wide = width(&line);
         if wide <= max {
-            self.mark(&line, s, color, x, y, height);
-            self.put(&line, font, x, y, height);
+            self.mark(&line, s, x, y, height);
+            self.put(&line, font, color, x, y, height);
             return wide;
         }
         // SAFETY: both lines are valid. None comes back when not even the mark fits.
         if let Some(cut) = unsafe { line.truncated_line(max, CTLineTruncationType::End, Some(&font.shape("\u{2026}"))) } {
-            self.mark(&cut, s, color, x, y, height);
-            self.put(&cut, font, x, y, height);
+            self.mark(&cut, s, x, y, height);
+            self.put(&cut, font, color, x, y, height);
         }
         max
     }
@@ -502,25 +556,22 @@ impl Pen {
     /// One line that loses its middle when it is too long, so that the end of a file name can still be read.
     #[expect(clippy::too_many_arguments)]
     pub fn middle(&self, font: &Font, color: &CGColor, s: &str, x: f64, y: f64, height: f64, max: f64) {
-        self.color(color);
         let line = font.shape(s);
         // SAFETY: both lines are valid. None comes back when it fits, or when not even the mark does.
         let cut = unsafe { line.truncated_line(max, CTLineTruncationType::Middle, Some(&font.shape("\u{2026}"))) };
-        self.put(if width(&line) > max { cut.as_ref().unwrap_or(&line) } else { &line }, font, x, y, height);
+        self.put(if width(&line) > max { cut.as_ref().unwrap_or(&line) } else { &line }, font, color, x, y, height);
     }
 
     pub fn text_right(&self, font: &Font, color: &CGColor, s: &str, right: f64, y: f64, height: f64) -> f64 {
-        self.color(color);
         let line = font.shape(s);
         let wide = width(&line);
-        self.put(&line, font, right - wide, y, height);
+        self.put(&line, font, color, right - wide, y, height);
         wide
     }
 
     /// Up to `count` lines, `step` apart, the last one cut with "…".
     #[expect(clippy::too_many_arguments)]
     pub fn paragraph(&self, font: &Font, color: &CGColor, s: &str, x: f64, y: f64, step: f64, wide: f64, count: usize) {
-        self.color(color);
         let string = font.string(s);
         let end = s.encode_utf16().count() as isize;
         // SAFETY: the string outlives the typesetter, and every range below lies inside it.
@@ -535,14 +586,14 @@ impl Pen {
                 let fits = setter.suggest_line_break(start, wide);
                 if n + 1 < count || start + fits >= end {
                     let line = setter.line(CFRange { location: start, length: fits });
-                    self.mark(&line, s, color, x, top, step);
-                    self.put(&line, font, x, top, step);
+                    self.mark(&line, s, x, top, step);
+                    self.put(&line, font, color, x, top, step);
                     start += fits;
                 } else {
                     let rest = setter.line(CFRange { location: start, length: end - start });
                     if let Some(cut) = rest.truncated_line(wide, CTLineTruncationType::End, Some(&font.shape("\u{2026}"))) {
-                        self.mark(&cut, s, color, x, top, step);
-                        self.put(&cut, font, x, top, step);
+                        self.mark(&cut, s, x, top, step);
+                        self.put(&cut, font, color, x, top, step);
                     }
                 }
             }
@@ -575,24 +626,40 @@ impl Pen {
 
     /// The symbol in the middle of this square, or the outline that fills it.
     pub fn icon(&self, icon: &Icon, x: f64, y: f64, size: f64, color: &CGColor) {
-        if let Some((mask, wide, high)) = symbol(icon.symbol, size) {
+        let mask = symbol(icon.symbol, size);
+        if self.later(rect(x, y, size, size), || {
+            let (path, color, mask) = (Outline::new(&icon.path), kept(color), mask.clone());
+            Box::new(move |pen, _| pen.stamp(mask.as_ref(), path.path(), x, y, size, &color))
+        }) {
+            return;
+        }
+        self.stamp(mask.as_ref(), &icon.path, x, y, size, color);
+    }
+
+    fn stamp(&self, mask: Option<&Mask>, path: &CGPath, x: f64, y: f64, size: f64, color: &CGColor) {
+        if let Some((mask, wide, high)) = mask {
             // On whole points of light, or its lines would blur.
             let whole = |at: f64| (at * 2.0).round() / 2.0;
             CGContext::save_g_state(Some(&self.0));
             CGContext::translate_ctm(Some(&self.0), whole(x + (size - wide) / 2.0), whole(y + (size - high) / 2.0) + high);
             CGContext::scale_ctm(Some(&self.0), 1.0, -1.0);
-            CGContext::clip_to_mask(Some(&self.0), rect(0.0, 0.0, wide, high), Some(&mask));
-            self.fill(rect(0.0, 0.0, wide, high), color);
+            CGContext::clip_to_mask(Some(&self.0), rect(0.0, 0.0, *wide, *high), Some(mask));
+            self.fill(rect(0.0, 0.0, *wide, *high), color);
             return CGContext::restore_g_state(Some(&self.0));
         }
         CGContext::save_g_state(Some(&self.0));
         CGContext::translate_ctm(Some(&self.0), x, y);
         CGContext::scale_ctm(Some(&self.0), size / Icon::BOX, size / Icon::BOX);
         self.color(color);
-        CGContext::add_path(Some(&self.0), Some(&icon.path));
+        CGContext::add_path(Some(&self.0), Some(path));
         CGContext::fill_path(Some(&self.0));
         CGContext::restore_g_state(Some(&self.0));
     }
+}
+
+fn kept(color: &CGColor) -> Color {
+    // SAFETY: the reference is valid, and this counts one more that keeps it.
+    unsafe { CFRetained::retain(color.into()) }
 }
 
 /// How much of each point a symbol covers, and its size.

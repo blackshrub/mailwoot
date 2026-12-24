@@ -27,6 +27,7 @@ mod measure;
 mod mails;
 mod moment;
 mod net;
+mod notes;
 mod moving;
 mod names;
 mod notify;

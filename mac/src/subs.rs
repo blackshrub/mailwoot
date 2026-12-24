@@ -2,6 +2,7 @@
 //! decide about them. Nothing here happens by itself, and no mail is put out of sight: it stays in the Inbox until the person says otherwise.
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use engine::changes::Action;
 use engine::leave::{Stage, Why};
@@ -509,7 +510,7 @@ impl Subs {
         let seen = self.visibleRect();
         let more = seen.size.height * more;
         let ready = rect(seen.origin.x, seen.origin.y - more, seen.size.width, seen.size.height + 2.0 * more);
-        tiles::show(self, ready, again, &[], &|pen, dirty| self.paint(pen, dirty));
+        tiles::show(self, ready, again, &[], &|area| self.noted(area), &|pen, dirty| self.paint(pen, dirty));
         ready
     }
 
@@ -650,6 +651,12 @@ impl Subs {
         let left = leaving::left();
         let mails = self.ivars().senders.borrow().iter().filter(|one| left.contains(&one.address)).flat_map(|one| one.inbox.clone()).collect();
         (left.len(), mails)
+    }
+
+    /// What is in `area`, for any thread to draw.
+    fn noted(&self, area: CGRect) -> Option<tiles::Painter> {
+        let kept = Pen::noted(|pen| self.paint(pen, area))?;
+        Some(Arc::new(move |pen: &mut Pen, dirty| kept.draw(pen, dirty)))
     }
 
     fn paint(&self, pen: &Pen, dirty: CGRect) {

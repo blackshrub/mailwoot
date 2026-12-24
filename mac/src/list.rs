@@ -133,7 +133,7 @@ define_class!(
             self.ivars().waits.set(false);
             match self.ivars().ready.take() {
                 Some((one, band)) if one == look => tiles::put(self, &band),
-                _ => tiles::show(self, self.bounds(), true, &[], &|pen, _| look.draw(pen)),
+                _ => tiles::show(self, self.bounds(), true, &[], &|_| None, &|pen, _| look.draw(pen)),
             }
         }
 
@@ -1382,6 +1382,8 @@ impl List {
             let state = row.ivars();
             if state.n.get() == n || Some(state.n.get()) == before {
                 state.selected.set(state.n.get() == n);
+                // The one before and the new one are drawn at the same time.
+                state.waits.set(true);
                 row.setNeedsDisplay(true);
             }
         }

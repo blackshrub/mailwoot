@@ -899,15 +899,26 @@ impl Paper {
         let seen = self.visibleRect();
         let more = seen.size.height * more;
         let ready = rect(seen.origin.x, seen.origin.y - more, seen.size.width, seen.size.height + 2.0 * more);
-        tiles::show(self, ready, again, &self.apart(), &|pen, dirty| self.paint(pen, dirty));
+        tiles::show(self, ready, again, &self.apart(), &|area| self.noted(area), &|pen, dirty| self.paint(pen, dirty));
         ready
+    }
+
+    /// Whether something in the text is chosen or found. The colours of that belong to the thread of the window.
+    fn is_marked(&self) -> bool {
+        let state = self.ivars();
+        state.chosen.get().is_some_and(|(_, a, b)| a != b) || !state.hits.borrow().is_empty()
+    }
+
+    /// What is in `area`, for any thread to draw.
+    fn noted(&self, area: CGRect) -> Option<Painter> {
+        let kept = (!self.is_marked()).then(|| Pen::noted(|pen| self.paint(pen, area)))??;
+        Some(Arc::new(move |pen: &mut Pen, dirty| kept.draw(pen, dirty)))
     }
 
     /// The heights at which there is nothing but the text of a mail, and what draws them on any thread.
     fn apart(&self) -> Vec<(Range<f64>, Painter)> {
         let state = self.ivars();
-        // The colours of what is chosen or found belong to the thread of the window.
-        if state.chosen.get().is_some_and(|(_, a, b)| a != b) || !state.hits.borrow().is_empty() {
+        if self.is_marked() {
             return vec![];
         }
         let white = themed(|t| t.white.clone());

@@ -215,7 +215,8 @@ pub fn warm() {
 
 /// Has every band ready that `area` of a flipped view touches, and lets go of the others. With `again` the ones that are there are old.
 /// `apart` says for which heights of the view a painter needs nothing of the window: such bands are drawn on several threads at once.
-pub fn show(view: &NSView, area: CGRect, again: bool, apart: &[(Range<f64>, Painter)], paint: &dyn Fn(&mut Pen, CGRect)) {
+/// What `apart` has no drawing for is drawn here by `paint`, or goes to the other threads too where `noted` can tell them about it.
+pub fn show(view: &NSView, area: CGRect, again: bool, apart: &[(Range<f64>, Painter)], noted: &dyn Fn(CGRect) -> Option<Painter>, paint: &dyn Fn(&mut Pen, CGRect)) {
     let (Some(layer), size) = (view.layer(), view.bounds().size) else { return };
     let sheet = Sheet::new(size, dots(view));
     let end = (area.origin.y + area.size.height).min(size.height);
@@ -234,7 +235,13 @@ pub fn show(view: &NSView, area: CGRect, again: bool, apart: &[(Range<f64>, Pain
         }
     }
     let (done, cut) = channel();
-    let work = Work::new(shared, done);
+    let work = Work::new(shared, done.clone());
+    // The others are at it already while this thread takes its notes.
+    let rest = own.first().copied().zip(own.last().copied()).filter(|_| missing.len() > 1).and_then(|(first, last)| {
+        let (top, end) = (first as f64 * sheet.band, (last + 1) as f64 * sheet.band);
+        let painter = part("notes", || noted(rect(0.0, top, size.width, end - top)))?;
+        Some(Work::new(own.drain(..).map(|n| (sheet, n, painter.clone())).collect(), done))
+    });
     let mut new = vec![];
     for n in &own {
         let Some(canvas) = part("draw", || sheet.draw(*n, &work.free, paint)) else {
@@ -249,7 +256,10 @@ pub fn show(view: &NSView, area: CGRect, again: bool, apart: &[(Range<f64>, Pain
             others().exec_async(move || _ = work.done.send((0, Some(sheet.cut(n, &work.free, canvas)))));
         }
     }
-    part("help", || work.help());
+    part("help", || {
+        rest.inspect(|rest| rest.help());
+        work.help();
+    });
     let left = missing.len() - new.len();
     part("cut", || new.extend(cut.iter().take(left).filter_map(|(_, band)| band)));
     part("layers", || change(&layer, |n| again || !wanted.contains(&n), &new, sheet));

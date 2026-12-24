@@ -1,6 +1,7 @@
 //! Draws a page of the engine with Core Graphics, and finds text in it.
 use std::f64::consts::PI;
 use std::ptr::{null, null_mut};
+use std::sync::Arc;
 
 use engine::page::frame::{Round, SQUARE, Step, outline, pieces, shrunk, stripe, within};
 use engine::page::layout::Rect;
@@ -155,8 +156,16 @@ impl Look {
 
 /// Draws what lies in `dirty`, with the page's corner at `x`, `y`. `found` are the places that a search has found, with the one that it stands at.
 #[expect(clippy::too_many_arguments)]
-pub fn draw(pen: &Pen, page: &Page, pictures: &Pictures, mail: u32, at: (f64, f64), dirty: CGRect, chosen: Option<(Spot, Spot)>, found: &[(Spot, Spot, bool)]) {
-    draw_with(pen, page, &Look::new(page, pictures, mail), at, dirty, chosen, found);
+pub fn draw(pen: &Pen, page: &Arc<Page>, pictures: &Pictures, mail: u32, at: (f64, f64), dirty: CGRect, chosen: Option<(Spot, Spot)>, found: &[(Spot, Spot, bool)]) {
+    let look = Look::new(page, pictures, mail);
+    if pen.notes() {
+        // The ground of a mail that keeps its colours reaches a little over its text.
+        let area = rect(at.0 - 12.0, at.1 - 12.0, f64::from(page.scene.width) + 24.0, f64::from(page.scene.height) + 24.0);
+        let page = page.clone();
+        pen.later(area, || Box::new(move |pen, dirty| draw_with(pen, &page, &look, at, dirty, None, &[])));
+        return;
+    }
+    draw_with(pen, page, &look, at, dirty, chosen, found);
 }
 
 /// The same with a look from before. Only the thread of the window may have something chosen or found.
