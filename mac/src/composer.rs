@@ -813,10 +813,10 @@ impl Sheet {
             self.waiting.set(self.waiting.get() - 1);
             match start {
                 Start::Draft(_) => {
-                    self.tell("This draft cannot be opened now", "Mailwoot could not get it from Gmail. The draft is unchanged. Please try again when the Mac is online.");
+                    self.tell("This draft cannot be opened now", "Mailwoot could not fetch it from your mail service. The draft is unchanged. Please try again when the Mac is online.");
                     self.forget();
                 }
-                Start::Forward(_) => self.tell("The files of this mail are missing", "Mailwoot could not get them from Gmail. What you see is sent without them."),
+                Start::Forward(_) => self.tell("The files of this mail are missing", "Mailwoot could not fetch them from your mail service. What you see is sent without them."),
                 _ => {}
             }
             return self.ready();
@@ -878,7 +878,7 @@ impl Sheet {
                 sheet.waiting.set(sheet.waiting.get() - 1);
                 match bytes {
                     Some(bytes) => sheet.add(File { name, kind, id, bytes }, false),
-                    None => sheet.tell("A file is missing", &format!("\"{name}\" could not be fetched from Gmail. The mail is sent without it unless you attach it again.")),
+                    None => sheet.tell("A file is missing", &format!("\"{name}\" could not be fetched from your mail service. The mail is sent without it unless you attach it again.")),
                 }
                 sheet.ready();
             })))));
@@ -1300,7 +1300,7 @@ impl Sheet {
     fn add(&self, file: File, touched: bool) {
         let all: usize = self.files.borrow().iter().map(|file| file.bytes.len()).sum();
         if touched && all + file.bytes.len() > MOST {
-            return self.tell("This is too large for a mail", &format!("With \"{}\" the files would be {} together. Gmail takes up to 25 MB.", file.name, compose::size(all + file.bytes.len())));
+            return self.tell("This is too large for a mail", &format!("With \"{}\" the files would be {} together. Mail services take up to 25 MB.", file.name, compose::size(all + file.bytes.len())));
         }
         self.files.borrow_mut().push(file);
         if touched {

@@ -32,6 +32,9 @@ fn main() {
         }),
         tell: Box::new(|_| {}),
         keep: Box::new(|_| true),
+        trust: |_, _| false,
+        microsoft: None,
+        dir: dir.clone(),
     };
     let (back, events) = channel();
     let keys: Keys = (0..21).map(|n| (format!("user{n}@mail.example"), "key".into())).collect();

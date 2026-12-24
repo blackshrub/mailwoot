@@ -6,7 +6,7 @@ use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSAccessibility, NSButton, NSControl, NSControlSize, NSControlStateValueOff, NSControlStateValueOn, NSControlTextEditingDelegate, NSEvent, NSFont, NSMenuItem, NSPopUpButton, NSSwitch, NSTextField, NSTextFieldDelegate, NSView,
+    NSAccessibility, NSButton, NSControl, NSControlSize, NSControlStateValueOff, NSControlStateValueOn, NSControlTextEditingDelegate, NSEvent, NSFont, NSMenuItem, NSPopUpButton, NSSecureTextField, NSSwitch, NSTextField, NSTextFieldDelegate, NSView,
 };
 use objc2_core_foundation::CGRect;
 use objc2_foundation::{NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString};
@@ -426,6 +426,21 @@ impl<'a> Form<'a> {
     pub fn field(&mut self, words: &str, value: &str, hint: &str, till: f64, then: impl Fn(String) + 'static) -> Retained<NSTextField> {
         let x = if words.is_empty() { self.x } else { self.before(words) };
         let field = NSTextField::initWithFrame(NSTextField::alloc(self.mtm()), rect(x, self.y, till - x, 24.0));
+        self.type_in(&field, words, value, hint, then);
+        self.y += STEP;
+        field
+    }
+
+    /// The same for a password, which nobody beside the person can read.
+    pub fn secret(&mut self, words: &str, value: &str, hint: &str, till: f64, then: impl Fn(String) + 'static) -> Retained<NSTextField> {
+        let x = self.before(words);
+        let field = Retained::into_super(NSSecureTextField::initWithFrame(NSSecureTextField::alloc(self.mtm()), rect(x, self.y, till - x, 24.0)));
+        self.type_in(&field, words, value, hint, then);
+        self.y += STEP;
+        field
+    }
+
+    fn type_in(&self, field: &NSTextField, words: &str, value: &str, hint: &str, then: impl Fn(String) + 'static) {
         field.setFont(Some(&NSFont::systemFontOfSize(13.0)));
         field.setStringValue(&NSString::from_str(value));
         field.setPlaceholderString(Some(&NSString::from_str(hint)));
@@ -438,9 +453,7 @@ impl<'a> Form<'a> {
         // SAFETY: see above.
         unsafe { field.setDelegate(Some(ProtocolObject::from_ref(&*ear))) };
         self.page.ivars().ears.borrow_mut().push(ear);
-        self.add(&field);
-        self.y += STEP;
-        field
+        self.add(field);
     }
 
     pub fn done(&mut self) {

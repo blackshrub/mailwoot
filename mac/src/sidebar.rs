@@ -234,7 +234,7 @@ pub fn rename_label(account: u16, number: u32) {
 
 pub fn delete_label(account: u16, number: u32) {
     let Some((gmail, name)) = label(account, number) else { return };
-    let text = "The label comes off all its mails, at Gmail and on this Mac. The mails themselves stay. This cannot be taken back.";
+    let text = "The label comes off all its mails, on this Mac and everywhere else. The mails themselves stay. This cannot be taken back.";
     crate::ask(&format!("Delete the label \"{name}\"?"), text, &["Delete".into()], move |_| {
         crate::with_window(|w| if w.place().folder == Folder::Label(number) { w.places.choose(Place { account: Some(account), folder: Folder::Inbox }) });
         crate::with_mails(|mails| mails.tell(Event::Label(account, Some(gmail.clone()), None)));
@@ -368,7 +368,7 @@ impl Places {
         crate::with_mails(|mails| if let [own] = &**mails.accounts.borrow() { only = Some(own.id) });
         let account = place.account.or(only);
         // Gmail lets no app delete mail for good, so that is done on its own page.
-        if matches!(place.folder, Folder::Trash | Folder::Spam) && account.is_some() {
+        if matches!(place.folder, Folder::Trash | Folder::Spam) && account.is_some() && crate::is_gmail(account) {
             names.push(("Empty in Gmail\u{2026}", sel!(openAtGmail:)));
         }
         match item {

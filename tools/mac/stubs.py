@@ -20,7 +20,7 @@ SYMBOLS = {
         _NSFontWeightSemibold _NSForegroundColorAttributeName _NSLinkAttributeName _NSParagraphStyleAttributeName _NSPasteboardTypeFileURL
         _NSPasteboardTypePNG _NSPasteboardTypeString _NSPasteboardTypeTIFF _NSPrintJobSavingURL _NSPrintSaveJob
         _NSSplitViewDidResizeSubviewsNotification _NSStrikethroughStyleAttributeName _NSSystemColorsDidChangeNotification
-        _NSToolbarFlexibleSpaceItemIdentifier _NSToolbarSidebarTrackingSeparatorItemIdentifier _NSToolbarSpaceItemIdentifier
+        _NSTextContentTypePassword _NSTextContentTypeUsername _NSToolbarFlexibleSpaceItemIdentifier _NSToolbarSidebarTrackingSeparatorItemIdentifier _NSToolbarSpaceItemIdentifier
         _NSToolbarToggleSidebarItemIdentifier _NSUnderlineStyleAttributeName _NSViewBoundsDidChangeNotification
         _NSViewFrameDidChangeNotification _NSWindowDidBecomeKeyNotification _NSWindowDidBecomeMainNotification
         _NSWindowDidChangeOcclusionStateNotification _NSWindowDidDeminiaturizeNotification _NSWindowDidMiniaturizeNotification
@@ -59,9 +59,9 @@ SYMBOLS = {
     'Network': '''
         _nw_path_get_status _nw_path_monitor_create _nw_path_monitor_set_queue _nw_path_monitor_set_update_handler _nw_path_monitor_start''',
     'Security': '''
-        _SecCodeCheckValidity _SecCodeCopyDesignatedRequirement _SecCodeCopySelf _SecItemAdd _SecItemCopyMatching _SecItemUpdate
-        _SecKeyCreateWithData _SecKeyVerifySignature _SecRequirementCreateWithString _SecStaticCodeCheckValidity
-        _SecStaticCodeCreateWithPath _kSecAttrKeyClass _kSecAttrKeyClassPublic _kSecAttrKeyType _kSecAttrKeyTypeECSECPrimeRandom
+        _SecCertificateCreateWithData _SecCodeCheckValidity _SecCodeCopyDesignatedRequirement _SecCodeCopySelf _SecItemAdd _SecItemCopyMatching _SecItemUpdate
+        _SecKeyCreateWithData _SecKeyVerifySignature _SecPolicyCreateSSL _SecRequirementCreateWithString _SecStaticCodeCheckValidity
+        _SecStaticCodeCreateWithPath _SecTrustCreateWithCertificates _SecTrustEvaluateWithError _kSecAttrKeyClass _kSecAttrKeyClassPublic _kSecAttrKeyType _kSecAttrKeyTypeECSECPrimeRandom
         _kSecAttrService _kSecClass _kSecClassGenericPassword _kSecKeyAlgorithmECDSASignatureMessageX962SHA256 _kSecReturnData
         _kSecValueData''',
     'libSystem': '''

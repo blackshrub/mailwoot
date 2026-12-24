@@ -386,6 +386,7 @@ mod tests {
                     Tell::SignIn(address) => rest.push(format!("sign in {address}")),
                     Tell::Trouble(text) | Tell::Disk(text) => rest.push(text),
                     Tell::NotSignedIn(why) => rest.push(format!("not signed in: {why}")),
+                    Tell::NotJoined(address, why) => rest.push(format!("not joined {address}: {why:?}")),
                     Tell::SignedIn(_) | Tell::Doing(_) | Tell::Face(..) => {}
                 }
             }
@@ -406,6 +407,9 @@ mod tests {
             send: Box::new({ let sent = sent.clone(); move |request, done| sent.borrow_mut().push((request, done)) }),
             tell: Box::new({ let told = told.clone(); move |tell| told.borrow_mut().push(tell) }),
             keep: Box::new(|_| true),
+            trust: |_, _| false,
+            microsoft: None,
+            dir: dir.clone(),
         };
         let words = Arc::new(Words::open(&dir.join("words")).unwrap());
         let keys: Keys = (0..count).map(|n| (format!("user{n}@mail.example"), format!("key-{n}"))).collect();
@@ -629,6 +633,9 @@ mod tests {
             send: Box::new({ let sent = sent.clone(); move |request, done| sent.borrow_mut().push((request, done)) }),
             tell: Box::new({ let told = told.clone(); move |tell| told.borrow_mut().push(tell) }),
             keep: Box::new({ let kept = kept.clone(); move |keys| { *kept.borrow_mut() = keys.clone(); true } }),
+            trust: |_, _| false,
+            microsoft: None,
+            dir: dir.clone(),
         };
         let words = Arc::new(Words::open(&dir.join("words")).unwrap());
         // Twenty accounts are known from before, one signs in now.

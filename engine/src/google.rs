@@ -53,17 +53,24 @@ pub struct Token {
     pub refresh_token: String,
     #[serde(default)]
     scope: String,
+    /// Says whose it is. Google is asked for that in another way.
+    #[serde(default)]
+    pub id_token: String,
 }
 
 impl Token {
     /// The person can leave out a permission on Google's page.
     pub fn is_enough(&self) -> bool {
-        self.scope.split(' ').any(|scope| scope == MAIL || scope == ALL) && !self.refresh_token.is_empty()
+        (self.allows(MAIL) || self.allows(ALL)) && !self.refresh_token.is_empty()
+    }
+
+    pub fn allows(&self, what: &str) -> bool {
+        self.scope.split(' ').any(|scope| scope == what)
     }
 
     /// Accounts that were added before Mailwoot asked for the photo do not have this.
     pub fn has_face(&self) -> bool {
-        self.scope.split(' ').any(|scope| scope == FACE)
+        self.allows(FACE)
     }
 }
 
@@ -75,12 +82,28 @@ pub struct Code {
     door: String,
 }
 
+impl Code {
+    pub fn code(&self) -> &str {
+        &self.code
+    }
+
+    pub fn verifier(&self) -> &str {
+        &self.verifier
+    }
+
+    pub fn door(&self) -> &str {
+        &self.door
+    }
+}
+
 /// The address on this computer where the browser brings the code.
 pub struct Door {
     listener: TcpListener,
     state: String,
     verifier: String,
     door: String,
+    /// Whose page it is.
+    who: &'static str,
     /// The page to show to the person.
     pub page: String,
 }
@@ -92,18 +115,10 @@ impl Google {
 
     /// `random` must be new each time. `sha256` comes from the system. With an address Google does not ask which account it is about.
     pub fn door(&self, address: Option<&str>, random: &[u8; 48], sha256: impl Fn(&[u8]) -> [u8; 32]) -> io::Result<Door> {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
-        let door = format!("http://127.0.0.1:{}", listener.local_addr()?.port());
-        let (state, verifier) = (BASE64_URL_SAFE_NO_PAD.encode(&random[..16]), BASE64_URL_SAFE_NO_PAD.encode(&random[16..]));
-        let challenge = BASE64_URL_SAFE_NO_PAD.encode(sha256(verifier.as_bytes()));
-        let mut asked = form(&[
-            ("client_id", &self.client_id), ("redirect_uri", &door), ("response_type", "code"), ("scope", &format!("{MAIL} {FACE}")), ("state", &state), ("code_challenge", &challenge),
-            ("code_challenge_method", "S256"), ("access_type", "offline"), ("prompt", if address.is_some() { "consent" } else { "select_account consent" }),
-        ]);
-        if let Some(address) = address {
-            asked = format!("{asked}&{}", form(&[("login_hint", address)]));
-        }
-        Ok(Door { listener, state, verifier, page: format!("{}?{asked}", self.auth_uri), door })
+        let scope = format!("{MAIL} {FACE}");
+        let mut asked = vec![("client_id", &*self.client_id), ("response_type", "code"), ("scope", &*scope), ("access_type", "offline"), ("prompt", if address.is_some() { "consent" } else { "select_account consent" })];
+        asked.extend(address.map(|address| ("login_hint", address)));
+        Door::open("Google", "127.0.0.1", &self.auth_uri, &asked, random, sha256)
     }
 
     pub fn exchange(&self, code: &Code) -> Request {
@@ -128,6 +143,16 @@ impl Google {
 }
 
 impl Door {
+    /// `here` is how `who` calls this computer.
+    pub(crate) fn open(who: &'static str, here: &str, page: &str, asked: &[(&str, &str)], random: &[u8; 48], sha256: impl Fn(&[u8]) -> [u8; 32]) -> io::Result<Self> {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let door = format!("http://{here}:{}", listener.local_addr()?.port());
+        let (state, verifier) = (BASE64_URL_SAFE_NO_PAD.encode(&random[..16]), BASE64_URL_SAFE_NO_PAD.encode(&random[16..]));
+        let challenge = BASE64_URL_SAFE_NO_PAD.encode(sha256(verifier.as_bytes()));
+        let asked = form(&[asked, &[("redirect_uri", &door), ("state", &state), ("code_challenge", &challenge), ("code_challenge_method", "S256")]].concat());
+        Ok(Self { listener, state, verifier, who, page: format!("{page}?{asked}"), door })
+    }
+
     /// Waits for the browser. `None` when the person said no.
     pub fn wait(self) -> io::Result<Option<Code>> {
         loop {
@@ -148,7 +173,7 @@ impl Door {
             let code = of("code");
             let text = match (ours, &code) {
                 (false, _) => String::new(),
-                (_, Some(_)) => page("You can close this tab", "Mailwoot has the answer from Google and goes on in its own window."),
+                (_, Some(_)) => page("You can close this tab", &format!("Mailwoot has the answer from {} and goes on in its own window.", self.who)),
                 (_, None) => page("The account was not added", "Nothing was changed. To try again, go back to Mailwoot and add the account once more."),
             };
             let _ = write!(
@@ -222,9 +247,9 @@ mod tests {
         let google = serde_json::from_str::<File>(file).unwrap().installed;
         assert_eq!(google.api_uri, "https://gmail.googleapis.com");
         let door = google.door(None, &[7; 48], |_| [0; 32]).unwrap();
-        assert!(google.door(Some("me+a@x.id"), &[7; 48], |_| [0; 32]).unwrap().page.ends_with("&prompt=consent&login_hint=me%2Ba%40x.id"));
+        assert!(google.door(Some("me+a@x.id"), &[7; 48], |_| [0; 32]).unwrap().page.contains("&prompt=consent&login_hint=me%2Ba%40x.id&"));
         assert!(door.page.contains("&scope=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fgmail.modify%20https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fuserinfo.profile&"), "{}", door.page);
-        assert!(door.page.starts_with("https://login.example/a?client_id=ours.apps&redirect_uri=http%3A%2F%2F127.0.0.1%3A"), "{}", door.page);
+        assert!(door.page.starts_with("https://login.example/a?client_id=ours.apps&") && door.page.contains("&redirect_uri=http%3A%2F%2F127.0.0.1%3A"), "{}", door.page);
         let (address, state) = (door.door.strip_prefix("http://").unwrap().to_string(), door.state.clone());
         let knock = move |path: String| {
             let mut browser = TcpStream::connect(&address).unwrap();

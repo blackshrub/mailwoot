@@ -60,6 +60,7 @@ use std::time::Duration;
 
 use block2::{Block, RcBlock};
 use dispatch2::{DispatchQueue, DispatchTime, MainThreadBound};
+use engine::imap::find::MICROSOFT;
 use engine::changes::Action;
 use engine::place::Folder;
 use engine::worker::{Doing, Event};
@@ -120,7 +121,7 @@ impl Window {
             return self.header.tell(&if doing.offline {
                 "Offline, so only mail on this Mac is searched".into()
             } else if doing.searching || self.asking.get() {
-                "Searching Gmail\u{2026}".into()
+                "Searching older mail\u{2026}".into()
             } else {
                 match self.list.len() {
                     1 => "1 result".into(),
@@ -156,9 +157,9 @@ impl Window {
         if !typed.is_empty() {
             let short: String = typed.chars().take(40).collect();
             return if doing.offline {
-                nothing(|i| &i.search, &format!("No Results for \u{201c}{short}\u{201d}"), "This Mac is offline. Older mail that is only at Gmail is searched when it is online again.")
+                nothing(|i| &i.search, &format!("No Results for \u{201c}{short}\u{201d}"), "This Mac is offline. Older mail that is not on this Mac is searched when it is online again.")
             } else if doing.searching || self.asking.get() {
-                nothing(|i| &i.search, "Searching Gmail\u{2026}", "Nothing on this Mac fits. Older mail at Gmail is being searched now.")
+                nothing(|i| &i.search, "Searching Older Mail\u{2026}", "Nothing on this Mac fits. The older mail of your account is being searched now.")
             } else {
                 nothing(|i| &i.search, &format!("No Results for \u{201c}{short}\u{201d}"), "Check the spelling, or try a name, an address or a word from the subject.")
             };
@@ -169,9 +170,10 @@ impl Window {
             } else if place.folder == Folder::Inbox {
                 Some(Coming)
             } else {
-                nothing(|i| &i.email, "Nothing Here Yet", "Mailwoot is still getting your mail from Gmail.")
+                nothing(|i| &i.email, "Nothing Here Yet", "Mailwoot is still getting your mail.")
             };
         }
+        let gmail = is_gmail(place.account);
         match place.folder {
             Folder::Inbox => nothing(|i| &i.inbox, "Your Inbox Is Empty", "New mail shows up here by itself."),
             Folder::Today => nothing(|i| &i.today, "No Mail Today", "Mail that comes in today shows up here."),
@@ -180,8 +182,8 @@ impl Window {
             Folder::Pinned => nothing(|i| &i.pin, "No Pinned Mail", "A pinned mail stays at the top of its Inbox and is listed here."),
             Folder::Snoozed => nothing(|i| &i.snoozed, "No Snoozed Mail", "A snoozed mail waits here and returns to the Inbox at the time you choose."),
             Folder::Drafts => nothing(|i| &i.drafts, "No Drafts", "A mail that you start and do not send is kept here."),
-            Folder::Spam => nothing(|i| &i.spam, "No Spam", "Gmail deletes mail in Spam after 30 days."),
-            Folder::Trash => nothing(|i| &i.trash, "Trash Is Empty", "Gmail deletes mail in Trash after 30 days."),
+            Folder::Spam => nothing(|i| &i.spam, "No Spam", if gmail { "Gmail deletes mail in Spam after 30 days." } else { "Your mail service deletes mail in Spam after some time." }),
+            Folder::Trash => nothing(|i| &i.trash, "Trash Is Empty", if gmail { "Gmail deletes mail in Trash after 30 days." } else { "Your mail service deletes mail in Trash after some time." }),
             Folder::Sent => nothing(|i| &i.sent, "No Sent Mail", "Mail that you send is listed here."),
             Folder::Subscriptions => nothing(|i| &i.lists, "No Subscriptions", "Mail that you can unsubscribe from is listed here. It stays in your Inbox as well."),
             Folder::Label(_) => nothing(|i| &i.email, "No Mail with This Label", "Drag a mail onto the label, or choose Labels in its menu."),
@@ -401,23 +403,49 @@ pub fn has_accounts() -> bool {
     any
 }
 
-/// Lets the person add an account. Without one the first window does it, because it also says what this is.
+/// Lets the person add an account.
 pub fn add_account() {
-    if has_accounts() { sign_in(None) } else { welcome::open() }
+    welcome::open();
 }
 
-/// Opens Google's page, for one account more or for one that has to sign in again.
-fn sign_in(address: Option<&str>) {
+/// How the service of this address is called.
+pub fn service(address: &str) -> String {
+    let mut name = String::new();
+    with_mails(|mails| name = mails.service(address));
+    name
+}
+
+/// Whether this account is at Gmail, or all of them.
+pub fn is_gmail(account: Option<u16>) -> bool {
+    let mut all = true;
+    with_mails(|mails| all = mails.accounts.borrow().iter().filter(|own| account.is_none_or(|account| own.id == account)).all(|own| own.service.is_empty()));
+    all
+}
+
+/// Lets the person sign in again to an account that is here: on the page of Google or Microsoft, or with a password.
+pub fn sign_in_to(address: &str) {
     let mut answer = Ok(());
-    with_mails(|mails| answer = mails.sign_in(address));
+    match &*service(address) {
+        "Gmail" => with_mails(|mails| answer = mails.sign_in(Some(address))),
+        MICROSOFT => with_mails(|mails| answer = mails.sign_in_microsoft(Some(address))),
+        service => {
+            ASKED.set(false);
+            welcome::again(address, service);
+        }
+    }
     if let Err(trouble) = answer {
         ASKED.set(false);
         say("Could not sign in", &trouble, None);
     }
 }
 
-pub fn sign_in_to(address: &str) {
-    sign_in(Some(address));
+/// Why no new mail comes for an account that has to sign in again.
+pub fn ending(address: &str) -> String {
+    match &*service(address) {
+        "Gmail" => "Google has ended the connection".into(),
+        MICROSOFT => "Microsoft has ended the connection".into(),
+        service => format!("{service} no longer takes the password"),
+    }
 }
 
 pub fn is_lost(address: &str) -> bool {
@@ -437,9 +465,9 @@ fn ask_to_sign_in() {
         1 => " One more account needs this too.".into(),
         n => format!(" {n} more accounts need this too."),
     };
-    let text = format!("Google has ended the connection, so no new mail comes for this account. The mail on this Mac stays.{more}");
+    let text = format!("{}, so no new mail comes for this account. The mail on this Mac stays.{more}", ending(&address));
     // Whoever chooses Cancel finds the same button in the settings of the account.
-    ask(&format!("Sign in to {address} again"), &text, &["Sign In".into()], move |_| sign_in(Some(&address)));
+    ask(&format!("Sign in to {address} again"), &text, &["Sign In".into()], move |_| sign_in_to(&address));
 }
 
 /// This address has a key again, or for the first time.
@@ -448,6 +476,9 @@ fn signed_in(address: &str) {
     ASKED.set(false);
     let mut there = false;
     with_window(|w| there = w.window.isVisible());
+    if !welcome::is_first() {
+        welcome::done();
+    }
     // The person comes from the browser.
     if there {
         bring();
@@ -575,7 +606,7 @@ fn take_answer(wait: Duration) -> bool {
             // The first account is here: signed in a moment ago, or known from before when its mail has to be fetched again.
             let mut made = false;
             with_window(|_| made = true);
-            if !none && (welcome::is_open() || !made && !quiet::on()) {
+            if !none && (welcome::is_first() || !made && !quiet::on()) {
                 // Until the engine has counted, nothing is here and all of it is on its way.
                 DOING.set(Doing { listing: true, ..DOING.get() });
                 bring();
@@ -626,6 +657,15 @@ fn take_answer(wait: Duration) -> bool {
         }
         Some(Answer::Face(address, at)) => faces::own(&address, at),
         Some(Answer::SignedIn(address)) => signed_in(&address),
+        Some(Answer::NotJoined(address, why)) => {
+            ASKED.set(false);
+            if welcome::is_open() {
+                welcome::refused(&address, &why);
+            } else {
+                let (title, text) = why.words(&address);
+                say(&title, &text, None);
+            }
+        }
         Some(Answer::NotSignedIn(why)) => {
             ASKED.set(false);
             if welcome::is_open() {
@@ -870,9 +910,7 @@ define_class!(
         #[unsafe(method(addAccount:))]
         fn add_account(&self, _sender: Option<&NSObject>) {
             bring();
-            if has_accounts() {
-                add_account();
-            }
+            add_account();
         }
 
         #[unsafe(method(deed:))]
@@ -949,7 +987,13 @@ define_class!(
 
         #[unsafe(method(openPage:))]
         fn open_page(&self, item: &NSMenuItem) {
-            if let Some((_, url)) = PAGES.get(item.tag() as usize) && let Some(url) = objc2_foundation::NSURL::URLWithString(&NSString::from_str(url)) {
+            let Some((_, page)) = PAGES.get(item.tag() as usize) else { return };
+            let url = if page.contains(':') {
+                objc2_foundation::NSURL::URLWithString(&NSString::from_str(page))
+            } else {
+                std::env::current_exe().ok().and_then(|own| Some(own.parent()?.parent()?.join("Resources").join(page))).map(|file| objc2_foundation::NSURL::fileURLWithPath(&NSString::from_str(&file.to_string_lossy())))
+            };
+            if let Some(url) = url {
                 objc2_app_kit::NSWorkspace::sharedWorkspace().openURL(&url);
             }
         }
@@ -1376,11 +1420,12 @@ fn build(mtm: MainThreadMarker) -> Window {
     Window { window, header, places, list, reader, place: Cell::new(START), wanted: RefCell::default(), back: RefCell::default(), before: Cell::new(None), searches: Cell::new(0), acting: Cell::new(false), asking: Cell::new(false), known: Cell::new(false) }
 }
 
-/// Pages of this project.
-const PAGES: [(&str, &str); 3] = [
+/// Pages of this project, and one file inside the app.
+const PAGES: [(&str, &str); 4] = [
     ("Mailwoot Help", "https://github.com/blackshrub/mailwoot#readme"),
     ("Report a Problem\u{2026}", concat!("https://github.com/blackshrub/mailwoot/issues/new?body=Mailwoot%20", env!("CARGO_PKG_VERSION"), "%0A%0AWhat%20happened%3A%0A%0AWhat%20I%20expected%3A%0A")),
     ("View License", "https://github.com/blackshrub/mailwoot/blob/main/LICENSE"),
+    ("Licenses of Its Libraries", "Licences.txt"),
 ];
 
 /// The menu bar after a change of the accounts or the keys. macOS puts entries of its own into it, and would do so once more in a new one.
@@ -1453,7 +1498,7 @@ pub fn menu() {
     let bar = NSMenu::new(mtm);
     let menus = [
         ("Mailwoot", vec![
-            Do("About Mailwoot", sel!(orderFrontStandardAboutPanel:), "", none), Page(2), Grey(format!("Version {}", env!("CARGO_PKG_VERSION"))), Line,
+            Do("About Mailwoot", sel!(orderFrontStandardAboutPanel:), "", none), Page(2), Page(3), Grey(format!("Version {}", env!("CARGO_PKG_VERSION"))), Line,
             Do("Check for Updates\u{2026}", sel!(newVersion:), "", none), Line, Do("Settings\u{2026}", sel!(showSettings:), ",", cmd), Do("Add Account\u{2026}", sel!(addAccount:), "", none), Line, Services, Line,
             Do("Hide Mailwoot", sel!(hide:), "h", cmd), Do("Hide Others", sel!(hideOtherApplications:), "h", more(Held::Option)), Do("Show All", sel!(unhideAllApplications:), "", none), Line,
             Do("Quit Mailwoot", sel!(terminate:), "q", cmd),

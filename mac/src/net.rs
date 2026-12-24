@@ -1,7 +1,7 @@
 //! What the engine needs from macOS: requests through the system's own network code, which speaks HTTP/2 and HTTP/3 over one shared
 //! connection, a word when the network comes and goes, and the Keychain.
-use std::ffi::c_int;
-use std::ptr::null_mut;
+use std::ffi::{c_int, c_void};
+use std::ptr::{null, null_mut};
 use std::sync::{Mutex, PoisonError};
 
 use block2::{Block, RcBlock};
@@ -11,7 +11,7 @@ use engine::worker::{Done, Keys, Request};
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2_foundation::{
-    NSData, NSDictionary, NSError, NSHTTPURLResponse, NSMutableURLRequest, NSNumber, NSString, NSURL, NSURLResponse, NSURLSession, NSURLSessionConfiguration, NSURLSessionTask,
+    NSArray, NSData, NSDictionary, NSError, NSHTTPURLResponse, NSMutableURLRequest, NSNumber, NSString, NSURL, NSURLResponse, NSURLSession, NSURLSessionConfiguration, NSURLSessionTask,
 };
 
 #[link(name = "Network", kind = "framework")]
@@ -33,6 +33,23 @@ unsafe extern "C" {
     fn SecItemCopyMatching(query: &NSDictionary<NSString, AnyObject>, result: *mut *mut NSData) -> i32;
     fn SecItemAdd(item: &NSDictionary<NSString, AnyObject>, result: *mut *mut AnyObject) -> i32;
     fn SecItemUpdate(query: &NSDictionary<NSString, AnyObject>, change: &NSDictionary<NSString, AnyObject>) -> i32;
+    fn SecCertificateCreateWithData(allocator: *const c_void, data: &NSData) -> *mut AnyObject;
+    fn SecPolicyCreateSSL(server: u8, host: &NSString) -> *mut AnyObject;
+    fn SecTrustCreateWithCertificates(certificates: &NSArray<AnyObject>, policy: &AnyObject, trust: *mut *mut AnyObject) -> i32;
+    fn SecTrustEvaluateWithError(trust: &AnyObject, error: *mut *mut NSError) -> bool;
+}
+
+/// Whether macOS takes these certificates for this host, as Safari does. What the person or their company allowed on this Mac counts as well.
+pub fn trusts(certificates: &[&[u8]], host: &str) -> bool {
+    // SAFETY: everything that is created here belongs to us, and the system reads what the names say.
+    unsafe {
+        let all: Vec<_> = certificates.iter().filter_map(|one| Retained::from_raw(SecCertificateCreateWithData(null(), &NSData::with_bytes(one)))).collect();
+        let Some(policy) = Retained::from_raw(SecPolicyCreateSSL(1, &NSString::from_str(host))) else { return false };
+        let mut trust = null_mut();
+        let code = SecTrustCreateWithCertificates(&NSArray::from_retained_slice(&all), &policy, &mut trust);
+        let trust = Retained::from_raw(trust);
+        all.len() == certificates.len() && code == 0 && trust.is_some_and(|trust| SecTrustEvaluateWithError(&trust, null_mut()))
+    }
 }
 
 unsafe extern "C" {
@@ -154,11 +171,12 @@ pub fn keys() -> Option<Keys> {
     }
 }
 
-/// Adds these to the ones that are kept already. Says no when macOS did not take them.
+/// Adds these to the ones that are kept already, and takes those out that are empty. Says no when macOS did not take them.
 pub fn keep(more: &Keys) -> bool {
     // Never over keys that could not be read: every one of them would mean signing in again.
     let Some(mut keys) = keys() else { return false };
     keys.extend(more.clone());
+    keys.retain(|_, key| !key.is_empty());
     let (names, values) = entry();
     // SAFETY: both hold what their names say.
     unsafe {

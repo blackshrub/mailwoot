@@ -148,6 +148,10 @@ pub(crate) const TEXT: i64 = 1 << 60;
 pub(crate) const LAST: i64 = 1 << 61;
 /// After all mails are listed, the old ones that have files are. This stands before the page where that goes on.
 const FILED: &str = "files:";
+/// Everything has to be compared with Gmail.
+const COMPARE: &str = "compare";
+/// The same, and the old mails that have files are not all known yet. They are listed again after it.
+const COMPARE_FILES: &str = "compare files";
 /// What is asked of a mail whose text stays at Gmail.
 const HEAD: &str = "format=metadata&metadataHeaders=From&metadataHeaders=To&metadataHeaders=Cc&metadataHeaders=Bcc&metadataHeaders=Subject\
     &metadataHeaders=List-Unsubscribe&metadataHeaders=List-Unsubscribe-Post&metadataHeaders=List-Id&metadataHeaders=Authentication-Results";
@@ -394,10 +398,10 @@ impl Sync {
             return Ok(Some(self.call(Job::Look(mail), 20.0, Method::Get, format!("messages/{gmail:x}?format=minimal"), None)));
         }
         if listing.is_none() && now >= checked {
-            store.step(|step| step.execute("UPDATE accounts SET listing = 'compare' WHERE id = ?", [self.account]).map(|_| ()))?;
-            listing = Some("compare".into());
+            store.step(|step| step.execute("UPDATE accounts SET listing = ? WHERE id = ?", params![COMPARE, self.account]).map(|_| ()))?;
+            listing = Some(COMPARE.into());
         }
-        let is_listed = listing.as_ref().is_none_or(|listing| listing == "compare");
+        let is_listed = listing.as_ref().is_none_or(|listing| listing.starts_with(COMPARE));
         if let Some(listing) = listing
             && !self.open.values().any(|job| matches!(job, Job::List | Job::Compare))
             && let Some(call) = self.next_listing(store, &listing, history.cast_unsigned(), now)?
@@ -587,7 +591,7 @@ impl Sync {
         if listing == FRONT {
             return Ok(Some(self.call(Job::List, 5.0, Method::Get, format!("messages?maxResults={AHEAD}&labelIds=INBOX"), None)));
         }
-        if listing != "compare" {
+        if !listing.starts_with(COMPARE) {
             let page = if listing.is_empty() { String::new() } else { format!("&pageToken={listing}") };
             return Ok(Some(self.call(Job::List, 5.0, Method::Get, format!("{LIST}{page}"), None)));
         }
@@ -816,7 +820,8 @@ impl Sync {
             // Gmail keeps them for about a week.
             Reply::Answer(404, _) => {
                 self.pass = Pass::default();
-                return store.step(|step| step.execute("UPDATE accounts SET history = 0, listing = 'compare' WHERE id = ?", [self.account]).map(|_| ()));
+                let anew = "UPDATE accounts SET history = 0, listing = iif(ifnull(listing, ?1) = ?1, ?1, ?2) WHERE id = ?3";
+                return store.step(|step| step.execute(anew, params![COMPARE, COMPARE_FILES, self.account]).map(|_| ()));
             }
             _ => None,
         };
@@ -910,6 +915,10 @@ impl Sync {
         let listing: Option<String> = store.0.prepare_cached("SELECT listing FROM accounts WHERE id = ?")?.query_row([self.account], |row| row.get(0))?;
         if let Some(listing) = listing.as_ref().filter(|listing| listing.starts_with(FILED)) {
             return self.filed(store, reply, listing != FILED, now);
+        }
+        // While this page was on its way, Gmail said that everything has to be compared.
+        if listing.as_ref().is_some_and(|listing| listing.starts_with(COMPARE)) {
+            return Ok(());
         }
         let is_front = listing.as_deref() == Some(FRONT);
         let (page, next) = match reply {
@@ -1009,7 +1018,8 @@ impl Sync {
                     news.changed.push(mail.mail);
                 }
             }
-            let mut next = None;
+            let listing: Option<String> = step.prepare_cached("SELECT listing FROM accounts WHERE id = ?")?.query_row([account], |row| row.get(0))?;
+            let mut next = (!self.direct && listing.as_deref() == Some(COMPARE_FILES)).then_some(FILED);
             for (n, gmail) in compare.all.iter().rev().filter(|(gmail, _)| !known.contains(gmail)).enumerate() {
                 fetch(step, account, *gmail.0, now * 1000 + n as i64, *gmail.1)?;
                 next = (!self.direct).then_some(FILED);

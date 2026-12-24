@@ -1,35 +1,96 @@
-//! The first window of a new person: one button that adds the first account, what to do while Google's page is open in the browser, and what
-//! helps when that came to nothing. The window with the mail takes its place as soon as there is an account.
-use std::cell::RefCell;
+//! The window that adds an account. For a new person it is the first window of the program, and the one with the mail takes its place as soon as
+//! there is an account. Google and Microsoft ask for the password on their own page in the browser. For every other address the person types it
+//! here, and the servers are found from the address. Only when nothing is found they are asked for.
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+use engine::imap::find::{self, Why};
+use engine::imap::{Guard, Host, Service};
+use engine::worker::Event;
 use objc2::rc::Retained;
 use objc2::{MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSApplication, NSBackingStoreType, NSButton, NSColor, NSControlSize, NSFont, NSImageView, NSProgressIndicator, NSProgressIndicatorStyle, NSTextAlignment, NSTextField,
-    NSWindow, NSWindowStyleMask, NSWindowTitleVisibility,
+    NSApplication, NSBackingStoreType, NSButton, NSColor, NSControlSize, NSFont, NSImageView, NSProgressIndicator, NSProgressIndicatorStyle, NSTextAlignment, NSTextContent, NSTextContentTypePassword,
+    NSTextContentTypeUsername, NSTextField, NSWindow, NSWindowStyleMask, NSWindowTitleVisibility, NSWorkspace,
 };
-use objc2_foundation::NSString;
+use objc2_foundation::{NSSize, NSString, NSURL};
 
 use crate::draw::rect;
-use crate::forms::{Form, Page};
+use crate::forms::{Form, Page, STEP};
 use crate::touch::fade;
 use crate::with_mails;
 
 const WIDE: f64 = 480.0;
-const HIGH: f64 = 420.0;
+const HIGH: f64 = 440.0;
+/// The edges of what the person fills in.
+const FROM: f64 = 60.0;
+const TILL: f64 = WIDE - FROM;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Who {
+    Google,
+    Microsoft,
+}
+
+impl Who {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Google => "Google",
+            Self::Microsoft => "Microsoft",
+        }
+    }
+}
 
 #[derive(Clone, PartialEq)]
 enum Step {
     Start,
     /// The person is in the browser.
-    Away,
-    Trouble(String),
+    Away(Who),
+    /// An address and its password, with what went wrong the last time.
+    Address(Option<(String, String)>),
+    Looking,
+    /// Nobody knows the servers of this address.
+    Servers(Option<(String, String)>),
+    /// What happened, what helps, and where it goes on. Without that the person starts over.
+    Trouble(String, String, Option<Who>),
+}
+
+/// What the person has typed so far. It stays when something goes wrong.
+struct Typed {
+    address: String,
+    word: String,
+    user: String,
+    incoming: Host,
+    outgoing: Host,
+    /// The person named the servers.
+    by_hand: bool,
+    /// This account is here already and only needs its password.
+    again: bool,
+}
+
+impl Typed {
+    fn new(address: &str) -> Self {
+        let host = |port| Host { name: String::new(), port, guard: Guard::Tls };
+        Self { address: address.into(), word: String::new(), user: String::new(), incoming: host(993), outgoing: host(465), by_hand: false, again: !address.is_empty() }
+    }
+
+    fn has_address(&self) -> bool {
+        self.address.trim().split_once('@').is_some_and(|(name, domain)| !name.is_empty() && domain.contains('.') && !domain.ends_with('.') && !domain.contains(['@', ' ']))
+    }
+
+    fn is_whole(&self) -> bool {
+        let is_host = |host: &Host| !host.name.trim().is_empty() && host.port != 0;
+        self.has_address() && !self.word.is_empty() && (!self.by_hand || is_host(&self.incoming) && is_host(&self.outgoing))
+    }
 }
 
 struct Welcome {
     window: Retained<NSWindow>,
     page: Retained<Page>,
+    /// There was no account yet when it opened.
+    first: bool,
+    who: Cell<Who>,
+    typed: RefCell<Typed>,
 }
 
 thread_local! {
@@ -46,6 +107,11 @@ pub fn is_open() -> bool {
     OPEN.with_borrow(Option::is_some)
 }
 
+/// Whether the window with the mail waits for this one.
+pub fn is_first() -> bool {
+    OPEN.with_borrow(|open| open.as_ref().is_some_and(|open| open.first))
+}
+
 /// Shows the window, in front of everything else.
 pub fn open() {
     let Some(mtm) = MainThreadMarker::new() else { return };
@@ -57,29 +123,66 @@ pub fn open() {
             window.setReleasedWhenClosed(false);
             window
         };
-        window.setTitle(&NSString::from_str("Welcome to Mailwoot"));
+        let first = !crate::has_accounts();
+        window.setTitle(&NSString::from_str(if first { "Welcome to Mailwoot" } else { "Add Account" }));
         window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
         window.setTitlebarAppearsTransparent(true);
         window.setMovableByWindowBackground(true);
+        window.setAutorecalculatesKeyViewLoop(true);
         let page = Page::new(mtm, WIDE);
         page.setWantsLayer(true);
         window.setContentView(Some(&page));
         window.center();
-        OPEN.set(Some(Rc::new(Welcome { window, page })));
+        OPEN.set(Some(Rc::new(Welcome { window, page, first, who: Cell::new(Who::Google), typed: RefCell::new(Typed::new("")) })));
         with(|welcome| welcome.show(&Step::Start));
     }
     with(|welcome| welcome.window.makeKeyAndOrderFront(None));
 }
 
+/// Asks for the password of an account that is here already.
+pub fn again(address: &str, service: &str) {
+    open();
+    with(|welcome| {
+        welcome.typed.replace(Typed::new(address));
+        welcome.show(&Step::Address(Some((format!("Sign In to {service} Again"), format!("{service} no longer takes the password that Mailwoot has. The mail on this Mac stays.")))));
+    });
+}
+
 pub fn closed(window: &NSWindow) {
     if OPEN.with_borrow(|open| open.as_ref().is_some_and(|open| &*open.window == window)) {
         OPEN.take();
+        with_mails(|mails| mails.tell(Event::Unjoin));
     }
 }
 
-/// Signing in came to nothing. Without a reason the person changed their mind.
+/// Signing in in the browser came to nothing. Without a reason the person changed their mind.
 pub fn ended(why: &str) {
-    with(|welcome| welcome.show(&if why.is_empty() { Step::Start } else { Step::Trouble(why.into()) }));
+    with(|welcome| welcome.show(&if why.is_empty() { Step::Start } else { Step::Trouble("The Account Was Not Added".into(), why.into(), Some(welcome.who.get())) }));
+}
+
+/// The servers of this address did not let the person in, or were not found.
+pub fn refused(address: &str, why: &Why) {
+    let (title, text) = why.words(address);
+    let mut known = false;
+    with_mails(|mails| known = mails.has_microsoft());
+    with(|welcome| {
+        let by_hand = welcome.typed.borrow().by_hand;
+        welcome.show(&match why {
+            Why::Google => Step::Trouble(title, text, Some(Who::Google)),
+            Why::Microsoft if known => Step::Trouble(title, text, Some(Who::Microsoft)),
+            Why::Microsoft => Step::Trouble(title, "Mailwoot cannot sign in to Microsoft yet. That comes with a later version.".into(), None),
+            Why::Here(_) => Step::Trouble(title, text, None),
+            Why::Unknown => {
+                welcome.change(|typed| typed.address = address.into());
+                welcome.guess();
+                Step::Servers(Some((title, text)))
+            }
+            // Whoever came from Microsoft's page typed no password here.
+            _ if welcome.typed.borrow().address.is_empty() => Step::Trouble(title, text, Some(Who::Microsoft)),
+            _ if by_hand => Step::Servers(Some((title, text))),
+            _ => Step::Address(Some((title, text))),
+        });
+    });
 }
 
 /// There is an account now.
@@ -89,80 +192,296 @@ pub fn done() {
     }
 }
 
-fn begin() {
+fn begin(who: Who) {
     let mut answer = Ok(());
-    with_mails(|mails| answer = mails.sign_in(None));
-    with(|welcome| welcome.show(&match answer {
-        Ok(()) => Step::Away,
-        Err(why) => Step::Trouble(why),
-    }));
+    with(|welcome| {
+        welcome.who.set(who);
+        // The address that turned out to be there need not be typed again.
+        let address = Some(welcome.typed.borrow().address.trim().to_string()).filter(|address| !address.is_empty());
+        with_mails(|mails| answer = match who {
+            Who::Google => mails.sign_in(address.as_deref()),
+            Who::Microsoft => mails.sign_in_microsoft(address.as_deref()),
+        });
+        welcome.show(&match answer {
+            Ok(()) => Step::Away(who),
+            Err(why) => Step::Trouble("The Account Was Not Added".into(), why, Some(who)),
+        });
+    });
+}
+
+fn join() {
+    with(|welcome| {
+        let typed = welcome.typed.borrow();
+        if !typed.is_whole() {
+            return;
+        }
+        let trimmed = |host: &Host| Host { name: host.name.trim().into(), ..host.clone() };
+        let service = typed.by_hand.then(|| Service { name: String::new(), user: typed.user.trim().into(), sender: String::new(), incoming: trimmed(&typed.incoming), outgoing: trimmed(&typed.outgoing), keeps: false });
+        let is_open = |host: &Host| host.guard == Guard::None && !host.is_here();
+        if service.as_ref().is_some_and(|service| is_open(&service.incoming) || is_open(&service.outgoing)) {
+            drop(typed);
+            return welcome.show(&Step::Servers(Some(("This Connection Is Not Safe".into(), "Without encryption everybody on the way can read your password. Choose SSL/TLS or STARTTLS. None works only for a server on this Mac.".into()))));
+        }
+        with_mails(|mails| mails.tell(Event::Join(typed.address.trim().into(), typed.word.clone(), service)));
+        drop(typed);
+        welcome.show(&Step::Looking);
+    });
+}
+
+/// Goes to another step without anything that went wrong.
+fn go(step: Step) {
+    with(|welcome| {
+        if step == Step::Start {
+            welcome.typed.replace(Typed::new(""));
+        }
+        welcome.typed.borrow_mut().by_hand = matches!(step, Step::Servers(_));
+        welcome.show(&step);
+    });
+}
+
+fn stop() {
+    with_mails(|mails| mails.tell(Event::Unjoin));
+    with(|welcome| {
+        let by_hand = welcome.typed.borrow().by_hand;
+        welcome.show(&if by_hand { Step::Servers(None) } else { Step::Address(None) });
+    });
+}
+
+/// Where somebody makes a password for mail apps at the service of this address. Empty when none is wanted there.
+fn page_of(address: &str) -> &'static str {
+    find::page(address.trim(), "")
+}
+
+fn browse(page: &str) {
+    if let Some(page) = NSURL::URLWithString(&NSString::from_str(page)) {
+        NSWorkspace::sharedWorkspace().openURL(&page);
+    }
 }
 
 impl Welcome {
+    /// What the servers are called most often.
+    fn guess(&self) {
+        let mut typed = self.typed.borrow_mut();
+        typed.by_hand = true;
+        let domain = typed.address.trim().rsplit_once('@').map_or_else(String::new, |(_, domain)| domain.to_lowercase());
+        if typed.incoming.name.is_empty() {
+            typed.incoming.name = format!("imap.{domain}");
+            typed.outgoing.name = format!("smtp.{domain}");
+        }
+    }
+
+    fn change(&self, change: impl FnOnce(&mut Typed)) {
+        change(&mut self.typed.borrow_mut());
+    }
+
     fn show(&self, step: &Step) {
         let (page, mtm) = (&self.page, self.page.mtm());
         page.clear();
-        let form = Form::new(page);
-        // Words of the system, so that VoiceOver, the dark theme and more contrast come with them.
-        let words = |text: &str, font: &NSFont, color: &NSColor, y: f64, wide: f64, high: f64| {
+        let mut form = Form::new(page);
+        // Words of the system, so that VoiceOver, the dark theme and more contrast come with them. Gives where they end.
+        let words = |text: &str, font: &NSFont, color: &NSColor, y: f64, wide: f64| {
             let label = NSTextField::wrappingLabelWithString(&NSString::from_str(text), mtm);
             label.setFont(Some(font));
             label.setTextColor(Some(color));
             label.setAlignment(NSTextAlignment::Center);
             label.setSelectable(false);
+            label.setMaximumNumberOfLines(8);
+            let high = label.sizeThatFits(NSSize::new(wide, 1000.0)).height.ceil();
             label.setFrame(rect((WIDE - wide) / 2.0, y, wide, high));
             page.addSubview(&label);
+            y + high
         };
-        let button = |name: &str, y: f64, main: bool, then: fn()| {
+        let button = |name: &str, area: (f64, f64, f64), main: bool, then: Box<dyn Fn()>| {
             // SAFETY: the target is set below, and none is needed before that.
             let button = unsafe { NSButton::buttonWithTitle_target_action(&NSString::from_str(name), None, None, mtm) };
             button.setControlSize(NSControlSize::Large);
             if main {
                 button.setKeyEquivalent(&NSString::from_str("\r"));
             }
-            let wide = if main { 240.0 } else { 180.0 };
-            button.setFrame(rect((WIDE - wide) / 2.0, y, wide, 36.0));
-            form.listen_to(&button, move |_| then());
+            button.setFrame(rect(area.0, area.1, area.2, 36.0));
+            Form::new(page).listen_to(&button, move |_| then());
             page.addSubview(&button);
+            button
         };
-        if let Some(icon) = NSApplication::sharedApplication(mtm).applicationIconImage() {
-            let picture = NSImageView::imageViewWithImage(&icon, mtm);
-            picture.setFrame(rect((WIDE - 112.0) / 2.0, 44.0, 112.0, 112.0));
-            page.addSubview(&picture);
-        }
-        // SAFETY: a constant that AppKit has had since macOS 10.11.
-        let title = NSFont::systemFontOfSize_weight(26.0, unsafe { objc2_app_kit::NSFontWeightBold });
-        let (text, small) = (NSFont::systemFontOfSize(15.0), NSFont::systemFontOfSize(12.0));
+        let middle = |wide: f64, y: f64| ((WIDE - wide) / 2.0, y, wide);
+        let icon = |side: f64, y: f64| {
+            if let Some(icon) = NSApplication::sharedApplication(mtm).applicationIconImage() {
+                let picture = NSImageView::imageViewWithImage(&icon, mtm);
+                picture.setFrame(rect((WIDE - side) / 2.0, y, side, side));
+                page.addSubview(&picture);
+            }
+        };
+        let wheel = |y: f64| {
+            let wheel = NSProgressIndicator::new(mtm);
+            wheel.setStyle(NSProgressIndicatorStyle::Spinning);
+            wheel.setControlSize(NSControlSize::Small);
+            wheel.setFrame(rect((WIDE - 16.0) / 2.0, y, 16.0, 16.0));
+            // SAFETY: the method takes any sender.
+            unsafe { wheel.startAnimation(None) };
+            page.addSubview(&wheel);
+        };
+        // SAFETY: constants that AppKit has had since macOS 10.11.
+        let (large, title) = unsafe { (NSFont::systemFontOfSize_weight(26.0, objc2_app_kit::NSFontWeightBold), NSFont::systemFontOfSize_weight(20.0, objc2_app_kit::NSFontWeightBold)) };
+        let (text, plain, small) = (NSFont::systemFontOfSize(15.0), NSFont::systemFontOfSize(13.0), NSFont::systemFontOfSize(12.0));
         let (ink, grey) = (NSColor::labelColor(), NSColor::secondaryLabelColor());
+        // The page with one thing to say.
         let head = |name: &str, about: &str| {
-            words(name, &title, &ink, 170.0, 420.0, 34.0);
-            words(about, &text, &grey, 210.0, 360.0, 60.0);
+            icon(112.0, 44.0);
+            words(name, &large, &ink, 170.0, 420.0);
+            words(about, &text, &grey, 210.0, 360.0)
+        };
+        let mut starts: Option<Retained<NSTextField>> = None;
+        let whole = |button: &Retained<NSButton>| {
+            let button = button.clone();
+            move || with(|welcome| button.setEnabled(welcome.typed.borrow().is_whole()))
         };
         match step {
             Step::Start => {
-                head("Welcome to Mailwoot", "All your Gmail accounts in one fast app.");
-                button("Add Gmail Account", 258.0, true, begin);
-                words(
-                    "You sign in on Google's page in your browser, so Mailwoot never sees your password. Your mail is kept on this Mac.",
-                    &small, &grey, 316.0, 340.0, 50.0,
-                );
+                let mut known = false;
+                with_mails(|mails| known = mails.has_microsoft());
+                let end = if self.first { head("Welcome to Mailwoot", "All your mail in one fast app.") } else { head("Add an Account", "Where is your mail?") };
+                let mut y = end + 22.0;
+                button("Continue with Google", middle(260.0, y), true, Box::new(|| begin(Who::Google)));
+                if known {
+                    y += 44.0;
+                    button("Continue with Microsoft", middle(260.0, y), false, Box::new(|| begin(Who::Microsoft)));
+                }
+                y += 44.0;
+                button("Another Email Address\u{2026}", middle(260.0, y), false, Box::new(|| go(Step::Address(None))));
+                let own = if known { "Google and Microsoft ask for your password on their own pages" } else { "Google asks for your password on its own page" };
+                words(&format!("{own} in your browser, so Mailwoot never sees it. Your mail is kept on this Mac."), &small, &grey, y + 52.0, 360.0);
             }
-            Step::Away => {
-                head("Continue in Your Browser", "Sign in on Google's page. Your mail opens here as soon as you are done.");
-                let wheel = NSProgressIndicator::new(mtm);
-                wheel.setStyle(NSProgressIndicatorStyle::Spinning);
-                wheel.setControlSize(NSControlSize::Small);
-                wheel.setFrame(rect((WIDE - 16.0) / 2.0, 272.0, 16.0, 16.0));
-                // SAFETY: the method takes any sender.
-                unsafe { wheel.startAnimation(None) };
-                page.addSubview(&wheel);
-                button("Open the Page Again", 312.0, false, begin);
+            Step::Away(who) => {
+                let who = *who;
+                let end = head("Continue in Your Browser", &format!("Sign in on {}'s page. Your mail opens here as soon as you are done.", who.name()));
+                wheel(end + 20.0);
+                button("Open the Page Again", middle(200.0, end + 58.0), false, Box::new(move || begin(who)));
+                button("Back", middle(200.0, end + 102.0), false, Box::new(|| go(Step::Start)));
             }
-            Step::Trouble(why) => {
-                head("The Account Was Not Added", why);
-                button("Try Again", 290.0, true, begin);
+            Step::Looking => {
+                let typed = self.typed.borrow();
+                let service = find::called(typed.address.trim()).map_or_else(|| "your mail service".to_string(), String::from);
+                let end = head("Signing In", &format!("Mailwoot looks for the servers of {service} and signs in as {}.", typed.address.trim()));
+                wheel(end + 20.0);
+                button("Cancel", middle(200.0, end + 58.0), false, Box::new(stop));
+            }
+            Step::Trouble(name, why, next) => {
+                let end = head(name, why) + 26.0;
+                match *next {
+                    Some(who) => {
+                        button(&format!("Continue with {}", who.name()), middle(260.0, end), true, Box::new(move || begin(who)));
+                        button("Back", middle(260.0, end + 44.0), false, Box::new(|| go(Step::Start)));
+                    }
+                    None => _ = button("Back", middle(260.0, end), true, Box::new(|| go(Step::Start))),
+                }
+            }
+            Step::Address(trouble) => {
+                let typed = self.typed.borrow();
+                icon(64.0, 30.0);
+                let (name, about) = trouble.clone().unwrap_or_else(|| ("Add Your Email Address".into(), "Mailwoot finds the servers of your mail service by itself.".into()));
+                let top = words(&name, &title, &ink, 102.0, 420.0);
+                form.y = words(&about, &plain, &grey, top + 6.0, 380.0) + 20.0;
+                (form.x, form.column) = (FROM, 104.0);
+                let y = form.y + 2.0 * STEP + 44.0;
+                let main = button(if typed.again { "Sign In" } else { "Add Account" }, (TILL - 150.0, y, 150.0), true, Box::new(join));
+                button(if typed.again { "Cancel" } else { "Back" }, (FROM, y, 110.0), false, Box::new(|| {
+                    let mut again = false;
+                    with(|welcome| again = welcome.typed.borrow().again);
+                    if again { with(|welcome| welcome.window.performClose(None)) } else { go(Step::Start) }
+                }));
+                // Some services want a password that is made only for mail apps, and that is said before somebody tries the other one.
+                let help = button("", (FROM + 104.0, form.y + 2.0 * STEP, TILL - FROM - 104.0), false, Box::new(|| with(|welcome| browse(page_of(&welcome.typed.borrow().address)))));
+                help.setBordered(false);
+                help.setControlSize(NSControlSize::Regular);
+                help.setFrameSize(NSSize::new(TILL - FROM - 104.0, 22.0));
+                help.setAlignment(NSTextAlignment::Left);
+                help.setContentTintColor(Some(&NSColor::linkColor()));
+                let tell = whole(&main);
+                let renew = Rc::new(move |address: &str| {
+                    let is_known = !page_of(address).is_empty();
+                    help.setHidden(!is_known);
+                    help.setTitle(&NSString::from_str(&format!("{} wants an app password. Get one\u{2026}", find::called(address.trim()).unwrap_or("This service"))));
+                    tell();
+                });
+                let on_address = renew.clone();
+                let address = form.field("Email Address", &typed.address, "name@example.com", TILL, move |new| {
+                    with(|welcome| welcome.change(|typed| typed.address.clone_from(&new)));
+                    on_address(&new);
+                });
+                address.setEnabled(!typed.again);
+                // SAFETY: constants of AppKit, with which macOS offers what the person keeps in Passwords.
+                unsafe { address.setContentType(Some(NSTextContentTypeUsername)) };
+                let tell = whole(&main);
+                let word = form.secret("Password", &typed.word, "", TILL, move |new| {
+                    with(|welcome| welcome.change(|typed| typed.word = new));
+                    tell();
+                });
+                // SAFETY: see above.
+                unsafe { word.setContentType(Some(NSTextContentTypePassword)) };
+                main.setEnabled(typed.is_whole());
+                let now = typed.address.clone();
+                starts = Some(if typed.has_address() { word } else { address });
+                drop(typed);
+                renew(&now);
+            }
+            Step::Servers(trouble) => {
+                let typed = self.typed.borrow();
+                let (name, about) = trouble.clone().unwrap_or_else(|| ("The Servers of Your Mail".into(), "The help pages of your mail service name them, often under IMAP.".into()));
+                let top = words(&name, &title, &ink, 44.0, 420.0);
+                form.y = words(&about, &plain, &grey, top + 6.0, 400.0) + 18.0;
+                (form.x, form.column) = (30.0, 116.0);
+                let till = WIDE - 30.0;
+                let y = (form.y + 4.0 * STEP + 14.0).max(330.0);
+                let main = button("Add Account", (till - 150.0, y, 150.0), true, Box::new(join));
+                button("Back", (30.0, y, 110.0), false, Box::new(|| go(Step::Address(None))));
+                let guards = [Guard::Tls, Guard::Start, Guard::None];
+                let names = ["SSL/TLS", "STARTTLS", "None"].map(String::from);
+                for (label, host, out) in [("Incoming (IMAP)", &typed.incoming, false), ("Outgoing (SMTP)", &typed.outgoing, true)] {
+                    let of = move |typed: &mut Typed, change: &dyn Fn(&mut Host)| change(if out { &mut typed.outgoing } else { &mut typed.incoming });
+                    let line = form.y;
+                    let tell = whole(&main);
+                    let field = form.field(label, &host.name, if out { "smtp.example.com" } else { "imap.example.com" }, till - 176.0, move |new| {
+                        with(|welcome| welcome.change(|typed| of(typed, &|host| host.name.clone_from(&new))));
+                        tell();
+                    });
+                    starts = starts.or(Some(field));
+                    let (x, next) = (form.x, form.y);
+                    (form.x, form.y) = (till - 168.0, line);
+                    let tell = whole(&main);
+                    let port = form.field("", &host.port.to_string(), "Port", till - 116.0, move |new| {
+                        with(|welcome| welcome.change(|typed| of(typed, &|host| host.port = new.trim().parse().unwrap_or(0))));
+                        tell();
+                    });
+                    form.menu(rect(till - 108.0, line - 1.0, 108.0, 26.0), if out { "Security of the outgoing server" } else { "Security of the incoming server" }, &names, guards.iter().position(|guard| *guard == host.guard).unwrap_or(0), move |n| {
+                        let usual = |guard| match (guard, out) {
+                            (Guard::Tls, false) => 993,
+                            (_, false) => 143,
+                            (Guard::Tls, true) => 465,
+                            (_, true) => 587,
+                        };
+                        let mut now = 0;
+                        // A port that somebody typed stays.
+                        with(|welcome| welcome.change(|typed| of(typed, &|host| {
+                            if [0, usual(Guard::Tls), usual(Guard::Start)].contains(&host.port) {
+                                host.port = usual(guards[n]);
+                            }
+                            host.guard = guards[n];
+                        })));
+                        with(|welcome| now = if out { welcome.typed.borrow().outgoing.port } else { welcome.typed.borrow().incoming.port });
+                        port.setStringValue(&NSString::from_str(&now.to_string()));
+                    });
+                    (form.x, form.y) = (x, next);
+                }
+                form.field("User Name", &typed.user, typed.address.trim(), till, |new| with(|welcome| welcome.change(|typed| typed.user = new)));
+                let tell = whole(&main);
+                form.secret("Password", &typed.word, "", till, move |new| {
+                    with(|welcome| welcome.change(|typed| typed.word = new));
+                    tell();
+                });
+                main.setEnabled(typed.is_whole());
             }
         }
         fade(page);
+        self.window.makeFirstResponder(starts.as_ref().map(|field| &***field as _).or(Some(page)));
     }
 }

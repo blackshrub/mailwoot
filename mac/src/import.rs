@@ -72,7 +72,7 @@ fn ask(looked: Looked) {
     let alert = NSAlert::new(mtm);
     alert.setMessageText(&NSString::from_str(&format!("Import {}?", many(count as u64))));
     let mut text = format!(
-        "Mailwoot adds {} to your Gmail account under the label \u{201c}{}\u{201d}, marked as read and outside the Inbox. Mail that Gmail already has is skipped.\n\nThis takes {} and uses up to {} of your storage at Google. You can go on working.",
+        "Mailwoot adds {} to your account under the label \u{201c}{}\u{201d}, marked as read and outside the Inbox. Mail that is there already is skipped.\n\nThis takes {} and uses up to {} of your storage at your mail service. You can go on working.",
         if count == 1 { "it" } else { "them" }, bring::LABEL, how_long(count), compose::size(looked.bytes as usize),
     );
     if looked.torn > 0 {
@@ -127,7 +127,7 @@ pub fn ended(brought: &Brought) {
     let text = format!("Imported {}{there}", many(brought.came));
     if brought.failed > 0 {
         let failed = if brought.failed == 1 { "One mail".into() } else { format!("{} mails", grouped(brought.failed)) };
-        return crate::say(&format!("{failed} could not be imported"), &format!("{text}. Either Gmail did not take the rest, or the files have changed since. You can import them again, and nothing comes twice."), None);
+        return crate::say(&format!("{failed} could not be imported"), &format!("{text}. Either your mail service did not take the rest, or the files have changed since. You can import them again, and nothing comes twice."), None);
     }
     if brought.all > 0 {
         toast::show(&text, (brought.came > 0).then(|| ("Show", Box::new(show) as Box<dyn Fn()>)), 10.0);

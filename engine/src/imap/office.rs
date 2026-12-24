@@ -5,7 +5,7 @@ use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -67,6 +67,7 @@ pub struct Office {
 struct Desk {
     queue: Mutex<Queue>,
     bell: UnixStream,
+    sleeps: AtomicBool,
 }
 
 #[derive(Default)]
@@ -98,7 +99,7 @@ impl Office {
         let (bell, ear) = UnixStream::pair()?;
         bell.set_nonblocking(true)?;
         ear.set_nonblocking(true)?;
-        let desk = Arc::new(Desk { queue: Mutex::default(), bell });
+        let desk = Arc::new(Desk { queue: Mutex::default(), bell, sleeps: AtomicBool::new(false) });
         let clerk = Clerk {
             desk: desk.clone(), ear, service, secret, config, news, books, talk: None, used: clock(), failed: None, selected: None, prefix: String::new(), others: vec![],
             stale: true, stirred: false, told: false, round: None, flagged: HashMap::new(), unlisted: None, tries: HashMap::new(), found: (String::new(), vec![]), speed: 0, refused: 0,
@@ -117,6 +118,11 @@ impl Office {
     pub fn check(&self, again: bool) {
         self.desk.with(|queue| (queue.check, queue.again) = (true, queue.again || again));
         self.desk.ring();
+    }
+
+    /// Whether the service says by itself when mail comes, so that nobody has to ask often.
+    pub fn sleeps(&self) -> bool {
+        self.desk.sleeps.load(Ordering::Relaxed)
     }
 
     pub fn secret(&self, secret: Secret) {
@@ -242,7 +248,11 @@ impl Clerk {
         loop {
             let (jobs, secret, check, again) = {
                 let desk = self.desk.clone();
-                let Some(work) = desk.with(|queue| (!queue.closed).then(|| (std::mem::take(&mut queue.jobs), queue.secret.take(), std::mem::take(&mut queue.check), std::mem::take(&mut queue.again)))) else { return };
+                let Some(work) = desk.with(|queue| (!queue.closed).then(|| (std::mem::take(&mut queue.jobs), queue.secret.take(), std::mem::take(&mut queue.check), std::mem::take(&mut queue.again)))) else {
+                    // Whoever still waits hears that nothing was done.
+                    let jobs = desk.with(|queue| std::mem::take(&mut queue.jobs));
+                    return jobs.into_iter().for_each(|(_, done)| done(Reply::Unsent));
+                };
                 work
             };
             if let Some(secret) = secret.filter(|secret| *secret != self.secret) {
@@ -318,6 +328,8 @@ impl Clerk {
     fn rest(&mut self) {
         let awake = self.doze().unwrap_or_else(|_| {
             self.hang_up();
+            // Nobody says any more when mail comes. Whoever asks now makes a new connection.
+            self.tell();
             false
         });
         if !awake {
@@ -357,6 +369,7 @@ impl Clerk {
         let ear = self.ear.as_raw_fd();
         let talk = self.talk.as_mut().expect("asked above");
         talk.doze()?;
+        self.desk.sleeps.store(true, Ordering::Relaxed);
         let (end, mut stirred) = (Instant::now() + NAP, false);
         loop {
             // What belongs together comes at once, or nearly.

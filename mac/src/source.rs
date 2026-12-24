@@ -15,7 +15,7 @@ pub fn open(mail: u32) {
         toast::hide();
         match raw {
             Some(raw) => show(&String::from_utf8_lossy(&raw)),
-            None => crate::say("The original could not be fetched", "Gmail did not answer. Please try again when the Mac is online.", None),
+            None => crate::say("The original could not be fetched", "The mail service did not answer. Please try again when the Mac is online.", None),
         }
     })))));
 }

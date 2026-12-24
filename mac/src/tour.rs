@@ -6,6 +6,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use dispatch2::DispatchQueue;
+use engine::imap::find::Why;
 use engine::place::Folder;
 use objc2::rc::Retained;
 use objc2::{MainThreadMarker, msg_send, sel};
@@ -346,7 +347,7 @@ fn logos() {
     crate::faced(&|_| true);
 }
 
-const STEPS: [Step; 112] = [
+const STEPS: [Step; 117] = [
     ("start", || (), Here(|| { let mut any = false; with_window(|w| any = w.list.len() > 10); any }), Main),
     ("logos beside those who have one", logos, Here(|| crate::faces::face("harbor.goods@post.example", true).is_some() && crate::faces::face("harbor.goods@post.example", false).is_none()), Main),
     ("each row says how its mail begins", || (), Here(|| { let mut all = false; with_window(|w| { let rows = w.list.beginnings(); all = rows.len() > 3 && rows.iter().all(|row| !row.is_empty()); }); all }), Main),
@@ -467,6 +468,11 @@ const STEPS: [Step; 112] = [
     ("mark all as read", || with_window(|w| crate::read_all(w.place())), Here(|| sheet().is_some()), Front),
     ("not all as read", shut, Here(|| sheet().is_none()), Nothing),
     ("the first window", crate::welcome::open, Here(crate::welcome::is_open), Front),
+    ("an address with a password", || crate::welcome::again("ana@icloud.com", "iCloud"), Here(crate::welcome::is_open), Front),
+    ("the password is refused", || crate::welcome::refused("ana@icloud.com", &Why::Refused("iCloud".into(), "Authentication failed".into())), Here(crate::welcome::is_open), Front),
+    ("no servers are found", || crate::welcome::refused("ana@studionorte.example", &Why::Unknown), Here(crate::welcome::is_open), Front),
+    ("an address at Google", || crate::welcome::refused("ana@gmail.com", &Why::Google), Here(crate::welcome::is_open), Front),
+    ("another address at Microsoft", || crate::welcome::refused("ana@outlook.com", &Why::Microsoft), Here(crate::welcome::is_open), Front),
     ("narrow", || with_window(|w| { crate::welcome::done(); w.window.makeFirstResponder(Some(&w.list)); w.window.setContentSize(NSSize::new(960.0, 620.0)); }), Here(|| true), Main),
     // SAFETY: `toggleSidebar:` takes any sender or none.
     ("no sidebar", || _ = unsafe { app().sendAction_to_from(sel!(toggleSidebar:), None, None) }, Here(|| true), Main),

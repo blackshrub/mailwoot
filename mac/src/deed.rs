@@ -186,6 +186,11 @@ impl Deed {
             }
             Labels => account.is_some() && all & (TRASH | SPAM) == 0,
             Move => account.is_some(),
+            CopyLink => {
+                let mut link = None;
+                with_mails(|all| link = all.link(mails[0]));
+                link.is_some()
+            }
             Leave => {
                 let mut list = false;
                 with_mails(|all| list = mails.iter().take(MANY).any(|mail| !all.leave(*mail).is_empty()));
@@ -311,7 +316,7 @@ pub fn has_text(mails: &[u32], then: impl FnOnce() + Send + 'static) -> bool {
     if missing.is_empty() {
         return true;
     }
-    toast::show("Getting the text from Gmail\u{2026}", None, 30.0);
+    toast::show("Getting the text of this mail\u{2026}", None, 30.0);
     // Whoever reads one of them may have asked for it already, so this looks at what is here instead of counting answers.
     with_mails(|own| missing.iter().for_each(|mail| own.fetch(*mail, || reader::all().iter().for_each(|reader| reader.relabel()))));
     wait_for(missing, Instant::now(), then);
@@ -328,7 +333,7 @@ fn wait_for(mails: Vec<u32>, since: Instant, then: impl FnOnce() + Send + 'stati
     }
     if left.iter().any(|(_, why)| *why != Missing::Coming) || since.elapsed() > LONG {
         toast::hide();
-        let why = if crate::is_offline() { "This Mac is offline. Try again when it is online." } else { "Gmail did not answer. Please try again in a moment." };
+        let why = if crate::is_offline() { "This Mac is offline. Try again when it is online." } else { "The mail service did not answer. Please try again in a moment." };
         return crate::say("The text of this mail could not be fetched", why, None);
     }
     crate::later(30, move || wait_for(left.into_iter().map(|(mail, _)| mail).collect(), since, then));

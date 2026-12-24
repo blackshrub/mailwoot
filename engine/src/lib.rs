@@ -20,6 +20,7 @@ pub mod leave;
 pub mod line;
 pub mod logo;
 pub mod message;
+pub mod microsoft;
 pub mod mime;
 pub mod names;
 pub mod outbox;

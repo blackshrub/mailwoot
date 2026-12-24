@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use block2::RcBlock;
+use engine::imap::wire;
 use engine::page::scene::Scene;
 use engine::page::text::Fonts;
 use objc2::rc::Retained;
@@ -144,6 +145,19 @@ fn first_calls() -> Vec<String> {
     }).collect()
 }
 
+/// Whether macOS lets the right mail servers in and a wrong one not. Nobody signs in.
+fn doors() -> Vec<String> {
+    let config = wire::config(Box::new(crate::net::trusts));
+    [("imap.mail.me.com", "imap.mail.me.com", true), ("outlook.office365.com", "outlook.office365.com", true), ("imap.fastmail.com", "imap.fastmail.com", true), ("imap.fastmail.com", "imap.mail.me.com", false)].into_iter().map(|(to, name, good)| {
+        let start = Instant::now();
+        let told = wire::Wire::open(to, 993).and_then(|mut wire| {
+            wire.secure(name, &config)?;
+            wire.line()
+        });
+        format!("door {to} as {name} {} {:.1} {}", told.is_ok() == good, start.elapsed().as_secs_f64() * 1e3, told.map_or_else(|why| why.to_string(), |hello| String::from_utf8_lossy(&hello).chars().take(60).collect()))
+    }).collect()
+}
+
 pub fn run(mtm: MainThreadMarker, from: PathBuf, out: PathBuf) -> ! {
     crate::library("WebKit");
     for name in ["g-ours", "g-web"] {
@@ -161,6 +175,7 @@ pub fn run(mtm: MainThreadMarker, from: PathBuf, out: PathBuf) -> ! {
     fonts.dots = 2.0;
     lines.push(format!("fonts ready {:.3}", start.elapsed().as_secs_f64() * 1e3));
     lines.extend(first_calls());
+    lines.extend(doors());
     let pictures = Pictures::new(out.clone());
     for (mail, (name, html)) in mails.iter().enumerate() {
         let mail = mail as u32;

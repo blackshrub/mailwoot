@@ -21,3 +21,7 @@ are under the BSD 3-Clause License (https://github.com/whatwg/html/blob/main/LIC
 In the pictures of the documents and on the website:
 - the letters are Funnel Display (docs/art/funnel-display.woff2, site/public/funnel.woff2), Copyright 2023 The Funnel Project Authors, SIL Open Font License 1.1
 - the newsletters in docs/images/likeness-* and docs/images/wall-* are templates of Sendwithus, Apache License 2.0, with their photos replaced by boxes
+
+Libraries: the names, versions and licences of everything that is built into the app stand in Licences.txt inside it, which `tools/mac/licences.py`
+writes at each build. Among them are SQLite (public domain), rustls and graviola (Apache-2.0, ISC or MIT) for connections to mail servers, and
+resvg, usvg (Apache-2.0 or MIT) and tiny-skia (BSD 3-Clause) for the logos of senders.

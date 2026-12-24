@@ -131,9 +131,9 @@ const LINE: f64 = 20.0;
 
 fn why(missing: Missing) -> &'static str {
     match missing {
-        Missing::Coming => "Getting the rest from Gmail\u{2026}",
+        Missing::Coming => "Getting the rest of this mail\u{2026}",
         Missing::Offline => "This Mac is offline. The rest of this mail comes when it is online again.",
-        Missing::Failed => "Gmail did not send the rest of this mail.",
+        Missing::Failed => "The rest of this mail did not come.",
     }
 }
 

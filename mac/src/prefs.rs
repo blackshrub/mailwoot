@@ -538,10 +538,11 @@ impl Prefs {
         form.small(&own.name);
         form.say(match &*mine.notify {
             "none" => "No notifications will be sent for this account.",
-            "important" => "Notifications will be sent for emails that Gmail marks as important in this account.",
+            "important" if own.service.is_empty() => "Notifications will be sent for emails that Gmail marks as important in this account.",
             _ => "Notifications will be sent for all emails for this account.",
         }, 380.0);
-        for (value, name) in [("none", "None"), ("", "All mail"), ("important", "Important mail only")] {
+        // Other services do not say what is important.
+        for (value, name) in [("none", "None"), ("", "All mail"), ("important", "Important mail only")].into_iter().filter(|(value, _)| *value != "important" || own.service.is_empty()) {
             let address = own.address.clone();
             form.radio(name, mine.notify == value, move |_| {
                 set_own(&address, |own| own.notify = value.into());
@@ -612,14 +613,14 @@ impl Prefs {
         (form.x, form.y) = (HALF + 20.0, 28.0);
         if crate::is_lost(&own.address) {
             let address = own.address.clone();
-            form.say("Google has ended the connection to this account, so no new mail comes.", WIDE - LEFT - form.x);
+            form.say(&format!("{}, so no new mail comes for this account.", crate::ending(&address)), WIDE - LEFT - form.x);
             press(form, form.x, form.y - 6.0, false, "Sign In Again", move || crate::sign_in_to(&address));
             form.y += 36.0;
         }
         if let Some(far) = crate::still_coming() {
             form.say(&far, WIDE - LEFT - form.x);
         }
-        form.small("Gmail Account");
+        form.small(&format!("{} Account", own.service()));
         form.column = 104.0;
         let till = WIDE - LEFT;
         let line = |form: &mut Form, words: &str, value: &str, hint: &str, change: fn(&mut Own, String)| {
@@ -657,7 +658,11 @@ impl Prefs {
         form.say("A small strip of color will appear on email rows in grouped folders. It can be turned off on the Appearance page.", till - form.x);
         form.y += 8.0;
         form.small("Aliases");
-        form.say("Other addresses that this account may write from. Gmail has to know them first, under \"Send mail as\" in its settings.", till - form.x);
+        form.say(&if own.service.is_empty() {
+            "Other addresses that this account may write from. Gmail has to know them first, under \"Send mail as\" in its settings.".to_string()
+        } else {
+            format!("Other addresses that this account may write from. {} has to allow them first.", own.service())
+        }, till - form.x);
         line(form, "", &mine.aliases, "Comma-separated email addresses", |own, typed| own.aliases = typed);
         form.y += 14.0;
         form.small("Order and Removal");
@@ -680,8 +685,8 @@ impl Prefs {
         let (id, address) = (own.id, own.address.clone());
         form.add(&Button::new(mtm, rect(x, form.y, 150.0, 34.0), None, "Remove Account\u{2026}", "", Style::Framed, false, move || {
             let gone = address.clone();
-            let text = "Its mail is taken off this Mac, with its color, names and other settings here. At Gmail everything stays as it is, and you can add the account again.";
-            crate::ask(&format!("Remove {address}?"), text, &["Remove Account".into()], move |_| {
+            let text = format!("Its mail is taken off this Mac, with its color, names and other settings here. At {} everything stays as it is, and you can add the account again.", crate::service(&address));
+            crate::ask(&format!("Remove {address}?"), &text, &["Remove Account".into()], move |_| {
                 with_mails(|mails| mails.tell(Event::Forget(id)));
                 faces::forget(&gone);
                 let gone = gone.clone();

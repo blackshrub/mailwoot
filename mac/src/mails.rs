@@ -14,7 +14,9 @@ use engine::changes::Action;
 use engine::code;
 use engine::doubt::{Doubt, Known, Names};
 use engine::first;
-use engine::google::Google;
+use engine::google::{Code, Door, Google};
+use engine::imap::find::{MICROSOFT, Why as WhyNot};
+use engine::microsoft::Microsoft;
 use engine::heights::Heights;
 use engine::index::{BACK, DRAFT, GONE, INBOX, Mail, PINNED, Row, SENT, SPAM, TRASH, UNREAD, place_of};
 use engine::leave::{self, Leave, Stage};
@@ -104,6 +106,8 @@ pub enum Answer {
     Face(String, String),
     /// With the reason, which is empty when the person said no.
     NotSignedIn(String),
+    /// The same for this address with a password or at Microsoft.
+    NotJoined(String, WhyNot),
     Doing(Doing),
     /// Mail of other programs is here.
     Brought(Brought),
@@ -264,7 +268,7 @@ impl Warning {
             Doubt::Shows { company, place } => (format!("This is probably not {company}"), format!("The message shows the logo of {company}, but it comes from {place}.")),
             Doubt::Wears { known, place } => (format!("This shows the logo of {known}"), format!("The message comes from {place}, which never wrote to you with this logo. Be careful if you did not expect it.")),
             Doubt::Private { name, place } => ("A company with a private address".into(), format!("Anybody can make an address at {place} and call it {name}. Banks and large companies write from their own.")),
-            Doubt::Unproven { place } => ("The sender could not be confirmed".into(), format!("Gmail could not confirm that this message comes from {place}. Be careful with links and with requests for money.")),
+            Doubt::Unproven { place } => ("The sender could not be confirmed".into(), format!("Your mail service could not confirm that this message comes from {place}. Be careful with links and with requests for money.")),
         };
         Self { title, text, strong, excused }
     }
@@ -328,17 +332,37 @@ impl Mails {
         Ok(Self { accounts: RefCell::new(accounts), kept_labels: RefCell::default(), logos: RefCell::default(), fetched: RefCell::default(), dir, store, ask, events, answers, number: Cell::new(0), first: Cell::new(kept), signing_in: Cell::new(None) })
     }
 
+    /// Whether this copy of the program is known to Microsoft.
+    pub fn has_microsoft(&self) -> bool {
+        microsoft(&self.dir).is_some()
+    }
+
+    /// How the service of this address is called: "Gmail", "Outlook", "iCloud" and so on.
+    pub fn service(&self, address: &str) -> String {
+        self.accounts.borrow().iter().find(|own| own.address.eq_ignore_ascii_case(address)).map_or("Gmail", |own| own.service()).into()
+    }
+
     /// Lets the person sign in with Google in their browser, with this address if it is known. The account comes by itself after that.
     pub fn sign_in(&self, address: Option<&str>) -> Result<(), String> {
         let google = google(&self.dir)
             .ok_or_else(|| format!("This copy of Mailwoot was built without its registration at Google. The download from mailwoot.com has it. Whoever builds the app puts their own at {}", self.dir.join("google.json").display()))?;
+        self.in_browser("Google", |random| google.door(address, random, net::sha256), { let google = google.clone(); move |code| Event::Code(google, code) })
+    }
+
+    /// The same at Microsoft.
+    pub fn sign_in_microsoft(&self, address: Option<&str>) -> Result<(), String> {
+        let microsoft = microsoft(&self.dir).ok_or("This copy of Mailwoot was built without its registration at Microsoft, so it cannot sign in there yet.")?;
+        self.in_browser(MICROSOFT, |random| microsoft.door(address, random, net::sha256), { let microsoft = microsoft.clone(); move |code| Event::Admit(microsoft, code) })
+    }
+
+    fn in_browser(&self, who: &str, door: impl FnOnce(&[u8; 48]) -> std::io::Result<Door>, then: impl FnOnce(Code) -> Event + Send + 'static) -> Result<(), String> {
         let mut random = [0; 48];
         // SAFETY: the system fills as many bytes as it is told.
         if unsafe { libc::getentropy(random.as_mut_ptr().cast(), random.len()) } != 0 {
             return Err("macOS could not make a safe key for this. Please try again.".into());
         }
-        let door = google.door(address, &random, net::sha256).map_err(|e| e.to_string())?;
-        let page = NSURL::URLWithString(&NSString::from_str(&door.page)).ok_or("Google's page could not be opened.")?;
+        let door = door(&random).map_err(|e| e.to_string())?;
+        let page = NSURL::URLWithString(&NSString::from_str(&door.page)).ok_or_else(|| format!("The page of {who} could not be opened."))?;
         if !crate::demo::browser(&format!("{}&hl=en", door.page)).unwrap_or_else(|| NSWorkspace::sharedWorkspace().openURL(&page)) {
             return Err("Your browser did not open. Choose a default browser in System Settings and try again.".into());
         }
@@ -346,7 +370,7 @@ impl Mails {
         let (events, ask) = (self.events.clone(), self.ask.clone());
         std::thread::spawn(move || {
             match door.wait() {
-                Ok(Some(code)) => drop(events.send(Event::Code(google, code))),
+                Ok(Some(code)) => drop(events.send(then(code))),
                 Ok(None) => drop(ask.send(Ask::Tell(Tell::NotSignedIn(String::new())))),
                 Err(_) => {}
             }
@@ -751,10 +775,10 @@ impl Mails {
         self.store.mail(mail).is_ok_and(|mail| mail.flags & DRAFT != 0)
     }
 
-    /// The page of Gmail in the browser with this conversation.
+    /// The page of Gmail in the browser with this conversation. Other services have none that can be known.
     pub fn link(&self, mail: u32) -> Option<String> {
         let one = self.store.mail(mail).ok()?;
-        let address = self.accounts.borrow().iter().find(|own| own.id == one.account)?.address.clone();
+        let address = self.accounts.borrow().iter().find(|own| own.id == one.account && own.service.is_empty())?.address.clone();
         Some(format!("https://mail.google.com/mail/u/{address}/#all/{:x}", one.thread))
     }
 
@@ -916,6 +940,7 @@ fn work(dir: &Path, asked: &Receiver<Ask>, answer: &Sender<Answer>, gmail: Gmail
                 Ask::Tell(Tell::SignIn(address)) => answer.send(Answer::SignIn(address))?,
                 Ask::Tell(Tell::Face(address, at)) => answer.send(Answer::Face(address, at))?,
                 Ask::Tell(Tell::SignedIn(address)) => answer.send(Answer::SignedIn(address))?,
+                Ask::Tell(Tell::NotJoined(address, why)) => answer.send(Answer::NotJoined(address, why))?,
                 Ask::Tell(Tell::NotSignedIn(why)) => answer.send(Answer::NotSignedIn(why))?,
                 Ask::Tell(Tell::Doing(doing)) => answer.send(Answer::Doing(doing))?,
                 Ask::Tell(Tell::Brought(brought)) => answer.send(Answer::Brought(brought))?,
@@ -1076,6 +1101,12 @@ fn google(dir: &Path) -> Option<Google> {
     Google::read(&dir.join("google.json")).or_else(inside)
 }
 
+/// The same for Microsoft.
+fn microsoft(dir: &Path) -> Option<Microsoft> {
+    let inside = || Microsoft::read(&std::env::current_exe().ok()?.parent()?.join("../Resources/microsoft.json"));
+    Microsoft::read(&dir.join("microsoft.json")).or_else(inside)
+}
+
 /// The thread that keeps the accounts the same as Gmail. Only this one writes to the disk.
 fn ask_gmail(dir: &Path, words: Arc<Words>, gmail: &Gmail) {
     let ask = gmail.ask.clone();
@@ -1085,14 +1116,13 @@ fn ask_gmail(dir: &Path, words: Arc<Words>, gmail: &Gmail) {
     let trial = crate::option("--keys");
     let keys = match &trial {
         Some(file) => std::fs::read(file).ok().and_then(|keys| serde_json::from_slice(&keys).ok()),
-        None if google.is_some() => net::keys(),
-        None => Some(Default::default()),
+        None => net::keys(),
     };
     if keys.is_none() {
         google = None;
         tell(Tell::Trouble("macOS did not give Mailwoot its saved sign-in, so no new mail comes. Quit Mailwoot and open it again. The mail on this Mac is safe.".into()));
     }
-    let around = Around { send: Box::new(net::sender()), tell: Box::new(tell), keep: Box::new(move |keys| trial.is_some() || net::keep(keys)) };
+    let around = Around { send: Box::new(net::sender()), tell: Box::new(tell), keep: Box::new(move |keys| trial.is_some() || net::keep(keys)), trust: net::trusts, microsoft: microsoft(dir), dir: dir.to_path_buf() };
     let store = Store::open(&dir.join("mail.db")).expect("it was open a moment ago");
     Worker::new(store, words, google, keys.unwrap_or_default(), around, gmail.events.clone()).expect("the accounts can be read").run(&gmail.come);
 }

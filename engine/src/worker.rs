@@ -3,17 +3,23 @@
 use std::collections::{BTreeMap, HashSet};
 use std::error::Error;
 use std::fmt::Write;
+use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use rustls::ClientConfig;
 use serde::Deserialize;
 
 use crate::changes::{Action, Undo};
 use crate::google::{Code, Google, Token, form};
+use crate::imap::find::{self, Why as WhyNot};
+use crate::imap::office::Office;
+use crate::imap::{Pass, Secret, Service, wire};
 use crate::invite::Said;
 use crate::index::{DRAFT, GONE, INBOX, LIST, Mail, SENT, SPAM, TRASH, UNREAD};
 use crate::message::{Message, attached, number};
+use crate::microsoft::{self, Microsoft};
 use crate::outbox::{Post, Written};
 use crate::people::addresses;
 use crate::rule::Rule;
@@ -35,7 +41,7 @@ pub struct Request {
 
 pub type Done = Box<dyn FnOnce(Reply) + Send>;
 
-/// The key of each address, which Google gave when the person signed in.
+/// The key of each address, which Google gave when the person signed in. For other services it is a `Pass`. An empty one is to be forgotten.
 pub type Keys = BTreeMap<String, String>;
 
 pub enum Event {
@@ -47,6 +53,19 @@ pub enum Event {
     Code(Google, Code),
     Exchanged(Reply),
     Known(Token, Reply),
+    /// The person wants the mail of this address here, with this password. The servers are found, unless the person names them.
+    Join(String, String, Option<Service>),
+    /// The two steps of signing in with Microsoft.
+    Admit(Microsoft, Code),
+    Admitted(Reply),
+    /// What became of the try with this number. With the key for the next hour, and when it ends.
+    Joined(u64, String, std::result::Result<Pass, WhyNot>, Option<(String, i64)>),
+    /// The person does not want to wait for that any more.
+    Unjoin,
+    /// A page that is open to everybody.
+    Fetch(String, Done),
+    /// The service of this account says that something changed.
+    Stirred(u16),
     /// Where Google has the photo of this address.
     Face(String, Reply),
     /// The person looks at the window, or no longer does.
@@ -145,6 +164,8 @@ pub enum Tell {
     SignedIn(String),
     /// Signing in came to nothing. In words for the person.
     NotSignedIn(String),
+    /// The same for an address with a password or at Microsoft.
+    NotJoined(String, WhyNot),
     Doing(Doing),
     /// In words for the person.
     Trouble(String),
@@ -177,6 +198,11 @@ pub struct Around {
     pub tell: Box<dyn Fn(Tell)>,
     /// Keeps the keys in a safe place.
     pub keep: Box<dyn Fn(&Keys) -> bool>,
+    /// Whether these certificates prove that this is the host. See `wire::Trust`.
+    pub trust: fn(&[&[u8]], &str) -> bool,
+    pub microsoft: Option<Microsoft>,
+    /// Where files about the folders of other services than Gmail may lie.
+    pub dir: PathBuf,
 }
 
 struct Own {
@@ -194,6 +220,11 @@ struct Own {
     troubles: u32,
     /// Google was asked for the photo of the person since the start.
     faced: bool,
+    /// Only for services other than Gmail.
+    pass: Option<Pass>,
+    office: Option<Office>,
+    /// So often the service has refused the key, one after the other, and from when on the next no counts.
+    refused: (u32, i64),
 }
 
 pub struct Worker {
@@ -203,6 +234,10 @@ pub struct Worker {
     /// Mails before that one whose text came later.
     late: Vec<u32>,
     google: Option<Google>,
+    /// Made for the first account that needs it.
+    config: Option<Arc<ClientConfig>>,
+    /// The number of the latest try to add an account with a password.
+    joining: u64,
     keys: Keys,
     each: Vec<Own>,
     around: Around,
@@ -254,6 +289,12 @@ const AWAY: i64 = 60_000;
 /// So often Gmail is asked for changes while the person looks at the window, and while they do not, in milliseconds.
 const FRONT: i64 = 5_000;
 const BACK: i64 = 15_000;
+/// The same where the service says by itself when mail comes. Then it is about what other devices do in other folders.
+const FOLDERS: i64 = 60_000;
+const FOLDERS_BACK: i64 = 300_000;
+/// A key that was refused so often, with this pause between, is no good any more.
+const REFUSALS: u32 = 3;
+const REFUSED: i64 = 20_000;
 const HOUR: i64 = 3_600_000;
 /// How often memory goes back to the system while mail comes in.
 const TIDY: Duration = Duration::from_secs(30);
@@ -315,7 +356,7 @@ fn now() -> i64 {
 impl Worker {
     /// `back` leads to the receiver that `run` gets. Without `google` nothing goes out.
     pub fn new(store: Store, words: Arc<Words>, google: Option<Google>, keys: Keys, around: Around, back: Sender<Event>) -> Result<Self> {
-        let mut this = Self { store, words, fed: 0, late: vec![], google, keys, each: vec![], around, back, online: true, every: FRONT, told: String::new(), undo: None, waiting: BTreeMap::new(), gone: HashSet::new(), inviting: HashSet::new(), rules: vec![], search: 0, looking: 0, wondered: 0, doing: Doing::default(), untold: true, counted: (0, u64::MAX), blocked: vec![], quiet: vec![], last: 0, old: Old::default() };
+        let mut this = Self { store, words, fed: 0, late: vec![], google, config: None, joining: 0, keys, each: vec![], around, back, online: true, every: FRONT, told: String::new(), undo: None, waiting: BTreeMap::new(), gone: HashSet::new(), inviting: HashSet::new(), rules: vec![], search: 0, looking: 0, wondered: 0, doing: Doing::default(), untold: true, counted: (0, u64::MAX), blocked: vec![], quiet: vec![], last: 0, old: Old::default() };
         if this.words.is_new() {
             this.store.feed_all()?;
         }
@@ -328,10 +369,10 @@ impl Worker {
             }
         }
         // An address with a key and no account, for when the folder with the mail was thrown away.
-        for address in this.keys.keys().cloned().collect::<Vec<_>>() {
-            this.account(&address)?;
+        for (address, key) in this.keys.clone() {
+            this.account(&address, &Pass::read(&key).map_or_else(String::new, |pass| pass.service.name))?;
         }
-        if this.google.is_some() && !this.each.is_empty() {
+        if !this.each.is_empty() && (this.google.is_some() || this.each.iter().any(|own| own.pass.is_some())) {
             this.tell_accounts();
         }
         Ok(this)
@@ -339,9 +380,15 @@ impl Worker {
 
     fn own(&mut self, account: Account) -> &mut Own {
         let key = self.keys.get(&account.address).cloned().unwrap_or_default();
-        let mut sync = Sync::new(account.id);
+        let mut sync = if account.service.is_empty() { Sync::new(account.id) } else { Sync::direct(account.id) };
         sync.every = self.every;
-        self.each.push(Own { account, sync, key, token: String::new(), ends: 0, asking: false, next: 0, since: 0, troubles: 0, faced: false });
+        let pass = Pass::read(&key);
+        let word = pass.as_ref().map(|pass| pass.word.clone()).filter(|word| !word.is_empty());
+        let id = account.id;
+        self.each.push(Own { account, sync, key, token: String::new(), ends: 0, asking: false, next: 0, since: 0, troubles: 0, faced: false, pass, office: None, refused: (0, 0) });
+        if let Some(word) = word {
+            self.enter(id, Secret::Word(word), i64::MAX);
+        }
         self.each.last_mut().expect("just added")
     }
 
@@ -353,13 +400,84 @@ impl Worker {
         }
     }
 
-    /// The account of an address, which is a new one if need be.
-    fn account(&mut self, address: &str) -> Result<&mut Own> {
+    fn books(&self, account: u16) -> PathBuf {
+        self.around.dir.join(format!("folders-{account}.db"))
+    }
+
+    fn drop_books(&self, account: u16) {
+        for end in ["", "-wal", "-shm"] {
+            let mut file = self.books(account).into_os_string();
+            file.push(end);
+            let _ = std::fs::remove_file(file);
+        }
+    }
+
+    fn config(&mut self) -> Arc<ClientConfig> {
+        let trust = self.around.trust;
+        self.config.get_or_insert_with(|| wire::config(Box::new(trust))).clone()
+    }
+
+    /// Goes on with this key at the service of the account, until it ends.
+    fn enter(&mut self, account: u16, secret: Secret, ends: i64) {
+        let (file, config, back) = (self.books(account), self.config(), self.back.clone());
+        let Some(own) = self.each.iter_mut().find(|own| own.account.id == account) else { return };
+        let Some(pass) = &own.pass else { return };
+        (own.ends, own.next) = (ends, 0);
+        if let Some(office) = &own.office {
+            return office.secret(secret);
+        }
+        match Office::open(&file, pass.service.clone(), secret, config, Box::new(move || drop(back.send(Event::Stirred(account))))) {
+            Ok(office) => own.office = Some(office),
+            Err(trouble) => {
+                own.next = now() + 60_000;
+                own.ends = 0;
+                let trouble = format!("The mail of {} cannot be kept on this Mac: {trouble}", own.account.address);
+                self.trouble(trouble);
+            }
+        }
+    }
+
+    /// Looks for the way into the mail of an address on a thread of its own, because servers can take their time.
+    fn join(&mut self, address: String, look: impl FnOnce(&Arc<ClientConfig>, &dyn Fn(&[String]) -> Vec<Reply>) -> std::result::Result<Pass, WhyNot> + Send + 'static, token: Option<(String, i64)>) {
+        self.joining += 1;
+        let (number, config, back) = (self.joining, self.config(), self.back.clone());
+        let work = move || {
+            let fetch = |urls: &[String]| {
+                let (send, got) = channel();
+                for (n, url) in urls.iter().enumerate() {
+                    let send = send.clone();
+                    let _ = back.send(Event::Fetch(url.clone(), Box::new(move |reply| drop(send.send((n, reply))))));
+                }
+                drop(send);
+                let (mut all, end) = (vec![Reply::Unsent; urls.len()], Instant::now() + Duration::from_secs(8));
+                while let Ok((n, reply)) = got.recv_timeout(end.saturating_duration_since(Instant::now())) {
+                    all[n] = reply;
+                }
+                all
+            };
+            let found = look(&config, &fetch);
+            let _ = back.send(Event::Joined(number, address, found, token));
+        };
+        if std::thread::Builder::new().name("find servers".into()).spawn(work).is_err() {
+            self.trouble("This Mac has no room for one more task. Close some apps and try again.".into());
+        }
+    }
+
+    /// Whether this address is here with another service than this one, whose name is given then.
+    fn is_elsewhere(&self, address: &str, service: &str) -> Option<String> {
+        let own = self.each.iter().find(|own| own.account.address.eq_ignore_ascii_case(address))?;
+        (own.account.service.is_empty() != service.is_empty()).then(|| own.account.service().to_string())
+    }
+
+    /// The account of an address, which is a new one if need be. `service` is empty for Gmail.
+    fn account(&mut self, address: &str, service: &str) -> Result<&mut Own> {
         if let Some(n) = self.each.iter().position(|own| own.account.address == address) {
             return Ok(&mut self.each[n]);
         }
         let id = self.each.iter().map(|own| own.account.id).max().unwrap_or(0).max(self.last) + 1;
-        let account = Account { id, name: address.into(), address: address.into(), color: COLORS[self.each.len() % COLORS.len()], service: String::new() };
+        let account = Account { id, name: address.into(), address: address.into(), color: COLORS[self.each.len() % COLORS.len()], service: service.into() };
+        // What an earlier account with this number knew of its folders is not true for this one.
+        self.drop_books(id);
         self.store.add_account(&account)?;
         let own = self.own(account);
         own.next = 0;
@@ -485,19 +603,38 @@ impl Worker {
         if let Some(next) = next {
             wake = wake.min(i64::from(next) * 1000);
         }
-        let Some(google) = self.google.as_ref().filter(|_| self.online) else { return Ok(wake) };
-        let mut questions = vec![];
+        if !self.online {
+            return Ok(wake);
+        }
+        let (mut questions, mut shut) = (vec![], vec![]);
         for own in self.each.iter_mut().filter(|own| !own.asking && !own.key.is_empty()) {
             if own.since == 0 {
                 own.since = now;
             }
-            if own.next <= now && own.ends <= now + 60_000 {
-                own.asking = true;
-                let (id, back) = (own.account.id, self.back.clone());
-                (self.around.send)(google.refresh(&own.key), Box::new(move |reply| drop(back.send(Event::Token(id, reply)))));
+            if own.next <= now && own.office.is_none() && let Some(pass) = own.pass.as_ref().filter(|pass| !pass.word.is_empty()) {
+                shut.push((own.account.id, Secret::Word(pass.word.clone())));
                 continue;
             }
-            if own.next <= now {
+            if own.next <= now && own.ends <= now + 60_000 {
+                let request = match &own.pass {
+                    Some(pass) => self.around.microsoft.as_ref().map(|microsoft| microsoft.refresh(&pass.key)),
+                    None => self.google.as_ref().map(|google| google.refresh(&own.key)),
+                };
+                let Some(request) = request else { continue };
+                own.asking = true;
+                let (id, back) = (own.account.id, self.back.clone());
+                (self.around.send)(request, Box::new(move |reply| drop(back.send(Event::Token(id, reply)))));
+                continue;
+            }
+            if own.next <= now && let Some(office) = &own.office {
+                own.sync.every = if !office.sleeps() || self.every == FRONT { FOLDERS } else { FOLDERS_BACK };
+                while let Some(call) = own.sync.next(&mut self.store, now)? {
+                    let (id, number, back) = (own.account.id, call.number, self.back.clone());
+                    office.call(call, false, Box::new(move |reply| drop(back.send(Event::Answer(id, number, reply)))));
+                }
+                own.next = own.sync.until(now);
+            }
+            if own.next <= now && let Some(google) = &self.google {
                 while let Some(call) = own.sync.next(&mut self.store, now)? {
                     if call.path.starts_with("history?") || call.path == "profile" {
                         questions.push((own.account.id, call.number, call.path, own.token.clone()));
@@ -523,7 +660,12 @@ impl Worker {
             }
             wake = wake.min(own.next);
         }
-        for some in questions.chunks(TOGETHER) {
+        for (id, secret) in shut {
+            self.enter(id, secret, i64::MAX);
+            wake = now;
+        }
+        let google = self.google.as_ref();
+        for (some, google) in questions.chunks(TOGETHER).filter_map(|some| Some((some, google?))) {
             let (calls, back) = (some.iter().map(|(id, number, ..)| (*id, *number)).collect(), self.back.clone());
             let mut body = String::new();
             for (n, (_, _, path, token)) in some.iter().enumerate() {
@@ -559,6 +701,17 @@ impl Worker {
                 let Some(own) = self.each.iter_mut().find(|own| own.account.id == id) else { return Ok(()) };
                 own.asking = false;
                 match &reply {
+                    Reply::Answer(200, body) if let Ok(token) = serde_json::from_slice::<Token>(body) && let Some(pass) = &mut own.pass => {
+                        own.troubles = 0;
+                        // Microsoft gives a new key now and then, and the old one ends some day.
+                        if !token.refresh_token.is_empty() && token.refresh_token != pass.key {
+                            pass.key.clone_from(&token.refresh_token);
+                            own.key = pass.text();
+                            let (address, key) = (own.account.address.clone(), own.key.clone());
+                            self.keep(&address, key);
+                        }
+                        self.enter(id, Secret::Token(token.access_token), now + token.expires_in * 1000);
+                    }
                     Reply::Answer(200, body) if let Ok(token) = serde_json::from_slice::<Token>(body) => {
                         let has_face = token.has_face() && !std::mem::replace(&mut own.faced, true);
                         (own.token, own.ends, own.next, own.troubles) = (token.access_token, now + token.expires_in * 1000, 0, 0);
@@ -602,12 +755,14 @@ impl Worker {
                     self.not_signed_in(&reason);
                     return Ok(());
                 }
-                self.keys.insert(address.clone(), token.refresh_token.clone());
-                if !(self.around.keep)(&self.keys) {
-                    self.trouble(format!("macOS did not keep the sign-in of {address}. Everything works now, but after the next start Mailwoot asks you to sign in again."));
+                if let Some(service) = self.is_elsewhere(&address, "") {
+                    let (title, text) = WhyNot::Here(service).words(&address);
+                    self.not_signed_in(&format!("{title}. {text}"));
+                    return Ok(());
                 }
+                self.keep(&address, token.refresh_token.clone());
                 let has_face = token.has_face();
-                let own = self.account(&address)?;
+                let own = self.account(&address, "")?;
                 own.faced = has_face;
                 let id = own.account.id;
                 (own.key, own.token, own.ends, own.next) = (token.refresh_token, token.access_token, now + token.expires_in * 1000, 0);
@@ -618,6 +773,64 @@ impl Worker {
                     self.face(id);
                 }
                 (self.around.tell)(Tell::SignedIn(address));
+            }
+            Event::Join(address, word, by_hand) => {
+                let address = address.trim().to_string();
+                if !self.online {
+                    (self.around.tell)(Tell::NotJoined(address, WhyNot::Away));
+                    return Ok(());
+                }
+                let whose = address.clone();
+                // An account that is here has its servers already. They are looked for anew when they do not answer.
+                let known = self.each.iter().find(|own| own.account.address.eq_ignore_ascii_case(&address)).and_then(|own| own.pass.as_ref()).map(|pass| pass.service.clone());
+                self.join(address, move |config, fetch| {
+                    let again = known.filter(|service| by_hand.is_none() && !service.keeps).map(|service| find::join(&whose, &word, Some(service), config, fetch));
+                    let service = match again {
+                        None | Some(Err(WhyNot::Away | WhyNot::Unproven(_))) => find::join(&whose, &word, by_hand, config, fetch),
+                        Some(found) => found,
+                    }?;
+                    Ok(Pass { service, word, key: String::new() })
+                }, None);
+            }
+            Event::Admit(microsoft, code) => {
+                let back = self.back.clone();
+                (self.around.send)(microsoft.exchange(&code), Box::new(move |reply| drop(back.send(Event::Admitted(reply)))));
+                self.around.microsoft = Some(microsoft);
+            }
+            Event::Admitted(reply) => match &reply {
+                Reply::Answer(200, body) if let Some(token) = serde_json::from_slice::<Token>(body).ok().filter(microsoft::is_enough) && let Some(address) = microsoft::address(&token) => {
+                    let (whose, access, key, ends) = (address.clone(), token.access_token.clone(), token.refresh_token, now + token.expires_in * 1000);
+                    self.join(address, move |config, _| find::join_microsoft(&whose, &access, config).map(|service| Pass { service, word: String::new(), key }), Some((token.access_token, ends)));
+                }
+                Reply::Answer(200, _) => self.not_signed_in("Microsoft did not let Mailwoot read and send the mail of this account. Please try again and accept what its page asks."),
+                Reply::Unsent | Reply::Lost => self.not_signed_in("Microsoft could not be reached. Look at the internet connection of this Mac and try again."),
+                Reply::Answer(..) => self.not_signed_in("Microsoft did not finish signing in. Please try again."),
+            },
+            Event::Unjoin => self.joining += 1,
+            Event::Joined(number, ..) if number != self.joining => {}
+            Event::Joined(_, address, found, token) => {
+                let name = found.as_ref().map_or("", |pass| &pass.service.name);
+                let found = match self.is_elsewhere(&address, name).filter(|_| found.is_ok()) {
+                    Some(service) => Err(WhyNot::Here(service)),
+                    None => found,
+                };
+                match found {
+                    Ok(pass) => self.joined(&address, pass, token)?,
+                    Err(why) => (self.around.tell)(Tell::NotJoined(address, why)),
+                }
+            }
+            Event::Fetch(url, done) => {
+                if self.online && url.starts_with("https://") {
+                    (self.around.send)(Request { method: Method::Get, url, token: String::new(), kind: "", body: None }, done);
+                } else {
+                    done(Reply::Unsent);
+                }
+            }
+            Event::Stirred(id) => {
+                if let Some(own) = self.each.iter_mut().find(|own| own.account.id == id) {
+                    own.sync.poke();
+                    own.next = 0;
+                }
             }
             Event::Face(address, reply) => {
                 if let Reply::Answer(200, body) = &reply && let Ok(Pictured { picture }) = serde_json::from_slice(body) && !picture.is_empty() {
@@ -634,10 +847,15 @@ impl Worker {
             }
             Event::Check => {
                 self.wondered = now;
+                self.each.iter().filter_map(|own| own.office.as_ref()).for_each(|office| office.check(false));
                 self.poke();
             }
             Event::Online(online) => {
                 self.online = online;
+                if online {
+                    // Connections of the network before are dead, and nobody says so.
+                    self.each.iter().filter_map(|own| own.office.as_ref()).for_each(|office| office.check(true));
+                }
                 self.poke();
             }
             Event::Act(mails, action) => {
@@ -762,10 +980,11 @@ impl Worker {
                 self.call(account, method, &path, body, Box::new(move |reply| drop(back.send(Event::Labelled(account, reply)))));
             }
             Event::Labelled(account, reply) => {
+                let service = self.each.iter().find(|own| own.account.id == account).map_or("Gmail", |own| own.account.service()).to_string();
                 match &reply {
                     Reply::Answer(200..300, _) => {}
-                    Reply::Answer(_, body) => (self.around.tell)(Tell::Trouble(format!("Gmail did not change the label. {}", why(body)))),
-                    _ => (self.around.tell)(Tell::Trouble("The label could not be changed, because Gmail did not answer. Please try again when the Mac is online.".into())),
+                    Reply::Answer(_, body) => (self.around.tell)(Tell::Trouble(format!("{service} did not change the label. {}", why(body)))),
+                    _ => (self.around.tell)(Tell::Trouble(format!("The label could not be changed, because {service} did not answer. Please try again when the Mac is online."))),
                 }
                 self.each.iter_mut().filter(|own| own.account.id == account).for_each(|own| own.sync.relabel());
                 self.hurry(Some(account));
@@ -787,18 +1006,22 @@ impl Worker {
             }
             Event::Forget(id) => {
                 let Some(n) = self.each.iter().position(|own| own.account.id == id) else { return Ok(()) };
-                let address = self.each[n].account.address.clone();
+                let (address, service) = (self.each[n].account.address.clone(), self.each[n].account.service().to_string());
                 match self.store.forget(id)? {
-                    None => (self.around.tell)(Tell::Trouble(format!("{address} was not removed, because a mail written there has not reached Gmail yet. Look among its drafts, and try again when it is there."))),
+                    None => (self.around.tell)(Tell::Trouble(format!("{address} was not removed, because a mail written there has not reached {service} yet. Look among its drafts, and try again when it is there."))),
                     Some(gone) => {
                         self.each.remove(n);
+                        self.drop_books(id);
                         // An answer to the old account that is still on its way must not reach a new one.
                         self.last = self.last.max(id);
                         self.undo = None;
-                        self.keys.remove(&address);
+                        // Only a key that is named can be taken out, because `keep` leaves alone what it does not hear of.
+                        self.keys.insert(address.clone(), String::new());
                         if !(self.around.keep)(&self.keys) {
-                            self.trouble(format!("macOS did not let Mailwoot take the key of {address} out of the Keychain. Remove it at myaccount.google.com/permissions."));
+                            let place = if service == "Gmail" { "at myaccount.google.com/permissions".into() } else { format!("in the settings of {service}") };
+                            self.trouble(format!("macOS did not let Mailwoot take the sign-in of {address} out of the Keychain. To end it, take away the access {place}."));
                         }
+                        self.keys.remove(&address);
                         (self.around.tell)(Tell::News(News { gone, ..News::default() }));
                         self.tell_accounts();
                     }
@@ -898,7 +1121,12 @@ impl Worker {
     }
 
     fn call(&self, account: u16, method: Method, path: &str, body: Option<Vec<u8>>, done: Done) {
-        let own = self.each.iter().find(|own| own.account.id == account && !own.token.is_empty());
+        let own = self.each.iter().find(|own| own.account.id == account);
+        if let Some(office) = own.and_then(|own| own.office.as_ref()).filter(|_| self.online) {
+            let body = body.map(|body| String::from_utf8_lossy(&body).into_owned());
+            return office.call(Call { number: 0, method, path: path.into(), body, raw: None }, true, done);
+        }
+        let own = own.filter(|own| !own.token.is_empty());
         let (Some(google), Some(own)) = (self.google.as_ref().filter(|_| self.online), own) else { return done(Reply::Unsent) };
         let url = format!("{}/gmail/v1/users/me/{path}", google.api_uri);
         (self.around.send)(Request { method, url, token: own.token.clone(), kind: if body.is_some() { "application/json" } else { "" }, body }, done);
@@ -914,10 +1142,23 @@ impl Worker {
 
     fn answer(&mut self, id: u16, number: u64, reply: &Reply, now: i64) -> Result<()> {
         let Some(own) = self.each.iter_mut().find(|own| own.account.id == id) else { return Ok(()) };
-        if matches!(reply, Reply::Answer(401, _)) {
-            own.ends = 0;
-        }
+        let is_refused = matches!(reply, Reply::Answer(401, _));
         own.next = 0;
+        if !is_refused {
+            own.refused.0 = 0;
+        } else if own.pass.is_none() {
+            own.ends = 0;
+        } else if now >= own.refused.1 {
+            // Calls that waited together are refused together, and count as one.
+            own.refused = (own.refused.0 + 1, now + REFUSED);
+            if own.office.is_some() && own.pass.as_ref().is_some_and(|pass| pass.word.is_empty()) {
+                own.ends = 0;
+            }
+        }
+        if own.refused.0 >= REFUSALS && !own.key.is_empty() {
+            own.key.clear();
+            (self.around.tell)(Tell::SignIn(own.account.address.clone()));
+        }
         own.sync.answer(&mut self.store, number, reply, now)?;
         let mut news = std::mem::take(&mut own.sync.news);
         self.late.extend(&news.filled);
@@ -932,7 +1173,7 @@ impl Worker {
                 }
             }
         }
-        let address = self.each.iter().find(|own| own.account.id == id).map(|own| own.account.address.clone()).unwrap_or_default();
+        let (address, service) = self.each.iter().find(|own| own.account.id == id).map(|own| (own.account.address.clone(), own.account.service().to_string())).unwrap_or_default();
         // The clocks of this Mac and of Gmail may differ by some minutes. Mail that was here before is never among these.
         let ours = |rule: &Rule, mail: &Mail| mail.date.saturating_add(300) >= rule.since && mail.flags & (SENT | DRAFT | SPAM | TRASH | GONE) == 0 && news.new.contains(&mail.id);
         let rules: Vec<(Rule, Vec<u32>)> = self.rules.iter().filter(|rule| rule.account.is_empty() || rule.account.eq_ignore_ascii_case(&address))
@@ -963,7 +1204,7 @@ impl Worker {
             });
         }
         if news.told.iter().any(|told| told.label != "UNREAD") {
-            self.trouble("Gmail did not accept a change. The list shows the mail as it is at Gmail.".into());
+            self.trouble(format!("{service} did not accept a change. The list shows the mail as it is at {service}."));
         }
         if news.labels {
             (self.around.tell)(Tell::Labels);
@@ -1020,6 +1261,36 @@ impl Worker {
             }
             Ok(self.store.feed(&self.words, &mut self.fed, 1000)? > 0 || !late.is_empty())
         })
+    }
+
+    /// An address with a password, or at Microsoft, has shown that it works.
+    fn joined(&mut self, address: &str, pass: Pass, token: Option<(String, i64)>) -> Result<()> {
+        self.keep(address, pass.text());
+        let own = self.account(address, &pass.service.name)?;
+        let id = own.account.id;
+        if own.pass.as_ref().is_some_and(|had| had.service != pass.service) {
+            // Whatever still waits there is asked anew at the other one, which numbers its mails in its own way.
+            own.office = None;
+            own.sync.again();
+            self.drop_books(id);
+        }
+        let Some(own) = self.each.iter_mut().find(|own| own.account.id == id) else { return Ok(()) };
+        (own.key, own.refused, own.troubles) = (pass.text(), (0, 0), 0);
+        own.sync.poke();
+        let (secret, ends) = token.map_or_else(|| (Secret::Word(pass.word.clone()), i64::MAX), |(token, ends)| (Secret::Token(token), ends));
+        own.pass = Some(pass);
+        self.enter(id, secret, ends);
+        self.counted = (1, u64::MAX);
+        (self.around.tell)(Tell::SignedIn(address.into()));
+        Ok(())
+    }
+
+    /// Puts the key of this address into the safe place.
+    fn keep(&mut self, address: &str, key: String) {
+        self.keys.insert(address.into(), key);
+        if !(self.around.keep)(&self.keys) {
+            self.trouble(format!("macOS did not keep the sign-in of {address}. Everything works now, but after the next start Mailwoot asks you to sign in again."));
+        }
     }
 
     fn not_signed_in(&self, why: &str) {

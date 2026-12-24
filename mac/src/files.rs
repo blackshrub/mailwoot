@@ -332,7 +332,7 @@ fn failed(mail: u32, n: usize, want: Want) {
     if want != Want::SaveAll || COUNT.with_borrow(|(left, ..)| *left > 0) {
         tell(mail, n, |told| told.stage = Stage::Failed);
     }
-    let why = if crate::is_offline() { "This Mac is offline. Try again when it is online." } else { "Gmail did not answer. Please try again in a moment." };
+    let why = if crate::is_offline() { "This Mac is offline. Try again when it is online." } else { "The mail service did not answer. Please try again in a moment." };
     gone_wrong("The file could not be fetched", why.into(), want);
 }
 

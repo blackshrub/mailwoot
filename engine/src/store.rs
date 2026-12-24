@@ -82,7 +82,8 @@ const TABLES: &str = "
     CREATE TABLE accounts (id INTEGER PRIMARY KEY, name TEXT NOT NULL, address TEXT NOT NULL UNIQUE, color INTEGER NOT NULL,
         -- Changes at Gmail are read from here on. 0 before the first contact, or when Gmail no longer knows the number.
         history INTEGER NOT NULL DEFAULT 0,
-        -- Where the listing of all mails goes on. 'inbox' before it begins, NULL when it is done, 'compare' when everything has to be compared.
+        -- Where the listing of all mails goes on. 'inbox' before it begins, NULL when it is done, 'compare' when everything has to be compared, and
+        -- 'compare files' when the old mails that have files are listed after that.
         listing TEXT,
         -- When all mails and labels are compared with Gmail the next time, in milliseconds since 1970.
         checked INTEGER NOT NULL DEFAULT 0

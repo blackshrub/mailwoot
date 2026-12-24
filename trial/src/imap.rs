@@ -10,6 +10,8 @@ use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use base64::Engine;
+use base64::prelude::BASE64_STANDARD;
 use engine::imap::books::{identity, mark};
 use engine::imap::office::{LATER, Office};
 use engine::imap::{Guard, Host, Secret, Service, wire};
@@ -61,6 +63,8 @@ struct Folder {
     mails: Vec<Mail>,
 }
 
+const WORD: &str = "a \"good\" key";
+
 struct World {
     r: Random,
     now: i64,
@@ -78,6 +82,10 @@ struct World {
     /// Every connection that was made before this one is over.
     era: u32,
     books: PathBuf,
+    /// The password of the account.
+    word: String,
+    /// So many connections wait for news.
+    asleep: u32,
     log: Vec<String>,
 }
 
@@ -243,7 +251,7 @@ impl Imap {
         let habits = Habits { uidplus, moves, condstore, special, status, esearch, idle, inside: r.chance(25), few: r.chance(30), keeps: r.chance(30), plain: r.chance(15), trouble: *r.of(&[0, 2, 5, 10]) };
         let few = habits.few;
         let mut world = World {
-            r, now, habits, folders: vec![], changes: 10, sent: HashMap::new(), said: HashMap::new(), arrived: 0, threads: HashMap::new(), fuse: None, dead: false, era: 0, books: beside(books, "-books"), log: vec![],
+            r, now, habits, folders: vec![], changes: 10, sent: HashMap::new(), said: HashMap::new(), arrived: 0, threads: HashMap::new(), fuse: None, dead: false, era: 0, books: beside(books, "-books"), word: WORD.into(), asleep: 0, log: vec![],
         };
         for label in ["INBOX", "SENT", "DRAFT", "TRASH", "SPAM", "", "label_1", "label_2"] {
             if !few || !matches!(label, "SPAM" | "") {
@@ -289,7 +297,7 @@ impl Side for Imap {
         let host = |port| Host { name: "127.0.0.1".into(), port, guard: Guard::None };
         let service = Service { name: "Invented".into(), user: "a@mail.example".into(), sender: String::new(), incoming: host(self.port), outgoing: host(self.door), keeps };
         let news = self.news.clone();
-        self.office = Some(Office::open(&path, service, Secret::Word("a \"good\" key".into()), wire::config(Box::new(|_, _| false)), Box::new(move || news.store(true, Ordering::Relaxed))).unwrap());
+        self.office = Some(Office::open(&path, service, Secret::Word(WORD.into()), wire::config(Box::new(|_, _| false)), Box::new(move || news.store(true, Ordering::Relaxed))).unwrap());
     }
 
     /// The program is killed when the service has had so many more commands, unless it is dead before.
@@ -642,7 +650,10 @@ fn talk(world: &Arc<Mutex<World>>, mut line: Line) -> Option<()> {
             verb = args.remove(0).to_uppercase();
         }
         if verb == "IDLE" {
-            idle(world, &mut line, &mut open, &tag)?;
+            lock(world).asleep += 1;
+            let done = idle(world, &mut line, &mut open, &tag);
+            lock(world).asleep -= 1;
+            done?;
             continue;
         }
         let mut w = lock(world);
@@ -773,7 +784,7 @@ fn command(w: &mut World, open: &mut Option<(String, u32, Vec<u32>)>, condstore:
     };
     match (verb, now_open) {
         ("CAPABILITY", _) => {
-            let mut can = "* CAPABILITY IMAP4rev1".to_string();
+            let mut can = "* CAPABILITY IMAP4rev1 SASL-IR".to_string();
             let h = &w.habits;
             for (on, name) in [(h.uidplus, "UIDPLUS"), (h.moves, "MOVE"), (h.condstore, "CONDSTORE ENABLE"), (h.special, "SPECIAL-USE LIST-EXTENDED"), (h.status, "LIST-STATUS"), (h.esearch, "ESEARCH"), (h.idle, "IDLE"), (h.inside, "NAMESPACE")] {
                 if on {
@@ -783,7 +794,8 @@ fn command(w: &mut World, open: &mut Option<(String, u32, Vec<u32>)>, condstore:
             out.extend(format!("{can}\r\n").as_bytes());
             "OK done".into()
         }
-        ("LOGIN", _) => if arg(1) == "a \"good\" key" { "OK welcome" } else { "NO [AUTHENTICATIONFAILED] wrong key" }.into(),
+        ("LOGIN", _) => if arg(1) == w.word { "OK welcome" } else { "NO [AUTHENTICATIONFAILED] wrong key" }.into(),
+        ("AUTHENTICATE", _) => if BASE64_STANDARD.decode(arg(1)).is_ok_and(|proof| proof == format!("user=a@mail.example\x01auth=Bearer {}\x01\x01", w.word).into_bytes()) { "OK welcome" } else { "NO AUTHENTICATE failed." }.into(),
         ("ENABLE", _) => {
             *condstore = true;
             "OK done".into()
@@ -1041,6 +1053,261 @@ fn post(world: &Arc<Mutex<World>>, mut line: Line) -> Option<()> {
             }
             "QUIT" => return line.say(b"221 bye\r\n"),
             _ => line.say(b"502 what\r\n")?,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use std::sync::mpsc::{Receiver, Sender};
+    use std::time::Instant;
+
+    use engine::changes::Action;
+    use engine::imap::find::Why;
+    use engine::imap::Pass;
+    use engine::index::{INBOX, SENT, UNREAD};
+    use engine::microsoft::Microsoft;
+    use engine::store::Store;
+    use engine::sync::News;
+    use engine::words::Words;
+    use engine::worker::{Around, Done, Event, Keys, Paper, Request, Tell, Worker};
+
+    use super::*;
+
+    struct App {
+        worker: Worker,
+        events: Receiver<Event>,
+        back: Sender<Event>,
+        told: Rc<RefCell<Vec<Tell>>>,
+        /// What the Keychain holds.
+        kept: Rc<RefCell<Keys>>,
+        store: Store,
+        now: i64,
+    }
+
+    impl App {
+        fn start(dir: &Path, kept: &Rc<RefCell<Keys>>) -> Self {
+            // Nothing on the internet answers.
+            Self::at(dir, kept, None, Box::new(|_, done| done(Reply::Unsent)))
+        }
+
+        fn at(dir: &Path, kept: &Rc<RefCell<Keys>>, microsoft: Option<Microsoft>, send: Box<dyn Fn(Request, Done)>) -> Self {
+            let (back, events) = channel();
+            let told = Rc::<RefCell<Vec<Tell>>>::default();
+            let around = Around {
+                send,
+                tell: Box::new({ let told = told.clone(); move |tell| told.borrow_mut().push(tell) }),
+                keep: Box::new({
+                    let kept = kept.clone();
+                    move |keys| {
+                        kept.borrow_mut().extend(keys.clone());
+                        kept.borrow_mut().retain(|_, key| !key.is_empty());
+                        true
+                    }
+                }),
+                trust: |_, _| false,
+                microsoft,
+                dir: dir.to_path_buf(),
+            };
+            let words = Arc::new(Words::open(&dir.join("words")).unwrap());
+            let worker = Worker::new(Store::open(&dir.join("mail.db")).unwrap(), words, None, kept.borrow().clone(), around, back.clone()).unwrap();
+            let store = Store::open(&dir.join("mail.db")).unwrap();
+            Self { worker, events, back, told, kept: kept.clone(), store, now: engine::when::now() as i64 * 1000 }
+        }
+
+        /// Runs until this was told. The clock of the program goes as fast as `speed` says.
+        fn until<T>(&mut self, what: &str, speed: i64, mut is: impl FnMut(&Tell) -> Option<T>) -> T {
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_secs(10) {
+                while let Ok(event) = self.events.try_recv() {
+                    self.worker.take(event, self.now).unwrap();
+                }
+                self.worker.round(self.now).unwrap();
+                let told = std::mem::take(&mut *self.told.borrow_mut());
+                if let Some(found) = told.iter().find_map(&mut is) {
+                    return found;
+                }
+                std::thread::sleep(Duration::from_millis(2));
+                self.now += 2 * speed;
+            }
+            panic!("{what} does not come");
+        }
+
+        fn send(&self, event: Event) {
+            self.back.send(event).unwrap();
+        }
+    }
+
+    fn news(tell: &Tell) -> Option<&News> {
+        if let Tell::News(news) = tell { Some(news) } else { None }
+    }
+
+    /// The whole way of an account with a password: it is added, read, sorted, answered, asked for a new password and taken away.
+    #[test]
+    fn an_account_with_a_password_lives_as_one_at_gmail() {
+        let dir = std::env::temp_dir().join(format!("office-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        LATER.store(0, Ordering::Relaxed);
+        let now = engine::when::now() as i64 * 1000;
+        // The first seed whose service can do everything.
+        let mut side = (1..).map(|seed| Imap::new(Random(seed), now, &dir.join("side"))).find(|side| lock(&side.world).habits.idle && lock(&side.world).habits.condstore).unwrap();
+        side.calm();
+        let old: Vec<u64> = (0..40).map(|n| side.arrive(if n % 3 == 0 { &["INBOX", "UNREAD"] } else { &["label_1"] }, None, now - 86_400_000 + n * 1000)).collect();
+        let host = |port| Host { name: "127.0.0.1".into(), port, guard: Guard::None };
+        let service = Service { name: String::new(), user: String::new(), sender: String::new(), incoming: host(side.port), outgoing: host(side.door), keeps: false };
+        let kept = Rc::<RefCell<Keys>>::default();
+        let mut app = App::start(&dir, &kept);
+
+        let join = |word: &str| Event::Join(" a@mail.example ".into(), word.into(), Some(service.clone()));
+        app.send(join("wrong"));
+        let why = app.until("a no", 1, |tell| if let Tell::NotJoined(address, why) = tell { Some((address.clone(), why.clone())) } else { None });
+        assert_eq!(why, ("a@mail.example".into(), Why::Refused("mail.example".into(), "wrong key".into())));
+        assert!(kept.borrow().is_empty());
+        app.send(join(WORD));
+        app.until("the account", 1, |tell| matches!(tell, Tell::SignedIn(address) if address == "a@mail.example").then_some(()));
+        assert_eq!(app.store.accounts().unwrap()[0].service(), "mail.example");
+        let mut came = 0;
+        app.until("the old mail", 1, |tell| {
+            came += news(tell)?.changed.len();
+            assert!(news(tell)?.new.is_empty(), "old mail is no news");
+            (came >= 2 * old.len()).then_some(())
+        });
+        let mails = |app: &App| (1..200).filter_map(|id| app.store.mail(id).ok()).collect::<Vec<_>>();
+        assert_eq!(mails(&app).len(), old.len());
+        assert_eq!(mails(&app).iter().filter(|mail| mail.flags & (INBOX | UNREAD) == INBOX | UNREAD).count(), old.len().div_ceil(3));
+
+        // The service says by itself when mail comes, so it is here long before the next question.
+        while lock(&side.world).asleep == 0 {
+            settle(&mut app);
+        }
+        // Mail of the second in which the program started is not news.
+        app.now += 1_000;
+        let start = app.now;
+        side.arrive(&["INBOX", "UNREAD"], None, app.now);
+        let new = app.until("the new mail", 1, |tell| news(tell)?.new.first().copied());
+        assert!(app.now - start < 3_000, "{} ms", app.now - start);
+
+        // Whole mails, and what the person does with them.
+        let (give, got) = channel();
+        app.send(Event::Whole(new, Box::new(move |whole| give.send(whole.is_some()).unwrap())));
+        app.send(Event::Act(vec![new], Action::Archive));
+        app.until("the click", 1, |tell| matches!(tell, Tell::Acted(..)).then_some(()));
+        let number = app.store.gmail(new).unwrap().1;
+        let start = Instant::now();
+        while side.all().iter().any(|(id, _, labels)| *id == number && labels.contains("INBOX")) {
+            assert!(start.elapsed() < Duration::from_secs(8), "the click never gets there");
+            settle(&mut app);
+        }
+        let whole = loop {
+            assert!(start.elapsed() < Duration::from_secs(8), "the whole mail never comes");
+            match got.try_recv() {
+                Ok(whole) => break whole,
+                Err(_) => settle(&mut app),
+            }
+        };
+        assert!(whole);
+
+        // Writing.
+        let raw = side.letter("first@mail.example", "hello", None);
+        app.send(Event::Write(Paper { account: 1, marker: "first@mail.example".into(), raw, thread: None, old: false, remind: 0 }, Some(0)));
+        app.until("the mail that goes out", 1, |tell| matches!(tell, Tell::Sent(marker) if marker == "first@mail.example").then_some(()));
+        assert_eq!(side.sent("first@mail.example").0, 1);
+        app.until("the sent mail", 50, |tell| news(tell)?.changed.iter().any(|mail| mail.flags & SENT != 0).then_some(()));
+
+        // The next start knows everything and asks for no password. One that changed is asked for, and not at the first no.
+        drop(app);
+        let mut app = App::start(&dir, &kept);
+        settle(&mut app);
+        assert_eq!(mails(&app).len(), old.len() + 2);
+        lock(&side.world).word = "another".into();
+        lock(&side.world).era += 1;
+        let start = app.now;
+        app.send(Event::Online(true));
+        let address = app.until("the question for the password", 100, |tell| if let Tell::SignIn(address) = tell { Some(address.clone()) } else { None });
+        assert!(address == "a@mail.example" && app.now - start > 40_000, "after {} ms", app.now - start);
+        app.send(Event::Join("a@mail.example".into(), "another".into(), None));
+        app.until("the account again", 1, |tell| matches!(tell, Tell::SignedIn(_)).then_some(()));
+        side.arrive(&["INBOX", "UNREAD"], None, app.now);
+        app.until("mail after that", 50, |tell| (!news(tell)?.new.is_empty()).then_some(()));
+
+        // Taken away, it leaves nothing, and does not come back at the next start.
+        assert_eq!(kept.borrow().len(), 1);
+        app.send(Event::Forget(1));
+        app.until("the end", 1, |tell| matches!(tell, Tell::Accounts(all) if all.is_empty()).then_some(()));
+        assert!(app.kept.borrow().is_empty());
+        assert!(!dir.join("folders-1.db").exists());
+        drop(app);
+        assert!(App::start(&dir, &kept).store.accounts().unwrap().is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Microsoft gives a key for an hour, and now and then another one to ask for it with.
+    #[test]
+    fn an_account_at_microsoft_gets_its_keys_in_time() {
+        let dir = std::env::temp_dir().join(format!("office-keys-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut side = Imap::new(Random(5), engine::when::now() as i64 * 1000, &dir.join("side"));
+        side.calm();
+        lock(&side.world).word = "hour 1".into();
+        side.arrive(&["INBOX"], None, 1_700_000_000_000);
+        let host = |port| Host { name: "127.0.0.1".into(), port, guard: Guard::None };
+        let service = Service { name: "Outlook".into(), user: "a@mail.example".into(), sender: String::new(), incoming: host(side.port), outgoing: host(side.door), keeps: true };
+        let pass = |key: &str| Pass { service: service.clone(), word: String::new(), key: key.into() };
+        let kept = Rc::new(RefCell::new(Keys::from([("a@mail.example".to_string(), pass("key 0").text())])));
+        let asked = Rc::<RefCell<Vec<String>>>::default();
+        let send = {
+            let asked = asked.clone();
+            move |request: Request, done: Done| {
+                assert_eq!(request.url, "https://login.example/token");
+                asked.borrow_mut().push(String::from_utf8(request.body.unwrap()).unwrap());
+                let n = asked.borrow().len();
+                done(if n < 4 {
+                    Reply::Answer(200, format!(r#"{{"access_token":"hour {n}","expires_in":3600,"refresh_token":"key {n}"}}"#).into())
+                } else {
+                    Reply::Answer(400, br#"{"error":"invalid_grant"}"#.to_vec())
+                });
+            }
+        };
+        let microsoft = serde_json::from_str(r#"{"client_id":"ours","page":"https://login.example"}"#).unwrap();
+        let mut app = App::at(&dir, &kept, Some(microsoft), Box::new(send));
+        app.until("the mail", 1, |tell| (!news(tell)?.changed.is_empty()).then_some(()));
+        assert_eq!(*asked.borrow(), ["grant_type=refresh_token&refresh_token=key+0&client_id=ours".replace('+', "%20")]);
+        assert_eq!(Pass::read(&kept.borrow()["a@mail.example"]).unwrap().key, "key 1");
+
+        // The hour is over: the next key comes before the service refuses this one.
+        {
+            let mut world = lock(&side.world);
+            world.word = "hour 2".into();
+            world.era += 1;
+        }
+        app.now += 3_600_000;
+        side.arrive(&["INBOX"], None, app.now);
+        app.until("mail in the second hour", 50, |tell| (!news(tell)?.changed.is_empty()).then_some(()));
+        assert_eq!(asked.borrow().len(), 2);
+
+        // The service refuses it early, and then Microsoft wants the person.
+        {
+            let mut world = lock(&side.world);
+            world.word = "nothing".into();
+            world.era += 1;
+        }
+        let address = app.until("the question to sign in", 100, |tell| if let Tell::SignIn(address) = tell { Some(address.clone()) } else { None });
+        assert!(address == "a@mail.example" && asked.borrow().len() >= 3, "{:?}", asked.borrow());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn settle(app: &mut App) {
+        for _ in 0..20 {
+            while let Ok(event) = app.events.try_recv() {
+                app.worker.take(event, app.now).unwrap();
+            }
+            app.worker.round(app.now).unwrap();
+            std::thread::sleep(Duration::from_millis(2));
+            app.now += 20;
         }
     }
 }

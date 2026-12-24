@@ -27,6 +27,27 @@ pub enum Why {
     Refused(String, String),
     /// Reading works. Sending does not, for this reason.
     Mute(String, String),
+    /// This address is here already, with another service.
+    Here(String),
+}
+
+impl Why {
+    /// What happened and what helps, for the person who tried it with this address.
+    pub fn words(&self, address: &str) -> (String, String) {
+        let domain = domain(address);
+        let said = |said: &str| if said.is_empty() { String::new() } else { format!("\n\nIt said: {said}") };
+        match self {
+            Self::Google => ("This address is at Google".into(), "Choose Google to sign in to it on Google's page.".into()),
+            Self::Microsoft => ("This address is at Microsoft".into(), "Choose Outlook to sign in to it on Microsoft's page. Microsoft takes no password from a mail app.".into()),
+            Self::Away => ("No answer".into(), "Look at the internet connection of this Mac, and try again.".into()),
+            Self::Unknown => (format!("The servers of {domain} were not found"), "Type them below. The help pages of your mail service name them, often under IMAP.".into()),
+            Self::Unproven(host) => ("This connection is not safe".into(), format!("{host} did not prove that it is this server, so Mailwoot did not send your password. Look whether its name is right, or ask your mail service.")),
+            Self::Refused(name, why) if page(address, name).is_empty() => (format!("{name} did not take this password"), format!("Look at the address and the password. Some services want IMAP switched on in their settings first, or a password made only for mail apps.{}", said(why))),
+            Self::Refused(name, why) => (format!("{name} did not take this password"), format!("{name} wants an app password here, and not the one that you use on its website.{}", said(why))),
+            Self::Mute(name, why) => (format!("{name} does not let you send"), format!("Your mail can be read, but the server for outgoing mail did not let Mailwoot in.{}", said(why))),
+            Self::Here(service) => (format!("{address} is in Mailwoot already"), format!("It is there with {service}. Remove that account in Settings first if you want to add it in another way.")),
+        }
+    }
 }
 
 /// Services that many people use. Their mail exchangers tell when a domain of a person or a company is at one of them.
@@ -42,7 +63,7 @@ struct Known {
 
 const NONE: (&str, u16, Guard) = ("", 0, Guard::Tls);
 const GOOGLE: &str = "Gmail";
-const MICROSOFT: &str = "Outlook";
+pub const MICROSOFT: &str = "Outlook";
 
 const KNOWN: &[Known] = &[
     Known { name: GOOGLE, domains: &["gmail.com", "googlemail.com"], exchangers: &["google.com", "googlemail.com"], incoming: NONE, outgoing: NONE, page: "" },
@@ -132,24 +153,34 @@ impl Maybe {
 
 /// Tries to get in, and gives the servers that let this person read and send. `fetch` gets pages from the internet, all at the same time.
 pub fn join(address: &str, word: &str, by_hand: Option<Service>, config: &Arc<ClientConfig>, fetch: &dyn Fn(&[String]) -> Vec<Reply>) -> Result<Service, Why> {
+    let secret = Secret::Word(word.into());
     let maybe = match by_hand {
         Some(service) => {
             let user = if service.user.is_empty() { address } else { &service.user };
-            let maybe = Maybe { name: domain(address), incoming: vec![service.incoming.clone()], outgoing: vec![service.outgoing.clone()], short: false };
-            return enter(&maybe, &[user], word, config);
+            let name = if service.name.is_empty() { domain(address) } else { service.name.clone() };
+            let maybe = Maybe { name, incoming: vec![service.incoming.clone()], outgoing: vec![service.outgoing.clone()], short: false };
+            return enter(&maybe, &if service.sender.is_empty() { vec![user] } else { vec![user, &service.sender] }, &secret, config);
         }
         None => look_up(&domain(address), config, fetch)?,
     };
     let short = address.rsplit_once('@').map_or(address, |(short, _)| short);
-    enter(&maybe, &if maybe.short { [short, address] } else { [address, short] }, word, config)
+    enter(&maybe, &if maybe.short { [short, address] } else { [address, short] }, &secret, config)
 }
 
-fn enter(maybe: &Maybe, users: &[&str], word: &str, config: &Arc<ClientConfig>) -> Result<Service, Why> {
-    let secret = Secret::Word(word.into());
+/// The same for somebody who signed in on the page of Microsoft.
+pub fn join_microsoft(address: &str, token: &str, config: &Arc<ClientConfig>) -> Result<Service, Why> {
+    // A person's own address goes out through another server than one of a company.
+    let own = at_home(&domain(address)).is_some_and(|known| known.name == MICROSOFT);
+    let outgoing = host((if own { "smtp-mail.outlook.com" } else { "smtp.office365.com" }, 587, Guard::Start));
+    let maybe = Maybe { name: MICROSOFT.into(), incoming: vec![host(("outlook.office365.com", 993, Guard::Tls))], outgoing: vec![outgoing], short: false };
+    Ok(Service { keeps: true, ..enter(&maybe, &[address], &Secret::Token(token.into()), config)? })
+}
+
+fn enter(maybe: &Maybe, users: &[&str], secret: &Secret, config: &Arc<ClientConfig>) -> Result<Service, Why> {
     let (mut why, mut found) = (Why::Away, None);
     'all: for host in &maybe.incoming {
         for user in users {
-            match Talk::open(host, user, &secret, config) {
+            match Talk::open(host, user, secret, config) {
                 Ok(_) => {
                     found = Some((host, *user));
                     break 'all;
@@ -169,7 +200,7 @@ fn enter(maybe: &Maybe, users: &[&str], word: &str, config: &Arc<ClientConfig>) 
     let mut why = Why::Mute(maybe.name.clone(), String::new());
     for host in &maybe.outgoing {
         for sender in std::iter::once(user).chain(users.iter().copied().filter(|other| *other != user)) {
-            match smtp::knock(host, sender, &secret, config) {
+            match smtp::knock(host, sender, secret, config) {
                 Ok(()) => {
                     let sender = if sender == user { String::new() } else { sender.into() };
                     return Ok(Service { name: maybe.name.clone(), user: user.into(), sender, incoming: incoming.clone(), outgoing: host.clone(), keeps: false });
