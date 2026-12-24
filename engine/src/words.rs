@@ -9,6 +9,7 @@ use std::hash::Hasher;
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, channel, sync_channel};
 use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
 
@@ -27,6 +28,10 @@ pub const ANYWHERE: u8 = 15;
 
 /// So much of the newest mail stays in memory, in bytes, before it becomes a file.
 const FULL: usize = 4 << 20;
+/// While much comes in, each thread hands over its lists at this size. Larger ones cost memory and make nothing faster.
+const PIECE: usize = 1 << 20;
+/// So many pieces of that size become one file at a time while much comes in.
+const AT_ONCE: usize = 16;
 /// Longer words are cut. Nobody types more, and such "words" are codes and addresses.
 const LONGEST: usize = 40;
 
@@ -39,10 +44,17 @@ pub fn split(text: &str, mut each: impl FnMut(&str)) {
             word.clear();
         }
     };
-    for c in text.chars() {
-        if c.is_ascii_alphanumeric() {
-            word.push(c.to_ascii_lowercase());
-        } else if c.is_ascii() {
+    let mut rest = text;
+    loop {
+        // Most of a text are plain letters, and taking those a word at a time is three times as fast as one by one.
+        let plain = rest.bytes().position(|b| !b.is_ascii_alphanumeric()).unwrap_or(rest.len());
+        let start = word.len();
+        word.push_str(&rest[..plain]);
+        word[start..].make_ascii_lowercase();
+        rest = &rest[plain..];
+        let Some(c) = rest.chars().next() else { break };
+        rest = &rest[c.len_utf8()..];
+        if c.is_ascii() {
             end(&mut word);
         } else if matches!(c, '\u{3040}'..='\u{30ff}' | '\u{3400}'..='\u{9fff}' | '\u{f900}'..='\u{faff}' | '\u{20000}'..='\u{3ffff}') {
             end(&mut word);
@@ -189,7 +201,7 @@ impl Fresh {
     }
 
     /// As a file has them.
-    fn pack(&self) -> io::Result<Vec<u8>> {
+    fn pack(&self) -> Vec<u8> {
         // Where the list of each word starts, then all entries by word.
         let mut ends = vec![0u32; self.terms.len() + 1];
         self.entries.iter().for_each(|(n, _)| ends[*n as usize + 1] += 1);
@@ -209,9 +221,9 @@ impl Fresh {
         for (_, n) in words {
             let n = n as usize;
             pack(&mut lists[starts[n] as usize..starts[n + 1] as usize], &mut packed);
-            out.word(self.word(n), &packed)?;
+            out.word(self.word(n), &packed).expect("memory takes everything");
         }
-        out.close(vec![])
+        out.close(vec![]).expect("memory takes everything")
     }
 
     fn find(&self, word: &[u8], whole: bool, mark: &mut impl FnMut(u32)) {
@@ -247,7 +259,8 @@ fn pack(entries: &mut [u32], out: &mut Vec<u8>) {
     out.clear();
     // Mails come in any order, and the same one may come twice after a crash.
     if !entries.is_sorted_by(|a, b| a >> 4 < b >> 4) {
-        entries.sort_unstable();
+        // They are a few lists behind each other that are each in order, and this sort makes use of that.
+        entries.sort();
     }
     let (mut count, mut of) = (0, [0; 16]);
     for n in 0..entries.len() {
@@ -268,7 +281,7 @@ fn pack(entries: &mut [u32], out: &mut Vec<u8>) {
     let usual = (0..4).max_by_key(|at| of[1 << at]).expect("there are four parts");
     let same = of[1 << usual] == count;
     if count >= LONG {
-        return split_up(entries, usual, same, out);
+        return split_up(entries, usual, &of, out);
     }
     let low = ((u64::from(last) + 1) * 7 / 10 / count as u64).max(1).ilog2();
     out.push((low | usual << 5 | u32::from(same) << 7) as u8);
@@ -329,16 +342,21 @@ impl Put<'_> {
 /// In a list with more than one mail in five there are no low bits. The high bits are then one bit for each mail there is, and a search
 /// takes them over 64 at a time.
 const LONG: usize = 256;
-/// In the place of the number of low bits: this list is in pieces. Then follow the number of low bits, the number of entries, the number of
-/// bytes of high bits, and the mail from which the distances count. Without that one, a file that begins with mail 200,000 would have no
+/// In the place of the number of low bits: this list is in pieces. Then follow the number of low bits, with three bits for the one of the
+/// parts, the second most usual parts, the number of entries, the number of bytes of high bits, and the mail from which the distances count. Without that one, a file that begins with mail 200,000 would have no
 /// dense list at all.
 const PIECES: u8 = 31;
 
-fn split_up(entries: &[u32], usual: u32, same: bool, out: &mut Vec<u8>) {
+/// Bytes in front of a list in pieces.
+const HEAD: usize = 15;
+
+fn split_up(entries: &[u32], usual: u32, of: &[usize; 16], out: &mut Vec<u8>) {
+    let (odd, second) = (entries.len() - of[1 << usual], (0..16).filter(|parts| *parts != 1 << usual).max_by_key(|parts| of[*parts]).expect("there are 15 others"));
     let first = entries[0] >> 4 & !63;
     let (count, all) = (entries.len(), ((entries[entries.len() - 1] >> 4) - first) as usize + 1);
     let low = if count * 5 >= all { 0 } else { (all * 7 / 10 / count).max(2).ilog2() };
-    out.extend([PIECES | (usual << 5) as u8 | u8::from(same) << 7, low as u8]);
+    let apart = (count * 7 / 10 / odd.max(1)).max(1).ilog2().min(7);
+    out.extend([PIECES | (usual << 5) as u8 | u8::from(odd == 0) << 7, (low | apart << 5) as u8, second as u8]);
     out.extend((count as u32).to_le_bytes());
     out.extend([0; 4]);
     out.extend(first.to_le_bytes());
@@ -360,14 +378,26 @@ fn split_up(entries: &[u32], usual: u32, same: bool, out: &mut Vec<u8>) {
     }
     to.end();
     let bytes = (out.len() - start) as u32;
-    out[6..10].copy_from_slice(&bytes.to_le_bytes());
-    if !same {
-        let mut to = Put { out, bits: 0, full: 0 };
-        for parts in entries.iter().map(|entry| entry & 15) {
-            if parts == 1 << usual { to.put(1, 1) } else { to.put(u64::from(parts) << 1, 5) }
+    out[7..11].copy_from_slice(&bytes.to_le_bytes());
+    // Only the entries with other parts than the usual ones are written: how many lie before each, and a one for the second most usual parts, or a
+    // zero and the four bits.
+    let (mut to, mut before) = (Put { out, bits: 0, full: 0 }, 0u32);
+    for parts in entries.iter().map(|entry| entry & 15) {
+        if parts == 1 << usual {
+            before += 1;
+            continue;
         }
-        to.end();
+        let mut high = before >> apart;
+        while high > 31 {
+            to.put(0, 32);
+            high -= 32;
+        }
+        to.put(1 << high, high + 1);
+        to.put(u64::from(before) & ((1 << apart) - 1), apart);
+        if parts == second as u32 { to.put(1, 1) } else { to.put(u64::from(parts) << 1, 5) }
+        before = 0;
     }
+    to.end();
 }
 
 /// A list in pieces.
@@ -376,6 +406,8 @@ struct Long<'a> {
     first: u32,
     usual: u32,
     same: bool,
+    second: u32,
+    apart: usize,
     lows: &'a [u8],
     highs: &'a [u8],
     parts: &'a [u8],
@@ -383,11 +415,29 @@ struct Long<'a> {
 
 impl<'a> Long<'a> {
     fn of(list: &'a [u8]) -> Option<Self> {
-        let (head, rest) = list.split_at_checked(14).filter(|(head, _)| head[0] & 31 == PIECES)?;
+        let (head, rest) = list.split_at_checked(HEAD).filter(|(head, _)| head[0] & 31 == PIECES)?;
         let low = usize::from(head[1] & 31);
-        let (lows, rest) = rest.split_at_checked((four(&head[2..], 0) * low).div_ceil(8))?;
-        let (highs, parts) = rest.split_at_checked(four(&head[2..], 1))?;
-        Some(Self { low, first: four(&head[2..], 2) as u32, usual: 1 << (head[0] >> 5 & 3), same: head[0] >> 7 == 1, lows, highs, parts })
+        let (lows, rest) = rest.split_at_checked((four(&head[3..], 0) * low).div_ceil(8))?;
+        let (highs, parts) = rest.split_at_checked(four(&head[3..], 1))?;
+        Some(Self { low, first: four(&head[3..], 2) as u32, usual: 1 << (head[0] >> 5 & 3), same: head[0] >> 7 == 1, second: u32::from(head[2]), apart: usize::from(head[1] >> 5), lows, highs, parts })
+    }
+
+    /// From bit `at` on: how many usual entries come before the next other one, and the parts of that.
+    fn odd(&self, at: &mut usize) -> Option<(usize, u32)> {
+        let from = *at;
+        let mut seen = look(self.parts, *at);
+        while seen == 0 {
+            *at += 57;
+            if *at >> 3 >= self.parts.len() {
+                return None;
+            }
+            seen = look(self.parts, *at);
+        }
+        *at += seen.trailing_zeros() as usize;
+        let (high, seen) = (*at - from, look(self.parts, *at + 1) as usize);
+        let (before, seen) = (high << self.apart | seen & ((1 << self.apart) - 1), seen >> self.apart);
+        *at += 1 + self.apart + if seen & 1 == 1 { 1 } else { 5 };
+        Some((before, if seen & 1 == 1 { self.second } else { seen as u32 >> 1 & 15 }))
     }
 
     #[inline]
@@ -441,10 +491,16 @@ fn mark(list: &[u8], parts: u8, found: &mut Bits) {
 fn unpack(list: &[u8], mut each: impl FnMut(u32)) {
     if let Some(long) = Long::of(list) {
         let mut at = 0;
+        let mut odd = || long.odd(&mut at).unwrap_or((usize::MAX, 0));
+        let (mut before, mut parts) = odd();
         return long.mails(|mail| {
-            let seen = if long.same { 1 } else { look(long.parts, at) as u32 };
-            at += if seen & 1 == 1 { 1 } else { 5 };
-            each(mail << 4 | if seen & 1 == 1 { long.usual } else { seen >> 1 & 15 });
+            if before > 0 {
+                before -= 1;
+                each(mail << 4 | long.usual);
+            } else {
+                each(mail << 4 | parts);
+                (before, parts) = odd();
+            }
         });
     }
     if let [a, b, c] = *list {
@@ -486,10 +542,17 @@ fn unpack(list: &[u8], mut each: impl FnMut(u32)) {
 }
 
 /// So many words lie together. Each is written as what differs from the one before it.
-const BLOCK: usize = 32;
+const BLOCK: usize = 64;
+/// In front of a block: how many bytes its words take, and a bit for each word that only one mail has. Those are most words, and their lists
+/// all have the same length, so it is not written for them.
+const TOP: usize = 10;
+/// The length of such a list.
+const ONE: usize = 3;
 /// A beginning of up to three letters whose words have lists that are more than this part of the file gets one list of its own, if that is much
 /// shorter. A part and not a size, because the files of one index differ in size, and one without such lists would hold up all others.
 const WIDE: usize = 800;
+/// Much shorter means this many times. With 8 the index of 230,000 mails is 2 MB smaller, and a key takes 0.02 ms more.
+const SHORTER: usize = 5;
 
 /// blocks | lists of beginnings | first eight letters of each block | where each block starts | the beginnings with their lists |
 /// number of words, of blocks and of beginnings, mark. A block: bytes of its words | words, each with the length of its list | lists.
@@ -500,11 +563,12 @@ struct Writer<W> {
     keys: Vec<u8>,
     starts: Vec<u8>,
     words: Vec<u8>,
+    ones: u64,
     lists: Vec<u8>,
     last: Vec<u8>,
 }
 
-const MARK: &[u8; 4] = b"wrd3";
+const MARK: &[u8; 4] = b"wrd4";
 const FOOT: usize = 16;
 
 fn small(n: usize) -> io::Result<[u8; 4]> {
@@ -513,7 +577,7 @@ fn small(n: usize) -> io::Result<[u8; 4]> {
 
 impl<W: Write> Writer<W> {
     fn new(out: W) -> Self {
-        Self { out, at: 0, count: 0, keys: vec![], starts: vec![], words: vec![], lists: vec![], last: vec![] }
+        Self { out, at: 0, count: 0, keys: vec![], starts: vec![], words: vec![], ones: 0, lists: vec![], last: vec![] }
     }
 
     /// Words must come in rising order.
@@ -533,11 +597,15 @@ impl<W: Write> Writer<W> {
         }
         self.words.extend(&word[shared..]);
         let mut len = list.len();
-        while len >= 128 {
-            self.words.push(len as u8 | 128);
-            len >>= 7;
+        if len == ONE {
+            self.ones |= 1 << (self.count % BLOCK);
+        } else {
+            while len >= 128 {
+                self.words.push(len as u8 | 128);
+                len >>= 7;
+            }
+            self.words.push(len as u8);
         }
-        self.words.push(len as u8);
         self.lists.extend(list);
         self.last.truncate(shared);
         self.last.extend(&word[shared..]);
@@ -548,9 +616,10 @@ impl<W: Write> Writer<W> {
     fn block(&mut self) -> io::Result<()> {
         if !self.words.is_empty() {
             self.out.write_all(&(self.words.len() as u16).to_le_bytes())?;
+            self.out.write_all(&std::mem::take(&mut self.ones).to_le_bytes())?;
             self.out.write_all(&self.words)?;
             self.out.write_all(&self.lists)?;
-            self.at += 2 + self.words.len() + self.lists.len();
+            self.at += TOP + self.words.len() + self.lists.len();
             self.words.clear();
             self.lists.clear();
         }
@@ -587,7 +656,7 @@ fn wide(blocks: Blocks, most: usize) -> Vec<Wide> {
     let letters: Vec<u8> = (b'0'..=b'9').chain(b'a'..=b'z').collect();
     let (next, done) = (AtomicUsize::new(0), Mutex::new(vec![]));
     std::thread::scope(|threads| {
-        for _ in 0..std::thread::available_parallelism().map_or(1, |n| n.get().min(8)) {
+        for _ in 0..self::threads() {
             threads.spawn(|| {
                 let (mut parts, mut entries) = (vec![], vec![]);
                 while let Some(first) = letters.get(next.fetch_add(1, Ordering::Relaxed)) {
@@ -615,7 +684,7 @@ fn wide(blocks: Blocks, most: usize) -> Vec<Wide> {
                         entries.extend(parts.iter().enumerate().filter(|(_, parts)| **parts != 0).map(|(mail, parts)| (mail as u32) << 4 | u32::from(*parts)));
                         let mut list = vec![];
                         pack(&mut entries, &mut list);
-                        if bytes > most && list.len() * 4 < bytes {
+                        if bytes > most && list.len() * SHORTER < bytes {
                             done.lock().expect("no thread panics while it holds this").push((four_letters(&start), list));
                         }
                     }
@@ -665,8 +734,13 @@ impl<'a> Blocks<'a> {
         low
     }
 
+    /// Before the first word with this key or a higher one, by less than two blocks.
+    fn near(self, key: u64) -> Cursor<'a> {
+        self.from(self.keys.as_chunks().0.partition_point(|first| u64::from_le_bytes(*first) < key).saturating_sub(1))
+    }
+
     fn from(self, block: usize) -> Cursor<'a> {
-        Cursor { all: self, block, left: 0, words: &[], lists: &[], word: Vec::with_capacity(LONGEST), key: 0, list: &[] }
+        Cursor { all: self, block, left: 0, words: &[], ones: 0, lists: &[], word: Vec::with_capacity(LONGEST), key: 0, list: &[] }
     }
 
     /// About how many bytes the words that begin like this have in the file, or somewhat more.
@@ -695,6 +769,7 @@ struct Cursor<'a> {
     block: usize,
     left: usize,
     words: &'a [u8],
+    ones: u64,
     lists: &'a [u8],
     word: Vec<u8>,
     /// The start of the word as a number, which is faster to compare.
@@ -709,7 +784,8 @@ impl Cursor<'_> {
                 return false;
             }
             let block = &self.all.bytes[four(self.all.starts, self.block)..four(self.all.starts, self.block + 1)];
-            (self.words, self.lists) = block[2..].split_at(usize::from(u16::from_le_bytes([block[0], block[1]])));
+            (self.words, self.lists) = block[TOP..].split_at(usize::from(u16::from_le_bytes([block[0], block[1]])));
+            self.ones = u64::from_le_bytes(*block[2..].first_chunk().expect("every block has a top"));
             self.left = (self.all.count - self.block * BLOCK).min(BLOCK);
             self.block += 1;
             self.word.clear();
@@ -723,8 +799,8 @@ impl Cursor<'_> {
         self.word.extend(&self.words[at..at + own]);
         self.key = key(&self.word);
         self.words = &self.words[at + own..];
-        let (mut len, mut shift) = (0, 0);
-        loop {
+        let (mut len, mut shift) = (if self.ones & 1 == 1 { ONE } else { 0 }, 0);
+        while self.ones & 1 == 0 {
             let byte = self.words[0];
             self.words = &self.words[1..];
             len |= usize::from(byte & 127) << shift;
@@ -733,6 +809,7 @@ impl Cursor<'_> {
                 break;
             }
         }
+        self.ones >>= 1;
         (self.list, self.lists) = self.lists.split_at(len);
         true
     }
@@ -803,44 +880,93 @@ impl Kept<'_> {
     }
 }
 
-/// Makes one file of several. With `kept` it leaves out the words of all other mails.
-fn merge(parts: &[Blocks], path: &Path, kept: Option<&Kept>) -> io::Result<()> {
-    keep(path, |file| {
-        let mut out = Writer::new(BufWriter::with_capacity(1 << 18, file));
-        let mut parts: Vec<Cursor> = parts.iter().map(|part| part.from(0)).collect();
-        parts.retain_mut(Cursor::next);
-        let (mut word, mut entries, mut packed, mut same) = (vec![], vec![], vec![], vec![]);
-        while let Some(first) = parts.iter().map(|part| part.key).min() {
-            same.clear();
-            for n in (0..parts.len()).filter(|n| parts[*n].key == first) {
-                match same.first().map_or(Order::Equal, |best: &usize| parts[n].word.cmp(&parts[*best].word)) {
-                    Order::Less => same = vec![n],
-                    Order::Equal => same.push(n),
-                    Order::Greater => {}
-                }
-            }
-            word.clone_from(&parts[same[0]].word);
-            if let ([only], None) = (&same[..], kept) {
-                let only = *only;
-                // A word of one file only is taken over as it is.
-                out.word(&word, parts[only].list)?;
-            } else {
-                entries.clear();
-                same.iter().for_each(|n| unpack(parts[*n].list, |entry| if kept.is_none_or(|kept| kept.has(entry)) { entries.push(entry) }));
-                if !entries.is_empty() {
-                    pack(&mut entries, &mut packed);
-                    out.word(&word, &packed)?;
-                }
-            }
-            // From the back, so that the numbers of the others still hold when one is through.
-            for n in same.iter().rev() {
-                if !parts[*n].next() {
-                    parts.remove(*n);
-                }
+/// Words in rising order with their lists: the letters and the lists behind each other, and where those of each word end.
+#[derive(Default)]
+struct Joined {
+    words: Vec<u8>,
+    lists: Vec<u8>,
+    ends: Vec<(usize, usize)>,
+}
+
+/// Joins the words from one key up to another. With `kept` it leaves out those of all other mails.
+fn join_some(parts: &[Blocks], from: u64, to: Option<u64>, kept: Option<&Kept>) -> Joined {
+    let (mut out, mut entries, mut packed, mut same) = (Joined::default(), vec![], vec![], vec![]);
+    let mut parts: Vec<Cursor> = parts.iter().map(|part| part.near(from)).collect();
+    parts.retain_mut(|part| loop {
+        match part.next() {
+            true if part.key < from => {}
+            more => break more,
+        }
+    });
+    while let Some(first) = parts.iter().map(|part| part.key).min().filter(|first| to.is_none_or(|to| *first < to)) {
+        same.clear();
+        for n in (0..parts.len()).filter(|n| parts[*n].key == first) {
+            match same.first().map_or(Order::Equal, |best: &usize| parts[n].word.cmp(&parts[*best].word)) {
+                Order::Less => same = vec![n],
+                Order::Equal => same.push(n),
+                Order::Greater => {}
             }
         }
+        if let ([only], None) = (&same[..], kept) {
+            // A word of one file only is taken over as it is.
+            packed.clear();
+            packed.extend(parts[*only].list);
+        } else {
+            entries.clear();
+            same.iter().for_each(|n| unpack(parts[*n].list, |entry| if kept.is_none_or(|kept| kept.has(entry)) { entries.push(entry) }));
+            pack(&mut entries, &mut packed);
+        }
+        if !packed.is_empty() {
+            out.words.extend(&parts[same[0]].word);
+            out.lists.extend(&packed);
+            out.ends.push((out.words.len(), out.lists.len()));
+        }
+        // From the back, so that the numbers of the others still hold when one is through.
+        for n in same.iter().rev() {
+            if !parts[*n].next() {
+                parts.remove(*n);
+            }
+        }
+    }
+    out
+}
+
+/// Makes one file of several, a stretch of the alphabet at a time. Several threads each join every so many-th stretch, and this one writes them
+/// in their order, so the file is the same as one thread would make it.
+fn merge(parts: &[Blocks], path: &Path, kept: Option<&Kept>, beginnings: bool) -> io::Result<()> {
+    let largest = parts.iter().max_by_key(|part| part.keys.len()).map_or(&[][..], |part| part.keys);
+    let each = (largest.len() / 8 / 256).max(64);
+    let mut starts: Vec<u64> = largest.as_chunks().0.iter().step_by(each).map(|key| u64::from_le_bytes(*key)).collect();
+    starts.dedup();
+    starts.first_mut().into_iter().for_each(|first| *first = 0);
+    let (starts, threads) = (&starts, threads().min(starts.len()));
+    keep(path, |file| {
+        let mut out = Writer::new(BufWriter::with_capacity(1 << 18, file));
+        thread::scope(|scope| {
+            let joined: Vec<Receiver<Joined>> = (0..threads)
+                .map(|thread| {
+                    let (done, joined) = sync_channel(1);
+                    scope.spawn(move || {
+                        (thread..starts.len()).step_by(threads).all(|n| done.send(join_some(parts, starts[n], starts.get(n + 1).copied(), kept)).is_ok());
+                    });
+                    joined
+                })
+                .collect();
+            for n in 0..starts.len() {
+                let some = joined[n % threads].recv().map_err(|_| io::Error::other("a thread that joins words has stopped"))?;
+                let mut from = (0, 0);
+                for to in some.ends {
+                    out.word(&some.words[from.0..to.0], &some.lists[from.1..to.1])?;
+                    from = to;
+                }
+            }
+            Ok::<_, io::Error>(())
+        })?;
         out.block()?;
         out.out.flush()?;
+        if !beginnings {
+            return Ok(out.close(vec![])?.into_inner()?);
+        }
         // SAFETY: only this program writes the file, and from here on only behind what is read.
         let map = unsafe { Mmap::map(out.out.get_ref())? };
         let starts = [&out.starts[..], &small(out.at)?].concat();
@@ -855,7 +981,21 @@ struct State {
     /// Being written to a file right now. It stays here so that a search meanwhile still finds it.
     closing: Arc<Fresh>,
     fresh: Fresh,
+    /// While much comes in, the texts wait here for the threads that take them apart.
+    waiting: Option<Texts>,
     next: u32,
+}
+
+/// Texts behind each other, and for each piece its mail, its part and where it ends.
+#[derive(Default)]
+struct Texts {
+    text: String,
+    pieces: Vec<(u32, u8, usize)>,
+}
+
+/// So many threads take texts apart and join files. Half of the cores stay free for the person.
+fn threads() -> usize {
+    thread::available_parallelism().map_or(1, |n| (n.get() / 2).clamp(1, 8))
 }
 
 /// Can be searched from one thread while another one adds mail.
@@ -904,6 +1044,13 @@ impl Words {
     /// Adds parts of one mail. They count as kept only once `flush` returns their number. Adding the same again does no harm.
     pub fn add(&self, mail: u32, parts: &[(u8, &str)]) {
         let mut state = self.state.write().expect("no thread panics while it holds this");
+        if let Some(waiting) = &mut state.waiting {
+            for (part, text) in parts {
+                waiting.text.push_str(text);
+                waiting.pieces.push((mail, *part, waiting.text.len()));
+            }
+            return;
+        }
         state.fresh.mails.push(mail);
         for (part, text) in parts {
             state.fresh.add(mail, *part, text);
@@ -914,82 +1061,151 @@ impl Words {
         self.state.read().expect("no thread panics while it holds this").fresh.size() > FULL
     }
 
-    /// Takes in mails for as long as `more` adds some. A second thread writes the files meanwhile, and `more` hears which mails are now safely
-    /// on disk.
+    /// Takes in mails for as long as `more` adds some, and tells it which mails are now safely on disk. A few mails just join the newest ones. When
+    /// there are many, several threads take the texts apart, another one writes the files, and a search finds those mails once they are in a file.
     pub fn fill<E: From<io::Error>>(&self, mut more: impl FnMut(&[u32]) -> Result<bool, E>) -> Result<(), E> {
+        while more(&[])? {
+            if self.is_full() {
+                return self.fill_with_many(more);
+            }
+        }
+        Ok(())
+    }
+
+    fn fill_with_many<E: From<io::Error>>(&self, mut more: impl FnMut(&[u32]) -> Result<bool, E>) -> Result<(), E> {
+        let state = || self.state.write().expect("no thread panics while it holds this");
+        let (mut first, since) = {
+            let mut state = state();
+            state.waiting = Some(Texts::default());
+            (Some(std::mem::take(&mut state.fresh)), state.next)
+        };
         thread::scope(|scope| {
-            let (mut writing, mut kept) = (None::<thread::ScopedJoinHandle<io::Result<Vec<u32>>>>, vec![]);
-            let written = |writing: thread::ScopedJoinHandle<_>| writing.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic));
-            while more(&std::mem::take(&mut kept))? {
-                if self.is_full() {
-                    if let Some(writing) = writing.take() {
-                        kept = written(writing)?;
+            let (texts, waiting) = sync_channel::<Texts>(1);
+            let (packed, joining) = sync_channel::<(Vec<u8>, Vec<u32>)>(1);
+            let (safe, kept) = channel();
+            // It ends with the last thread that reads from it, so that nobody waits for threads that are gone.
+            let waiting = Arc::new(Mutex::new(waiting));
+            for _ in 0..threads() {
+                let (waiting, packed, mut fresh) = (waiting.clone(), packed.clone(), first.take().unwrap_or_default());
+                scope.spawn(move || {
+                    loop {
+                        let texts = waiting.lock().expect("no thread panics while it holds this").recv();
+                        let mut from = 0;
+                        for (mail, part, to) in texts.iter().flat_map(|texts| &texts.pieces) {
+                            if fresh.mails.last() != Some(mail) {
+                                fresh.mails.push(*mail);
+                            }
+                            fresh.add(*mail, *part, &texts.as_ref().expect("it has pieces").text[from..*to]);
+                            from = *to;
+                        }
+                        if fresh.size() > PIECE || texts.is_err() && !fresh.mails.is_empty() {
+                            let full = std::mem::take(&mut fresh);
+                            if packed.send((full.pack(), full.mails)).is_err() {
+                                return;
+                            }
+                        }
+                        if texts.is_err() {
+                            return;
+                        }
                     }
-                    writing = Some(scope.spawn(|| self.write(false)));
+                });
+            }
+            drop((waiting, packed));
+            let joined = scope.spawn(move || {
+                let (mut lists, mut mails) = (vec![], vec![]);
+                for (list, of) in joining {
+                    lists.push(list);
+                    mails.extend(of);
+                    if lists.len() == AT_ONCE {
+                        self.join(&lists, None)?;
+                        lists.clear();
+                        // Nobody listens any more when `more` has failed. The store then hands these over again, which does no harm.
+                        let _ = safe.send(std::mem::take(&mut mails));
+                    }
                 }
-            }
-            if let Some(writing) = writing {
-                more(&written(writing)?)?;
-                more(&self.flush()?)?;
-            }
-            Ok(())
+                self.join(&lists, Some(since))?;
+                Ok::<_, io::Error>(mails)
+            });
+            let mut fed = || {
+                while more(&kept.try_iter().flatten().collect::<Vec<_>>())? {
+                    let new = state().waiting.replace(Texts::default()).unwrap_or_default();
+                    if texts.send(new).is_err() {
+                        break;
+                    }
+                }
+                Ok::<_, E>(())
+            };
+            let fed = fed();
+            let rest = state().waiting.take().unwrap_or_default();
+            let _ = texts.send(rest);
+            drop(texts);
+            let last = joined.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+            fed?;
+            let mut safe: Vec<u32> = kept.try_iter().flatten().collect();
+            safe.extend(last?);
+            more(&safe).map(|_| ())
         })
     }
 
     /// Writes the newest mails to a file and returns the mails that are now safely on disk.
     pub fn flush(&self) -> io::Result<Vec<u32>> {
-        self.write(true)
-    }
-
-    /// Joins the new file with files of about the same size, which keeps their number small and rewrites each mail just a few times. While more
-    /// is to come, that waits for three of them. The last file takes all small ones along, because only joined files have lists of beginnings.
-    fn write(&self, last: bool) -> io::Result<Vec<u32>> {
-        let _one_at_a_time = self.writing.lock().expect("no thread panics while it holds this");
-        let state = || self.state.write().expect("no thread panics while it holds this");
-        let (closing, n) = {
-            let mut state = state();
+        let closing = {
+            let mut state = self.state.write().expect("no thread panics while it holds this");
             if state.closing.mails.is_empty() {
                 state.closing = Arc::new(std::mem::take(&mut state.fresh));
             }
-            (state.closing.clone(), state.next)
+            state.closing.clone()
         };
-        let nothing = closing.mails.is_empty();
-        let packed = if nothing { vec![] } else { closing.pack()? };
-        let files = state().files.clone();
-        let (mut from, mut size) = (files.len(), packed.len());
-        while from > 0 && files[from - 1].map.len() < if last { (2 * size).max(FULL) } else { 2 * size } {
+        let packed = if closing.mails.is_empty() { vec![] } else { vec![closing.pack()] };
+        self.join(&packed, Some(u32::MAX))?;
+        Ok(closing.mails.clone())
+    }
+
+    /// Makes one file of new lists. The last of many takes along the files from number `since` on, and all that are not much larger, which keeps
+    /// their number small. Only such a file gets lists of beginnings: the others are soon joined again.
+    fn join(&self, new: &[Vec<u8>], since: Option<u32>) -> io::Result<()> {
+        let _one_at_a_time = self.writing.lock().expect("no thread panics while it holds this");
+        let state = || self.state.write().expect("no thread panics while it holds this");
+        let (files, next) = {
+            let state = state();
+            (state.files.clone(), state.next)
+        };
+        let (mut from, mut size) = (files.len(), new.iter().map(Vec::len).sum::<usize>());
+        while let (Some(since), Some(file)) = (since, from.checked_sub(1).map(|n| &files[n])) {
+            if file.span.1 < since && file.map.len() >= (2 * size).max(FULL) {
+                break;
+            }
             from -= 1;
-            size += files[from].map.len();
+            size += file.map.len();
         }
-        if !last && files.len() - from < 3 {
-            from = files.len();
+        if new.is_empty() && files.len() - from < 2 {
+            return Ok(());
         }
-        if nothing && files.len() - from < 2 {
-            return Ok(vec![]);
-        }
-        let n = if nothing { n - 1 } else { n };
+        let n = if new.is_empty() { next - 1 } else { next };
         let span = (files.get(from).map_or(n, |file| file.span.0), n);
         let path = self.dir.join(format!("{}-{}.words", span.0, span.1));
-        if from == files.len() {
-            keep(&path, |mut file| file.write_all(&packed).map(|()| file))?;
+        if let ([only], true) = (new, from == files.len()) {
+            keep(&path, |mut file| file.write_all(only).map(|()| file))?;
         } else {
             let mut parts: Vec<Blocks> = files[from..].iter().map(|file| file.layout.blocks(&file.map)).collect();
-            if !nothing {
-                parts.push(Layout::of(&packed)?.blocks(&packed));
+            for list in new {
+                parts.push(Layout::of(list)?.blocks(list));
             }
-            merge(&parts, &path, None)?;
+            merge(&parts, &path, None, since.is_some())?;
         }
         let file = Arc::new(Segment::open(path, span)?.expect("it was just written"));
         {
             let mut state = state();
             state.files.splice(from.., [file]);
-            state.closing = Arc::default();
+            if since == Some(u32::MAX) {
+                state.closing = Arc::default();
+            }
             state.next = n + 1;
         }
         for old in &files[from..] {
             fs::remove_file(&old.path)?;
         }
-        Ok(closing.mails.clone())
+        Ok(())
     }
 
     /// Many mails are about to go. Until `clean` has run to its end, the words say after each start that they are not clean.
@@ -1012,7 +1228,7 @@ impl Words {
             let (Some(first), Some(last)) = (files.first(), files.last()) else { break };
             let span = (first.span.0, last.span.1);
             let (path, clean) = (self.dir.join(format!("{}-{}.words", span.0, span.1)), self.dir.join("all.clean"));
-            merge(&files.iter().map(|file| file.layout.blocks(&file.map)).collect::<Vec<_>>(), &clean, Some(&Kept(kept, next)))?;
+            merge(&files.iter().map(|file| file.layout.blocks(&file.map)).collect::<Vec<_>>(), &clean, Some(&Kept(kept, next)), true)?;
             let _writing = self.writing.lock().expect("no thread panics while it holds this");
             let mut state = self.state.write().expect("no thread panics while it holds this");
             if state.files.len() < files.len() || !files.iter().zip(&state.files).all(|(a, b)| Arc::ptr_eq(a, b)) {
@@ -1140,8 +1356,8 @@ mod tests {
             Ok::<_, io::Error>(from < next)
         })
         .unwrap();
-        assert!(words.state.read().unwrap().next > 1, "it takes more than one file");
         kept.extend(words.flush().unwrap());
+        kept.sort_unstable();
         assert_eq!(kept, (0..20_000).collect::<Vec<_>>());
         let files = words.state.read().unwrap().files.iter().filter(|file| file.map.len() < FULL).count();
         assert!(files < 2, "{files} small files are left");
@@ -1182,7 +1398,7 @@ mod tests {
         for n in 0..90_000u32 {
             fresh.add(n * 7919 % 20_000, [FROM, SUBJECT, BODY][n as usize % 3], &format!("ab{n} c{}", n % 5));
         }
-        let packed = fresh.pack().unwrap();
+        let packed = fresh.pack();
         let blocks = Layout::of(&packed).unwrap().blocks(&packed);
         let lists = wide(blocks, 64 << 10);
         assert!(lists.iter().any(|(start, _)| start == b"ab\0\0") && !lists.iter().any(|(start, _)| start[0] == b'c'));

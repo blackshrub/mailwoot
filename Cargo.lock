@@ -781,6 +781,7 @@ dependencies = [
  "engine",
  "harfrust",
  "kurbo",
+ "memmap2",
  "peniko",
  "png",
  "skrifa",

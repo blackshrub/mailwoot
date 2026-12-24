@@ -233,7 +233,8 @@ fn tantivy(mails: &[corpus::Mail], queries: &[String], dir: &str) {
     let id = b.add_u64_field("id", FAST);
     let index = Index::create_in_dir(&path, b.build()).unwrap();
     let t = Instant::now();
-    let mut w = index.writer_with_num_threads(1, 48_000_000).unwrap();
+    // As many threads as our own index takes at most, and the memory for each that made one thread the fastest.
+    let mut w = index.writer_with_num_threads(8, 8 * 48_000_000).unwrap();
     for (n, m) in mails.iter().enumerate() { let mut d = TantivyDocument::default(); for (f, s) in f.iter().zip([&m.from, &m.to, &m.subject, &m.body]) { d.add_text(*f, s); } d.add_u64(id, n as u64); w.add_document(d).unwrap(); }
     w.commit().unwrap(); w.wait_merging_threads().unwrap();
     let build = ms(t);

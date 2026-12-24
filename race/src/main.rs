@@ -33,12 +33,14 @@ impl Letters {
         let mut faces = vec![];
         for f in ["Sans", "Serif", "Mono"] {
             for s in ["Regular", "Bold", "Italic", "BoldItalic"] {
-                let data: &'static [u8] = Box::leak(std::fs::read(format!("{dir}/Liberation{f}-{s}.ttf")).unwrap().into_boxed_slice());
+                // Read from the file where it is needed, as the other engines do.
+                // SAFETY: nothing changes the letters during a race.
+                let data: &'static [u8] = Box::leak(Box::new(unsafe { memmap2::Mmap::map(&std::fs::File::open(format!("{dir}/Liberation{f}-{s}.ttf")).unwrap()).unwrap() }));
                 let font = FontRef::new(data).unwrap();
                 let m = skrifa::FontRef::new(data).unwrap().metrics(skrifa::instance::Size::unscaled(), skrifa::instance::LocationRef::default());
                 faces.push(Face {
                     data,
-                    font: FontData::new(Blob::from(data.to_vec()), 0),
+                    font: FontData::new(Blob::new(std::sync::Arc::new(data)), 0),
                     shaper: ShaperData::new(&font),
                     line: text::Line { upem: m.units_per_em as f32, up: m.ascent, down: -m.descent, gap: m.leading, x: m.x_height.unwrap_or(m.ascent / 2.0) },
                 });
@@ -432,6 +434,20 @@ fn main() {
             }
             (ready, paint, scene.height as u32, scene.unsure)
         };
+        // `none` for the folder of the pictures: no drawing, so that the memory at the end is that of the layout alone.
+        if a[3] == "none" {
+            let mut took: Vec<f64> = (0..9)
+                .map(|_| {
+                    let t = Instant::now();
+                    std::hint::black_box(Scene::new(&src, w as f32, &mut fonts, &sizes));
+                    t.elapsed().as_secs_f64() * 1e3
+                })
+                .collect();
+            took.sort_by(f64::total_cmp);
+            scenes += took[4];
+            println!("{name} {:.3}", took[4]);
+            continue;
+        }
         let first = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(true)));
         if first.is_err() {
             println!("{name} FAILED");
