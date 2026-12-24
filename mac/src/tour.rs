@@ -642,15 +642,19 @@ fn is_open(row: usize) -> bool {
     is
 }
 
-/// Whether the rows reach the edge of the list, with the interface shown so large.
+/// Whether the sidebar, the list and the mail reach the edges of their panes, with the interface shown so large.
 fn fills(zoom: f64) -> bool {
     let mut is = false;
-    with_window(|w| if let Some(scroll) = w.list.enclosingScrollView() {
-        let (clip, own) = (scroll.contentView(), w.list.frame().size.width);
-        is = (own * zoom - scroll.frame().size.width).abs() < 20.0;
-        if !is {
-            eprintln!("the list is {own} wide in a pane of {} at {}, which shows {}", clip.frame().size.width, scroll.magnification(), clip.bounds().size.width);
-        }
+    with_window(|w| {
+        let panes = [w.places.enclosingScrollView(), w.list.enclosingScrollView(), Some(w.reader.scroll.clone())];
+        is = panes.into_iter().flatten().zip(["sidebar", "list", "mail"]).all(|(scroll, name)| {
+            let (clip, own) = (scroll.contentView(), scroll.documentView().map_or(0.0, |inside| inside.frame().size.width));
+            let fits = (own * zoom - scroll.frame().size.width).abs() < 20.0;
+            if !fits {
+                eprintln!("the {name} is {own} wide in a pane of {} at {}, which shows {}", clip.frame().size.width, scroll.magnification(), clip.bounds().size.width);
+            }
+            fits
+        });
     });
     is
 }

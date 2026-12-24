@@ -1003,7 +1003,11 @@ pub fn moved() {
 
 /// The person wants the interface larger or smaller.
 pub fn enlarge() {
-    PAGE.with_borrow(|page| page.as_ref().and_then(|(_, page)| page.enclosingScrollView()).inspect(|scroll| panes::enlarge(scroll)));
+    scroll().inspect(|scroll| panes::enlarge(scroll));
+}
+
+pub fn scroll() -> Option<Retained<NSScrollView>> {
+    PAGE.with_borrow(|page| page.as_ref().and_then(|(_, page)| page.enclosingScrollView()))
 }
 
 /// The page, if it stands beside the list or over it.

@@ -311,15 +311,15 @@ const ARROW: f64 = 18.0;
 /// The mark before the answer that was given.
 const CHECK: f64 = 18.0;
 
-/// With less room than this for a name, the time goes down to the line of the people.
+/// With less room than this for a name, the time gets a line of its own under the people.
 const TIGHT: f64 = 200.0;
 
-/// How much room there is beside the time for the name of the sender, and under it for the people, and how much lower the time stands than the name.
-fn room_for_names(t: &Theme, part: &Part, wide: f64) -> (f64, f64, f64) {
+/// How much room there is for the name of the sender, and under it for the people, and whether the time stands beside them.
+fn room_for_names(t: &Theme, part: &Part, wide: f64) -> (f64, f64, bool) {
     let clip = if part.letter.files.is_empty() { 0.0 } else { CLIP };
     let whole = corner(t, part, wide, 0.0).left() - 16.0 - SIDE - 56.0;
     let beside = whole - t.note.width(&part.letter.time) - 16.0;
-    if beside - clip >= TIGHT { (beside - clip, beside - clip, 0.0) } else { ((whole - clip).max(40.0), beside.max(40.0), 16.0) }
+    if beside - clip >= TIGHT { (beside - clip, beside - clip, true) } else { ((whole - clip).max(40.0), whole.max(40.0), false) }
 }
 
 /// The files of a mail, which stand over its text: the words and buttons above several of them, and the cards that are shown.
@@ -1878,11 +1878,15 @@ impl Paper {
                         }
                     }
                 }
-                let (room, people, lower) = room_for_names(t, part, wide);
-                let time = pen.text_right(&t.note, &t.grey, &letter.time, corner.left() - 16.0, y + 5.0 + lower, 20.0);
+                let (room, people, beside) = room_for_names(t, part, wide);
+                let time = if beside {
+                    pen.text_right(&t.note, &t.grey, &letter.time, corner.left() - 16.0, y + 5.0, 20.0)
+                } else {
+                    pen.text(&t.note, &t.grey, &letter.time, left, y + 40.0, 20.0, people);
+                    0.0
+                };
                 if !letter.files.is_empty() {
-                    let beside = if lower > 0.0 { 0.0 } else { time };
-                    pen.icon(&t.icons.clip, corner.left() - 16.0 - beside - CLIP, y + 7.0, 16.0, &t.grey);
+                    pen.icon(&t.icons.clip, corner.left() - 16.0 - time - CLIP, y + 7.0, 16.0, &t.grey);
                 }
                 let name = pen.text(&t.strong, &t.text, &letter.from, left, y + 1.0, 20.0, room);
                 // A name says what its writer wants. Only the address tells where a mail comes from, and its end most of all, so the middle is cut.

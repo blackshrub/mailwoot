@@ -429,7 +429,7 @@ impl Welcome {
                 let (name, about) = trouble.clone().unwrap_or_else(|| ("The Servers of Your Mail".into(), "The help pages of your mail service name them, often under IMAP.".into()));
                 let top = words(&name, &title, &ink, 44.0, 420.0);
                 form.y = words(&about, &plain, &grey, top + 6.0, 400.0) + 18.0;
-                (form.x, form.column) = (30.0, 80.0);
+                (form.x, form.column) = (30.0, 76.0);
                 let till = WIDE - 30.0;
                 let y = (form.y + 4.0 * STEP + 14.0).max(330.0);
                 let main = button("Add Account", (till - 150.0, y, 150.0), true, Box::new(join));
@@ -440,19 +440,19 @@ impl Welcome {
                     let of = move |typed: &mut Typed, change: &dyn Fn(&mut Host)| change(if out { &mut typed.outgoing } else { &mut typed.incoming });
                     let line = form.y;
                     let tell = whole(&main);
-                    let field = form.field(label, &host.name, if out { "smtp.example.com" } else { "imap.example.com" }, till - 176.0, move |new| {
+                    let field = form.field(label, &host.name, if out { "smtp.example.com" } else { "imap.example.com" }, till - 168.0, move |new| {
                         with(|welcome| welcome.change(|typed| of(typed, &|host| host.name.clone_from(&new))));
                         tell();
                     });
                     starts = starts.or(Some(field));
                     let (x, next) = (form.x, form.y);
-                    (form.x, form.y) = (till - 168.0, line);
+                    (form.x, form.y) = (till - 162.0, line);
                     let tell = whole(&main);
-                    let port = form.field("", &host.port.to_string(), "Port", till - 116.0, move |new| {
+                    let port = form.field("", &host.port.to_string(), "Port", till - 114.0, move |new| {
                         with(|welcome| welcome.change(|typed| of(typed, &|host| host.port = new.trim().parse().unwrap_or(0))));
                         tell();
                     });
-                    form.menu(rect(till - 108.0, line - 1.0, 108.0, 26.0), if out { "Security of the outgoing server" } else { "Security of the incoming server" }, &names, guards.iter().position(|guard| *guard == host.guard).unwrap_or(0), move |n| {
+                    form.menu(rect(till - 108.0, line - 1.0, 105.0, 26.0), if out { "Security of the outgoing server" } else { "Security of the incoming server" }, &names, guards.iter().position(|guard| *guard == host.guard).unwrap_or(0), move |n| {
                         let usual = |guard| match (guard, out) {
                             (Guard::Tls, false) => 993,
                             (_, false) => 143,

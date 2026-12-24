@@ -12,7 +12,7 @@ use objc2_app_kit::{NSApplication, NSBitmapImageFileType, NSBitmapImageRep, NSWi
 use objc2_core_foundation::{CFArray, CFRetained, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::CGImage;
 use objc2_foundation::{NSDictionary, NSObject, NSRunLoop, NSRunLoopCommonModes};
-use objc2_quartz_core::CADisplayLink;
+use objc2_quartz_core::{CADisplayLink, CATransaction};
 use objc2_web_kit::WKWebView;
 use serde_json::{Value, json};
 
@@ -343,8 +343,12 @@ pub fn listed(engine: f64) {
     METER.with(|m| {
         let Some(meter) = m.get() else { return };
         let Step::Listing { act, since } = meter.ivars().run.borrow().step else { return };
-        // Drawing now instead of at the end of this turn makes it part of the figure.
-        crate::with_window(|w| part("window drawn", || w.window.displayIfNeeded()));
+        // Drawing now instead of at the end of this turn makes it part of the figure. The rows are layers, which only the second call draws.
+        crate::with_window(|w| part("window drawn", || {
+            w.window.displayIfNeeded();
+            CATransaction::flush();
+        }));
+        LAP.set(None);
         let mut run = meter.ivars().run.borrow_mut();
         let done = run.acts[act].clone();
         run.lists.push((done, since.elapsed().as_secs_f64() * 1000.0, engine));
@@ -505,10 +509,14 @@ impl Ticker {
             if end {
                 w.places.choose(Place { account: Some(17), ..START });
             }
+            let is_list = matches!(act, Some(Act::Type(_) | Act::Go(_)));
             match act {
-                Some(Act::Type(text)) => w.header.search(&text),
-                Some(Act::Go(place)) => w.places.choose(place),
+                Some(Act::Type(text)) => part("key pressed", || w.header.search(&text)),
+                Some(Act::Go(place)) => part("folder pressed", || w.places.choose(place)),
                 _ => {}
+            }
+            if is_list {
+                LAP.set(Some(Instant::now()));
             }
             if let Some(n) = picture {
                 shoot(&w.window, &format!("{}.{n}.png", self.ivars().out));

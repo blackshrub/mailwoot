@@ -330,6 +330,14 @@ impl Window {
         moved
     }
 
+    /// What stands in each pane is as wide as the pane.
+    fn fill(&self) {
+        let mut all: Vec<_> = [self.places.enclosingScrollView(), self.list.enclosingScrollView()].into_iter().flatten().collect();
+        all.extend(reader::all().iter().map(|reader| reader.scroll.clone()));
+        all.extend(subs::scroll());
+        all.iter().for_each(|scroll| panes::fill(&scroll.contentView()));
+    }
+
     /// Brings the window up, with the conversation of a mail if there is one to open.
     fn come_up(&self, mail: Option<u32>) {
         let mut conversation = None;
@@ -375,6 +383,7 @@ impl Window {
     }
 
     fn listed(&self, found: Found) {
+        measure::lap("until the answer");
         let took = found.took;
         self.known.set(true);
         let next = self.acting.take() && settings::with(|settings| settings.action_after_remove != "return");

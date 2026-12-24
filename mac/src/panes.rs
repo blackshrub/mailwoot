@@ -7,7 +7,7 @@ use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{MainThreadMarker, MainThreadOnly, msg_send};
 use objc2_app_kit::{
-    NSAutoresizingMaskOptions as Fit, NSClipView, NSScrollView, NSSplitView, NSSplitViewController, NSSplitViewDividerStyle, NSSplitViewItem, NSTitlebarSeparatorStyle,
+    NSAutoresizingMaskOptions as Fit, NSClipView, NSScrollView, NSScrollerStyle, NSSplitView, NSSplitViewController, NSSplitViewDividerStyle, NSSplitViewItem, NSTitlebarSeparatorStyle,
     NSView, NSViewController, NSViewFrameDidChangeNotification,
 };
 use objc2_foundation::{NSNotification, NSNotificationCenter, NSPoint, NSSize, NSString, NSUserDefaults};
@@ -228,6 +228,13 @@ pub fn enlarge(scroll: &NSScrollView) {
             let block = RcBlock::new(|note: NonNull<NSNotification>| {
                 if let Some(clip) = note.as_ref().object().and_then(|clip| clip.downcast::<NSClipView>().ok()) {
                     fill(&clip);
+                    // Once more when macOS has put everything in its place.
+                    if !AGAIN.replace(true) {
+                        crate::later(0, || {
+                            AGAIN.set(false);
+                            crate::with_window(|w| w.fill());
+                        });
+                    }
                 }
             });
             let queue: Option<&AnyObject> = None;
@@ -239,8 +246,13 @@ pub fn enlarge(scroll: &NSScrollView) {
     fill(&clip);
 }
 
+thread_local! {
+    /// The panes are looked at again at the end of this turn.
+    static AGAIN: Cell<bool> = const { Cell::new(false) };
+}
+
 /// What is inside is as wide as its pane shows. macOS alone leaves it as wide as it was.
-fn fill(clip: &NSClipView) {
+pub fn fill(clip: &NSClipView) {
     let Some((inside, scroll)) = clip.documentView().zip(clip.enclosingScrollView()) else { return };
     let (wide, was) = (seen(&scroll).width, inside.frame());
     if (was.size.width - wide).abs() > 0.5 || was.origin.x != 0.0 {
@@ -249,9 +261,14 @@ fn fill(clip: &NSClipView) {
     }
 }
 
-/// What a scroll view shows at once, in the points of what stands in it. The bounds of the clip say the same, but not at every moment: when a pane gets
-/// another size, macOS tells it while they still are those of 100 %, and says nothing more when they go back to what they were.
+/// What a scroll view shows at once, in the points of what stands in it. Its clip says the same, but not at every moment: when a pane gets another size,
+/// macOS tells it while the bounds of the clip are those of 100 % and its frame is that much too large or too small, and says nothing more when both
+/// are right again. The scroll view itself has its size by then.
 pub fn seen(scroll: &NSScrollView) -> NSSize {
-    let (room, by) = (scroll.contentView().frame().size, scroll.magnification());
+    let (mut room, by) = (scroll.frame().size, scroll.magnification());
+    // Beside a mouse the bar may stand next to what it moves, and not over it.
+    if scroll.scrollerStyle() == NSScrollerStyle::Legacy {
+        room.width -= scroll.verticalScroller().filter(|bar| !bar.isHidden()).map_or(0.0, |bar| bar.frame().size.width);
+    }
     NSSize::new(room.width / by, room.height / by)
 }
