@@ -10,13 +10,16 @@ look() {
   footprint "$1" >"$dir/results/$2.txt" 2>&1
   vmmap "$1" 2>&1 | grep -E 'IOSurface|IOAccelerator|CoreAnimation' >"$dir/results/$2-surfaces.txt"
 }
-# One look at the memory. The app ends by itself.
+# One look at the memory. The app ends by itself. The pass "stacks" also writes down which code asked for the memory, and is not a figure.
 pass() {
   name=$1; data=$2; shift 2
+  [ $name != stacks ] || export MallocStackLogging=lite
   "$dir/Mailwoot.app/Contents/MacOS/email" --data "$data" --memory "$dir/results/$name.json" --log "$dir/results/$name.log" "$@" 2>"$dir/results/$name.txt" &
   app=$!
+  unset MallocStackLogging
   until_there "$dir/results/$name.json.ready" 40; look $app "$name-open"
   [ $name != memory ] || heap -s $app 2>&1 | head -60 >"$dir/results/heap.txt"
+  [ $name != stacks ] || malloc_history $app -allBySize 2>&1 | head -400 | cut -c1-2500 >"$dir/results/stacks.txt"
   until_there "$dir/results/$name.json.hidden" 40; look $app "$name-hidden"
   until_there "$dir/results/$name.json" 20
   kill $app 2>/dev/null
@@ -69,6 +72,14 @@ main() {
   open -n "$dir/Mailwoot.app" --args --data "$dir/data" --measure "$dir/results/speed.json" --short
   until_there "$dir/results/speed.json" 60
   pkill -f "$dir/Mailwoot.app/Contents/MacOS/email"
+  # For the next round of work, not a figure: which code the time of a start and the memory go to.
+  if [ -z "$SHORT" ]; then
+    email --data "$dir/data" --measure "$dir/results/sampled.json" --start-only 2>/dev/null &
+    sample $! 1 1 -mayDie -file "$dir/results/sampled.txt" >/dev/null 2>&1
+    until_there "$dir/results/sampled.json" 8
+    pass stacks "$dir/data" --unseen 3
+    pkill -f "$dir/Mailwoot.app/Contents/MacOS/email"
+  fi
   # A trial has invented mail and must never bring up a question about the sign-in of the person.
   log show --last 5m --predicate 'process == "securityd" AND eventMessage CONTAINS "displaying keychain prompt"' 2>/dev/null | grep -c 'com.mailwoot' >"$dir/results/asked.txt"
   [ "$(cat "$dir/results/asked.txt")" = 0 ] || echo "FAILED: macOS asked about the Keychain $(cat "$dir/results/asked.txt") times."
