@@ -3,7 +3,15 @@ use super::html::{Dom, Tag, parse};
 use crate::rich::hands_on;
 
 /// No mail without one of these has older mail that can be told from its own words.
-const SIGNS: [&str; 8] = ["_quote", "_quoted", "\"cite", "'cite", "divRplyFwdMsg", "appendonsend", "moz-cite", "border-top:solid #"];
+const SIGNS: [&str; 15] = [
+    "_quote", "_extra", "\"cite", "'cite", "divRplyFwdMsg", "appendonsend", "moz-cite", "border-top:solid #", "border-top: solid #", "OLK_SRC_BODY_SECTION", "__DIVIDER__", "tabindex=\"-1\"", "tabindex=-1", "tabIndex=-1",
+    "border-top-color: rgb(229, 229, 229)",
+];
+
+/// The line over the head of the older mail in the mails of Outlook and of Windows.
+const LINES: [&str; 5] = [
+    "border-top:solid #E1E1E1", "border-top:solid #B5C4DF", "border-top: solid #E1E1E1", "border-top: solid #B5C4DF", "border-top-color: rgb(229, 229, 229); border-top-width: 1px; border-top-style: solid",
+];
 
 enum Is {
     /// The older mail stands in this element.
@@ -17,10 +25,13 @@ fn sign(dom: &Dom, n: usize) -> Option<Is> {
     match dom.nodes[n].tag {
         Tag::Text => None,
         Tag::Blockquote if has("type", &["cite"]) || has("class", &["gmail_quote", "protonmail_quote"]) => Some(Is::Inside),
-        _ if has("class", &["gmail_quote", "gmail_quote_container", "yahoo_quoted", "protonmail_quote", "moz-cite-prefix"]) => Some(Is::Inside),
-        _ if has("id", &["divRplyFwdMsg", "appendonsend"]) => Some(Is::Onward),
-        // Outlook for Windows gives the head of the older mail nothing but this line.
-        Tag::Div if dom.attr(n as u32, "style").is_some_and(|style| style.contains("border-top:solid #E1E1E1") || style.contains("border-top:solid #B5C4DF")) => Some(Is::Onward),
+        _ if has("class", &["gmail_quote", "gmail_quote_container", "gmail_extra", "yahoo_quoted", "protonmail_quote", "tutanota_quote", "zmail_extra", "moz-cite-prefix"]) => Some(Is::Inside),
+        _ if has("id", &["divRplyFwdMsg", "appendonsend", "OLK_SRC_BODY_SECTION"]) => Some(Is::Onward),
+        // Zimbra, and an Outlook of long ago, whose line can be told by what nobody writes by hand.
+        Tag::Hr if has("data-marker", &["__DIVIDER__"]) => Some(Is::Onward),
+        Tag::Hr if has("tabindex", &["-1"]) && has("width", &["100%"]) && has("align", &["center"]) => Some(Is::Onward),
+        // Outlook for Windows gives the head of the older mail nothing but this line, and so did the Mail of Windows 10.
+        Tag::Div if dom.attr(n as u32, "style").is_some_and(|style| LINES.iter().any(|line| style.contains(line))) => Some(Is::Onward),
         _ => None,
     }
 }
@@ -111,6 +122,18 @@ mod tests {
         assert_eq!(kept("<div>New</div><hr style=\"width:98%\"><div id=\"divRplyFwdMsg\">From: Ana</div><div>Old</div>").as_deref(), Some("<div>New</div>"));
         assert_eq!(kept("<p>New</p><div><div style='border:none;border-top:solid #E1E1E1 1.0pt'><p>From: Ana</p></div></div><p>Old</p>").as_deref(), Some("<p>New</p><div>"));
         assert_eq!(kept("<p>New</p>On 1 May 2026, Ana wrote:<br><blockquote type=\"cite\">Old</blockquote>").as_deref(), Some("<p>New</p>"));
+        // Outlook for the Mac and the one of 2003, Mail of Windows 10, Zimbra, Zoho, Tuta, and Gmail of some years ago.
+        assert_eq!(kept("<div>New</div><span id=\"OLK_SRC_BODY_SECTION\"><div>From: Ana</div><div>Old</div></span>").as_deref(), Some("<div>New</div>"));
+        assert_eq!(kept("<p>New</p><div><div align=center><font><span><hr size=3 width=\"100%\" align=center tabindex=-1></span></font></div><p>From: Ana</p></div>").as_deref(), Some("<p>New</p><div><div align=center><font><span>"));
+        assert_eq!(kept("<p>New</p><div style=\"padding-top: 5px; border-top-color: rgb(229, 229, 229); border-top-width: 1px; border-top-style: solid;\"><b>From:</b> Ana</div><p>Old</p>").as_deref(), Some("<p>New</p>"));
+        assert_eq!(kept("<p>New</p><div style=\"border:none; border-top: solid #B5C4DF 1.0pt\"><p>From: Ana</p></div><p>Old</p>").as_deref(), Some("<p>New</p>"));
+        assert_eq!(kept("<div>New</div><hr id=\"zwchr\" data-marker=\"__DIVIDER__\"><div>From: Ana</div><div>Old</div>").as_deref(), Some("<div>New</div>"));
+        assert_eq!(kept("<div>New</div><br><div class=\"zmail_extra\"><div>---- On Mon, Ana wrote ----</div><blockquote>Old</blockquote></div>").as_deref(), Some("<div>New</div>"));
+        assert_eq!(kept("<div>New</div><br><div>On Monday Ana wrote:</div><blockquote class=\"tutanota_quote\">Old</blockquote>").as_deref(), Some("<div>New</div><br><div>"));
+        assert_eq!(kept("<div>New</div><div class=\"gmail_extra\"><br><div class=\"gmail_quote\">On Monday Ana wrote:<blockquote>Old</blockquote></div></div>").as_deref(), Some("<div>New</div>"));
+        // A line that somebody drew stays, and so does what stands under it.
+        assert_eq!(kept("<p>One</p><hr width=\"100%\" align=center><p>Two</p>"), None);
+        assert_eq!(kept("<p>One</p><div tabindex=-1 style=\"border-top: 1px solid #E1E1E1\">Two</div>"), None);
         // An answer between the lines, a mail that is handed on, one with nothing else in it, and one without older mail.
         assert_eq!(kept("New<blockquote type=\"cite\">Old</blockquote>Yes<blockquote type=\"cite\">Older</blockquote>"), None);
         assert_eq!(kept("<p>See</p><div class=\"gmail_quote\">---------- Forwarded message ---------<br>From: Ana</div>"), None);
