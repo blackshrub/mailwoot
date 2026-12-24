@@ -301,19 +301,23 @@ One race is still ahead: **whole apps on one Mac, memory included**, against App
 
 - Gmail, iCloud, Yahoo, Fastmail, GMX and other mail over IMAP and SMTP. You type the address and the password, and Mailwoot finds the servers. IMAP is new here: it was tested against a mail server that we made up to fail in every way, so [tell us](https://github.com/blackshrub/mailwoot/issues) when yours does something else
 - All your accounts in one list, with Unread, Spam, Trash and Sent across all of them
-- Whole conversations, with the pictures of the mail
+- Whole conversations, with the pictures of the mail. Older mail under an answer is folded away until you ask for it
+- Everybody a mail went to: one click on the line under the sender shows all names and addresses in To, Cc and Bcc
+- The logo of a company beside its mail, from the company itself
 - Writing, answering one person or everybody, and forwarding, with suggestions for recipients, files, pictures and templates
 - Signatures written as they will look, or as HTML with a preview beside it
-- Attachments above the text, where you see them before you read. One click opens a file, and another saves them all
-- Drafts that are saved while you type, sending later, and a moment to take a sent mail back
+- Attachments above the text, where you see them before you read. Photos show on their cards, one click opens a file, and another saves them all
+- Drafts that are saved while you type, sending later, a moment to take a sent mail back, and a reminder when nobody answers
+- A verification code copied with one click, and Accept, Maybe or Decline on an invitation to a meeting
 - Labels, pinning, and putting a mail off until later
-- A warning when a sender is not who they say they are, which learns from your own mail
+- A warning when a sender is not who they say they are or shows the logo of somebody else, which learns from your own mail
 - Unsubscribe in one click that tells the sender, and blocking by sender or by domain
 - [Every subscription on one page](#fewer-newsletters-and-you-decide-which), and Auto-Read for the ones that you want to keep
 - Swipe to archive, flag, mark as read or throw away, and undo
 - Rules for new mail. Each one shows how many of your mails fit before you turn it on, and can do the same with those
 - Search on your Mac and in the old mail that is still only at your mail service
 - Search inside attachments of the last 90 days: PDFs, scanned pages and photos with text. The result names the file, and your Mac reads all of them itself
+- Old mail from other apps, brought in as mbox, eml or emlx files
 - Keyboard shortcuts that you can change, with ⌘K for the search, notifications of macOS, a dark theme and a Settings window
 - The look of macOS 27: its toolbar, sidebar, glass and accent colour
 
@@ -325,7 +329,7 @@ One race is still ahead: **whole apps on one Mac, memory included**, against App
 - Mailwoot will notice the language by itself. If Apple's model does not know it, you can download Qwen once, an open model of 1.3 or 2.7 GB.
 - It writes drafts and never sends one by itself. Until you use it, it downloads nothing and takes no memory.
 
-**Also on the way:** Outlook and Microsoft 365, copying a verification code from the notification or the mail, a warning when a stranger shows the logo of a company you know, a reminder when nobody answers, calendar invitations, and bringing in mail from other apps. So are the race against whole apps, a smaller start, and the first download.
+**Also on the way:** Outlook and Microsoft 365, and copying a verification code from the notification. So are the race against whole apps, a smaller start, and the first download.
 
 ## Take a number and make it smaller
 
