@@ -49,12 +49,38 @@ impl Touch {
         held.filter(|_| held == at)
     }
 
+    pub fn behind(&self, n: usize) -> Behind {
+        if self.down.get() == Some(n) {
+            Behind::Down
+        } else if self.over.get() == Some(n) {
+            Behind::Over
+        } else {
+            Behind::Nothing
+        }
+    }
+
     /// What lies behind control `n` right now.
     pub fn draw(&self, pen: &Pen, theme: &Theme, n: usize, area: CGRect, radius: f64) {
-        if self.down.get() == Some(n) {
-            pen.round(area, radius, &theme.down);
-        } else if self.over.get() == Some(n) {
-            pen.round(area, radius, &theme.over);
+        self.behind(n).draw(pen, theme, area, radius);
+    }
+}
+
+/// What lies behind a control or a line.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Behind {
+    Nothing,
+    Over,
+    Down,
+    Chosen,
+}
+
+impl Behind {
+    pub fn draw(self, pen: &Pen, theme: &Theme, area: CGRect, radius: f64) {
+        match self {
+            Self::Nothing => {}
+            Self::Over => pen.round(area, radius, &theme.over),
+            Self::Down => pen.round(area, radius, &theme.down),
+            Self::Chosen => pen.round(area, radius, &theme.idle),
         }
     }
 }

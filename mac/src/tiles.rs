@@ -3,7 +3,7 @@
 use std::ops::Range;
 use std::ptr::{from_ref, null_mut};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{Sender, channel};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use dispatch2::{DispatchQoS, DispatchQueue, DispatchRetained, GlobalQueueIdentifier};
@@ -178,16 +178,34 @@ fn others() -> DispatchRetained<DispatchQueue> {
     DispatchQueue::global_queue(GlobalQueueIdentifier::QualityOfService(DispatchQoS::UserInteractive))
 }
 
-/// Draws views that are one band each, on several threads at once. A view that has to be drawn by the window's thread comes back as `None`.
-pub fn draw_all(views: Vec<(CGSize, f64, Painter)>) -> Vec<Option<Band>> {
-    let mut all: Vec<Option<Band>> = views.iter().map(|_| None).collect();
-    let (done, ready) = channel();
-    let work = Work::new(views.into_iter().map(|(size, scale, paint)| (Sheet::new(size, scale), 0, paint)).collect(), done);
-    work.help();
-    for (at, band) in ready.iter().take(all.len()) {
-        all[at] = band;
+/// Views of one band each that several threads draw, while the window's thread may still do something else.
+pub struct Ahead {
+    work: Arc<Work>,
+    ready: Receiver<(usize, Option<Band>)>,
+}
+
+impl Ahead {
+    pub fn new(views: Vec<(CGSize, f64, Painter)>) -> Self {
+        let (done, ready) = channel();
+        Self { work: Work::new(views.into_iter().map(|(size, scale, paint)| (Sheet::new(size, scale), 0, paint)).collect(), done), ready }
     }
-    all
+
+    /// Helps with what is left. A view that has to be drawn by the window's thread comes back as `None`.
+    pub fn finish(self) -> Vec<Option<Band>> {
+        let mut all: Vec<Option<Band>> = self.work.jobs.iter().map(|_| None).collect();
+        self.work.help();
+        for (at, band) in self.ready.iter().take(all.len()) {
+            all[at] = band;
+        }
+        all
+    }
+}
+
+impl Drop for Ahead {
+    /// Nobody waits for the rest any more.
+    fn drop(&mut self) {
+        self.work.next.store(self.work.jobs.len(), Ordering::Relaxed);
+    }
 }
 
 /// How many points of light the screen has for a point of this view, which are more where the interface is shown larger.
@@ -213,17 +231,21 @@ pub fn warm() {
     }
 }
 
-/// Has every band ready that `area` of a flipped view touches, and lets go of the others. With `again` the ones that are there are old.
+/// Has every band ready that `area` of a flipped view touches, and lets go of the others. `again` says between which heights the ones that are
+/// there are old.
 /// `apart` says for which heights of the view a painter needs nothing of the window: such bands are drawn on several threads at once.
 /// What `apart` has no drawing for is drawn here by `paint`, or goes to the other threads too where `noted` can tell them about it.
-pub fn show(view: &NSView, area: CGRect, again: bool, apart: &[(Range<f64>, Painter)], noted: &dyn Fn(CGRect) -> Option<Painter>, paint: &dyn Fn(&mut Pen, CGRect)) {
+pub fn show(view: &NSView, area: CGRect, again: &dyn Fn(Range<f64>) -> bool, apart: &[(Range<f64>, Painter)], noted: &dyn Fn(CGRect) -> Option<Painter>, paint: &dyn Fn(&mut Pen, CGRect)) {
     let (Some(layer), size) = (view.layer(), view.bounds().size) else { return };
     lap("before drawing");
     let sheet = Sheet::new(size, dots(view));
     let end = (area.origin.y + area.size.height).min(size.height);
     let wanted = (area.origin.y.max(0.0) / sheet.band) as usize..if sheet.wide == 0 { 0 } else { (end.max(0.0) / sheet.band).ceil() as usize };
     let there = bands(&layer);
-    let missing: Vec<usize> = wanted.clone().filter(|n| again || !there.iter().any(|(one, _)| one == n)).collect();
+    let missing: Vec<usize> = wanted.clone().filter(|n| {
+        let top = *n as f64 * sheet.band;
+        again(top..top + sheet.band) || !there.iter().any(|(one, _)| one == n)
+    }).collect();
     let painter = |n: usize| {
         let (top, end) = (n as f64 * sheet.band, ((n + 1) as f64 * sheet.band).min(size.height));
         apart.iter().find(|(area, _)| missing.len() > 1 && area.start <= top && end <= area.end).map(|(_, painter)| painter.clone())
@@ -263,7 +285,7 @@ pub fn show(view: &NSView, area: CGRect, again: bool, apart: &[(Range<f64>, Pain
     });
     let left = missing.len() - new.len();
     part("cut", || new.extend(cut.iter().take(left).filter_map(|(_, band)| band)));
-    part("layers", || change(&layer, |n| again || !wanted.contains(&n), &new, sheet));
+    part("layers", || change(&layer, |n| missing.contains(&n) || !wanted.contains(&n), &new, sheet));
     lap("bands");
 }
 

@@ -510,7 +510,7 @@ impl Subs {
         let seen = self.visibleRect();
         let more = seen.size.height * more;
         let ready = rect(seen.origin.x, seen.origin.y - more, seen.size.width, seen.size.height + 2.0 * more);
-        tiles::show(self, ready, again, &[], &|area| self.noted(area), &|pen, dirty| self.paint(pen, dirty));
+        tiles::show(self, ready, &|_| again, &[], &|area| self.noted(area), &|pen, dirty| self.paint(pen, dirty));
         ready
     }
 

@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use engine::changes::Action;
@@ -45,6 +46,8 @@ pub struct Reader {
     under: RefCell<Option<Retained<NSView>>>,
     stack: RefCell<Option<Retained<Stack>>>,
     open: Cell<Option<u32>>,
+    /// Nothing is on the paper, and that is drawn already.
+    empty: Cell<bool>,
     /// Its mails in Trash and Spam show as well.
     all: Cell<bool>,
     /// The width that the pages on the paper were laid out for.
@@ -187,6 +190,18 @@ pub fn pictured() {
     crate::prefs::pictured();
 }
 
+/// macOS has taken pictures of an open mail, because it was short of memory. Any thread may notice that, and many at once.
+pub fn lost() {
+    static DUE: AtomicBool = AtomicBool::new(false);
+    if !DUE.swap(true, Ordering::Relaxed) {
+        dispatch2::DispatchQueue::main().exec_async(|| {
+            DUE.store(false, Ordering::Relaxed);
+            crate::with_window(|w| w.reader.pictures.lose());
+            all().iter().for_each(|reader| _ = reader.settle());
+        });
+    }
+}
+
 /// Whether only the first words of this mail are on this Mac.
 fn is_missing(mail: u32) -> bool {
     let mut missing = false;
@@ -210,7 +225,7 @@ impl Reader {
         let (scroll, paper) = Paper::new(mtm, area);
         panes::enlarge(&scroll);
         let room = Cell::new(paper.room());
-        Self { scroll, paper, pictures, pages, window, header, finder: RefCell::default(), under: RefCell::default(), stack: RefCell::default(), open: Cell::new(None), all: Cell::new(false), room, asked: RefCell::default(), seen_logo: RefCell::default() }
+        Self { scroll, paper, pictures, pages, window, header, finder: RefCell::default(), under: RefCell::default(), stack: RefCell::default(), open: Cell::new(None), empty: Cell::new(false), all: Cell::new(false), room, asked: RefCell::default(), seen_logo: RefCell::default() }
     }
 
     /// The buttons of the toolbar need a conversation to work on.
@@ -224,6 +239,7 @@ impl Reader {
     pub fn open(&self, mail: u32) {
         part("toolbar", || self.has_mail(true));
         self.open.set(Some(mail));
+        self.empty.set(false);
         self.stand();
         self.stop_seeking();
         self.pictures.retry();
@@ -244,16 +260,23 @@ impl Reader {
 
     /// Another list is on the screen: no mail is open, and its first one is likely to be next.
     pub fn close(&self, next: Option<u32>) {
+        // While somebody types a search, every key brings another list. An empty pane stays as it is then.
+        if !self.empty.replace(true) {
+            self.clear();
+        }
+        self.has_mail(false);
+        next.into_iter().for_each(|mail| self.prepare(mail));
+    }
+
+    fn clear(&self) {
         self.open.set(None);
         self.stop_seeking();
-        self.has_mail(false);
         self.paper.show(None, None);
         crate::files::let_go();
         self.paper.place(true);
         self.stand();
         self.pictures.retry();
         self.settle();
-        next.into_iter().for_each(|mail| self.prepare(mail));
     }
 
     /// Where the mail lies over the list, it is only there while one is open. The panes go along with its toolbar.

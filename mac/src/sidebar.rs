@@ -1,5 +1,7 @@
 //! The column on the left: the places of all accounts together, and under them every account. Only Unread has a number beside it.
 use std::cell::{Cell, RefCell};
+use std::ops::Range;
+use std::sync::Arc;
 
 use engine::changes::Action;
 use engine::place::Folder;
@@ -12,10 +14,12 @@ use objc2_app_kit::{NSAutoresizingMaskOptions, NSDragOperation, NSDraggingInfo, 
 use objc2_foundation::{NSArray, NSRect, NSSize, NSString};
 
 use crate::deed::{self, Deed};
-use crate::draw::{Pen, rect, themed};
+use crate::draw::{Pen, Worn, rect};
+use crate::faces::Face;
 use crate::mails::{Place, START, Unread};
-use crate::{settings, tiles};
-use crate::touch::{Touch, fade};
+use crate::settings;
+use crate::tiles::{self, Painter};
+use crate::touch::{Behind, Touch, fade};
 
 pub const WIDTH: f64 = 232.0;
 const ROW: f64 = 32.0;
@@ -30,6 +34,8 @@ pub struct PlacesState {
     open: Cell<Option<u16>>,
     chosen: Cell<Option<Place>>,
     counts: RefCell<Unread>,
+    /// What is on the screen now.
+    drawn: RefCell<Option<Arc<Look>>>,
 }
 
 define_class!(
@@ -52,7 +58,14 @@ define_class!(
 
         #[unsafe(method(updateLayer))]
         fn update_layer(&self) {
-            crate::with_mails(|mails| tiles::show(self, self.bounds(), true, &[], &|_| None, &|pen, dirty| self.draw(pen, dirty, &mails.accounts.borrow())));
+            let mut look = None;
+            crate::with_mails(|mails| look = Some(Arc::new(self.look(&mails.accounts.borrow()))));
+            let Some(look) = look else { return };
+            let was = self.ivars().drawn.replace(Some(look.clone()));
+            let again = |area: Range<f64>| was.as_ref().is_none_or(|was| look.differs(was, &area));
+            let other = look.clone();
+            let painter: Painter = Arc::new(move |pen: &mut Pen, dirty| other.draw(pen, dirty));
+            tiles::show(self, self.bounds(), &again, &[(0.0..f64::INFINITY, painter)], &|_| None, &|pen, dirty| look.draw(pen, dirty));
         }
 
         /// The rows reach from edge to edge, so they are drawn again when somebody drags the column wider or narrower.
@@ -241,6 +254,7 @@ pub fn delete_label(account: u16, number: u32) {
     });
 }
 
+#[derive(Clone, Copy, PartialEq)]
 enum Item {
     All,
     Account(u16),
@@ -513,82 +527,126 @@ impl Places {
         self.setNeedsDisplay(true);
     }
 
+    fn look(&self, accounts: &[Account]) -> Look {
+        let state = self.ivars();
+        let (chosen, open) = (state.chosen.get(), state.open.get());
+        let line = |(n, (item, y)): (usize, (Item, f64))| {
+            let account = if let Item::Account(id) = item { accounts.iter().find(|account| account.id == id) } else { None };
+            // An open account shows its Inbox as a line of its own, and that one is marked.
+            let mine = chosen == Some(item.place()) && !matches!(item, Item::Account(id) if open == Some(id));
+            Line {
+                y,
+                behind: if mine { Behind::Chosen } else { state.touch.behind(n) },
+                name: match (item, account) {
+                    (Item::All, _) => "All Inboxes".into(),
+                    (Item::Account(_), account) => account.map(|account| account.name.clone()).unwrap_or_default(),
+                    (Item::Folder(Some(account), Folder::Label(number)), _) => label(account, number).map(|label| label.1).unwrap_or_default(),
+                    (Item::Folder(_, folder), _) => folder.name().into(),
+                },
+                count: self.number(item.place()).filter(|n| *n > 0),
+                color: account.map(|account| account.color).filter(|color| *color != settings::NO_COLOR),
+                face: account.and_then(|account| crate::faces::face(&account.address, true)),
+                item,
+            }
+        };
+        Look {
+            theme: Worn::now(),
+            icons: settings::with(|settings| settings.sidebar_icons),
+            size: self.bounds().size,
+            scale: tiles::dots(self),
+            any: !accounts.is_empty(),
+            lines: self.rows().into_iter().enumerate().map(line).collect(),
+        }
+    }
+}
+
+/// All that a line looks like.
+#[derive(Clone, PartialEq)]
+struct Line {
+    item: Item,
+    y: f64,
+    behind: Behind,
+    name: String,
+    count: Option<u32>,
+    color: Option<u32>,
+    face: Option<Face>,
+}
+
+/// All that the sidebar looks like, so that any thread can draw it, and only the lines that changed are drawn again.
+#[derive(Clone, PartialEq)]
+struct Look {
+    theme: Worn,
+    icons: bool,
+    size: NSSize,
+    scale: f64,
+    /// There are accounts, which have a heading.
+    any: bool,
+    lines: Vec<Line>,
+}
+
+impl Look {
+    /// Whether something between two heights is not as it was.
+    fn differs(&self, was: &Self, area: &Range<f64>) -> bool {
+        (&self.theme, self.icons, self.size, self.scale, self.any, self.lines.len()) != (&was.theme, was.icons, was.size, was.scale, was.any, was.lines.len())
+            || self.lines.iter().zip(&was.lines).any(|(now, was)| now != was && [now, was].iter().any(|line| line.y < area.end && line.y + ROW > area.start))
+    }
+
     /// Nothing is drawn behind the rows, so that the material of the sidebar shows.
-    fn draw(&self, pen: &Pen, dirty: NSRect, accounts: &[Account]) {
-        let icons = settings::with(|settings| settings.sidebar_icons);
-        let wide = self.bounds().size.width;
-        themed(|t| {
-            if !accounts.is_empty() {
-                pen.text(&t.tag, &t.grey, "Accounts", 20.0, HEADING, 14.0, wide - 40.0);
+    fn draw(&self, pen: &Pen, dirty: NSRect) {
+        let (t, wide) = (self.theme.wear(), self.size.width);
+        if self.any {
+            pen.text(&t.tag, &t.grey, "Accounts", 20.0, HEADING, 14.0, wide - 40.0);
+        }
+        for line in &self.lines {
+            let y = line.y;
+            if y + ROW <= dirty.origin.y || y >= dirty.origin.y + dirty.size.height {
+                continue;
+            }
+            let mine = line.behind == Behind::Chosen;
+            line.behind.draw(pen, t, rect(10.0, y, wide - 20.0, ROW), 9.0);
+            let mut left = 46.0;
+            match line.item {
+                Item::All => pen.icon(&t.icons.inboxes, 20.0, y + 7.0, 18.0, &t.accent),
+                Item::Account(_) => {
+                    let own = line.color.map_or_else(|| t.accent.clone(), |color| crate::draw::account(color, t.dark));
+                    // The ring keeps the colour that tells the accounts apart.
+                    match &line.face {
+                        Some(face) => pen.face(face, rect(18.0, y + 5.0, 22.0, 22.0), &own),
+                        None => pen.icon(&t.icons.person, 20.0, y + 7.0, 18.0, &own),
+                    }
+                }
+                Item::Folder(account, folder) => {
+                    let i = &t.icons;
+                    let icon = match folder {
+                        Folder::Inbox => &i.inbox,
+                        Folder::Sent => &i.sent,
+                        Folder::Subscriptions => &i.lists,
+                        Folder::Today => &i.today,
+                        Folder::Unread => &i.unread,
+                        Folder::Flagged => &i.flag,
+                        Folder::Pinned => &i.pin,
+                        Folder::Snoozed => &i.snoozed,
+                        Folder::Drafts => &i.drafts,
+                        Folder::Spam => &i.spam,
+                        Folder::Trash => &i.trash,
+                        Folder::Label(_) => &i.label,
+                    };
+                    // The folders of an account are set in under its name.
+                    left = if account.is_some() { 38.0 } else { 20.0 };
+                    if self.icons {
+                        pen.icon(icon, left, y + 7.0, 18.0, &t.accent);
+                        left += 26.0;
+                    }
+                }
             }
             // The name takes all the room that its count leaves.
-            let named = |font, name: &str, left: f64, n: Option<u32>, y: f64| {
-                let mut end = wide - 20.0;
-                if let Some(n) = n.filter(|n| *n > 0) {
-                    let n = n.to_string();
-                    pen.text_right(&t.count, &t.grey, &n, end, y + 9.0, 14.0);
-                    end -= t.count.width(&n) + 8.0;
-                }
-                pen.text(font, &t.text, name, left, y + 7.5, 17.0, end - left);
-            };
-            let chosen = self.ivars().chosen.get();
-            // An open account shows its Inbox as a line of its own, and that one is marked.
-            let open = self.ivars().open.get();
-            for (n, (item, y)) in self.rows().into_iter().enumerate() {
-                if y + ROW <= dirty.origin.y || y >= dirty.origin.y + dirty.size.height {
-                    continue;
-                }
-                let mine = chosen == Some(item.place()) && !matches!(item, Item::Account(id) if open == Some(id));
-                let behind = rect(10.0, y, wide - 20.0, ROW);
-                if mine {
-                    pen.round(behind, 9.0, &t.idle);
-                } else {
-                    self.ivars().touch.draw(pen, t, n, behind, 9.0);
-                }
-                let font = if mine { &t.chosen } else { &t.side };
-                match item {
-                    Item::All => {
-                        pen.icon(&t.icons.inboxes, 20.0, y + 7.0, 18.0, &t.accent);
-                        named(font, "All Inboxes", 46.0, None, y);
-                    }
-                    Item::Account(id) => {
-                        let Some(account) = accounts.iter().find(|a| a.id == id) else { continue };
-                        let own = if account.color == settings::NO_COLOR { t.accent.clone() } else { crate::draw::account(account.color, t.dark) };
-                        // The ring keeps the colour that tells the accounts apart.
-                        match crate::faces::face(&account.address, true) {
-                            Some(face) => pen.face(&face, rect(18.0, y + 5.0, 22.0, 22.0), &own),
-                            None => pen.icon(&t.icons.person, 20.0, y + 7.0, 18.0, &own),
-                        }
-                        named(font, &account.name, 46.0, None, y);
-                    }
-                    Item::Folder(account, folder) => {
-                        let i = &t.icons;
-                        let icon = match folder {
-                            Folder::Inbox => &i.inbox,
-                            Folder::Sent => &i.sent,
-                            Folder::Subscriptions => &i.lists,
-                            Folder::Today => &i.today,
-                            Folder::Unread => &i.unread,
-                            Folder::Flagged => &i.flag,
-                            Folder::Pinned => &i.pin,
-                            Folder::Snoozed => &i.snoozed,
-                            Folder::Drafts => &i.drafts,
-                            Folder::Spam => &i.spam,
-                            Folder::Trash => &i.trash,
-                            Folder::Label(_) => &i.label,
-                        };
-                        // The folders of an account are set in under its name.
-                        let x = if account.is_some() { 38.0 } else { 20.0 };
-                        let mut left = x;
-                        if icons {
-                            pen.icon(icon, x, y + 7.0, 18.0, &t.accent);
-                            left += 26.0;
-                        }
-                        let name = if let (Folder::Label(number), Some(account)) = (folder, account) { label(account, number).map(|label| label.1).unwrap_or_default() } else { folder.name().into() };
-                        named(font, &name, left, self.number(item.place()), y);
-                    }
-                }
+            let mut end = wide - 20.0;
+            if let Some(n) = line.count {
+                let n = n.to_string();
+                pen.text_right(&t.count, &t.grey, &n, end, y + 9.0, 14.0);
+                end -= t.count.width(&n) + 8.0;
             }
-        });
+            pen.text(if mine { &t.chosen } else { &t.side }, &t.text, &line.name, left, y + 7.5, 17.0, end - left);
+        }
     }
 }

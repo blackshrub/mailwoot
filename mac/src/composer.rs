@@ -468,7 +468,10 @@ define_class!(
             let pages = sheet.pages.borrow().clone();
             for (page, top) in pages.iter().zip(sheet.tops()) {
                 if let Some(page) = page {
-                    with_window(|w| scenes::draw(&pen, page, &w.reader.pictures, sheet.quoted.get(), (SIDE, top), dirty, None, &[]));
+                    with_window(|w| {
+                        w.reader.pictures.keep(page.pictures(sheet.quoted.get()));
+                        scenes::draw(&pen, page, &w.reader.pictures, sheet.quoted.get(), (SIDE, top), dirty, None, &[]);
+                    });
                 }
             }
         }
@@ -1012,8 +1015,8 @@ impl Sheet {
             let address = if name.contains(':') { name.to_string() } else { format!("cid:{name}") };
             let mut found = None;
             with_window(|w| found = w.reader.pictures.with(&pictures::key(self.quoted.get(), &address), |one| {
-                NSImage::initWithCGImage_size(NSImage::alloc(), &one.image, NSSize::new(one.size.0.into(), one.size.1.into()))
-            }));
+                one.image.keep().map(|image| NSImage::initWithCGImage_size(NSImage::alloc(), image, NSSize::new(one.size.0.into(), one.size.1.into())))
+            }).flatten());
             // One that is not here keeps its place, so that whoever gets the mail still sees it.
             found.or_else(|| name.starts_with("http").then(|| NSImage::initWithSize(NSImage::alloc(), NSSize::new(320.0, 40.0))))
         }

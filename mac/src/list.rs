@@ -32,7 +32,7 @@ use crate::mails::Found;
 use crate::measure::part;
 use crate::panes;
 use crate::settings;
-use crate::tiles::{self, Band, Painter};
+use crate::tiles::{self, Ahead, Band, Painter};
 use crate::touch::{Touch, fade, glide, slide, spring, stop};
 
 /// So wide the list is until the person moves its edge.
@@ -133,7 +133,7 @@ define_class!(
             self.ivars().waits.set(false);
             match self.ivars().ready.take() {
                 Some((one, band)) if one == look => tiles::put(self, &band),
-                _ => tiles::show(self, self.bounds(), true, &[], &|_| None, &|pen, _| look.draw(pen)),
+                _ => tiles::show(self, self.bounds(), &|_| true, &[], &|_| None, &|pen, _| look.draw(pen)),
             }
         }
 
@@ -266,14 +266,11 @@ impl Row {
     fn draw_together(&self) {
         // SAFETY: a row has the list above it, and nobody changes the views meanwhile.
         let Some(list) = unsafe { self.superview() }.and_then(|above| above.downcast::<List>().ok()) else { return };
-        let rows = list.ivars().rows.borrow();
-        let waiting: Vec<_> = rows.iter().filter(|row| row.ivars().waits.get() && row.ivars().n.get() != usize::MAX && row.ivars().ready.borrow().is_none()).collect();
-        if waiting.len() < 2 {
-            return;
+        if !list.ivars().ahead.borrow().as_ref().is_some_and(|(rows, _)| rows.iter().any(|(row, _)| std::ptr::eq(&raw const **row, self))) {
+            list.draw_ahead();
         }
-        let looks: Vec<Look> = waiting.iter().map(|row| row.look()).collect();
-        let work = looks.iter().cloned().map(|look| (look.size, look.scale, Arc::new(move |pen: &mut Pen, _| look.draw(pen)) as Painter)).collect();
-        for ((row, look), band) in waiting.into_iter().zip(looks).zip(tiles::draw_all(work)) {
+        let Some((rows, ahead)) = list.ivars().ahead.take() else { return };
+        for ((row, look), band) in rows.into_iter().zip(ahead.finish()) {
             row.ivars().ready.replace(band.map(|band| (look, band)));
         }
     }
@@ -553,6 +550,8 @@ pub enum Shown {
 pub struct ListState {
     found: RefCell<Found>,
     rows: RefCell<Vec<Retained<Row>>>,
+    /// Rows that other threads draw already, before macOS asks for them.
+    ahead: RefCell<Option<(Vec<(Retained<Row>, Look)>, Ahead)>>,
     /// A row that was let go of is on its way back.
     returning: Cell<bool>,
     /// The width that the rows were laid out for.
@@ -1259,6 +1258,7 @@ impl List {
         if same {
             self.move_from(&old, seen.max(0.0));
         }
+        self.draw_ahead();
         match (same, chosen, state.selected.get()) {
             (false, ..) => Shown::Other,
             (true, Some(n), None) => Shown::Gone(n),
@@ -1420,6 +1420,16 @@ impl List {
         }
     }
 
+    /// Lets other threads draw every row that waits, while this one goes on. Each row takes its picture when macOS asks for it.
+    fn draw_ahead(&self) {
+        let state = self.ivars();
+        let rows = state.rows.borrow();
+        let waiting = rows.iter().filter(|row| row.ivars().waits.get() && row.ivars().n.get() != usize::MAX && row.ivars().ready.borrow().is_none());
+        let looks: Vec<_> = waiting.map(|row| (row.clone(), row.look())).collect();
+        let work = looks.iter().map(|(_, look)| look.clone()).map(|look| (look.size, look.scale, Arc::new(move |pen: &mut Pen, _| look.draw(pen)) as Painter)).collect();
+        state.ahead.replace((!looks.is_empty()).then(|| (looks, Ahead::new(work))));
+    }
+
     fn mark(&self, n: usize) {
         let before = self.ivars().selected.replace(Some(n));
         for row in self.ivars().rows.borrow().iter() {
@@ -1432,6 +1442,7 @@ impl List {
             }
         }
         self.join();
+        self.draw_ahead();
         if objc2_app_kit::NSWorkspace::sharedWorkspace().isVoiceOverEnabled() && let Some(row) = self.ivars().rows.borrow().iter().find(|row| row.ivars().n.get() == n) {
             crate::toast::speak(self, &words(&row.ivars().line.borrow()));
         }

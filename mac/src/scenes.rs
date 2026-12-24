@@ -8,12 +8,13 @@ use engine::page::layout::Rect;
 use engine::page::night;
 use engine::page::scene::{Shading, What};
 use engine::page::style::Color;
-use objc2_core_foundation::{CFRetained, CGPoint, CGRect, CGSize};
+use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{CGColor, CGColorSpace, CGContext, CGGradient, CGGradientDrawingOptions, CGImage};
 
 use crate::draw::{Pen, rect, rgb, themed};
 use crate::pages::Page;
 use crate::pictures::Pictures;
+use crate::spare::{Needed, Spare};
 
 /// A place in the text: a run, and a byte in it.
 pub type Spot = (usize, usize);
@@ -142,7 +143,7 @@ fn meets(a: &CGRect, b: &CGRect) -> bool {
 
 /// What a page needs of the window to be drawn. With it any thread can do that.
 pub struct Look {
-    pictures: Vec<Option<CFRetained<CGImage>>>,
+    pictures: Vec<Option<Spare>>,
     dark: bool,
     night: bool,
 }
@@ -151,6 +152,15 @@ impl Look {
     pub fn new(page: &Page, pictures: &Pictures, mail: u32) -> Self {
         let (dark, night) = themed(|t| (t.dark, t.dark && t.adapts));
         Self { pictures: page.pictures(mail).iter().map(|name| pictures.with(name, |picture| picture.image.clone())).collect(), dark, night }
+    }
+
+    /// One that macOS has taken in the meantime is missing for a moment, until it is fetched again.
+    fn picture(&self, at: u32) -> Option<Needed<'_>> {
+        let picture = self.pictures[at as usize].as_ref()?;
+        picture.need().or_else(|| {
+            crate::reader::lost();
+            None
+        })
     }
 }
 
@@ -271,23 +281,23 @@ pub fn draw_with(pen: &Pen, page: &Page, look: &Look, (x, y): (f64, f64), dirty:
                 });
             }
             What::Picture(at) => {
-                let Some(picture) = &look.pictures[*at as usize] else { continue };
+                let Some(picture) = look.picture(*at) else { continue };
                 if square {
-                    image(to, picture, area);
+                    image(to, &picture, area);
                     continue;
                 }
                 CGContext::save_g_state(Some(to));
                 corners(to, &item.area, &item.round, (x, y));
                 CGContext::clip(Some(to));
-                image(to, picture, area);
+                image(to, &picture, area);
                 CGContext::restore_g_state(Some(to));
             }
             What::Behind(at, first, repeat) => {
-                let Some(picture) = &look.pictures[*at as usize] else { continue };
+                let Some(picture) = look.picture(*at) else { continue };
                 CGContext::save_g_state(Some(to));
                 corners(to, &item.area, &item.round, (x, y));
                 CGContext::clip(Some(to));
-                behind(to, picture, area, first, *repeat, dirty);
+                behind(to, &picture, area, first, *repeat, dirty);
                 CGContext::restore_g_state(Some(to));
             }
             What::Colors(way, stops) => {

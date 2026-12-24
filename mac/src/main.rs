@@ -50,6 +50,7 @@ mod reader;
 mod settings;
 mod sidebar;
 mod source;
+mod spare;
 mod stack;
 mod strip;
 mod subs;
@@ -1557,11 +1558,12 @@ fn build(mtm: MainThreadMarker) -> Window {
     // A trial starts the same each time, or its figures say nothing.
     let trial = measure::on() || option("--tour").is_some();
     let panes = panes::Panes::new(mtm, &side, (middle, at_list), (right, at_mail), trial);
+    // The window takes the size of what it holds. When that is the right one from the start, everything in it finds its place once and not twice.
+    panes.whole().view().setFrame(rect(0.0, 0.0, area.size.width, area.size.height));
     window.setContentViewController(Some(panes.whole()));
     measure::mark("panes");
     let header = Header::new(&window, Some(panes.split()));
     measure::mark("toolbar");
-    // The window takes the size of what it holds, and here it is the other way round.
     window.setFrame_display(area, false);
     measure::mark("frame");
     if panes.kind() == panes::Kind::Off {
@@ -1855,7 +1857,10 @@ fn main() {
         }
     });
     let app = NSApplication::sharedApplication(mtm);
-    app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
+    // An app in a bundle is one from the start, and telling macOS so again would take a trip to another program.
+    if app.activationPolicy() != NSApplicationActivationPolicy::Regular {
+        app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
+    }
     // SAFETY: the usual way to make an object.
     let delegate: Retained<Delegate> = unsafe { msg_send![Delegate::alloc(mtm), init] };
     app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
@@ -1879,8 +1884,8 @@ fn main() {
     } else if has_accounts() && !settings::with(|settings| settings.opens_at_login) {
         show(mtm);
     }
-    // Nobody opens a menu before there is a window, so the window comes first.
-    if WINDOW.with(|w| w.get().is_some()) { later(20, menu) } else { menu() }
+    // Nobody opens a menu before there is a window, so the window comes first, with its first picture on the screen.
+    if WINDOW.with(|w| w.get().is_some()) { later(100, menu) } else { menu() }
     // SAFETY: `covered:`, `keyed:` and `recoloured:` exist above and take a notification. The delegate lives as long as the program.
     unsafe {
         for change in [
