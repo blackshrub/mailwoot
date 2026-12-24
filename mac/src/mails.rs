@@ -1,7 +1,7 @@
 //! The window's side of the engine. Lists and searches are worked out on a thread of their own, so typing and scrolling never wait for
 //! them. The texts of the few mails on the screen are read directly, which takes a tenth of a millisecond.
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 use dispatch2::DispatchQueue;
 use engine::changes::Action;
+use engine::cited::Cited;
 use engine::code;
 use engine::doubt::{Doubt, Known, Names};
 use engine::first;
@@ -65,6 +66,8 @@ pub enum Ask {
     Senders(Option<(Vec<(String, u16, u32)>, Vec<String>)>),
     /// The single mails that fit this search in one account or in all, for whoever wants to know it.
     Fits(String, Option<u16>, Box<dyn FnOnce(Vec<u32>) + Send>),
+    /// Which files have these words, in the conversations of these mails.
+    Cited(Vec<String>, Vec<u32>),
     /// Everything unread in a place was read.
     Read(Place),
     /// The program is up. Before that nothing may take time from it.
@@ -88,6 +91,8 @@ pub struct Found {
 
 pub enum Answer {
     List(Found),
+    /// For these words of a search, the files that have them in the conversation of each of these mails.
+    Cited(Vec<String>, Vec<(u32, Vec<Cited>)>),
     Counts(Unread),
     /// Everybody who writes through a list.
     Senders(Vec<engine::store::Sender>),
@@ -544,6 +549,11 @@ impl Mails {
         self.send(Ask::Fits(rule.text(), account, Box::new(give)));
     }
 
+    /// Asks which files have the words of a search, in the conversations of these mails.
+    pub fn cited(&self, marks: Vec<String>, mails: Vec<u32>) {
+        self.send(Ask::Cited(marks, mails));
+    }
+
     pub fn counts(&self) {
         self.send(Ask::Counts);
     }
@@ -895,6 +905,8 @@ const PAUSE: Duration = Duration::from_millis(500);
 /// Mails are compared with a phrase for so long before the list shows what is sure, and then in parts, so that the next key never waits.
 const FIRST_LOOK: Duration = Duration::from_millis(4);
 const NEXT_LOOK: Duration = Duration::from_millis(25);
+/// Files are looked through for the words of a search for so long at a time.
+const FILES_LOOK: Duration = Duration::from_millis(8);
 /// The list grows at most this often.
 const GROWS: Duration = Duration::from_millis(100);
 
@@ -926,9 +938,11 @@ fn work(dir: &Path, asked: &Receiver<Ask>, answer: &Sender<Answer>, gmail: Gmail
     // What the search knows for sure, what its service found that is not here yet, and whether mails are left to compare or the window still waits.
     let (mut sure, mut awaited) = (Sure::default(), vec![]);
     let (mut is_left, mut owed, mut grown) = (false, false, Instant::now());
+    // The words of the search that is open, and the mails whose files are still to be looked through for them.
+    let mut citing: (Vec<String>, VecDeque<u32>) = Default::default();
     let events = gmail.as_ref().map(|gmail| gmail.events.clone()).ok_or("the engine starts once")?;
     loop {
-        let next = if is_left {
+        let next = if is_left || !citing.1.is_empty() {
             asked.try_recv().map_err(|none| if none == TryRecvError::Empty { RecvTimeoutError::Timeout } else { RecvTimeoutError::Disconnected })
         } else if stale { asked.recv_timeout(PAUSE.saturating_sub(refreshed.elapsed())) } else { asked.recv().map_err(|_| RecvTimeoutError::Disconnected) };
         if matches!(next, Err(RecvTimeoutError::Disconnected)) {
@@ -952,6 +966,7 @@ fn work(dir: &Path, asked: &Receiver<Ask>, answer: &Sender<Answer>, gmail: Gmail
                     if t != text {
                         sure.forget_told();
                         awaited.clear();
+                        citing.1.clear();
                     }
                     (list, number, place, text) = (true, n, p, t);
                 }
@@ -961,6 +976,12 @@ fn work(dir: &Path, asked: &Receiver<Ask>, answer: &Sender<Answer>, gmail: Gmail
                     let now = when::now();
                     let context = Context { now, offset: &when::offset, account, place: &|_| None };
                     give(query::mails(&text, &index, open_words(&mut words, dir)?, &context, &|mail, body| store.read(mail, body).unwrap_or_default()));
+                }
+                Ask::Cited(marks, mails) => {
+                    if marks != citing.0 {
+                        citing = (marks, VecDeque::new());
+                    }
+                    citing.1.extend(mails);
                 }
                 Ask::Gmail => up = true,
                 Ask::Tell(Tell::News(news)) => {
@@ -1092,6 +1113,15 @@ fn work(dir: &Path, asked: &Receiver<Ask>, answer: &Sender<Answer>, gmail: Gmail
         }
         // The list is in the window while the numbers are worked out.
         tell_window();
+        if !citing.1.is_empty() {
+            // Whoever types on does not wait for the files of the last search.
+            let (since, mut all) = (Instant::now(), vec![]);
+            while since.elapsed() < FILES_LOOK && let Some(mail) = citing.1.pop_front() {
+                all.push((mail, store.cited(mail, apart, &citing.0)?));
+            }
+            answer.send(Answer::Cited(citing.0.clone(), all))?;
+            tell_window();
+        }
         if counts || refresh {
             let now = index.unread();
             first::save(&dir.join(FIRST), &top, &now)?;

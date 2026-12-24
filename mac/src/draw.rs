@@ -503,13 +503,13 @@ impl Pen {
     }
 
     /// Paints the ground of what is marked in `line`, which shows a part of `text` or all of it.
-    fn mark(&self, line: &CTLine, text: &str, x: f64, y: f64, height: f64) {
-        if self.1.is_empty() {
+    fn mark(&self, marks: &[String], line: &CTLine, text: &str, x: f64, y: f64, height: f64) {
+        if marks.is_empty() {
             return;
         }
         // SAFETY: the line is valid, and a null pointer means that the second offset is not wanted.
         let (shown, at) = unsafe { (line.string_range(), |n: isize| x + line.offset_for_string_index(n, std::ptr::null_mut())) };
-        for (from, to) in marked(text, &self.1) {
+        for (from, to) in marked(text, marks) {
             let (from, to) = ((from as isize).max(shown.location), (to as isize).min(shown.location + shown.length));
             if from < to {
                 themed(|t| self.round(rect(at(from), y, at(to) - at(from), height), 3.0, &t.mark));
@@ -538,16 +538,22 @@ impl Pen {
     /// One line in a box `height` high from `y`, cut with "…" at `max`. Returns its width.
     #[expect(clippy::too_many_arguments)]
     pub fn text(&self, font: &Font, color: &CGColor, s: &str, x: f64, y: f64, height: f64, max: f64) -> f64 {
+        self.text_with(&self.1, font, color, s, x, y, height, max)
+    }
+
+    /// The same with marks of its own.
+    #[allow(clippy::too_many_arguments)]
+    pub fn text_with(&self, marks: &[String], font: &Font, color: &CGColor, s: &str, x: f64, y: f64, height: f64, max: f64) -> f64 {
         let line = font.shape(s);
         let wide = width(&line);
         if wide <= max {
-            self.mark(&line, s, x, y, height);
+            self.mark(marks, &line, s, x, y, height);
             self.put(&line, font, color, x, y, height);
             return wide;
         }
         // SAFETY: both lines are valid. None comes back when not even the mark fits.
         if let Some(cut) = unsafe { line.truncated_line(max, CTLineTruncationType::End, Some(&font.shape("\u{2026}"))) } {
-            self.mark(&cut, s, x, y, height);
+            self.mark(marks, &cut, s, x, y, height);
             self.put(&cut, font, color, x, y, height);
         }
         max
@@ -586,13 +592,13 @@ impl Pen {
                 let fits = setter.suggest_line_break(start, wide);
                 if n + 1 < count || start + fits >= end {
                     let line = setter.line(CFRange { location: start, length: fits });
-                    self.mark(&line, s, x, top, step);
+                    self.mark(&self.1, &line, s, x, top, step);
                     self.put(&line, font, color, x, top, step);
                     start += fits;
                 } else {
                     let rest = setter.line(CFRange { location: start, length: end - start });
                     if let Some(cut) = rest.truncated_line(wide, CTLineTruncationType::End, Some(&font.shape("\u{2026}"))) {
-                        self.mark(&cut, s, x, top, step);
+                        self.mark(&self.1, &cut, s, x, top, step);
                         self.put(&cut, font, color, x, top, step);
                     }
                 }

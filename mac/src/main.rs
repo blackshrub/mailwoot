@@ -675,6 +675,7 @@ fn take_answer(wait: Duration) -> bool {
     with_mails(|mails| answer = mails.answered(wait));
     match answer {
         Some(Answer::List(found)) => with_window(|w| w.listed(found)),
+        Some(Answer::Cited(marks, all)) => files::cited(&marks, all),
         Some(Answer::Counts(counts)) => {
             badge(counts.iter().sum());
             // New mail also says more about who is known.

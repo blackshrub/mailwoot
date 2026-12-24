@@ -61,7 +61,20 @@ pub fn split(text: &str, mut each: impl FnMut(&str)) {
 
 /// Where words of `text` begin with one of `marks`, or are one of them if it has a space after it: from and to, counted in the UTF-16 units that Apple's text drawing uses.
 pub fn marked(text: &str, marks: &[String]) -> Vec<(usize, usize)> {
-    let (mut found, mut at, mut start, mut open) = (vec![], 0, 0, true);
+    let mut found = vec![];
+    seek(text, marks, |_, from, to| {
+        found.push((from, to));
+        true
+    });
+    found
+}
+
+/// Calls `hit` with the number of a mark, and with where a word of `text` fits it as in [`marked`], until it says that this is enough.
+pub fn seek(text: &str, marks: &[String], mut hit: impl FnMut(usize, usize, usize) -> bool) {
+    if marks.is_empty() {
+        return;
+    }
+    let (mut at, mut start, mut open) = (0, 0, true);
     // For each mark, what is left to match in this word.
     let mut left: Vec<Option<&str>> = vec![None; marks.len()];
     let mut one = String::new();
@@ -69,22 +82,26 @@ pub fn marked(text: &str, marks: &[String]) -> Vec<(usize, usize)> {
     let mut end = 0;
     for c in text.chars().chain([' ']) {
         one.clear();
-        split(c.encode_utf8(&mut [0; 4]), |word| one.push_str(word));
-        if !open && (one.is_empty() && !is_combining_mark(c) || !c.is_alphanumeric() && !one.is_empty()) && left.contains(&Some(" ")) {
-            found.push((start, end));
+        if c.is_ascii_alphanumeric() { one.push(c.to_ascii_lowercase()) } else if !c.is_ascii() { split(c.encode_utf8(&mut [0; 4]), |word| one.push_str(word)) }
+        if !open && (one.is_empty() && !is_combining_mark(c) || !c.is_alphanumeric() && !one.is_empty())
+            && let Some(mark) = left.iter().position(|left| *left == Some(" ")) && !hit(mark, start, end)
+        {
+            return;
         }
         if one.is_empty() && !is_combining_mark(c) {
             open = true;
         } else if !one.is_empty() {
             if open || !c.is_alphanumeric() {
                 (start, open) = (at, false);
-                left = marks.iter().map(|mark| Some(mark.as_str())).collect();
+                left.iter_mut().zip(marks).for_each(|(left, mark)| *left = Some(mark));
             }
-            for rest in &mut left {
+            for (mark, rest) in left.iter_mut().enumerate() {
                 *rest = rest.and_then(|rest| rest.strip_prefix(one.as_str()));
                 if *rest == Some("") {
-                    found.push((start, at + c.len_utf16()));
                     *rest = None;
+                    if !hit(mark, start, at + c.len_utf16()) {
+                        return;
+                    }
                 }
             }
         }
@@ -93,7 +110,6 @@ pub fn marked(text: &str, marks: &[String]) -> Vec<(usize, usize)> {
             end = at;
         }
     }
-    found
 }
 
 /// The newest mails. Every word has a number, and the entries lie in the order in which they came, so that adding one writes to one place

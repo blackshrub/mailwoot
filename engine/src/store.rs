@@ -11,6 +11,7 @@ use crate::bits::Bits;
 use crate::bring::TABLE;
 use crate::invite::{self, Said};
 use crate::changes::by_gmail;
+use crate::cited::{Cited, cited};
 use crate::message::{Message, beginning};
 use crate::index::{DRAFT, FILES, GONE, INBOX, Index, LIST, Mail, SENT, SPAM, TRASH, UNREAD};
 use crate::people::{People, Person, addresses};
@@ -707,6 +708,16 @@ impl Store {
         Ok(std::iter::from_fn(|| parts.next().zip(parts.next())).collect())
     }
 
+    /// The files in the conversation of `mail` that have the words of a search. When each mail has a row of its own only that mail counts.
+    pub fn cited(&self, mail: u32, is_apart: bool, marks: &[String]) -> Result<Vec<Cited>> {
+        let mut mails = self.conversation(mail)?;
+        let Some(flags) = mails.iter().find(|(one, _)| one.id == mail).map(|(one, _)| one.flags) else { return Ok(vec![]) };
+        mails.retain(|(one, head)| !head.files.is_empty() && if is_apart { one.id == mail } else { (one.flags ^ flags) & (TRASH | SPAM) == 0 });
+        // The newest first, as on the row.
+        let files = mails.into_iter().rev().map(|(one, head)| Ok((one.id, head.files, self.words_of_files(one.id)?))).collect::<Result<Vec<_>>>()?;
+        Ok(cited(files, marks))
+    }
+
     /// Keeps what the files of a mail say, or that they say nothing. Says whether there are words.
     pub(crate) fn keep_words(&mut self, mail: u32, files: &[(String, String)]) -> Result<bool> {
         let mut all = String::new();
@@ -1102,6 +1113,12 @@ mod tests {
         let mut found = Bits::new(1000);
         words.find("harbour", true, words::ANYWHERE, &mut found);
         assert_eq!((1..=6).filter(|n| found.has(id(*n))).collect::<Vec<_>>(), [1, 5]);
+
+        // A search knows which file it is, and in which mail of a conversation.
+        let marks = ["harbour".to_string()];
+        let found = store.cited(id(1), false, &marks).unwrap();
+        assert_eq!(found.iter().map(|one| (one.mail, one.n, &*one.name, &*one.words)).collect::<Vec<_>>(), [(id(1), 0, "a.pdf", "Lease of the harbour house")]);
+        assert!(store.cited(id(6), false, &marks).unwrap().is_empty() && store.cited(4_000, true, &marks).unwrap().is_empty());
 
         // A store from before knows which mails have files that nobody has read.
         store.0.execute_batch("DROP TABLE insides; DROP TABLE unopened; PRAGMA user_version = 14;").unwrap();

@@ -5,7 +5,7 @@ use crate::names::{picture, shown};
 use crate::people::addresses;
 use crate::store::{Account, Head};
 
-#[derive(Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Line {
     pub names: String,
     /// Mails in the conversation, "(3)". Empty for one.

@@ -124,6 +124,15 @@ impl Server {
                 gmail.arrive(&["INBOX"], &raw, None);
                 gmail.now = now;
             }
+            // Words that stand only in files: in a document, on a scanned page and on a photo.
+            if n == 0 {
+                let files = [("Berth contract.pdf", &include_bytes!("../files/contract.pdf")[..]), ("Receipt 118.pdf", include_bytes!("../files/receipt.pdf")), ("Trips.png", include_bytes!("../files/board.png"))];
+                let files = files.map(|(name, bytes)| File { name: name.into(), kind: kind_of(name).into(), id: String::new(), bytes: bytes.to_vec() }).into();
+                gmail.now = now - 5 * 3_600_000;
+                let letter = Letter { from: "Marta Lind <marta@else.example>".into(), to: address.clone(), subject: "Papers for the marina".into(), html: "<p>Hello,</p><p>Here is all that you asked for.</p><p>Marta</p>".into(), files, ..Letter::default() };
+                gmail.arrive(&["INBOX"], &String::from_utf8(letter.raw(&format!("mail-files.{address}"), (gmail.now / 1000) as u32)).expect("the engine writes text"), None);
+                gmail.now = now;
+            }
             // Two senders who are not who they say they are, among the honest ones.
             let false_ones = [
                 ("PayPal Support <help@paypa1.example>", "Your account is limited", "Please confirm your account within a day.", "pass"),
@@ -492,8 +501,8 @@ mod tests {
         let (mut world, store, back, dir) = world("shown", Server::shown(2, 60, START), 2);
         world.pass(120_000);
         let all: Vec<(u32, engine::index::Mail)> = (1..200).filter_map(|id| Some((id, store.mail(id).ok()?))).collect();
-        // Sixty in each account, the ones that are there to be tried, and nine of lists that are left on a page. One of the two false ones did not come from the place that it names.
-        assert_eq!(all.len(), 141);
+        // Sixty in each account, the ones that are there to be tried, one with words in its files, and nine of lists that are left on a page. One of the two false ones did not come from the place that it names.
+        assert_eq!(all.len(), 142);
         let unproven: Vec<u32> = all.iter().map(|(id, _)| *id).filter(|id| store.is_unproven(*id)).collect();
         assert!(unproven.len() == 1 && store.head(unproven[0]).unwrap().from.contains("harborgoods"));
         assert!(all.iter().any(|(id, _)| store.leave(*id).unwrap().contains("leave@list.example")));
@@ -520,6 +529,7 @@ mod tests {
                 assert!(match file.name.as_str() {
                     name if name.ends_with(".png") => bytes.starts_with(b"\x89PNG"),
                     name if name.starts_with("Table ") => bytes.starts_with(b"BM"),
+                    "Berth contract.pdf" | "Receipt 118.pdf" => bytes.starts_with(b"%PDF") && bytes.ends_with(b"%%EOF\n"),
                     name => bytes == format!("This is {name}, an invented file.\n").as_bytes(),
                 }, "{}", file.name);
             }

@@ -1852,8 +1852,10 @@ impl Paper {
                     }
                     let room = area.size.width - (from - x) - 48.0;
                     pen.middle(&t.preview, &t.text, name, from, line, 18.0, room);
-                    let words = files::words(stage, size, &kind);
-                    pen.text(&t.time, if stage == Stage::Failed { &t.draft } else { &t.grey }, &words, from, line + 19.0, 16.0, room);
+                    // A file that a search found says where, instead of its size.
+                    let found = files::found_in(letter.id, file).filter(|(words, _)| !words.is_empty() && !matches!(stage, Stage::Coming(_) | Stage::Failed));
+                    let (words, marks) = found.unwrap_or_else(|| (files::words(stage, size, &kind), vec![]));
+                    pen.text_with(&marks, &t.time, if stage == Stage::Failed { &t.draft } else { &t.grey }, &words, from, line + 19.0, 16.0, room);
                     if !is_photo && matches!(stage, Stage::Here | Stage::Saved) {
                         // Like the mark on a file that iCloud has brought, at the corner of its picture.
                         pen.disc(rect(x + 31.0, y + 30.0, 15.0, 15.0), &t.white);

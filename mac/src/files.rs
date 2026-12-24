@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 use block2::RcBlock;
 use dispatch2::{DispatchQoS, DispatchQueue, GlobalQueueIdentifier};
+use engine::cited::Cited;
 use engine::message::Attached;
 use engine::worker::Event;
 use objc2::rc::Retained;
@@ -59,6 +60,47 @@ struct Told {
 /// What the card of a file says: how far it is, and its size if that is known.
 pub fn stage(mail: u32, n: usize) -> (Stage, Option<u32>) {
     TOLD.with_borrow(|told| told.get(&(mail, n)).map(|told| (told.stage, Some(told.size).filter(|size| *size > 0)))).unwrap_or_default()
+}
+
+/// Another search is open now, or none.
+pub fn search(marks: &[String]) {
+    if CITED.with_borrow(|(now, _)| now == marks) {
+        return;
+    }
+    let (_, old) = CITED.replace((marks.to_vec(), HashMap::new()));
+    old.values().flatten().for_each(|one| crate::reader::all().iter().for_each(|reader| reader.paper.file_changed(one.mail, one.n)));
+}
+
+/// Puts the files of the open search on the row of the conversation of `mail`. Says whether nobody has looked through its files yet.
+pub fn cite(line: &mut engine::line::Line, mail: u32) -> bool {
+    CITED.with_borrow_mut(|(marks, all)| {
+        if marks.is_empty() || line.files.is_empty() {
+            return false;
+        }
+        if let Some(cited) = all.get(&mail) {
+            line.cite(cited, marks);
+            return false;
+        }
+        all.insert(mail, vec![]);
+        true
+    })
+}
+
+/// The engine has looked through the files of these conversations.
+pub fn cited(marks: &[String], new: Vec<(u32, Vec<Cited>)>) {
+    if CITED.with_borrow(|(now, _)| now != marks) {
+        return;
+    }
+    let files: Vec<_> = new.iter().flat_map(|(_, cited)| cited).map(|one| (one.mail, one.n)).collect();
+    let mails: Vec<u32> = new.iter().filter(|(_, cited)| !cited.is_empty()).map(|(mail, _)| *mail).collect();
+    CITED.with_borrow_mut(|(_, all)| all.extend(new));
+    crate::with_window(|w| w.list.cited(&mails));
+    files.into_iter().for_each(|(mail, n)| crate::reader::all().iter().for_each(|reader| reader.paper.file_changed(mail, n)));
+}
+
+/// What this file says around the words of the open search, from the first of them on, and those words. `None` when it has none of them.
+pub fn found_in(mail: u32, n: usize) -> Option<(String, Vec<String>)> {
+    CITED.with_borrow(|(marks, all)| Some((all.values().flatten().find(|one| (one.mail, one.n) == (mail, n))?.from_word(), marks.clone())))
 }
 
 /// The second line of a card.
@@ -341,6 +383,8 @@ fn fetch(mail: u32, n: usize, want: Want) {
 thread_local! {
     /// What is known about files that somebody pointed at or asked for, until the program ends.
     static TOLD: RefCell<HashMap<(u32, usize), Told>> = RefCell::default();
+    /// The words of the search that is open, and the files that have them, by the mail that stands for each conversation in the list.
+    static CITED: RefCell<(Vec<String>, HashMap<u32, Vec<Cited>>)> = RefCell::default();
     /// The mails whose files were asked for their size.
     static LEARNED: RefCell<HashSet<u32>> = RefCell::default();
     /// The photos that were asked for because their cards were in sight, and the ones that are here.

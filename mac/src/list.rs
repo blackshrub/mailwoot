@@ -440,7 +440,7 @@ impl Look {
         } else if self.lines > 0 {
             pen.paragraph(&t.preview, grey, &mail.preview, text, 57.5, LINE, right - text, self.lines.into());
         }
-        pen.1.clear();
+        let marks = std::mem::take(&mut pen.1);
         let files = self.files(t);
         if let Some((last, _)) = files.last().filter(|_| mail.filed > files.len()) {
             pen.text(&t.preview, if bright { ink } else { &t.grey }, &format!("+{}", mail.filed - files.len()), last.origin.x + last.size.width + 8.0, last.origin.y + 5.0, 18.0, MORE);
@@ -458,7 +458,9 @@ impl Look {
                 _ if bright => pen.icon(icon(&t.icons), x + 11.0, y + 6.0, 16.0, grey),
                 _ => pen.icon(icon(&t.icons), x + 11.0, y + 6.0, 16.0, &rgb(color)),
             }
+            pen.1.clone_from(&marks);
             pen.text(&t.preview, if bright { ink } else { &t.grey }, &name, x + 32.0, y + 5.0, 18.0, area.size.width - 40.0);
+            pen.1.clear();
         }
     }
 }
@@ -815,6 +817,21 @@ impl List {
     pub fn file_changed(&self, mail: u32) {
         let rows = self.ivars().rows.borrow();
         rows.iter().filter(|row| row.ivars().line.borrow().files.iter().any(|card| card.mail == mail)).for_each(|row| row.setNeedsDisplay(true));
+    }
+
+    /// The files that have the words of the search are known for the conversations of these mails.
+    pub fn cited(&self, mails: &[u32]) {
+        let (rows, found) = (self.ivars().rows.borrow(), self.ivars().found.borrow());
+        for row in rows.iter().map(|row| (row, row.ivars())) {
+            if let Some(is) = found.rows.get(row.1.n.get()).filter(|is| mails.contains(&is.mail)) {
+                files::cite(Arc::make_mut(&mut row.1.line.borrow_mut()), is.mail);
+                row.1.ready.take();
+                row.1.waits.set(true);
+                row.0.setNeedsDisplay(true);
+            }
+        }
+        drop((rows, found));
+        self.look();
     }
 
     /// For trials: the middle of the first card of a row, in its window.
@@ -1206,6 +1223,7 @@ impl List {
             same
         };
         self.setFrameSize(NSSize::new(self.wide(), found.heights.top(found.rows.len()).max(1.0)));
+        files::search(&found.marks);
         let old = state.found.replace(found);
         for row in state.rows.borrow().iter() {
             row.ivars().n.set(usize::MAX);
@@ -1279,6 +1297,7 @@ impl List {
             if (first..last).contains(&n) { missing.retain(|&m| m != n) } else { free.push(slot) }
         }
         crate::with_mails(|mails| {
+            let mut uncited = vec![];
             for n in missing {
                 // A conversation keeps its row, because that may be on its way.
                 let own = free.iter().position(|&slot| rows[slot].ivars().thread.get() == found.rows[n].thread);
@@ -1297,7 +1316,10 @@ impl List {
                 shown.selected.set(state.selected.get() == Some(n));
                 shown.picked.set(state.picked.borrow().contains(&found.rows[n].thread));
                 row.point(None, false);
-                let line = mails.line(found.rows[n]);
+                let mut line = mails.line(found.rows[n]);
+                if files::cite(&mut line, found.rows[n].mail) {
+                    uncited.push(found.rows[n].mail);
+                }
                 shown.bar.set(found.place.account.is_none().then(|| mails.color(line.account)));
                 *shown.line.borrow_mut() = Arc::new(line);
                 shown.waits.set(true);
@@ -1306,6 +1328,9 @@ impl List {
                 row.setFrame(rect(0.0, top, wide, end - top));
                 row.setHidden(false);
                 row.setNeedsDisplay(true);
+            }
+            if !uncited.is_empty() {
+                mails.cited(found.marks.clone(), uncited);
             }
         });
         // A shorter list leaves rows over that must not stay on the screen.

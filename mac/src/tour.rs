@@ -394,7 +394,7 @@ fn logos() {
     crate::faced(&|_| true);
 }
 
-const STEPS: [Step; 148] = [
+const STEPS: [Step; 153] = [
     ("start", || (), Here(|| { let mut any = false; with_window(|w| any = w.list.len() > 10); any }), Main),
     ("logos beside those who have one", logos, Here(|| crate::faces::face("harbor.goods@post.example", true).is_some() && crate::faces::face("harbor.goods@post.example", false).is_none()), Main),
     ("each row says how its mail begins", || (), Here(|| { let mut all = false; with_window(|w| { let rows = w.list.beginnings(); all = rows.len() > 3 && rows.iter().all(|row| !row.is_empty()); }); all }), Main),
@@ -564,8 +564,20 @@ const STEPS: [Step; 148] = [
     ("no sidebar", || _ = unsafe { app().sendAction_to_from(sel!(toggleSidebar:), None, None) }, Here(|| true), Main),
     // SAFETY: as above.
     ("the sidebar again", || { _ = unsafe { app().sendAction_to_from(sel!(toggleSidebar:), None, None) }; with_window(|w| w.window.setContentSize(NSSize::new(1440.0, 860.0))); }, Here(|| true), Nothing),
+    ("words in a document", || with_window(|w| w.header.search("moored")), Late(|| says("In Berth contract.pdf: ")), Main),
+    ("words on a scanned page", || with_window(|w| w.header.search("barometer")), Late(|| says("In Receipt 118.pdf: ")), Main),
+    ("words on a photo", || with_window(|w| w.header.search("lighthouse")), Late(|| says("In Trips.png: ")), Main),
+    ("the mail with the photo", || click(0, Held::empty()), Here(|| { let mut open = false; reader::with_front(|reader| open = reader.paper.title() == "Papers for the marina"); open }), Main),
+    ("no search any more", || with_window(|w| w.header.search("")), Here(|| { let mut any = false; with_window(|w| any = w.list.len() > 10); any }), Nothing),
     ("dark", || { theme("dark"); click(5, Held::empty()); }, Here(|| crate::draw::themed(|t| t.dark)), Main),
 ];
+
+/// Whether the first row says that a file has the words of the search.
+fn says(words: &str) -> bool {
+    let mut is = false;
+    with_window(|w| is = w.list.beginnings().iter().any(|row| row.starts_with(words)));
+    is
+}
 
 /// Puts the line beside the sidebar somewhere else, as a hand drags it.
 fn drag(to: f64) {
