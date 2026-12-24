@@ -19,7 +19,8 @@ use engine::when::now;
 use engine::worker::Request;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
-use objc2::{class, msg_send};
+use objc2::{MainThreadMarker, class, msg_send};
+use objc2_app_kit::NSApplication;
 use objc2_foundation::{NSBundle, NSProcessInfo, NSString, NSURL, ns_string};
 
 use crate::{is_at_rest, net, option, quiet, settings, toast, with_mails, with_window};
@@ -214,7 +215,7 @@ pub fn watch() {
     after(FIRST, round);
 }
 
-fn after(wait: Duration, then: impl FnOnce() + Send + 'static) {
+pub fn after(wait: Duration, then: impl FnOnce() + Send + 'static) {
     let _ = DispatchQueue::main().after(DispatchTime::try_from(wait).unwrap_or(DispatchTime::NOW), then);
 }
 
@@ -292,6 +293,18 @@ fn is_opening(within: Duration) -> bool {
     OPENED.get().is_some_and(|since| since.elapsed() < within) && works && option("--later").is_none()
 }
 
+/// Whether the window may go in a moment because a new version takes its place. It is known soon: without an answer nobody waits longer than this.
+pub fn is_deciding() -> bool {
+    let within = match state() {
+        State::Idle if ASKED.get().is_none() => Duration::from_secs(3),
+        State::Asking => Duration::from_secs(3),
+        State::Loading(_) => OPENING,
+        State::Ready(_) => Duration::from_secs(1),
+        _ => return false,
+    };
+    settings::with(|settings| settings.auto_update) && is_opening(within)
+}
+
 /// Whether the toast that a new version is on its way is still there.
 fn is_said() -> bool {
     toast::window().is_some() && COMES.get() == Some(toast::turn())
@@ -329,9 +342,13 @@ fn tell(version: &str) {
     TOLD.set(true);
     say_ready(version);
     crate::measure::log("update: offered");
-    // Trial only: presses it.
-    if option("--later").as_deref() == Some("press") {
-        after(Duration::from_secs(1), toast::press);
+    // Trial only: presses it, or quits as the menu does.
+    match option("--later").as_deref() {
+        Some("press") => after(Duration::from_secs(2), toast::press),
+        Some("quit") => after(Duration::from_secs(2), || if let Some(mtm) = MainThreadMarker::new() {
+            NSApplication::sharedApplication(mtm).terminate(None);
+        }),
+        _ => {}
     }
 }
 
@@ -368,6 +385,7 @@ fn landed() {
     }
     let Some(before) = option("--updated").filter(|_| !SAID.replace(true)) else { return };
     crate::measure::log(&format!("update: {before} became {}", own_version()));
+    after(Duration::from_secs(1), || crate::measure::log(if crate::is_looked_at() { "update: in front" } else { "update: behind another app" }));
     if is_newer(own_version(), &before) {
         say_here(own_version());
     } else {

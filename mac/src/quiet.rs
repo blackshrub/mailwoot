@@ -67,10 +67,8 @@ fn alone() -> bool {
         .filter(|window| window.styleMask().contains(NSWindowStyleMask::Titled)).all(|window| !window.isVisible() && !window.isMiniaturized())
 }
 
-/// Puts a fresh copy of the program in the place of this one, with or without a window. The mail is safe at any moment, so nothing has to be
-/// finished first.
-pub fn start_over(quiet: bool) {
-    measure::log(if quiet { "starts again without a window" } else { "starts again" });
+/// What the next program is told: what a trial was told, and with a window also where the person was.
+fn words(quiet: bool) -> Vec<String> {
     let mut words: Vec<String> = quiet.then(|| "--quiet".into()).into_iter().collect();
     for name in ["--data", "--keys", "--log", "--leave", "--updates"] {
         words.extend(option(name).into_iter().flat_map(|value| [name.to_string(), value]));
@@ -78,8 +76,23 @@ pub fn start_over(quiet: bool) {
     if !quiet {
         words.extend(crate::update::along());
     }
+    words
+}
+
+/// Opens the app the way the Finder does it, so that its window comes to the front. This program ends now, and the new one waits for that. Says
+/// whether it could.
+pub fn open_again() -> bool {
+    let Some(app) = crate::update::bundle() else { return false };
+    measure::log("starts again");
+    std::process::Command::new("/usr/bin/open").arg("-n").arg(app).arg("--args").args(words(false)).spawn().is_ok()
+}
+
+/// Puts a fresh copy of the program in the place of this one, with or without a window. The mail is safe at any moment, so nothing has to be
+/// finished first.
+pub fn start_over(quiet: bool) {
+    measure::log(if quiet { "starts again without a window" } else { "starts again" });
     let Ok(path) = std::env::current_exe().map(|path| path.into_os_string().into_vec()) else { return };
-    let words: Vec<_> = std::iter::once(path).chain(words.into_iter().map(String::into_bytes)).filter_map(|word| CString::new(word).ok()).collect();
+    let words: Vec<_> = std::iter::once(path).chain(words(quiet).into_iter().map(String::into_bytes)).filter_map(|word| CString::new(word).ok()).collect();
     let mut list: Vec<_> = words.iter().map(|word| word.as_ptr().cast_mut()).collect();
     list.push(null::<c_char>().cast_mut());
     // SAFETY: as Apple's documentation shows it. Every text lives until the call, which only comes back when it failed. All files but the usual

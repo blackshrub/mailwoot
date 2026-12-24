@@ -412,6 +412,7 @@ impl Window {
             return eprintln!("{title}: {text}");
         }
         let alert = NSAlert::new(self.window.mtm());
+        alert.window().setPreventsApplicationTerminationWhenModal(false);
         alert.setMessageText(&NSString::from_str(title));
         alert.setInformativeText(&NSString::from_str(text));
         if let Some((again, _)) = again {
@@ -588,6 +589,10 @@ pub fn is_lost(address: &str) -> bool {
 /// Asks the person to sign in again to the first account that needs it. The others follow one by one, and not all at once.
 fn ask_to_sign_in() {
     let Some(address) = LOST.with_borrow(|lost| lost.first().cloned()) else { return };
+    // A question that goes away under the pointer, because a new version takes over, would be worse than one that comes a little later.
+    if update::is_deciding() {
+        return update::after(Duration::from_millis(500), ask_to_sign_in);
+    }
     let mut there = false;
     with_window(|w| there = w.window.isVisible());
     if !there || measure::on() || ASKED.replace(true) {
@@ -599,6 +604,7 @@ fn ask_to_sign_in() {
         n => format!(" {n} more accounts need this too."),
     };
     let text = format!("{}, so no new mail comes for this account. The mail on this Mac stays.{more}", ending(&address));
+    measure::log("asks to sign in again");
     // Whoever chooses Cancel finds the same button in the settings of the account.
     ask(&format!("Sign in to {address} again"), &text, &["Sign In".into()], move |_| sign_in_to(&address));
 }
@@ -633,7 +639,10 @@ pub fn unreadable(damaged: bool) {
 pub fn restart() {
     RESTARTS.set(true);
     if let Some(mtm) = MainThreadMarker::new() {
-        NSApplication::sharedApplication(mtm).terminate(None);
+        let app = NSApplication::sharedApplication(mtm);
+        // The person has pressed Restart, so nothing that hangs on a window may hold it up.
+        app.windows().to_vec().iter().for_each(|window| window.setPreventsApplicationTerminationWhenModal(false));
+        app.terminate(None);
     }
 }
 
@@ -1020,7 +1029,7 @@ define_class!(
             unsafe { NSNotificationCenter::defaultCenter().removeObserver(self) };
             drafts::leave();
             update::install();
-            if RESTARTS.get() {
+            if RESTARTS.get() && !quiet::open_again() {
                 quiet::start_over(false);
             }
         }
@@ -1280,21 +1289,35 @@ pub fn is_looked_at() -> bool {
 pub fn is_at_rest() -> bool {
     let Some(mtm) = MainThreadMarker::new() else { return false };
     let app = NSApplication::sharedApplication(mtm);
-    let mut rests = is_looked_at() && NSEvent::pressedMouseButtons() == 0 && !composer::busy() && !drafts::is_coming() && DOING.get().bringing == 0;
-    with_mails(|mails| rests &= mails.signing_in.get().is_none_or(|since| since.elapsed() >= quiet::SIGNING_IN));
-    // A menu or a drag has the main loop for itself.
-    rests &= NSRunLoop::mainRunLoop().currentMode().is_none_or(|mode| &*mode == ns_string!("kCFRunLoopDefaultMode"));
+    let mut signing_in = false;
+    with_mails(|mails| signing_in = mails.signing_in.get().is_some_and(|since| since.elapsed() < quiet::SIGNING_IN));
+    let mut goes_on = vec![
+        ("not looked at", !is_looked_at()),
+        ("a button of the mouse is down", NSEvent::pressedMouseButtons() != 0),
+        ("a mail is being written", composer::busy()),
+        ("the model comes", drafts::is_coming()),
+        ("mail is imported", DOING.get().bringing > 0),
+        ("signing in", signing_in),
+        // A menu or a drag has the main loop for itself.
+        ("the main loop is taken", NSRunLoop::mainRunLoop().currentMode().is_some_and(|mode| &*mode != ns_string!("kCFRunLoopDefaultMode"))),
+    ];
     with_window(|w| {
         let toast = toast::window();
         let is_other = |window: &NSWindow| window.isVisible() && *window != *w.window && toast.as_ref().is_none_or(|toast| *window != ***toast);
-        rests &= !app.windows().to_vec().iter().any(|window| window.styleMask().contains(NSWindowStyleMask::Titled) && is_other(window))
-            && !w.window.childWindows().is_some_and(|all| all.to_vec().iter().any(|window| is_other(window)))
-            && w.window.attachedSheet().is_none()
-            && !w.window.styleMask().contains(NSWindowStyleMask::FullScreen)
-            && w.header.typed().trim().is_empty()
-            && w.list.meant().len() < 2;
+        goes_on.extend([
+            ("something hangs on the window", w.window.attachedSheet().is_some()),
+            ("another window", app.windows().to_vec().iter().any(|window| window.styleMask().contains(NSWindowStyleMask::Titled) && is_other(window))),
+            ("a panel", w.window.childWindows().is_some_and(|all| all.to_vec().iter().any(|window| is_other(window)))),
+            ("full screen", w.window.styleMask().contains(NSWindowStyleMask::FullScreen)),
+            ("a search", !w.header.typed().trim().is_empty()),
+            ("several mails are picked", w.list.meant().len() > 1),
+        ]);
     });
-    rests
+    let what = goes_on.iter().find(|(_, is)| *is);
+    if let Some((what, _)) = what {
+        measure::log(&format!("update: not by itself now, {what}"));
+    }
+    what.is_none()
 }
 
 /// New mail is asked for more often while the person looks at the window.
@@ -1551,6 +1574,8 @@ pub fn seek(text: &str) {
 pub fn ask(title: &str, text: &str, buttons: &[String], then: impl Fn(usize) + 'static) {
     let Some(mtm) = MainThreadMarker::new() else { return };
     let alert = NSAlert::new(mtm);
+    // While a question hangs on a window, macOS does not end the program and does not say so. To quit is an answer too.
+    alert.window().setPreventsApplicationTerminationWhenModal(false);
     alert.setMessageText(&NSString::from_str(title));
     alert.setInformativeText(&NSString::from_str(text));
     buttons.iter().for_each(|name| _ = alert.addButtonWithTitle(&NSString::from_str(name)));

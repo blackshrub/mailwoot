@@ -53,14 +53,19 @@ main() {
   else say "FAILED: the window stays the old version"; bad=1; fi
   # Once is enough. A window that comes and goes for ever would be the worst that can happen here.
   sleep 4; [ "$(grep -c 'starts again' "$log")" = 1 ] || { say "FAILED: it started again $(grep -c 'starts again' "$log") times"; bad=1; }
+  if grep -q 'update: in front' "$log"; then say "good: its window is in front"; else say "FAILED: its window is not in front"; bad=1; fi
+  # The invented accounts have no sign-in, so Mailwoot asks for one. It does that once, and only in the window that stays.
+  [ "$(sed -n '/asks to sign in/p; / became /p' "$log" | sed 's/.* became .*/new/; s/.*asks to.*/asks/' | tr '\n' ,)" = "new,asks," ] || { say "FAILED: the question about the sign-in came at the wrong moment"; bad=1; }
   stop; judge "updated while it opens" "$next"
 
+  # From here on that question hangs on the window, and macOS does not end a program that does not allow it.
   begin pressed --later press
   hear "$log" 'update: offered' 30 && hear "$log" "update: $now became $next" 30 || { say "FAILED: the toast or its button does not work"; bad=1; }
+  grep -q 'asks to sign in' "$log" || { say "FAILED: there was no question that could hold it up"; bad=1; }
   stop; judge "updated with the button in the toast" "$next"
 
   # As Quit in the menu does it. A plain kill would leave the app no time.
-  begin quit --later wait --quit 8
+  begin quit --later quit
   if hear "$log" 'update: Ready' 30; then
     n=0; while pgrep -f "$app/Contents/MacOS/email" >/dev/null && [ $n -lt 80 ]; do sleep 0.25; n=$((n + 1)); done
     # Still there: what it is busy with tells why.
