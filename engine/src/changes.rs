@@ -7,7 +7,8 @@ use std::collections::HashSet;
 
 use rusqlite::{OptionalExtension, Result, Row, Transaction, params};
 
-use crate::index::{BACK, DRAFT, FLAGGED, INBOX, Mail, PINNED, SENT, SNOOZED, SPAM, TRASH, UNREAD, WAITS};
+use crate::index::{BACK, DRAFT, FLAGGED, GONE, INBOX, Mail, PINNED, SENT, SNOOZED, SPAM, TRASH, UNREAD, WAITS};
+use crate::outbox::{self, Thrown};
 use crate::store::{Store, bytes, numbers};
 
 /// So long after a lost call, in milliseconds, its effect may still show up.
@@ -54,7 +55,7 @@ pub enum Action {
 
 /// What takes the last action back.
 #[derive(Debug, Default)]
-pub struct Undo(Vec<(u32, Vec<(String, bool)>)>);
+pub struct Undo(Vec<(u32, Vec<(String, bool)>)>, Vec<(u32, Thrown)>);
 
 /// A change that Gmail did not make. The list shows the state at Gmail again.
 #[derive(Debug, PartialEq)]
@@ -176,6 +177,12 @@ impl Shown {
     pub fn save(&self, step: &Transaction) -> Result<()> {
         let mut save = step.prepare_cached("UPDATE mails SET flags = ?, labels = ?, history = ? WHERE id = ?")?;
         save.execute(params![self.mail.flags, bytes(&self.mail.labels), self.history.cast_signed(), self.mail.id]).map(|_| ())
+    }
+
+    /// Takes the mail out of every list, or puts it back. Gmail hears nothing of that.
+    pub fn hide(&mut self, step: &Transaction, away: bool) -> Result<()> {
+        self.mail.flags = if away { self.mail.flags | GONE } else { self.mail.flags & !GONE };
+        self.save(step)
     }
 
     /// The person wants the label on or off. `unsure` when Gmail may have changed it by itself, as it does for mail in Trash.
@@ -396,6 +403,7 @@ impl Undo {
     pub fn after(mut self, later: Self) -> Self {
         let first = std::mem::replace(&mut self.0, later.0);
         self.0.extend(first);
+        self.1.extend(later.1);
         self
     }
 }
@@ -407,11 +415,26 @@ pub(crate) fn has_folders(step: &Transaction, account: u16) -> Result<bool> {
 
 impl Store {
     /// Does it for the person. Gives back the mails as they are now, and what takes it back.
-    pub fn act(&mut self, mails: &[u32], action: Action) -> Result<(Vec<Mail>, Undo)> {
+    pub fn act(&mut self, mails: &[u32], action: Action, now: i64) -> Result<(Vec<Mail>, Undo)> {
         self.step(|step| {
             let (mut changed, mut undo) = (vec![], Undo::default());
             for (n, id) in mails.iter().enumerate() {
                 let Some(mut mail) = by_id(step, *id)? else { continue };
+                // Gmail takes no label on a draft, so a draft does not go to Trash there: it is deleted. Elsewhere Trash is a folder like others, and only what
+                // would write the draft again has to stop.
+                if action == Action::Trash && mail.mail.flags & (DRAFT | TRASH) == DRAFT {
+                    let folders = has_folders(step, mail.mail.account)?;
+                    let thrown = outbox::throw(step, mail.mail.account, "", mail.gmail, now, !folders)?;
+                    let is_thrown = thrown.is_some();
+                    undo.1.extend(thrown.map(|thrown| (*id, thrown)));
+                    if !folders {
+                        if is_thrown {
+                            mail.hide(step, true)?;
+                            changed.push(mail.mail);
+                        }
+                        continue;
+                    }
+                }
                 let was = mail.names(step)?;
                 let label = |number: u32| step.prepare_cached("SELECT gmail FROM labels WHERE id = ?")?.query_row([number], |row| row.get::<_, String>(0));
                 // Out of Trash and Spam, into the Inbox or not.
@@ -557,9 +580,18 @@ impl Store {
         })
     }
 
-    pub fn undo(&mut self, undo: &Undo) -> Result<Vec<Mail>> {
+    /// Gives the mails as they are now, and whether some draft could not be brought back any more.
+    pub fn undo(&mut self, undo: &Undo, now: i64) -> Result<(Vec<Mail>, bool)> {
         self.step(|step| {
-            let mut changed = vec![];
+            let (mut changed, mut late) = (vec![], false);
+            for (id, thrown) in &undo.1 {
+                let back = outbox::bring_back(step, thrown, now)?;
+                late |= !back;
+                if let Some(mut mail) = by_id(step, *id)?.filter(|mail| back && mail.mail.flags & GONE != 0) {
+                    mail.hide(step, false)?;
+                    changed.push(mail.mail);
+                }
+            }
             for (id, back) in &undo.0 {
                 let Some(mut mail) = by_id(step, *id)? else { continue };
                 let places = ["TRASH", "SPAM", "INBOX"];
@@ -570,7 +602,7 @@ impl Store {
                 mail.save(step)?;
                 changed.push(mail.mail);
             }
-            Ok(changed)
+            Ok((changed, late))
         })
     }
 }

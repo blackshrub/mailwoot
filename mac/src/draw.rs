@@ -84,6 +84,8 @@ pub struct Theme {
     pub band: Color,
     /// Behind a warning.
     pub warn: Color,
+    /// Behind what went wrong.
+    pub alarm: Color,
     pub flagged: Color,
     pub draft: Color,
     pub field: Color,
@@ -257,6 +259,7 @@ impl Theme {
             pill: veil(0.08, 0.14),
             band: rgba(accent_hex, if dark { 0.2 } else { 0.1 }),
             warn: rgba(look[9].0, if dark { 0.22 } else { 0.13 }),
+            alarm: rgba(look[8].0, if dark { 0.22 } else { 0.12 }),
             flagged: orange,
             draft: red,
             field: veil(0.035, 0.05),
@@ -341,6 +344,16 @@ fn width(line: &CTLine) -> f64 {
 
 /// Draws into the view that is being drawn now. Words that begin like one of the marks get a yellow ground.
 pub struct Pen(pub CFRetained<CGContext>, pub Vec<String>, Option<Notes>);
+
+/// The least width, but never less than half of `wide`, that still `fits`.
+pub fn narrowest(wide: f64, fits: impl Fn(f64) -> bool) -> f64 {
+    let (mut less, mut enough) = (wide / 2.0, wide);
+    while enough - less > 4.0 {
+        let middle = ((less + enough) / 2.0).ceil();
+        if fits(middle) { enough = middle } else { less = middle }
+    }
+    enough
+}
 
 impl Pen {
     pub fn current() -> Option<Self> {
@@ -609,6 +622,12 @@ impl Pen {
     /// How many lines the text takes at this width.
     pub fn lines(font: &Font, s: &str, wide: f64) -> usize {
         Self::end(font, s, wide).0
+    }
+
+    /// The least width with as many lines, so that no word stands alone in the last one.
+    pub fn even(font: &Font, s: &str, wide: f64) -> f64 {
+        let lines = Self::lines(font, s, wide);
+        if lines < 2 { wide } else { narrowest(wide, |wide| Self::lines(font, s, wide) == lines) }
     }
 
     /// The same, and how wide the last of them is.

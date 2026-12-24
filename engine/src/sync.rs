@@ -9,7 +9,7 @@ use rusqlite::{OptionalExtension, Result, Transaction, params};
 use serde::Deserialize;
 
 use crate::changes::{self, End, SLOW, Send, Shown, Told, by_gmail, by_id};
-use crate::index::Mail;
+use crate::index::{DRAFT, GONE, Mail, TRASH};
 use crate::message::{Message, number};
 use crate::bring;
 use crate::outbox::{self, Ask, Out, Post};
@@ -666,8 +666,31 @@ impl Sync {
             }
             Job::Post(out, ask) => {
                 self.posting.retain(|id| *id != out.id);
-                let news = store.step(|step| out.answer(step, &ask, reply, now))?;
-                if news.is_some() {
+                let (id, mail, gone_there) = (out.id, out.mail, ask == Ask::Remove && matches!(reply, Reply::Answer(200 | 204 | 404, _)));
+                let news = store.step(|step| {
+                    let news = out.answer(step, &ask, reply, now)?;
+                    let row: Option<(bool, i64)> = step.prepare_cached("SELECT wish = 2, mail FROM outbox WHERE id = ?")?.query_row([id], |row| Ok((row.get(0)?, row.get(1)?))).optional()?;
+                    let is_hidden = |mail: &Shown| mail.mail.flags & GONE != 0;
+                    match row {
+                        // Gmail tells it with the next changes. Nobody has to wait for that.
+                        _ if gone_there => if by_gmail(step, self.account, mail)?.is_some_and(|mail| is_hidden(&mail)) {
+                            gone(step, self.account, mail, &mut self.news)?;
+                        },
+                        // The mail of a draft that was thrown away while it was still being saved can be here by now.
+                        Some((true, gmail)) if gmail != 0 => if let Some(mut mail) = by_gmail(step, self.account, gmail.cast_unsigned())?.filter(|mail| !is_hidden(mail) && mail.mail.flags & (DRAFT | TRASH) == DRAFT) {
+                            mail.hide(step, true)?;
+                            self.news.changed.push(mail.mail);
+                        },
+                        // No such draft was found. What is still here is shown again, until the next changes say what became of it.
+                        None if mail != 0 => if let Some(mut mail) = by_gmail(step, self.account, mail)?.filter(is_hidden) {
+                            mail.hide(step, false)?;
+                            self.news.changed.push(mail.mail);
+                        },
+                        _ => {}
+                    }
+                    Ok(news)
+                })?;
+                if news.is_some() || gone_there {
                     self.pass.due = now;
                 }
                 self.news.posts.extend(news);

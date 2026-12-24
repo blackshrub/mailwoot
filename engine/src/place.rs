@@ -49,7 +49,7 @@ impl Folder {
     }
 
     /// The ones that gather the mail of all accounts, under "All Inboxes". Edison has them under the last account.
-    pub const GATHERED: [Self; 5] = [Self::Unread, Self::Spam, Self::Trash, Self::Sent, Self::Subscriptions];
+    pub const GATHERED: [Self; 6] = [Self::Unread, Self::Drafts, Self::Spam, Self::Trash, Self::Sent, Self::Subscriptions];
 
     /// What a person may write after `in:`.
     pub fn named(name: &str) -> Option<Self> {

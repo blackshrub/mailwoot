@@ -303,8 +303,9 @@ impl<'a> Form<'a> {
     /// Puts a control of a section at its right edge, as the settings of macOS do.
     fn at_right(&self, control: &NSView) {
         if self.card.is_some() {
-            let frame = control.frame();
-            control.setFrameOrigin(NSPoint::new(LEFT + self.wide() - frame.size.width, frame.origin.y));
+            // What the eye sees of a control is less than its frame, and by how much differs from one kind to the other.
+            let (frame, seen) = (control.frame(), control.alignmentRectForFrame(control.frame()));
+            control.setFrameOrigin(NSPoint::new(LEFT + self.wide() - seen.size.width - (seen.origin.x - frame.origin.x), frame.origin.y));
         }
     }
 
@@ -332,7 +333,7 @@ impl<'a> Form<'a> {
 
     /// Words in grey, over as many lines as they need.
     pub fn say(&mut self, words: &str, wide: f64) {
-        let lines = themed(|t| Pen::lines(&t.note, words, wide));
+        let (wide, lines) = themed(|t| (Pen::even(&t.note, words, wide), Pen::lines(&t.note, words, wide)));
         let area = rect(self.x, self.y, wide, 18.0 * lines as f64);
         self.known(words, rect(area.origin.x, area.origin.y, area.size.width.min(themed(|t| t.note.width(words))), area.size.height));
         let words = words.to_string();
@@ -362,9 +363,10 @@ impl<'a> Form<'a> {
     pub fn switch(&self, words: &str, on: bool, then: impl Fn(bool) + 'static) -> Retained<NSSwitch> {
         let button = NSSwitch::new(self.mtm());
         button.setControlSize(NSControlSize::Mini);
+        // The frame that `sizeToFit` gives is wider than the switch, which then stands in the middle of it.
         button.sizeToFit();
-        let size = button.frame().size;
-        button.setFrame(rect(self.x + self.wide() - size.width, self.y + (24.0 - size.height) / 2.0, size.width, size.height));
+        let size = Some(button.intrinsicContentSize()).filter(|size| size.width > 1.0 && size.height > 1.0).unwrap_or(button.frame().size);
+        button.setFrame(button.frameForAlignmentRect(rect(self.x + self.wide() - size.width, self.y + (24.0 - size.height) / 2.0, size.width, size.height)));
         self.at_right(&button);
         button.setState(if on { NSControlStateValueOn } else { NSControlStateValueOff });
         button.setAccessibilityLabel(Some(&NSString::from_str(words)));

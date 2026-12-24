@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use engine::changes::Action;
 use engine::compose::{bare, is_address};
-use engine::index::{FLAGGED, INBOX, PINNED, SPAM, TRASH, UNREAD, WAITS};
+use engine::index::{DRAFT, FLAGGED, INBOX, PINNED, SPAM, TRASH, UNREAD, WAITS};
 use engine::invite::Said;
 use engine::leave::Stage;
 use engine::when;
@@ -87,6 +87,8 @@ impl Deed {
             Forward => "Forward",
             Archive => "Archive",
             Trash if all & TRASH != 0 => "Move to Inbox",
+            // They do not go to Trash: Gmail deletes a draft at once.
+            Trash if all & DRAFT != 0 => "Delete Draft",
             Trash => "Trash",
             Spam if all & SPAM != 0 => "Not Spam",
             Spam => "Mark as Spam",
@@ -171,6 +173,8 @@ impl Deed {
     pub fn fits(self, mails: &[u32], any: u16, all: u16, account: Option<u16>) -> bool {
         match self {
             _ if mails.is_empty() || self.single() && mails.len() > 1 => false,
+            // Nobody answers, moves or marks what is not sent yet.
+            _ if all & DRAFT != 0 => matches!(self, Trash | Pin | Print | Pdf | Original | Find | Popout | CopyLink),
             Archive => any & INBOX != 0 || all & (TRASH | SPAM) != 0,
             Snooze => all & (TRASH | SPAM) == 0,
             // Only where the last word is the person's own.
@@ -217,6 +221,14 @@ pub fn chosen() -> Vec<u32> {
     mails
 }
 
+/// What a command is called for so many conversations with these flags.
+pub fn called(deed: Deed, any: u16, all: u16, count: usize) -> &'static str {
+    match deed.name(any, all) {
+        "Delete Draft" if count > 1 => "Delete Drafts",
+        name => name,
+    }
+}
+
 /// Puts a symbol before a menu item, as macOS does since 26.
 pub fn picture(item: &NSMenuItem, name: &str) {
     if glass::is_there() {
@@ -229,7 +241,7 @@ pub fn validate(item: &NSMenuItem) -> bool {
     let (Some(deed), mails) = (ALL.get(item.tag() as usize), targets(item)) else { return false };
     let (mut any, mut all, mut account) = (0, 0, None);
     with_mails(|own| (any, all, account) = own.flags(&mails));
-    item.setTitle(&NSString::from_str(deed.name(any, all)));
+    item.setTitle(&NSString::from_str(called(*deed, any, all, mails.len())));
     picture(item, deed.symbol(any));
     deed.fits(&mails, any, all, account)
 }
@@ -249,7 +261,7 @@ pub fn menu(mtm: MainThreadMarker, mails: &[u32], reader: bool) -> Retained<NSMe
         if std::mem::take(&mut line) && menu.numberOfItems() > 0 {
             menu.addItem(&NSMenuItem::separatorItem(mtm));
         }
-        let (item, name) = (NSMenuItem::new(mtm), deed.name(any, all));
+        let (item, name) = (NSMenuItem::new(mtm), called(deed, any, all, mails.len()));
         item.setTitle(&NSString::from_str(name));
         // SAFETY: the delegate of the app has `deed:`, and any object may be kept with a menu item.
         unsafe {
@@ -331,8 +343,11 @@ pub fn act(mails: &[u32], action: Action) {
         return;
     }
     let what = many(mails.len());
+    let mut drafts = false;
+    with_mails(|all| drafts = all.flags(mails).1 & DRAFT != 0);
     let said = match action {
         Action::Archive => Some(format!("Archived {what}")),
+        Action::Trash if drafts => Some(if mails.len() == 1 { "Draft deleted".into() } else { format!("{} drafts deleted", mails.len()) }),
         Action::Trash => Some(format!("Trashed {what}")),
         Action::Spam => Some(format!("Marked {what} as Spam")),
         Action::Inbox => Some(format!("Moved {what} to Inbox")),
@@ -350,6 +365,17 @@ pub fn act(mails: &[u32], action: Action) {
     if let Some(said) = said {
         toast::show(&said, Some(("Undo", Box::new(|| with_mails(|mails| mails.tell(Event::Undo))))), 5.0);
     }
+}
+
+/// Deletes a draft in a conversation. The conversation stays open if there is anything else in it.
+pub fn discard(draft: u32) {
+    let mut rest = None;
+    with_mails(|mails| rest = mails.talk(draft, false).mails.iter().rev().find(|letter| letter.id != draft).map(|letter| letter.id));
+    let Some(rest) = rest else { return act(&[draft], Action::Trash) };
+    // Whoever came from the drafts has the draft itself open, and that is no longer there.
+    reader::all().iter().for_each(|reader| reader.stand_for(draft, rest));
+    with_mails(|mails| mails.discard(draft));
+    toast::show("Draft deleted", Some(("Undo", Box::new(|| with_mails(|mails| mails.tell(Event::Undo))))), 5.0);
 }
 
 fn talk_of(mail: u32) -> Vec<u32> {
@@ -600,7 +626,7 @@ pub fn answer(mail: u32, said: Said) {
 
 fn take_answer_back(mail: u32) {
     if let Some((_, account, marker, _)) = ANSWERED.take().filter(|(one, .., leaves)| *one == mail && *leaves > Instant::now()) {
-        with_mails(|mails| mails.tell(Event::Away(account, marker)));
+        with_mails(|mails| mails.tell(Event::Away(account, marker, None)));
     }
 }
 

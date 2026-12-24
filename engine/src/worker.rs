@@ -90,8 +90,10 @@ pub enum Event {
     Write(Paper, Option<i64>),
     /// The mail with this marker shall not leave yet, and is a draft again.
     Hold(u16, String),
-    /// The person threw it away.
-    Away(u16, String),
+    /// The person threw it away. The number is the draft in the lists that it was opened from.
+    Away(u16, String, Option<u32>),
+    /// They took that back.
+    Keep(u16, String),
     /// The whole mail as Gmail has it, with its headers and files.
     Whole(u32, GiveMail),
     Parts(u16, u64, Reply),
@@ -169,6 +171,8 @@ pub enum Tell {
     Sent(String),
     /// It did not, or nobody knows. With what Gmail says about it, which may be nothing.
     Unsent(String, String),
+    /// A draft could not be saved. The same with what Gmail says about it.
+    Unkept(String, String),
     /// It is on its way already, so it can be neither changed nor held back.
     Late(String),
     /// Where the photo of the person with this address is, or nothing for an account that was added before Mailwoot asked Google for it.
@@ -904,7 +908,7 @@ impl Worker {
                 self.poke();
             }
             Event::Act(mails, action) => {
-                let (changed, undo) = self.store.act(&mails, action)?;
+                let (changed, undo) = self.store.act(&mails, action, now)?;
                 // Opening a mail must not stand in the way of taking back what was done before it.
                 let read = action == Action::Read;
                 if !read && !changed.is_empty() {
@@ -917,8 +921,11 @@ impl Worker {
             Event::Reached(then) => then(),
             Event::Undo => {
                 if let Some(undo) = self.undo.take() {
-                    let changed = self.store.undo(&undo)?;
+                    let (changed, late) = self.store.undo(&undo, now)?;
                     self.acted(changed, false);
+                    if late {
+                        self.trouble("The draft has been deleted and cannot be brought back any more.".into());
+                    }
                 }
             }
             Event::Write(paper, after) => {
@@ -939,12 +946,16 @@ impl Worker {
                 }
                 self.hurry(Some(account));
             }
-            Event::Away(account, marker) => {
-                if let Some(id) = self.store.outgoing(account, &marker)? {
-                    self.store.throw_away(id)?;
-                }
+            Event::Away(account, marker, draft) => {
+                let changed = self.store.throw_away(account, &marker, draft, now)?;
                 self.gone.insert((account, marker));
+                self.acted(changed, false);
                 self.hurry(Some(account));
+            }
+            Event::Keep(account, marker) => {
+                self.gone.remove(&(account, marker.clone()));
+                let changed = self.store.keep(account, &marker, now)?;
+                self.acted(changed, false);
             }
             Event::Whole(mail, give) => {
                 let Ok((account, gmail)) = self.store.gmail(mail) else {
@@ -1048,7 +1059,7 @@ impl Worker {
             Event::StopBringing => self.store.stop_bringing()?,
             Event::Rules(all) => self.rules = all,
             Event::Rule(mails, rule) => {
-                let (changed, undo) = self.carry_out(&mails, &rule)?;
+                let (changed, undo) = self.carry_out(&mails, &rule, now)?;
                 if !changed.is_empty() {
                     self.undo = Some(undo);
                     self.acted(changed, false);
@@ -1236,7 +1247,7 @@ impl Worker {
         for (whose, action, need) in [(&self.blocked, Action::Trash, INBOX), (&self.quiet, Action::Read, LIST | UNREAD)] {
             let theirs: Vec<u32> = news.changed.iter().filter(|mail| mail.flags & need == need && news.new.contains(&mail.id) && self.is_from(whose, mail)).map(|mail| mail.id).collect();
             if !theirs.is_empty() {
-                for mail in self.store.act(&theirs, action)?.0 {
+                for mail in self.store.act(&theirs, action, now)?.0 {
                     news.changed.retain(|one| one.id != mail.id);
                     news.changed.push(mail);
                 }
@@ -1252,7 +1263,7 @@ impl Worker {
         }
         for (rule, mails) in rules {
             let fits = rule.fits(&self.words, &mails, &|mail, body| self.store.read(mail, body).unwrap_or_default());
-            for mail in self.carry_out(&fits, &rule)?.0 {
+            for mail in self.carry_out(&fits, &rule, now)?.0 {
                 news.changed.retain(|one| one.id != mail.id);
                 news.changed.push(mail);
             }
@@ -1270,6 +1281,7 @@ impl Worker {
                     Tell::Sent(marker)
                 }
                 Post::Stuck(marker, answer) => Tell::Unsent(marker, why(answer.as_bytes())),
+                Post::Unkept(marker, answer) => Tell::Unkept(marker, why(answer.as_bytes())),
             });
         }
         if news.told.iter().any(|told| told.label != "UNREAD") {
@@ -1297,10 +1309,10 @@ impl Worker {
     }
 
     /// Does with these mails what a rule says. The last state of each stands last.
-    fn carry_out(&mut self, mails: &[u32], rule: &Rule) -> Result<(Vec<Mail>, Undo)> {
+    fn carry_out(&mut self, mails: &[u32], rule: &Rule, now: i64) -> Result<(Vec<Mail>, Undo)> {
         let (mut changed, mut undo) = (vec![], Undo::default());
         for action in &rule.actions {
-            let (more, back) = self.store.act(mails, *action)?;
+            let (more, back) = self.store.act(mails, *action, now)?;
             changed.extend(more);
             undo = undo.after(back);
         }
@@ -1309,7 +1321,7 @@ impl Worker {
                 let label = self.store.labels(own.account.id)?.into_iter().find(|label| label.2.eq_ignore_ascii_case(&rule.label));
                 let theirs: Vec<u32> = mails.iter().copied().filter(|mail| self.store.mail(*mail).is_ok_and(|mail| mail.account == own.account.id)).collect();
                 if let Some((label, ..)) = label.filter(|_| !theirs.is_empty()) {
-                    let (more, back) = self.store.act(&theirs, Action::Label(label))?;
+                    let (more, back) = self.store.act(&theirs, Action::Label(label), now)?;
                     changed.extend(more);
                     undo = undo.after(back);
                 }
@@ -1396,7 +1408,7 @@ pub fn fits(who: &str, address: &str) -> bool {
     }
 }
 
-fn why(body: &[u8]) -> String {
+pub(crate) fn why(body: &[u8]) -> String {
     serde_json::from_slice::<No>(body).unwrap_or_default().error.message
 }
 

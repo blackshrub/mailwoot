@@ -134,6 +134,11 @@ pub fn lost(address: &str) {
     show("sign in", "Sign in again", address, "Until then no new mail comes for this account.", "");
 }
 
+/// A mail did not leave, and there is no window that could say so.
+pub fn unsent(to: &str, subject: &str) {
+    show("unsent", "Message not sent", to, subject, "");
+}
+
 /// What the person can do with a mail without opening the app. A single one stands on the notification itself, so a code has nothing beside it.
 const ACTIONS: [(&str, &[(&str, &str)]); 2] = [("mail", &[("read", "Mark as Read"), ("archive", "Archive")]), ("code", &[("copy", "Copy Code")])];
 

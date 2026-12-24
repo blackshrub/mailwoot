@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use dispatch2::DispatchQueue;
 use engine::page::frame::Shade;
 use engine::page::layout::Sizes;
-use engine::page::older::older;
+use engine::page::older::{older, parted};
 use engine::page::scene::Scene;
 use engine::page::style::Color;
 use engine::page::text::{Face, Fonts};
@@ -121,8 +121,10 @@ impl Pages {
                 fonts.dots = dots;
                 for mut job in asked {
                     let older = if job.tells { older(&job.html) } else { None };
-                    if let Some(at) = older.filter(|_| job.folds) {
-                        job.html.truncate(at);
+                    match older {
+                        Some(at) if job.folds => job.html.truncate(at),
+                        Some(at) => job.html = parted(&job.html, at),
+                        None => {}
                     }
                     let mut scene = Scene::new(&job.html, job.width, &mut fonts, &job.sizes);
                     scene.older = older.map(|_| job.folds);

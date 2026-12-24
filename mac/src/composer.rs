@@ -12,6 +12,7 @@ use block2::RcBlock;
 use dispatch2::{DispatchQueue, DispatchTime};
 use engine::compose::{self, File, Letter, Origin, person, prefixed};
 use engine::message::Attached;
+use engine::outbox::Unsent;
 use engine::page::layout::Sizes;
 use engine::page::scene::Scene;
 use engine::people::{People, addresses};
@@ -47,11 +48,15 @@ pub enum Start {
     Forward(u32),
     /// Goes on with one of the drafts.
     Draft(u32),
+    /// Goes on with a mail that did not leave, by its number in the outbox.
+    Unsent(i64),
 }
 
 const ROW: f64 = 44.0;
 /// The button for the older mail.
 const UNDER: f64 = 28.0;
+const SHOW: &str = "Show Original Message";
+const HIDE: &str = "Hide Original Message";
 /// The card of a file.
 const FILE: f64 = 52.0;
 const SIDE: f64 = 20.0;
@@ -104,7 +109,8 @@ pub struct Sheet {
     /// The signature, and under it the older mail.
     pages: RefCell<[Option<Arc<Page>>; 2]>,
     /// Shows the older mail, or lets the person change it.
-    original: OnceCell<Retained<Button>>,
+    /// Shows the older mail and hides it again, and the one beside it makes text of it.
+    original: OnceCell<[Retained<Button>; 2]>,
     quoted: Cell<u32>,
     people: OnceCell<People>,
     /// Counts the changes, and what was saved last.
@@ -130,6 +136,10 @@ pub struct Sheet {
     later: Cell<Option<i64>>,
     /// When the person wants to hear that nobody answered, in seconds since 1970. 0 for not.
     remind: Cell<u32>,
+    /// Whom an answer goes to and its subject, as this window filled them in.
+    first: RefCell<String>,
+    /// Why the draft could not be saved, as the person has heard already.
+    refused: RefCell<String>,
     /// While the model writes: what stops it, and the text that stood here before.
     drafting: RefCell<Option<(Arc<AtomicBool>, Vec<Line>)>>,
 }
@@ -200,8 +210,8 @@ pub fn sent(marker: &str) {
 pub fn unsent(marker: &str, why: &str) -> bool {
     let Some(sheet) = find(marker) else { return false };
     sheet.come_back();
-    let why = if why.is_empty() { "Nobody knows whether it went out. Look in Sent before you send it again." } else { why };
-    sheet.tell("This mail was not sent", why);
+    let (title, why) = reason(false, why);
+    sheet.tell(title, &why);
     true
 }
 
@@ -572,6 +582,50 @@ pub fn into_text() {
     OPEN.with_borrow(|all| if let Some(sheet) = all.last() { _ = sheet.window.makeFirstResponder(Some(&sheet.text)) });
 }
 
+/// The person deleted these drafts elsewhere. Their windows close, unless there is something in them that is not saved yet.
+pub fn let_go(drafts: &[(u32, String)]) {
+    for sheet in OPEN.with_borrow(Clone::clone) {
+        if !sheet.away.get() && sheet.version.get() == sheet.saved.get() && drafts.iter().any(|(mail, marker)| sheet.is_about(*mail, marker)) {
+            sheet.forget();
+        }
+    }
+}
+
+/// Opens a mail that did not leave, with everything that was written, and says why it did not.
+pub fn open_unsent(one: &Unsent) {
+    // One that still waits must not leave while the person changes it.
+    if !one.stuck {
+        with_mails(|mails| mails.tell(Event::Hold(one.account, one.marker.clone())));
+    }
+    match find(&one.marker) {
+        Some(sheet) if sheet.away.get() => sheet.come_back(),
+        Some(sheet) => sheet.window.makeKeyAndOrderFront(None),
+        None => open(Start::Unsent(one.id)),
+    }
+    if let Some(sheet) = find(&one.marker).filter(|_| one.stuck) {
+        let (title, why) = reason(one.draft, &one.why);
+        sheet.tell(title, &why);
+    }
+}
+
+/// What the person hears about a mail that did not leave, or a draft that could not be saved.
+pub fn reason(draft: bool, why: &str) -> (&'static str, String) {
+    let title = if draft { "This draft could not be saved" } else { "This mail was not sent" };
+    (title, match why {
+        "" if draft => "Your mail service did not accept it. It is still on this Mac.".into(),
+        "" => "Nobody knows whether it went out. Look in Sent before you send it again.".into(),
+        why => format!("Your mail service answered: \u{201c}{}\u{201d}", why.trim_end_matches('.')),
+    })
+}
+
+/// This draft could not be saved at the mail service. Its window says so once for each reason, and not again while the person types on.
+pub fn unkept(marker: &str, why: &str) {
+    if let Some(sheet) = find(marker).filter(|sheet| !sheet.away.get() && sheet.refused.replace(why.into()) != why) {
+        let (title, why) = reason(true, why);
+        sheet.tell(title, &why);
+    }
+}
+
 /// Whether a window to write in is on the screen.
 pub fn busy_window() -> bool {
     OPEN.with_borrow(|all| all.iter().any(|sheet| sheet.window.isVisible()))
@@ -582,10 +636,12 @@ pub fn open(start: Start) {
     let Some(mtm) = MainThreadMarker::new() else { return };
     if let Start::Draft(mail) = start {
         // A draft that is open already comes to the front instead of opening twice.
-        let mut there = None;
-        OPEN.with_borrow(|all| there = all.iter().find(|sheet| sheet.quoted.get() == mail && sheet.old.get()).cloned());
-        if let Some(sheet) = there {
-            return sheet.window.makeKeyAndOrderFront(None);
+        // Its number is another one after every time that it was saved, and its marker stays.
+        let mut marker = String::new();
+        with_mails(|mails| marker = mails.marker_of(mail));
+        if let Some(sheet) = OPEN.with_borrow(|all| all.iter().find(|sheet| sheet.is_about(mail, &marker)).cloned()) {
+            // One that is on its way out is held back before anybody changes it.
+            return if sheet.away.get() { take_back(&sheet.marker.borrow().clone()) } else { sheet.window.makeKeyAndOrderFront(None) };
         }
     }
     if let Start::Answer(mail, _) | Start::Forward(mail) = start
@@ -660,7 +716,7 @@ impl Sheet {
         }
         // SAFETY: the ground lives as long as its fields.
         unsafe { subject.setDelegate(Some(ProtocolObject::from_ref(&*ground))) };
-        let from = NSPopUpButton::initWithFrame_pullsDown(NSPopUpButton::alloc(mtm), rect(TEXT - 8.0, 0.0, 300.0, 26.0), false);
+        let from = NSPopUpButton::initWithFrame_pullsDown(NSPopUpButton::alloc(mtm), rect(TEXT - 10.0, 0.0, 300.0, 26.0), false);
         from.setBordered(false);
         from.setFont(Some(&usual));
         from.setAccessibilityLabel(Some(&NSString::from_str("From")));
@@ -694,7 +750,7 @@ impl Sheet {
             mtm, window, fields, from, subject, scroll, desk, text, buttons: OnceCell::new(), bar: OnceCell::new(), shown: Cell::new([true, true, false]), accounts, account: Cell::new(0),
             marker: RefCell::default(), thread: Cell::new(None), origin: RefCell::default(), old: Cell::new(false), files: RefCell::default(), quote: RefCell::default(),
             folded: Cell::new(false), lifted: RefCell::default(), pages: RefCell::default(), original: OnceCell::new(), quoted: Cell::new(0), people: OnceCell::new(), version: Cell::new(0), saved: Cell::new(0), written: Cell::new(false), written_here: Cell::new(false),
-            waiting: Cell::new(0), due: Cell::new(None), away: Cell::new(false), signed: RefCell::default(), typed: RefCell::default(), heads, leaves: Cell::new(0), later: Cell::new(None), remind: Cell::new(0), drafting: RefCell::default(),
+            waiting: Cell::new(0), due: Cell::new(None), away: Cell::new(false), signed: RefCell::default(), typed: RefCell::default(), heads, leaves: Cell::new(0), later: Cell::new(None), remind: Cell::new(0), drafting: RefCell::default(), first: RefCell::default(), refused: RefCell::default(),
         });
         *ground.ivars().borrow_mut() = Rc::downgrade(&this);
         *this.desk.ivars().borrow_mut() = Rc::downgrade(&this);
@@ -741,10 +797,14 @@ impl Sheet {
 
     fn make_buttons(self: &Rc<Self>, ground: &NSView) {
         let there = Rc::downgrade(self);
-        let original = Button::new(self.mtm, rect(SIDE, 0.0, 100.0, UNDER), None, "", "", Style::Framed, false, move || if let Some(sheet) = there.upgrade() { sheet.press_original() });
-        original.setHidden(true);
-        self.desk.addSubview(&original);
-        let _ = self.original.set(original);
+        let make = |about: &str, press: fn(&Self)| {
+            let there = there.clone();
+            let button = Button::new(self.mtm, rect(SIDE, 0.0, 100.0, UNDER), None, "", about, Style::Framed, false, move || if let Some(sheet) = there.upgrade() { press(&sheet) });
+            button.setHidden(true);
+            self.desk.addSubview(&button);
+            button
+        };
+        let _ = self.original.set([make("", Self::turn_original), make("Puts it into your text, where you can shorten or change it. Its layout becomes simpler.", Self::lift_original)]);
         let mtm = self.mtm;
         let act = |f: fn(&Self)| {
             let weak = Rc::downgrade(self);
@@ -825,7 +885,7 @@ impl Sheet {
             let address = settings.default_account.clone();
             self.accounts.iter().find(|own| own.2 == address).map(|own| own.0)
         }));
-        let about = match start { Start::New => None, Start::Answer(mail, _) | Start::Forward(mail) | Start::Draft(mail) => Some(mail) };
+        let about = match start { Start::New | Start::Unsent(_) => None, Start::Answer(mail, _) | Start::Forward(mail) | Start::Draft(mail) => Some(mail) };
         let mut head = None;
         if let Some(mail) = about {
             with_mails(|mails| head = mails.about(mail));
@@ -836,6 +896,20 @@ impl Sheet {
         self.from.selectItemWithTag(self.account.get() as isize);
         *self.marker.borrow_mut() = marker(&self.account().2);
         match (start, head) {
+            (Start::Unsent(id), _) => {
+                self.window.setTitle(&NSString::from_str("Not Sent"));
+                // The outbox has all of it, so nothing has to come from anywhere.
+                let (mut found, mut account) = (None, None);
+                with_mails(|mails| {
+                    account = mails.unsent().into_iter().find(|one| one.id == id).map(|one| one.account);
+                    found = mails.begun(id);
+                });
+                self.account.set(account.and_then(|id| self.accounts.iter().position(|own| own.0 == id)).unwrap_or(0));
+                self.from.selectItemWithTag(self.account.get() as isize);
+                self.written_here.set(true);
+                self.waiting.set(self.waiting.get() + 1);
+                self.loaded(0, start, found);
+            }
             (Start::New, _) | (_, None) => {
                 let (cc, bcc) = settings::with(|settings| settings.copies(&self.account().2));
                 fill(&self.fields[CC], &cc);
@@ -856,6 +930,7 @@ impl Sheet {
                 let forward = matches!(start, Start::Forward(_));
                 self.set_answer(start, &origin, &mine);
                 self.subject.setStringValue(&NSString::from_str(&prefixed(&origin.subject, if forward { "Fwd:" } else { "Re:" })));
+                *self.first.borrow_mut() = self.heads_now();
                 if let Some(subject) = Some(self.subject.stringValue().to_string()).filter(|subject| !subject.is_empty()) {
                     self.window.setTitle(&NSString::from_str(&subject));
                 }
@@ -889,6 +964,7 @@ impl Sheet {
         fill(&self.fields[CC], &cc);
         fill(&self.fields[BCC], &own_bcc);
         self.shown.set([true, !cc.is_empty(), !own_bcc.is_empty()]);
+        *self.first.borrow_mut() = self.heads_now();
     }
 
     /// Gets the headers and the files of the mail that this one begins with.
@@ -909,7 +985,7 @@ impl Sheet {
         let Some((origin, (marker, letter), files)) = found else {
             self.waiting.set(self.waiting.get() - 1);
             match start {
-                Start::Draft(_) => {
+                Start::Draft(_) | Start::Unsent(_) => {
                     self.tell("This draft cannot be opened now", "Mailwoot could not fetch it from your mail service. The draft is unchanged. Please try again when the Mac is online.");
                     self.forget();
                 }
@@ -920,7 +996,7 @@ impl Sheet {
         };
         let mut wanted = files;
         match start {
-            Start::Draft(_) => {
+            Start::Draft(_) | Start::Unsent(_) => {
                 let (typed, signature, quote) = rich::apart(&letter.html);
                 *self.quote.borrow_mut() = quote.into();
                 self.fold();
@@ -1044,12 +1120,16 @@ impl Sheet {
         let (folded, there) = (self.folded.get(), !self.quote.borrow().is_empty());
         let older = if folded { None } else { page(&self.quote.borrow()) };
         self.pages.replace([page(&self.signed.borrow()), older]);
-        let Some(original) = self.original.get() else { return };
-        original.setHidden(!(there && (folded || settings::with(|settings| settings.edit_original))));
-        let words = if folded { "Show Original Message" } else { "Edit Original Message" };
-        original.says(words);
-        original.setFrameSize(NSSize::new(original.room(), UNDER));
-        original.setToolTip((!folded).then(|| NSString::from_str("Puts it into your text, where you can shorten or change it. Its layout becomes simpler.")).as_deref());
+        let Some([turn, edit]) = self.original.get() else { return };
+        // What is handed on is the point of the mail, so it is never out of sight.
+        turn.setHidden(!there || rich::hands_on(&self.quote.borrow()));
+        edit.setHidden(!there || folded || !settings::with(|settings| settings.edit_original));
+        // As wide for both words, so that it stays under the pointer as it is.
+        let wide = [HIDE, SHOW].map(|words| { turn.says(words); turn.room() }).into_iter().fold(0.0, f64::max);
+        turn.says(if folded { SHOW } else { HIDE });
+        turn.setFrameSize(NSSize::new(wide, UNDER));
+        edit.says("Edit Original Message");
+        edit.setFrameSize(NSSize::new(edit.room(), UNDER));
         self.desk.setNeedsDisplay(true);
     }
 
@@ -1059,11 +1139,13 @@ impl Sheet {
         self.folded.set(!quote.is_empty() && !rich::hands_on(&quote) && !settings::with(|settings| settings.show_original));
     }
 
-    fn press_original(&self) {
-        if self.folded.replace(false) {
-            self.lay_quote();
-            return self.fit();
-        }
+    fn turn_original(&self) {
+        self.folded.set(!self.folded.get());
+        self.lay_quote();
+        self.fit();
+    }
+
+    fn lift_original(&self) {
         // As text it can be changed like everything else that stands there, and one Undo brings the message back as it was.
         let (signed, quote) = (self.signed.take(), self.quote.take());
         let mut lines = vec![Line::default()];
@@ -1108,14 +1190,17 @@ impl Sheet {
         let text = self.text.frame();
         let first = text.origin.y + text.size.height + 10.0;
         let signed = self.pages.borrow()[0].as_ref().map_or(0.0, |page| f64::from(page.scene.height) + 10.0);
-        [first, first + signed + if self.original.get().is_none_or(|original| original.isHidden()) { 0.0 } else { UNDER + 12.0 }]
+        [first, first + signed + if self.original.get().is_none_or(|both| both.iter().all(|button| button.isHidden())) { 0.0 } else { UNDER + 12.0 }]
     }
 
     /// The text has another height, or there is something else under it.
     fn fit(&self) {
         let room = crate::panes::seen(&self.scroll);
         let (top, under) = (self.tops()[1], self.pages.borrow()[1].as_ref().map_or(0.0, |page| f64::from(page.scene.height)));
-        self.original.get().inspect(|original| original.setFrameOrigin(NSPoint::new(SIDE, top - UNDER - 12.0)));
+        if let Some([turn, edit]) = self.original.get() {
+            turn.setFrameOrigin(NSPoint::new(SIDE, top - UNDER - 12.0));
+            edit.setFrameOrigin(NSPoint::new(if turn.isHidden() { SIDE } else { SIDE + turn.frame().size.width + 8.0 }, top - UNDER - 12.0));
+        }
         self.desk.setFrameSize(NSSize::new(room.width, (top + under + 20.0).max(room.height)));
         self.desk.setNeedsDisplay(true);
     }
@@ -1158,7 +1243,7 @@ impl Sheet {
         b.bcc.setHidden(shown[BCC]);
         // Asked each time, so that an address that was cut in a narrow window is whole again in a wide one.
         let needs = self.from.cell().map_or(180.0, |cell| cell.cellSize().width);
-        self.from.setFrame(rect(TEXT - 8.0, y + 9.0, needs.min(wide - TEXT - 70.0), 26.0));
+        self.from.setFrame(rect(TEXT - 10.0, y + 9.0, needs.min(wide - TEXT - 70.0), 26.0));
         b.signature.setFrameOrigin(NSPoint::new(wide - 56.0, y + 7.0));
         head(BAR - 2, y, ROW);
         y += ROW;
@@ -1267,8 +1352,26 @@ impl Sheet {
         self.show_look();
     }
 
+    /// Whether nothing in it is the person's own. An answer without a word is none, also when its recipients and subject are filled in.
     fn is_blank(&self) -> bool {
-        self.text.is_empty() && self.subject.stringValue().length() == 0 && self.files.borrow().is_empty() && line(&self.fields[TO]).is_empty()
+        let untouched = !self.first.borrow().is_empty() && *self.first.borrow() == self.heads_now();
+        self.text.is_empty() && self.files.borrow().iter().all(|file| !file.id.is_empty()) && (untouched || self.subject.stringValue().length() == 0 && self.files.borrow().is_empty() && line(&self.fields[TO]).is_empty())
+    }
+
+    /// Whom it goes to, and its subject.
+    fn heads_now(&self) -> String {
+        [TO, CC, BCC].map(|n| line(&self.fields[n])).join("\n") + "\n" + &self.subject.stringValue().to_string()
+    }
+
+    /// Whether the person writes this draft here: by the marker that the outbox knows it by, or as the mail that this window was opened for.
+    fn is_about(&self, mail: u32, marker: &str) -> bool {
+        !marker.is_empty() && *self.marker.borrow() == marker || self.old.get() && self.quoted.get() == mail
+    }
+
+    /// Tells the engine that this draft is no longer wanted.
+    fn throw_away(&self, account: u16) {
+        let (marker, mail) = (self.marker.borrow().clone(), self.old.get().then(|| self.quoted.get()));
+        with_mails(|mails| mails.tell(Event::Away(account, marker, mail)));
     }
 
     fn html(&self) -> String {
@@ -1408,9 +1511,11 @@ impl Sheet {
             return self.forget();
         }
         if self.is_blank() {
-            if self.written.get() && !self.old.get() {
-                let (account, marker) = (self.account().0, self.marker.borrow().clone());
-                with_mails(|mails| mails.tell(Event::Away(account, marker)));
+            // Whoever takes everything out of a draft does not want it any more.
+            if self.written.get() && (!self.old.get() || self.version.get() != self.saved.get()) {
+                self.throw_away(self.account().0);
+                self.forget();
+                return crate::toast::show("Empty draft deleted", None, 4.0);
             }
         } else if self.version.get() != self.saved.get() {
             if self.waiting.get() > 0 {
@@ -1433,14 +1538,23 @@ impl Sheet {
         }
         let marker = self.marker.borrow().clone();
         let undo = marker.clone();
-        crate::toast::until("Draft deleted", ("Undo", Box::new(move || if let Some(sheet) = find(&undo) { sheet.come_back() })), 8.0);
-        later(Duration::from_millis(8_300), move || if let Some(sheet) = find(&marker).filter(|sheet| sheet.away.get()) {
-            if sheet.written.get() {
-                let (account, marker) = (sheet.account().0, marker.clone());
-                with_mails(|mails| mails.tell(Event::Away(account, marker)));
+        // The engine hears it now, so that the draft is out of every list at once and goes also when the program ends. It leaves time to take that back.
+        let was_written = self.written.get();
+        if was_written {
+            self.throw_away(self.account().0);
+        }
+        crate::toast::until("Draft deleted", ("Undo", Box::new(move || if let Some(sheet) = find(&undo) {
+            if was_written {
+                let (account, marker) = (sheet.account().0, undo.clone());
+                with_mails(|mails| mails.tell(Event::Keep(account, marker)));
             }
-            sheet.forget();
-        });
+            sheet.come_back();
+            // One that was scheduled leaves at its time again.
+            if sheet.later.get().is_some() {
+                sheet.save();
+            }
+        })), 8.0);
+        later(Duration::from_millis(8_300), move || if let Some(sheet) = find(&marker).filter(|sheet| sheet.away.get()) { sheet.forget() });
     }
 
     fn tell(&self, title: &str, text: &str) {
@@ -1520,6 +1634,10 @@ impl Sheet {
         self.write(Some(self.leaves.get()));
         self.away.set(true);
         self.window.orderOut(None);
+        // By then it has left, or the person has to see that it has not.
+        if after.is_none() {
+            crate::later(wait as u64 * 1000 + 16_000, crate::recall);
+        }
         let marker = self.marker.borrow().clone();
         let undo = marker.clone();
         let now = if crate::is_offline() { "Sends as soon as this Mac is online" } else { "Sending message\u{2026}" };
@@ -1743,8 +1861,7 @@ impl Sheet {
         }
         if self.written.replace(false) {
             // Another account cannot take a draft over, so the one of the old account goes.
-            let (account, marker) = (self.accounts[old].0, self.marker.borrow().clone());
-            with_mails(|mails| mails.tell(Event::Away(account, marker)));
+            self.throw_away(self.accounts[old].0);
             *self.marker.borrow_mut() = self::marker(&self.account().2);
             self.old.set(false);
             self.written_here.set(false);
@@ -1829,10 +1946,10 @@ pub fn photos() -> usize {
     sheet.and_then(|sheet| sheet.buttons.get().map(|b| b.files.borrow().iter().filter(|(card, _)| card.photo().is_some()).count())).unwrap_or(0)
 }
 
-/// For the tour: what the button for the older mail says in the window in front, if it is in sight.
-pub fn original() -> Option<Retained<Button>> {
+/// For the tour: the button for the older mail with these words in the window in front, if it is in sight.
+pub fn original(words: &str) -> Option<Retained<Button>> {
     let sheet = OPEN.with_borrow(|all| all.iter().find(|sheet| sheet.window.isKeyWindow()).cloned())?;
-    sheet.original.get().filter(|button| !button.isHidden()).cloned()
+    sheet.original.get()?.iter().find(|button| !button.isHidden() && button.words() == words).cloned()
 }
 
 /// The person wants the interface larger or smaller.

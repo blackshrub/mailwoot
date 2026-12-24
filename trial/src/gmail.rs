@@ -195,6 +195,17 @@ impl Gmail {
         self.drafts.insert(format!("r{id}"), id);
     }
 
+    /// Another program of the person leaves a draft.
+    pub fn keep_new_draft(&mut self, raw: &str) {
+        let id = self.arrive(&["DRAFT"], raw, None);
+        self.keep_draft(id);
+    }
+
+    /// Gmail's guide: "You can't apply labels to draft messages."
+    fn is_draft(&self, id: u64) -> bool {
+        self.drafts.values().any(|draft| *draft == id)
+    }
+
     pub fn labels(&self, id: u64) -> Option<&Labels> {
         self.mails.get(&id)?.states.last()?.labels.as_ref()
     }
@@ -384,7 +395,7 @@ impl Gmail {
             },
             (Method::Post, ["messages", "batchModify"]) => {
                 let ids: Vec<u64> = names("ids").iter().map(|id| hex(id)).collect();
-                if ids.contains(&self.habits.fixed) || self.habits.strict && ids.iter().any(|id| self.labels(*id).is_none()) {
+                if ids.contains(&self.habits.fixed) || ids.iter().any(|id| self.is_draft(*id)) || self.habits.strict && ids.iter().any(|id| self.labels(*id).is_none()) {
                     return no(400);
                 }
                 if self.lies(&ids, &[names("addLabelIds"), names("removeLabelIds")].concat()) {
@@ -400,7 +411,7 @@ impl Gmail {
                 if self.labels(id).is_none() {
                     return no(404);
                 }
-                if id == self.habits.fixed {
+                if id == self.habits.fixed || self.is_draft(id) {
                     return no(400);
                 }
                 if !self.lies(&[id], &[names("addLabelIds"), names("removeLabelIds")].concat()) {
@@ -437,6 +448,10 @@ impl Gmail {
                 ok(json!({ "history": list, "historyId": self.top().to_string(), "nextPageToken": more.then(|| seen[seen.len() - 1].id.to_string()) }))
             }
             (Method::Post, ["drafts"]) => {
+                // A conversation that is gone takes no more mail.
+                if body["message"]["threadId"].as_str().map(hex).is_some_and(|thread| !self.mails.iter().any(|(id, mail)| mail.thread == thread && self.labels(*id).is_some())) {
+                    return no(404);
+                }
                 let id = self.arrive(&["DRAFT"], raw.expect("a mail for the draft"), body["message"]["threadId"].as_str().map(hex));
                 let draft = format!("r{id}");
                 self.drafts.insert(draft.clone(), id);
@@ -452,6 +467,10 @@ impl Gmail {
                 }
                 None => no(404),
             },
+            // A mail that Gmail will never send.
+            (Method::Post, ["drafts", "send"]) if self.drafts.get(body["id"].as_str().unwrap()).is_some_and(|id| self.mails[id].marker.starts_with("refused") || self.mails[id].text.contains("refused.example")) => {
+                Reply::Answer(400, json!({ "error": { "code": 400, "message": "Invalid To header" } }).to_string().into_bytes())
+            }
             (Method::Post, ["drafts", "send"]) => match self.drafts.remove(body["id"].as_str().unwrap()) {
                 Some(id) => {
                     let (marker, thread) = (self.mails[&id].marker.clone(), self.mails[&id].thread);
@@ -465,10 +484,13 @@ impl Gmail {
                 None => no(404),
             },
             (Method::Get, ["drafts"]) => {
-                let marker = ask("q").and_then(|q| q.strip_prefix("rfc822msgid:")).expect("a search for one mail");
-                let found: Vec<Value> = self.drafts.iter().filter(|(_, id)| self.mails[id].marker == marker && self.view(**id).is_some())
+                let marker = ask("q").map(|q| q.strip_prefix("rfc822msgid:").expect("a search for one mail"));
+                let found: Vec<Value> = self.drafts.iter().filter(|(_, id)| marker.is_none_or(|marker| self.mails[id].marker == marker) && self.view(**id).is_some())
                     .map(|(draft, id)| json!({ "id": draft, "message": { "id": format!("{id:x}"), "threadId": format!("{:x}", self.mails[id].thread) } })).collect();
-                ok(json!({ "drafts": found }))
+                // Two on each page, so that the next one is asked for too.
+                let from: usize = ask("pageToken").and_then(|page| page.parse().ok()).unwrap_or(0);
+                let to = if marker.is_some() { found.len() } else { found.len().min(from + 2) };
+                ok(json!({ "drafts": found[from.min(to)..to], "nextPageToken": (to < found.len()).then(|| to.to_string()) }))
             }
             (Method::Get, ["drafts", id]) => if self.drafts.contains_key(*id) { ok(json!({ "id": id })) } else { no(404) },
             (Method::Delete, ["drafts", id]) => match self.drafts.get(*id).copied() {

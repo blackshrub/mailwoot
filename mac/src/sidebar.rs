@@ -4,6 +4,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use engine::changes::Action;
+use engine::index::DRAFT;
 use engine::place::Folder;
 use engine::store::Account;
 use engine::worker::Event;
@@ -423,8 +424,15 @@ impl Places {
         let at = self.convertPoint_fromView(info.draggingLocation(), None);
         let (n, (item, _)) = self.rows().into_iter().enumerate().find(|(_, (_, y))| (*y..y + ROW).contains(&at.y))?;
         let mut account = None;
-        crate::with_mails(|all| account = all.flags(&mails).2);
+        let mut drafts = false;
+        crate::with_mails(|all| {
+            let (_, flags, own) = all.flags(&mails);
+            (account, drafts) = (own, flags & DRAFT != 0);
+        });
         let place = item.place();
+        if drafts && place.folder != Folder::Trash {
+            return None;
+        }
         // A mail cannot change its account.
         if place.account.is_some() && place.account != account {
             return None;

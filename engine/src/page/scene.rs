@@ -100,6 +100,8 @@ pub struct Scene {
     pub counted: Vec<String>,
     /// Older mail stands under this one, and whether it was left out here. Whoever lays the mail out says so.
     pub older: Option<bool>,
+    /// Where the room begins that `older::parted` made between both.
+    pub seam: Option<f32>,
     /// The addresses of the pictures, each once.
     pub pictures: Vec<String>,
     pub shades: Vec<Shade>,
@@ -123,7 +125,8 @@ fn counts(page: &Page, n: usize) -> bool {
 impl Scene {
     pub fn new(html: &str, width: f32, fonts: &mut Fonts, sizes: &Sizes) -> Self {
         super::open(html, width, fonts, sizes, |page, height, sheet| {
-            let mut walk = Walk { scene: Scene { width, height: height.clamp(0.0, super::style::MOST), unsure: sheet.unsure || page.unsure, ..Scene::default() }, sheet, sizes, dots: page.fonts.dots };
+            let seam = if html.contains(super::older::SEAM) { (0..page.d.nodes.len() as u32).find(|n| page.d.attr(*n, "id") == Some(super::older::SEAM)) } else { None }.unwrap_or(NONE);
+            let mut walk = Walk { scene: Scene { width, height: height.clamp(0.0, super::style::MOST), unsure: sheet.unsure || page.unsure, ..Scene::default() }, sheet, sizes, dots: page.fonts.dots, seam };
             walk.canvas(page);
             walk.node(page, 0, (0.0, 0.0), NONE, 1.0);
             let mut scene = walk.scene;
@@ -256,6 +259,8 @@ struct Walk<'a, 'b> {
     sizes: &'a Sizes,
     /// How many dots of the screen go into each point.
     dots: f32,
+    /// The element of `older::SEAM`.
+    seam: u32,
 }
 
 fn faint(color: Color, opacity: f32) -> Color {
@@ -575,6 +580,9 @@ impl Walk<'_, '_> {
         let r = page.r[n as usize];
         let boxed = !(s.display == Display::Inline && page.head[n as usize].0 == NONE && r.w == 0.0);
         let (ax, ay) = if boxed { (x + r.x, y + r.y) } else { (x, y) };
+        if n == self.seam {
+            self.scene.seam = Some(ay);
+        }
         if tag == Tag::Img {
             return self.picture(page, n, Rect { x: ax, y: ay, w: r.w, h: r.h }, link, opacity);
         }

@@ -20,6 +20,7 @@ use crate::draw::{Color, Font, Pen, Theme, rect, rgb, themed};
 use crate::faces;
 use crate::files::{self, Stage, Want};
 use crate::fold::{Block, Drawer, Fold, Look};
+use crate::list;
 use crate::icons::of_file;
 use crate::moving;
 use crate::mails::{INBOX_TAG, Leaving, Letter, Meeting, Missing, Tags, Talk, Warning};
@@ -39,6 +40,8 @@ const TOP: f64 = 21.0;
 const STEP: f64 = 66.0;
 /// From the top of an open mail to its text.
 const HEAD: f64 = 74.0;
+/// From there to the card with everybody, which belongs to the line that opens it.
+const CROWD: f64 = 58.0;
 const BUTTON: (f64, f64) = (116.0, 36.0);
 /// How high an open mail is thought to be until it is laid out.
 const GUESS: f64 = 200.0;
@@ -103,6 +106,8 @@ pub enum Press {
     Unlabel(usize),
     AddLabel,
     Important,
+    /// Deletes a draft.
+    Discard(u32),
 }
 
 struct Part {
@@ -118,6 +123,8 @@ struct Part {
     head: f64,
     /// The part of that which everybody with their address takes, while they are shown.
     crowd: f64,
+    /// Where their card begins.
+    under: f64,
     /// The part that the warning about the sender takes, under them.
     warn: f64,
     /// The part that the card of a meeting takes, under the warning.
@@ -127,11 +134,25 @@ struct Part {
     wide: bool,
     /// All files are shown, however many there are.
     every: bool,
+    /// How wide the text is and where its end was while the older mail under it was left out. The button for that stays there.
+    seam: (f64, f64),
 }
 
 impl Part {
     fn text_top(&self) -> f64 {
         self.top + self.head
+    }
+
+    /// Where the button for the older mail begins, from the top of the text: right under the mail itself, whether the older mail is shown or not. So the
+    /// second press is where the first one was. `None` where nobody knows where the older mail begins, and then it stands under all of it.
+    fn turn(&self) -> Option<f64> {
+        let page = self.page.as_ref()?;
+        let was = Some(self.seam.1).filter(|_| (self.seam.0 - f64::from(page.scene.width)).abs() < 0.5);
+        match page.scene.seam.map(f64::from) {
+            // Margins between both can move it by some points.
+            Some(seam) => Some(was.filter(|was| (was - seam).abs() <= 9.0).unwrap_or(seam) + 10.0),
+            None => was.map(|was| was + 10.0),
+        }
     }
 
     /// It has pictures on the internet that the person has not asked for.
@@ -164,6 +185,8 @@ fn hint(press: Press) -> Option<String> {
         Press::Reply(_) => "Reply to the sender only",
         Press::ReplyAll(_) => "Reply to everybody in this mail",
         Press::Menu(_) => "More",
+        Press::Edit(_) => "Go on with this draft",
+        Press::Discard(_) => "Delete this draft",
         Press::To(_) => "Everybody in this mail, with their address",
         Press::Counted(_) => "A hidden tracking picture was not loaded",
         Press::File(mail, n) => match files::stage(mail, n).0 {
@@ -203,6 +226,24 @@ impl Corner {
     }
 }
 
+/// Whether two areas have more than an edge in common, and neither lies inside the other.
+pub fn crosses(one: CGRect, other: CGRect) -> bool {
+    let span = |from: f64, long: f64| (from, from + long);
+    let (a, b) = (span(one.origin.x, one.size.width), span(other.origin.x, other.size.width));
+    let (c, d) = (span(one.origin.y, one.size.height), span(other.origin.y, other.size.height));
+    let shared = |a: (f64, f64), b: (f64, f64)| a.1.min(b.1) - a.0.max(b.0) > 1.0;
+    let inside = |a: (f64, f64), b: (f64, f64)| a.0 >= b.0 - 0.5 && a.1 <= b.1 + 0.5;
+    shared(a, b) && shared(c, d) && !(inside(a, b) && inside(c, d)) && !(inside(b, a) && inside(d, c))
+}
+
+/// Who wrote a mail. In its place a mail that is not sent says so, in the colour that the list has for it.
+fn signed<'a>(t: &'a Theme, letter: &Letter, usual: &'a Color) -> (String, &'a Color) {
+    if letter.draft { (list::unsent(letter.fate), if letter.fate.0.is_some() && !letter.fate.1 { &t.accent } else { &t.draft }) } else { (letter.from.clone(), usual) }
+}
+
+/// How high the button for the older mail is.
+const TURN: f64 = 28.0;
+
 fn older(folded: bool) -> &'static str {
     if folded { "Show Quoted Text" } else { "Hide Quoted Text" }
 }
@@ -230,13 +271,20 @@ fn reminder(when: &str) -> String {
     format!("Reminder: {when}  \u{d7}")
 }
 
+/// From one button of a head to the next.
+const APART: f64 = 36.0;
+/// Over the line of the name, so that a button of 28 has the same middle as the name.
+const RAISED: f64 = -3.0;
+
 fn corner(t: &Theme, part: &Part, wide: f64, y: f64) -> Corner {
-    let mut x = wide - SIDE - 28.0;
-    let more = rect(x, y + 1.0, 28.0, 28.0);
+    let y = y + RAISED;
+    // The three dots do not fill their button. They end where the text of the mail ends, not the button.
+    let mut x = wide - SIDE - 23.0;
+    let more = rect(x, y, 28.0, 28.0);
     let mut pill = |words: &str| {
         let w = t.label.width(words) + 26.0;
         x -= w + 8.0;
-        rect(x, y + 1.0, w, 28.0)
+        rect(x, y, w, 28.0)
     };
     let code = part.letter.code.as_ref().map(|code| pill(&copy(code)));
     let waits = part.letter.waits.as_ref().map(|when| pill(&reminder(when)));
@@ -246,9 +294,9 @@ fn corner(t: &Theme, part: &Part, wide: f64, y: f64) -> Corner {
         Some(how) if wide > ROOMY => ((!part.letter.is_doubted()).then(|| pill(BLOCK)), Some(pill(leaving(how)))),
         _ => (None, None),
     };
-    let last = rect(x - 44.0, y + 1.0, 28.0, 28.0);
-    let (reply, reply_all) = if part.letter.several { (rect(x - 80.0, y + 1.0, 28.0, 28.0), Some(last)) } else { (last, None) };
-    let eye = part.page.as_ref().is_some_and(|page| !page.scene.counted.is_empty()).then(|| rect(reply.origin.x - 36.0, y + 1.0, 28.0, 28.0));
+    let last = rect(x - APART, y, 28.0, 28.0);
+    let (reply, reply_all) = if part.letter.several && !part.letter.draft { (rect(x - 2.0 * APART, y, 28.0, 28.0), Some(last)) } else { (last, None) };
+    let eye = part.page.as_ref().is_some_and(|page| !part.letter.draft && !page.scene.counted.is_empty()).then(|| rect(reply.origin.x - APART, y, 28.0, 28.0));
     Corner { more, code, waits, images, block, leave, reply, reply_all, eye }
 }
 
@@ -317,7 +365,7 @@ const TIGHT: f64 = 200.0;
 /// How much room there is for the name of the sender, and under it for the people, and whether the time stands beside them.
 fn room_for_names(t: &Theme, part: &Part, wide: f64) -> (f64, f64, bool) {
     let clip = if part.letter.files.is_empty() { 0.0 } else { CLIP };
-    let whole = corner(t, part, wide, 0.0).left() - 16.0 - SIDE - 56.0;
+    let whole = corner(t, part, wide, 0.0).left() - 12.0 - SIDE - 56.0;
     let beside = whole - t.note.width(&part.letter.time) - 16.0;
     if beside - clip >= TIGHT { (beside - clip, beside - clip, true) } else { ((whole - clip).max(40.0), whole.max(40.0), false) }
 }
@@ -798,6 +846,13 @@ impl Paper {
         Some(self.convertPoint_toView(NSPoint::new(area.origin.x + area.size.width / 2.0, area.origin.y + area.size.height / 2.0), None))
     }
 
+    /// For trials: two areas that cover a part of each other, so that the ground of the one shows under the other. One inside the other is meant.
+    pub fn crossed(&self) -> Option<String> {
+        let press = self.ivars().press.borrow();
+        let mut pairs = press.iter().enumerate().flat_map(|(n, one)| press[n + 1..].iter().map(move |other| (one, other)));
+        pairs.find(|((one, _), (other, _))| crosses(*one, *other)).map(|((_, one), (_, other))| format!("{one:?} and {other:?}"))
+    }
+
     /// The text of an old mail is still on its way.
     pub fn slow(&self) {
         let state = self.ivars();
@@ -912,7 +967,7 @@ impl Paper {
     fn block(&self, fold: Fold) -> Option<Block> {
         let parts = self.ivars().parts.borrow();
         Some(match fold {
-            Fold::Crowd(at) => parts.get(at).map(|part| Block { top: part.top + HEAD, high: part.crowd, gap: 16.0 })?,
+            Fold::Crowd(at) => parts.get(at).map(|part| Block { top: part.top + part.under, high: part.crowd, gap: part.under - CROWD })?,
             Fold::Files(at) => parts.get(at).map(|part| Block { top: part.text_top() - part.files, high: part.files, gap: 24.0 })?,
             Fold::Mail(at) => parts.get(at).map(|part| Block { top: part.top, high: if part.open { part.high + 30.0 } else { STEP }, gap: STEP - 40.0 })?,
             // From the second mail to the last closed one, which always stands there itself.
@@ -920,11 +975,14 @@ impl Paper {
                 let last = parts.iter().take_while(|part| !part.open).last().filter(|_| parts.len() > 2)?;
                 Block { top: parts[1].top, high: last.top - parts[1].top, gap: STEP - 40.0 }
             }
-            // A web view has no picture of the text that could move. The button goes along with what stands under it.
+            // A web view has no picture of the text that could move.
             Fold::Older(mail) => {
                 let part = parts.iter().find(|part| part.letter.id == mail).filter(|part| part.open)?;
                 let page = part.page.as_ref().filter(|page| !page.scene.unsure)?;
-                Block { top: part.text_top(), high: f64::from(page.scene.height), gap: 0.0 }
+                let high = f64::from(page.scene.height);
+                // From under the button to the end of the older mail.
+                let shown = part.turn().filter(|_| page.scene.older == Some(false));
+                shown.map_or(Block { top: part.text_top() + high + 10.0 + TURN, high: 0.0, gap: 0.0 }, |turn| Block { top: part.text_top() + turn + TURN, high: high - turn - TURN, gap: 0.0 })
             }
         })
     }
@@ -1040,7 +1098,7 @@ impl Paper {
         let newest = if talk.down { 0 } else { last };
         state.chosen.set(None);
         let parts: Vec<_> = talk.mails.into_iter().enumerate()
-            .map(|(at, letter)| Part { open: at == newest || letter.unread, letter, top: 0.0, high: 0.0, page: None, web: None, head: HEAD, crowd: 0.0, warn: 0.0, card: 0.0, files: 0.0, wide: false, every: false })
+            .map(|(at, letter)| Part { open: at == newest || letter.unread, letter, top: 0.0, high: 0.0, page: None, web: None, head: HEAD, crowd: 0.0, under: CROWD, warn: 0.0, card: 0.0, files: 0.0, wide: false, every: false, seam: (0.0, 0.0) })
             .collect();
         // Up to three closed ones stand under each other.
         state.folded.set(parts.iter().take_while(|part| !part.open).count() > 3);
@@ -1073,8 +1131,13 @@ impl Paper {
 
     /// Whether these are the mails that are on the paper already.
     pub fn has(&self, talk: &Talk) -> bool {
-        let seen = |letter: &Letter| (letter.id, letter.waits.clone(), letter.meeting.clone(), letter.missing, letter.crowd.known);
+        let seen = |letter: &Letter| (letter.id, letter.fate, letter.waits.clone(), letter.meeting.clone(), letter.missing, letter.crowd.known);
         self.ivars().parts.borrow().iter().map(|part| &part.letter).map(seen).eq(talk.mails.iter().map(seen))
+    }
+
+    /// Which mail of the conversation stands for all of it.
+    pub fn stand_for(&self, mail: u32) {
+        self.ivars().mail.set(Some(mail));
     }
 
     /// The same conversation with a mail more or less. What was open and where the person reads stays as it is, and what is new is open.
@@ -1083,7 +1146,7 @@ impl Paper {
         let mut old = state.parts.take();
         let parts = talk.mails.into_iter().map(|letter| match old.iter().position(|part| part.letter.id == letter.id) {
             Some(n) => Part { letter, ..old.swap_remove(n) },
-            None => Part { open: true, letter, top: 0.0, high: 0.0, page: None, web: None, head: HEAD, crowd: 0.0, warn: 0.0, card: 0.0, files: 0.0, wide: false, every: false },
+            None => Part { open: true, letter, top: 0.0, high: 0.0, page: None, web: None, head: HEAD, crowd: 0.0, under: CROWD, warn: 0.0, card: 0.0, files: 0.0, wide: false, every: false, seam: (0.0, 0.0) },
         });
         let parts = parts.collect();
         state.parts.replace(parts);
@@ -1220,26 +1283,33 @@ impl Paper {
                     y += STEP;
                     continue;
                 }
+                let mut toggle = None;
                 themed(|t| {
                     let corner = corner(t, part, wide, y);
-                    press.push((corner.reply, Press::Reply(id)));
+                    press.push((corner.reply, if part.letter.draft { Press::Edit(id) } else { Press::Reply(id) }));
                     press.extend(corner.reply_all.map(|area| (area, Press::ReplyAll(id))));
                     press.extend(corner.eye.map(|area| (area, Press::Counted(id))));
-                    press.push((corner.more, Press::Menu(id)));
+                    // Nobody answers a draft: it is written further or deleted, and all else is in the menu of its conversation.
+                    press.push((corner.more, if part.letter.draft { Press::Discard(id) } else { Press::Menu(id) }));
                     press.extend(corner.code.map(|area| (area, Press::Code(id))));
                     press.extend(corner.waits.map(|area| (area, Press::Unremind(id))));
                     press.extend(corner.images.map(|area| (area, Press::Images(id))));
                     press.extend(corner.block.map(|area| (area, Press::Block(id))));
                     // While it goes on, and once it is done, the words are no button.
                     press.extend(corner.leave.filter(|_| part.letter.list.is_some_and(is_open)).map(|area| (area, Press::Leave(id))));
-                    let (_, room, _) = room_for_names(t, part, wide);
+                    let (_, room, beside) = room_for_names(t, part, wide);
                     let long = t.note.width(&part.letter.crowd.line(&t.note, room - ARROW)).min(room - ARROW);
                     press.push((rect(SIDE + 50.0, y + 20.0, long + ARROW + 10.0, 22.0), Press::To(at)));
-                    (part.head, part.crowd) = (HEAD, 0.0);
+                    if count > 1 {
+                        // It ends before the first button, so that no ground of the one lies under the other.
+                        toggle = Some(rect(SIDE - 8.0, y - 8.0, corner.left() - SIDE, 56.0));
+                    }
+                    // In a narrow window the time has a line of its own there.
+                    (part.head, part.crowd, part.under) = (HEAD, 0.0, if beside { CROWD } else { HEAD });
                     if part.wide {
-                        let placed = part.letter.crowd.placed(t, y + part.head, SIDE, wide);
+                        let placed = part.letter.crowd.placed(t, y + part.under, SIDE, wide);
                         press.extend(placed.people.into_iter().enumerate().map(|(n, area)| (area, Press::Person(at, n))));
-                        part.crowd = placed.area.size.height + 16.0;
+                        part.crowd = placed.area.size.height + part.under - CROWD;
                         part.head += part.crowd;
                     }
                     part.warn = 0.0;
@@ -1273,9 +1343,7 @@ impl Paper {
                         part.head += part.files;
                     }
                 });
-                if count > 1 {
-                    press.push((rect(SIDE - 8.0, y - 8.0, wide - 2.0 * SIDE - 90.0, 56.0), Press::Toggle(at)));
-                }
+                press.extend(toggle.map(|area| (area, Press::Toggle(at))));
                 let unsure = part.page.as_ref().is_some_and(|page| page.scene.unsure);
                 let text = part.web.filter(|_| unsure).or_else(|| part.page.as_ref().map(|page| f64::from(page.scene.height))).unwrap_or(GUESS);
                 let text = part.letter.missing.filter(|_| part.page.is_none()).map_or(text, |missing| themed(|t| {
@@ -1285,9 +1353,14 @@ impl Paper {
                 }));
                 part.high = part.head + text;
                 if let Some(folded) = part.page.as_ref().and_then(|page| page.scene.older) {
-                    let room = themed(|t| t.label.width(older(folded)) + 26.0);
-                    press.push((rect(SIDE, y + part.high + 10.0, room, 28.0), Press::Older(id)));
-                    part.high += 38.0;
+                    // As wide for both words, so that nothing of it moves.
+                    let room = themed(|t| t.label.width(older(false)).max(t.label.width(older(true))) + 26.0);
+                    if folded {
+                        part.seam = (part.page.as_ref().map_or(0.0, |page| f64::from(page.scene.width)), text);
+                    }
+                    let turn = part.turn().filter(|_| !folded);
+                    press.push((rect(SIDE, y + turn.map_or(part.high + 10.0, |turn| part.head + turn), room, TURN), Press::Older(id)));
+                    part.high += if turn.is_some() { 0.0 } else { 10.0 + TURN };
                 }
                 y += part.high + 30.0;
             }
@@ -1296,6 +1369,7 @@ impl Paper {
                 let (id, area) = (last.letter.id, rect(SIDE, y, BUTTON.0, BUTTON.1));
                 if last.letter.draft {
                     press.push((area, Press::Edit(id)));
+                    press.push((rect(SIDE + BUTTON.0 + 10.0, y, BUTTON.0, BUTTON.1), Press::Discard(id)));
                 } else {
                     // With several people both answers have their own button, and what each does is plain.
                     let deeds = if last.letter.several { vec![Press::Reply(id), Press::ReplyAll(id), Press::Forward(id)] } else { vec![Press::Reply(id), Press::Forward(id)] };
@@ -1363,8 +1437,8 @@ impl Paper {
         if high.is_none() {
             let mut body = String::new();
             crate::with_mails(|mails| body = mails.body(mail));
-            if page.as_ref().is_some_and(|page| page.scene.older == Some(true)) && let Some(at) = engine::page::older::older(&body) {
-                body.truncate(at);
+            if let Some(folded) = page.as_ref().and_then(|page| page.scene.older) && let Some(at) = engine::page::older::older(&body) {
+                if folded { body.truncate(at) } else { body = engine::page::older::parted(&body, at) }
             }
             // Pictures that only tell the sender when a mail is opened lose their address.
             for address in page.iter().flat_map(|page| &page.scene.counted).filter(|address| address.len() > 8) {
@@ -1499,7 +1573,8 @@ impl Paper {
         let parts = self.ivars().parts.borrow();
         let mut out = String::new();
         for part in parts.iter().filter(|part| part.high > 0.0) {
-            out += &format!("{} {}, {}\n", part.letter.from, part.letter.address, part.letter.time);
+            let draft = if part.letter.draft { format!("{} from ", list::unsent(part.letter.fate)) } else { String::new() };
+            out += &format!("{draft}{} {}, {}\n", part.letter.from, part.letter.address, part.letter.time);
             for line in part.letter.crowd.lines().iter().filter(|_| part.open) {
                 out += &format!("{line}\n");
             }
@@ -1552,6 +1627,7 @@ impl Paper {
             Press::Forward(mail) => composer::open(Start::Forward(mail)),
             Press::Menu(mail) => NSMenu::popUpContextMenu_withEvent_forView(&deed::menu(self.mtm(), &[mail], true), event, self),
             Press::Edit(mail) => composer::open(Start::Draft(mail)),
+            Press::Discard(mail) => deed::discard(mail),
             Press::Again(_) => {
                 fade(self);
                 reader::of(self, |reader| reader.fetch_again());
@@ -1805,11 +1881,12 @@ impl Paper {
                         pen.icon(&t.icons.clip, right - date - CLIP, y + 3.0, 16.0, &t.grey);
                         room -= CLIP;
                     }
-                    pen.text(&t.strong, &t.grey, &letter.from, left, y + 1.0, 20.0, room);
+                    let (who, color) = signed(t, letter, &t.grey);
+                    pen.text(&t.strong, color, &who, left, y + 1.0, 20.0, room);
                     pen.text(&t.note, &t.faint, &letter.preview.replace('\n', " "), left, y + 21.0, 20.0, right - left);
                     continue;
                 }
-                for (icon, wanted) in [(&t.icons.reply, Press::Reply(letter.id)), (&t.icons.reply_all, Press::ReplyAll(letter.id)), (&t.icons.more, Press::Menu(letter.id)), (&t.icons.eye, Press::Counted(letter.id))] {
+                for (icon, wanted) in [(&t.icons.reply, Press::Reply(letter.id)), (&t.icons.reply_all, Press::ReplyAll(letter.id)), (&t.icons.pencil, Press::Edit(letter.id)), (&t.icons.trash, Press::Discard(letter.id)), (&t.icons.more, Press::Menu(letter.id)), (&t.icons.eye, Press::Counted(letter.id))] {
                     // The first one with this meaning belongs to the head, the last mail has it again under its text.
                     if let Some(n) = place(wanted).filter(|n| *n < state.foot.get()) {
                         let area = press[n].0;
@@ -1880,15 +1957,16 @@ impl Paper {
                 }
                 let (room, people, beside) = room_for_names(t, part, wide);
                 let time = if beside {
-                    pen.text_right(&t.note, &t.grey, &letter.time, corner.left() - 16.0, y + 5.0, 20.0)
+                    pen.text_right(&t.note, &t.grey, &letter.time, corner.left() - 12.0, y + 1.0, 20.0)
                 } else {
                     pen.text(&t.note, &t.grey, &letter.time, left, y + 40.0, 20.0, people);
                     0.0
                 };
                 if !letter.files.is_empty() {
-                    pen.icon(&t.icons.clip, corner.left() - 16.0 - time - CLIP, y + 7.0, 16.0, &t.grey);
+                    pen.icon(&t.icons.clip, corner.left() - 12.0 - time - CLIP, y + 3.0, 16.0, &t.grey);
                 }
-                let name = pen.text(&t.strong, &t.text, &letter.from, left, y + 1.0, 20.0, room);
+                let (who, color) = signed(t, letter, &t.text);
+                let name = pen.text(&t.strong, color, &who, left, y + 1.0, 20.0, room);
                 // A name says what its writer wants. Only the address tells where a mail comes from, and its end most of all, so the middle is cut.
                 if !letter.address.is_empty() && room - name > 80.0 {
                     pen.middle(&t.note, &t.grey, &letter.address, left + name + 8.0, y + 1.0, 20.0, room - name - 8.0);
@@ -1899,7 +1977,7 @@ impl Paper {
                     pen.icon(if part.wide { &t.icons.up } else { &t.icons.below }, left + long + 5.0, y + 25.0, 12.0, &t.grey);
                 }
                 if part.wide {
-                    let placed = letter.crowd.placed(t, y + HEAD, SIDE, wide);
+                    let placed = letter.crowd.placed(t, y + part.under, SIDE, wide);
                     letter.crowd.draw(pen, t, &placed, &state.touch, place(Press::Person(at, 0)).unwrap_or(usize::MAX / 2), dirty);
                 }
                 for (wanted, words) in [(Press::SaveAll(letter.id), SAVE_ALL), (Press::Files(at), every(part.every))] {
@@ -1996,6 +2074,7 @@ impl Paper {
                 let area = *area;
                 let (name, icon) = match one {
                     Press::Edit(_) => ("Edit Draft", &t.icons.pencil),
+                    Press::Discard(_) => ("Delete Draft", &t.icons.trash),
                     Press::Reply(_) => ("Reply", &t.icons.reply),
                     Press::ReplyAll(_) => ("Reply All", &t.icons.reply_all),
                     _ => ("Forward", &t.icons.forward),

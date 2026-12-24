@@ -471,6 +471,14 @@ impl Reader {
         }
     }
 
+    /// `mail` goes, and another one of the same conversation stands for it from now on.
+    pub fn stand_for(&self, mail: u32, other: u32) {
+        if self.open.get() == Some(mail) {
+            self.open.set(Some(other));
+            self.paper.stand_for(other);
+        }
+    }
+
     /// Neither a mail nor something about picked ones stands in the pane.
     pub fn is_free(&self) -> bool {
         self.open.get().is_none() && self.stack.borrow().is_none()

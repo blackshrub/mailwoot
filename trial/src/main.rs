@@ -451,7 +451,7 @@ fn run<S: Side>(seed: u64, dir: &Path, trace: bool, make: impl Fn(Random, i64, &
                         },
                         Fate::Kept if r.chance(20) => {
                             log(now, &format!("throw away {marker}"));
-                            a.store.throw_away(id).unwrap();
+                            a.store.throw_away(1, &marker, None, now).unwrap();
                             posts.insert(marker, (id, Fate::Away, version));
                         }
                         Fate::Kept => {
@@ -470,7 +470,7 @@ fn run<S: Side>(seed: u64, dir: &Path, trace: bool, make: impl Fn(Random, i64, &
                 3 | 4 if undo.is_some() => {
                     let (back, before) = undo.take().unwrap();
                     log(now, &format!("undo {back:?}"));
-                    a.store.undo(&back).unwrap().iter().for_each(|mail| a.index.put(mail));
+                    a.store.undo(&back, now).unwrap().0.iter().for_each(|mail| a.index.put(mail));
                     for (id, labels) in before {
                         let labels = labels.unwrap();
                         if gmail.drops() && (labels.contains("TRASH") || labels.contains("SPAM")) {
@@ -493,7 +493,7 @@ fn run<S: Side>(seed: u64, dir: &Path, trace: bool, make: impl Fn(Random, i64, &
                     log(now, &format!("click {action:?} {chosen:x?}"));
                     let of = numbers(&path);
                     let mails: Vec<u32> = chosen.iter().map(|id| of[id]).collect();
-                    let (changed, back) = a.store.act(&mails, action).unwrap();
+                    let (changed, back) = a.store.act(&mails, action, now).unwrap();
                     changed.iter().for_each(|mail| a.index.put(mail));
                     let before: Vec<_> = chosen.iter().map(|id| (*id, expect.get(id).cloned())).collect();
                     for id in &chosen {
@@ -857,7 +857,7 @@ mod tests {
             if (now - start) % 60_000 == 30_000 {
                 let n = 6 + clicks.len();
                 let mails = [known[&all[n]], known[&all[5]]];
-                store.act(&mails[..], Action::Flag).unwrap();
+                store.act(&mails[..], Action::Flag, 0).unwrap();
                 clicks.push((all[n], now));
                 gmail.now = now;
                 new = Some((gmail.arrive(&["INBOX", "UNREAD"], "", None), now));

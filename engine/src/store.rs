@@ -281,6 +281,10 @@ pub struct Sender {
     pub fake: bool,
 }
 
+/// To the sixteenth: which mail at Gmail the draft of a mail in the outbox is.
+const POSTS: &str = "ALTER TABLE outbox ADD COLUMN mail INTEGER NOT NULL DEFAULT 0;
+    PRAGMA user_version = 16;";
+
 /// Mails that a search found are fetched after new mail, which has far lower ranks, and before all others.
 pub(crate) const WANTED: i64 = 1_000_000;
 
@@ -295,17 +299,17 @@ impl Store {
         }
         db.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON; PRAGMA mmap_size = 268435456;")?;
         // The steps from each version to the next one.
-        let steps = [TABLES, DRAFTS, LATER, UNPROVEN, LISTS, WAITING, EVENTS, TABLE, TALKS, HEADS, BLANK, SIZES, SERVICES, REPLIES, INSIDES];
+        let steps = [TABLES, DRAFTS, LATER, UNPROVEN, LISTS, WAITING, EVENTS, TABLE, TALKS, HEADS, BLANK, SIZES, SERVICES, REPLIES, INSIDES, POSTS];
         match version {
             // What the first one makes has all up to the seventh.
-            0 => db.execute_batch(&format!("BEGIN; {TABLES} {TABLE} {TALKS} {HEADS} {BLANK} {SIZES} {SERVICES} {REPLIES} {INSIDES} COMMIT;"))?,
-            old @ 1..15 => {
+            0 => db.execute_batch(&format!("BEGIN; {TABLES} {TABLE} {TALKS} {HEADS} {BLANK} {SIZES} {SERVICES} {REPLIES} {INSIDES} {POSTS} COMMIT;"))?,
+            old @ 1..16 => {
                 let mut store = Self(db);
                 store.begin_rows()?;
                 store.0.execute_batch(&format!("BEGIN; {} COMMIT;", steps[old as usize..].concat()))?;
                 return Ok(store);
             }
-            15 => {}
+            16 => {}
             newer => return Err(rusqlite::Error::IntegralValueOutOfRange(0, newer)),
         }
         Ok(Self(db))
@@ -586,7 +590,7 @@ impl Store {
         let mut all = self.0.prepare_cached(
             "SELECT m.id, m.account, m.thread, m.date, m.flags, h.sender, h.recipients, h.subject, h.preview, h.files
              FROM mails one JOIN mails m ON m.account = one.account AND m.thread = one.thread JOIN heads h ON h.mail = m.id
-             WHERE one.id = ? ORDER BY m.date, m.id",
+             WHERE one.id = ? AND m.flags & 32768 = 0 ORDER BY m.date, m.id",
         )?;
         let mails = all.query_map([mail], |row| {
             let mail = Mail { id: row.get(0)?, account: row.get(1)?, thread: row.get::<_, i64>(2)?.cast_unsigned(), date: row.get(3)?, flags: row.get(4)?, labels: vec![] };
@@ -788,6 +792,9 @@ pub(crate) fn add(step: &Transaction, new: &mut New) -> Result<bool> {
     if let Some(id) = step.prepare_cached("SELECT id FROM mails WHERE account = ? AND gmail = ?")?.query_row(params![m.account, gmail], |row| row.get(0)).optional()? {
         m.id = id;
         return Ok(false);
+    }
+    if m.flags & (DRAFT | TRASH) == DRAFT && crate::outbox::is_away(step, m.account, new.gmail)? {
+        m.flags |= GONE;
     }
     let mut mail = step.prepare_cached("INSERT INTO mails (account, gmail, thread, date, flags, labels, history) VALUES (?, ?, ?, ?, ?, ?, ?)")?;
     mail.execute(params![m.account, gmail, m.thread.cast_signed(), m.date, m.flags, bytes(&m.labels), new.history.cast_signed()])?;
@@ -1017,7 +1024,7 @@ mod tests {
         assert_eq!((shop(90).newest, shop(90).left, shop(90).still), (vec![id(1)], 90 * DAY, 0));
         assert_eq!(shop(60).still, 2);
         // Reading a mail leaves it where it is, and it stays one of a list.
-        store.act(&[id(0)], crate::changes::Action::Read).unwrap();
+        store.act(&[id(0)], crate::changes::Action::Read, 0).unwrap();
         let shop = store.senders(0, &[]).unwrap().remove(0);
         assert_eq!((shop.unread, shop.inbox), (vec![], vec![id(0), id(1)]));
         // An older store gets the flag from what it kept about the lists, and mail that the person sent has none.
@@ -1121,7 +1128,7 @@ mod tests {
         assert!(store.cited(id(6), false, &marks).unwrap().is_empty() && store.cited(4_000, true, &marks).unwrap().is_empty());
 
         // A store from before knows which mails have files that nobody has read.
-        store.0.execute_batch("DROP TABLE insides; DROP TABLE unopened; PRAGMA user_version = 14;").unwrap();
+        store.0.execute_batch("DROP TABLE insides; DROP TABLE unopened; ALTER TABLE outbox DROP COLUMN mail; PRAGMA user_version = 14;").unwrap();
         let store = Store::open(&dir.join("mail.db")).unwrap();
         assert_eq!(store.0.prepare("SELECT mail FROM unopened").unwrap().query_map([], |row| row.get(0)).unwrap().collect::<Result<Vec<u32>>>().unwrap(), [id(1), id(2), id(3)]);
         std::fs::remove_dir_all(&dir).unwrap();
@@ -1155,7 +1162,7 @@ mod tests {
         assert!(store.step(|step| fill(step, id, &old)).unwrap() && !store.step(|step| fill(step, id, &old)).unwrap());
         assert!(!store.has_text(id) && store.head(id).unwrap().preview == "Your delivery is ready.");
         // A store with blank rows mends itself: from the text that is here, or by fetching the mail.
-        store.0.execute_batch("UPDATE heads SET preview = ''; ALTER TABLE accounts DROP COLUMN service; ALTER TABLE unproven DROP COLUMN checked; PRAGMA user_version = 10;").unwrap();
+        store.0.execute_batch("UPDATE heads SET preview = ''; ALTER TABLE outbox DROP COLUMN mail; ALTER TABLE accounts DROP COLUMN service; ALTER TABLE unproven DROP COLUMN checked; PRAGMA user_version = 10;").unwrap();
         drop(store);
         let store = Store::open(&path).unwrap();
         assert_eq!(store.head(mails[1].mail.id).unwrap().preview, "Your delivery is ready.");
@@ -1173,7 +1180,7 @@ mod tests {
         store.add_account(&Account { id: 2, name: "a".into(), address: "a@mail.example".into(), color: 0, service: String::new() }).unwrap();
         let head = |to: &str| Head { to: to.into(), subject: "Plan".into(), ..Head::default() };
         store.add(&mut [New { head: head("a@mail.example, b@mail.example"), ..new(7, "Plan", "text") }]).unwrap();
-        store.0.execute_batch("DROP TABLE replies; PRAGMA user_version = 13;").unwrap();
+        store.0.execute_batch("DROP TABLE replies; ALTER TABLE outbox DROP COLUMN mail; PRAGMA user_version = 13;").unwrap();
         drop(store);
         let mut store = Store::open(&path).unwrap();
         let id = store.0.query_row("SELECT id FROM mails", [], |row| row.get(0)).unwrap();
@@ -1212,7 +1219,7 @@ mod tests {
         let clean = || ["", "-wal", "-shm"].iter().for_each(|end| drop(std::fs::remove_file(format!("{}{end}", path.display()))));
         clean();
         let store = Store::open(&path).unwrap();
-        store.0.execute_batch("DROP INDEX talks; ALTER TABLE unfetched DROP COLUMN thread; ALTER TABLE unfetched DROP COLUMN files; ALTER TABLE accounts DROP COLUMN service; ALTER TABLE unproven DROP COLUMN checked; PRAGMA user_version = 8;
+        store.0.execute_batch("DROP INDEX talks; ALTER TABLE unfetched DROP COLUMN thread; ALTER TABLE unfetched DROP COLUMN files; ALTER TABLE accounts DROP COLUMN service; ALTER TABLE unproven DROP COLUMN checked; ALTER TABLE outbox DROP COLUMN mail; PRAGMA user_version = 8;
             INSERT INTO accounts (id, name, address, color) VALUES (1, 'a', 'a@mail.example', 0); INSERT INTO unfetched VALUES (1, 7, 7);").unwrap();
         drop(store);
         let mut store = Store::open(&path).unwrap();
@@ -1225,7 +1232,7 @@ mod tests {
     fn an_older_store_learns_about_drafts() {
         let path = std::env::temp_dir().join(format!("email-older-{}.db", std::process::id()));
         let store = Store::open(&path).unwrap();
-        store.0.execute_batch("ALTER TABLE outbox DROP COLUMN wish; ALTER TABLE outbox DROP COLUMN version; ALTER TABLE outbox DROP COLUMN known; ALTER TABLE outbox DROP COLUMN remind; ALTER TABLE accounts DROP COLUMN service; PRAGMA user_version = 1;
+        store.0.execute_batch("ALTER TABLE outbox DROP COLUMN mail; ALTER TABLE outbox DROP COLUMN wish; ALTER TABLE outbox DROP COLUMN version; ALTER TABLE outbox DROP COLUMN known; ALTER TABLE outbox DROP COLUMN remind; ALTER TABLE accounts DROP COLUMN service; PRAGMA user_version = 1;
             DROP TABLE later; DROP TABLE leave; DROP TABLE unproven; DROP TABLE wait; DROP TABLE events; DROP TABLE bring;
             DROP INDEX talks; ALTER TABLE unfetched DROP COLUMN thread; ALTER TABLE unfetched DROP COLUMN files;
             INSERT INTO accounts (id, name, address, color) VALUES (1, 'a', 'a@mail.example', 0); INSERT INTO unfetched VALUES (1, 7, 7);
@@ -1241,8 +1248,8 @@ mod tests {
         assert_eq!(store.write(&written("new@mail.example"), Some(5)).unwrap(), Some(2));
         assert_eq!(store.write(&written(""), None).unwrap(), None);
         assert!(store.take_back(2).unwrap());
-        store.throw_away(2).unwrap();
-        assert_eq!(store.write(&written("new@mail.example"), None).unwrap(), None);
+        store.throw_away(1, "new@mail.example", None, 0).unwrap();
+        assert_eq!(store.write(&written("new@mail.example"), None).unwrap(), Some(2), "whoever goes on writing keeps the draft");
         drop(store);
         ["", "-wal", "-shm"].iter().for_each(|end| drop(std::fs::remove_file(format!("{}{end}", path.display()))));
     }

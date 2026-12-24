@@ -14,6 +14,7 @@ mod faces;
 mod files;
 mod find;
 mod fold;
+mod foot;
 mod forms;
 mod glass;
 mod header;
@@ -83,7 +84,6 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSArray, NSNotification, NSNotificationCenter, NSObject, NSObjectProtocol, NSRunLoop, NSSize, NSString, NSURL, NSUserDefaults, ns_string};
 
-use crate::button::{Button, Style};
 use crate::draw::rect;
 use crate::header::Header;
 use crate::list::{List, Shown};
@@ -113,8 +113,7 @@ pub struct Window {
     asking: Cell<bool>,
     /// The list has been read at least once.
     known: Cell<bool>,
-    /// The button for a new version, once there is one.
-    offer: OnceCell<Retained<Button>>,
+    foot: foot::Foot,
 }
 
 impl Window {
@@ -218,6 +217,14 @@ impl Window {
         self.tell();
         blank::show(&self.list, self.empty());
         subs::settle();
+        self.recall();
+    }
+
+    /// Mail that did not leave stands at the foot of the sidebar, also when Mailwoot was closed in between.
+    fn recall(&self) {
+        let mut all = vec![];
+        with_mails(|mails| all = mails.unsent());
+        self.foot.unsent(all);
     }
 
     pub fn go(&self, place: Place) {
@@ -344,32 +351,6 @@ impl Window {
             *self.wanted.borrow_mut() = mails;
             self.places.choose(Place { account: Some(account), ..START });
         }
-    }
-
-    /// A button at the foot of the sidebar that stays until the person presses it.
-    fn offer(&self, hint: &str) {
-        const HIGH: f64 = 32.0;
-        const EDGE: f64 = 10.0;
-        if self.offer.get().is_some() {
-            return;
-        }
-        let Some(scroll) = self.places.enclosingScrollView() else { return };
-        // SAFETY: the ground lives as long as what stands on it.
-        let Some(ground) = (unsafe { scroll.superview() }) else { return };
-        let room = ground.bounds().size;
-        scroll.setFrame(rect(0.0, 0.0, room.width, room.height - HIGH - 2.0 * EDGE));
-        let button = Button::new(self.window.mtm(), rect(EDGE, room.height - HIGH - EDGE, room.width - 2.0 * EDGE, HIGH), None, update::RESTART, hint, Style::Full, false, update::restart);
-        // It goes with the edges, also when the sidebar was out of sight and without any width at this moment.
-        button.setTranslatesAutoresizingMaskIntoConstraints(false);
-        ground.addSubview(&button);
-        NSLayoutConstraint::activateConstraints(&NSArray::from_retained_slice(&[
-            button.leadingAnchor().constraintEqualToAnchor_constant(&ground.leadingAnchor(), EDGE),
-            button.trailingAnchor().constraintEqualToAnchor_constant(&ground.trailingAnchor(), -EDGE),
-            button.bottomAnchor().constraintEqualToAnchor_constant(&ground.bottomAnchor(), -EDGE),
-            button.heightAnchor().constraintEqualToConstant(HIGH),
-        ]));
-        touch::come(&button);
-        self.offer.set(button).ok();
     }
 
     /// Where the person is and what they read, for the program that takes the place of this one.
@@ -509,6 +490,25 @@ fn is_doing(doing: Doing) {
         reader::all().iter().for_each(|reader| reader.fetch_again());
         leaving::go();
     }
+}
+
+pub fn recall() {
+    with_window(Window::recall);
+}
+
+/// A mail did not leave, and the window in which it was written is gone. The person hears it wherever they are now.
+fn not_sent(marker: &str, why: &str) {
+    let mut one = None;
+    with_mails(|mails| one = mails.unsent().into_iter().find(|one| one.marker == marker));
+    let mut there = false;
+    with_window(|w| there = w.window.isVisible());
+    let (to, subject) = one.map(|one| (one.to, one.subject)).unwrap_or_default();
+    if !there {
+        return notify::unsent(&to, &subject);
+    }
+    let (title, why) = composer::reason(false, why);
+    let about = if to.is_empty() { String::new() } else { format!("It was for {to}. ") };
+    say(title, &format!("{about}{why} Open it with the button at the foot of the sidebar to send it again."), None);
 }
 
 /// Does this on the main thread after so many milliseconds.
@@ -817,16 +817,25 @@ fn take_answer(wait: Duration) -> bool {
             prefs::renew();
         }
         Some(Answer::New(mails)) => notify::came(mails),
-        Some(Answer::Sent(marker)) => composer::sent(&marker),
+        Some(Answer::Sent(marker)) => {
+            composer::sent(&marker);
+            recall();
+        }
         Some(Answer::Late(marker)) => {
             composer::sent(&marker);
+            recall();
             toast::warn("Too late to take back. The mail has been sent.");
         }
         Some(Answer::Unsent(marker, why)) => {
+            recall();
             if !composer::unsent(&marker, &why) {
-                let why = if why.is_empty() { "Nobody knows whether it went out. Look in Sent before you send it again." } else { &why };
-                say("Your mail was not sent", &format!("{why} It is in Drafts."), None);
+                not_sent(&marker, &why);
             }
+        }
+        // A window with this draft in it says so. Otherwise the button at the foot of the sidebar does.
+        Some(Answer::Unkept(marker, why)) => {
+            recall();
+            composer::unkept(&marker, &why);
         }
         Some(Answer::SignIn(address)) => {
             if !is_lost(&address) {
@@ -1125,6 +1134,11 @@ define_class!(
             }
         }
 
+        #[unsafe(method(openUnsent:))]
+        fn open_unsent(&self, item: &NSMenuItem) {
+            with_window(|w| w.foot.pick(item.tag() as usize));
+        }
+
         #[unsafe(method(searchFor:))]
         fn search_for(&self, item: &NSMenuItem) {
             if let Some(words) = item.representedObject().and_then(|words| words.downcast::<NSString>().ok()) {
@@ -1292,7 +1306,7 @@ pub fn in_sight() -> bool {
 
 /// Puts the button for a new version into the window, if there is one.
 pub fn offer(version: &str) {
-    with_window(|w| w.offer(&format!("Mailwoot {version} is ready")));
+    with_window(|w| w.foot.offer(&format!("Mailwoot {version} is ready")));
 }
 
 /// Whether the person has Mailwoot in front of them.
@@ -1710,7 +1724,8 @@ fn build(mtm: MainThreadMarker) -> Window {
     if !trial {
         window.setFrameAutosaveName(ns_string!("mail"));
     }
-    Window { window, header, places, list, reader, panes, place: Cell::new(START), wanted: RefCell::default(), back: RefCell::default(), before: Cell::new(None), searches: Cell::new(0), acting: Cell::new(false), asking: Cell::new(false), offer: OnceCell::new(), known: Cell::new(false) }
+    let foot = foot::Foot::new(places.enclosingScrollView().expect("the places scroll"));
+    Window { window, header, places, list, reader, panes, place: Cell::new(START), wanted: RefCell::default(), back: RefCell::default(), before: Cell::new(None), searches: Cell::new(0), acting: Cell::new(false), asking: Cell::new(false), foot, known: Cell::new(false) }
 }
 
 /// Pages of this project, and one file inside the app.

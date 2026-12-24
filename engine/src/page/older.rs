@@ -8,6 +8,15 @@ const SIGNS: [&str; 15] = [
     "border-top-color: rgb(229, 229, 229)",
 ];
 
+/// Between a mail and the older mail under it, once that is shown: room for the button that takes it away again.
+pub const GAP: f32 = 48.0;
+pub(super) const SEAM: &str = "mailwoot-older-mail";
+
+/// The mail with that room at the place where the older ones begin.
+pub fn parted(html: &str, at: usize) -> String {
+    format!("{}<div id=\"{SEAM}\" style=\"display:block;clear:both;height:{GAP}px;margin:0;padding:0;border:0\"></div>{}", &html[..at], &html[at..])
+}
+
 /// The line over the head of the older mail in the mails of Outlook and of Windows.
 const LINES: [&str; 5] = [
     "border-top:solid #E1E1E1", "border-top:solid #B5C4DF", "border-top: solid #E1E1E1", "border-top: solid #B5C4DF", "border-top-color: rgb(229, 229, 229); border-top-width: 1px; border-top-style: solid",

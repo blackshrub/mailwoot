@@ -10,7 +10,7 @@ use block2::RcBlock;
 use dispatch2::{DispatchQueue, DispatchTime};
 use engine::changes::Action;
 use engine::heights::{HEADING, Heights, LINE};
-use engine::index::{FLAGGED, INBOX, Row as RowOf, TRASH, UNREAD, place_of};
+use engine::index::{DRAFT, FLAGGED, INBOX, Row as RowOf, TRASH, UNREAD, place_of};
 use engine::line::{self, Card, Line};
 use engine::when;
 use objc2::rc::Retained;
@@ -85,6 +85,15 @@ pub const DRAG: &str = "com.mailwoot.app.conversations";
 thread_local! {
     /// The keys go to the list, so that its chosen row stands out more than when they go elsewhere.
     static KEYS: Cell<bool> = const { Cell::new(true) };
+}
+
+/// What the person can do with a row: only one that stands for a draft has the flag of a draft.
+fn meant_by(row: &RowOf) -> u16 {
+    let mut flags = row.flags;
+    if flags & DRAFT != 0 {
+        crate::with_mails(|mails| flags = mails.meant_by(row));
+    }
+    flags
 }
 
 /// The quick buttons that a row has now, with their middles. They stand together at the right, without a hole for one that cannot be done.
@@ -188,7 +197,16 @@ impl Row {
 
 /// What a row says about a mail in it that is not sent yet.
 fn drafted(mail: &Line) -> Option<String> {
-    mail.draft.then(|| mail.leaves.map_or("Draft".into(), |when| format!("Sends {}", when::in_mail(when, when::now()))))
+    mail.draft.then(|| unsent((mail.leaves, mail.stuck)))
+}
+
+/// What is said of a mail that is not sent: when it leaves, or that it should have, or that it is a draft.
+pub fn unsent((leaves, stuck): (Option<u32>, bool)) -> String {
+    match leaves {
+        _ if stuck => "Not Sent".into(),
+        Some(when) => format!("Sends {}", when::in_mail(when, when::now())),
+        None => "Draft".into(),
+    }
 }
 
 /// What VoiceOver says about a row.
@@ -412,7 +430,7 @@ impl Look {
             x += 4.0 + pen.text(&t.plain, grey, &mail.count, x + 4.0, 11.5 + down, 18.0, 60.0);
         }
         if mail.draft {
-            pen.text(&t.preview, if bright { ink } else if mail.leaves.is_some() { &t.accent } else { &t.draft }, &draft, x + 4.0, 11.5 + down, 18.0, 200.0);
+            pen.text(&t.preview, if bright { ink } else if mail.leaves.is_some() && !mail.stuck { &t.accent } else { &t.draft }, &draft, x + 4.0, 11.5 + down, 18.0, 200.0);
         }
 
         // The subject has a line of its own, or it stands beside the names with the mail after it.
@@ -425,9 +443,10 @@ impl Look {
         if mail.important {
             pen.icon(&t.icons.important, text - 1.0, y + 0.5, 18.0, &t.important);
         }
-        let used = pen.text(if mail.unread { &t.chosen } else { &t.side }, ink, &mail.subject, text + ahead, y, 18.0, right - text - ahead - if clip { 24.0 } else { 0.0 });
+        let used = pen.text(if mail.unread { &t.chosen } else { &t.side }, ink, &mail.subject, text + ahead, y, 18.0, right - text - ahead - if clip { 24.0 + if self.bar.is_some() && !self.wide { 9.0 } else { 0.0 } } else { 0.0 });
         if clip {
-            pen.icon(&t.icons.clip, right - 16.0, y + 0.5, 16.0, grey);
+            // Under the end of the time, also where the colour of the account stands beside that.
+            pen.icon(&t.icons.clip, right - 15.0 - if self.bar.is_some() && !self.wide { 9.0 } else { 0.0 }, y + 0.5, 16.0, grey);
         }
         if self.wide {
             let (x, end) = (text + ahead + used + 10.0, right - if clip { 24.0 } else { 0.0 });
@@ -713,7 +732,7 @@ define_class!(
                 }
                 button => {
                     let row = state.found.borrow().rows.get(n).copied();
-                    if let Some(row) = row && let Some((deed, _)) = quick(row.flags, 0.0).get(button) {
+                    if let Some(row) = row && let Some((deed, _)) = quick(meant_by(&row), 0.0).get(button) {
                         deed::run(*deed, &[row.mail]);
                     }
                 }
@@ -795,7 +814,7 @@ impl List {
         }
         let (wide, pictures) = (panes::is_wide(), settings::with(|settings| settings.profile_pictures));
         let down = if wide { LOWER } else { 0.0 };
-        let part = if (4.0 + down..36.0 + down).contains(&y) { quick(row.flags, self.wide()).iter().position(|(_, x)| (at.x - x).abs() <= 17.0) } else { None };
+        let part = if (4.0 + down..36.0 + down).contains(&y) { quick(meant_by(row), self.wide()).iter().position(|(_, x)| (at.x - x).abs() <= 17.0) } else { None };
         let ring = if wide { (if pictures { 22.0..60.0 } else { 4.0..26.0 }).contains(&at.x) && (8.0..46.0).contains(&y) } else if pictures { (22.0..60.0).contains(&at.x) && (50.0..80.0).contains(&y) } else { (4.0..26.0).contains(&at.x) && (30.0..60.0).contains(&y) };
         let part = part.or(ring.then_some(RING)).or_else(|| {
             let look = self.row(n).filter(|_| y >= if wide { 50.0 } else { 57.0 })?.look();
@@ -1168,8 +1187,11 @@ impl List {
         swipe.x = (swipe.x + speed).clamp(-self.wide() - SLACK, self.wide() + SLACK);
         let (x, ahead) = (slack(swipe.x), slack(swipe.x) + speed * 8.0);
         let right = x > 0.0;
-        let flags = state.found.borrow().rows[swipe.n].flags;
+        let of = state.found.borrow().rows[swipe.n];
+        let flags = meant_by(&of);
         let named = |name: &str| match name {
+            // A draft can only be deleted.
+            name if flags & DRAFT != 0 && name != "trash" => None,
             "archive" if flags & INBOX != 0 => Some(Action::Archive),
             "trash" if flags & TRASH == 0 => Some(Action::Trash),
             "read" => Some(if flags & UNREAD == 0 { Action::Unread } else { Action::Read }),

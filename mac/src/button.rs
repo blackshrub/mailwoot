@@ -22,6 +22,8 @@ pub enum Style {
     Full,
     /// On a grey ground.
     Framed,
+    /// Red on a red ground: something went wrong and waits for the person.
+    Alarm,
     /// In the toolbar.
     Bar,
     /// A file: its picture, its name, and in a second line how large it is.
@@ -197,12 +199,16 @@ impl Button {
         fade(self);
     }
 
+    pub fn is_alarm(&self) -> bool {
+        self.ivars().style == Style::Alarm
+    }
+
     pub fn words(&self) -> String {
         self.ivars().text.borrow().clone()
     }
 
     fn font<'a>(&self, t: &'a Theme) -> &'a Font {
-        if matches!(self.ivars().style, Style::Main | Style::Full) { &t.answer } else { &t.side }
+        if matches!(self.ivars().style, Style::Main | Style::Full | Style::Alarm) { &t.answer } else { &t.side }
     }
 
     /// So much room its icon and words take, with the usual air beside them.
@@ -236,8 +242,8 @@ impl Button {
                 if state.on.get() {
                     pen.round(area, high / 2.0, &t.selected);
                 }
-                if state.style == Style::Framed {
-                    pen.round(area, high / 2.0, &t.pill);
+                if matches!(state.style, Style::Framed | Style::Alarm) {
+                    pen.round(area, high / 2.0, if state.style == Style::Alarm { &t.alarm } else { &t.pill });
                 }
                 let inset = if state.style == Style::Bar { 3.0 } else { 0.0 };
                 state.touch.draw(pen, t, 0, rect(inset, inset, wide - 2.0 * inset, high - 2.0 * inset), high / 2.0 - inset);
@@ -247,6 +253,7 @@ impl Button {
                 _ if state.off.get() && !full => &t.grey,
                 Style::Full => &t.on_accent,
                 Style::Main => &t.accent,
+                Style::Alarm => &t.draft,
                 _ if state.on.get() => &t.accent,
                 Style::Framed | Style::Bar => &t.text,
                 Style::Quiet | Style::Card => &t.grey,
@@ -255,7 +262,7 @@ impl Button {
             let font = self.font(t);
             let words = if text.is_empty() { 0.0 } else { font.width(&text) };
             let shows = state.menu && state.style != Style::Bar;
-            let arrow = if shows { 12.0 } else { 0.0 };
+            let arrow = if shows { 16.0 } else { 0.0 };
             let size = state.icon.get().map_or(0.0, |(_, size)| size);
             let gap = if size > 0.0 && words > 0.0 { 8.0 } else { 0.0 };
             let mut x = ((wide - size - gap - words - arrow) / 2.0).max(4.0);
@@ -268,7 +275,7 @@ impl Button {
                 x += words;
             }
             if shows {
-                pen.icon(&t.icons.below, x.min(wide - 14.0), (high - 14.0) / 2.0, 14.0, color);
+                pen.icon(&t.icons.below, (x + 3.0).min(wide - 14.0), (high - 14.0) / 2.0, 14.0, color);
             }
         });
     }

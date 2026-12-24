@@ -25,6 +25,8 @@ use engine::line::{Line, line};
 use engine::logo::{Logos, Print};
 use engine::names::{picture, shown};
 use engine::compose::{self, Origin};
+use engine::message::{Begun, unpacked};
+use engine::outbox::Unsent;
 use engine::invite::{self, Guest, Invite, Said, Wants};
 use engine::people::{People, addresses, groups};
 use engine::place::{Folder, first as put_first};
@@ -107,6 +109,7 @@ pub enum Answer {
     Late(String),
     /// It has not, with what Gmail says about it.
     Unsent(String, String),
+    Unkept(String, String),
     /// Google wants the person to sign in to this address again.
     SignIn(String),
     SignedIn(String),
@@ -135,6 +138,8 @@ pub struct Mails {
     answers: Receiver<Answer>,
     /// The latest question about a list. Answers to older ones are dropped.
     number: Cell<u64>,
+    /// The list shows drafts.
+    among_drafts: Cell<bool>,
     /// What the first list looked like when the program last ran.
     first: Cell<Option<(Found, Unread)>>,
     /// When a page of Google was opened in the browser. Only this program can take its answer.
@@ -169,6 +174,8 @@ pub struct Letter {
     pub list: Option<Leaving>,
     /// The person has not sent it yet.
     pub draft: bool,
+    /// When it leaves by itself, and whether it should have left and does not get any further.
+    pub fate: (Option<u32>, bool),
     /// It lets the person in somewhere.
     pub code: Option<String>,
     /// When the person hears that nobody answered it.
@@ -336,7 +343,7 @@ impl Mails {
                 let damaged = is_damaged(&trouble.to_string());
                 DispatchQueue::main().exec_async(move || crate::unreadable(damaged));
             })?;
-        Ok(Self { accounts: RefCell::new(accounts), kept_labels: RefCell::default(), logos: RefCell::default(), fetched: RefCell::default(), dir, store, ask, events, answers, number: Cell::new(0), first: Cell::new(kept), signing_in: Cell::new(None) })
+        Ok(Self { accounts: RefCell::new(accounts), kept_labels: RefCell::default(), logos: RefCell::default(), fetched: RefCell::default(), dir, store, ask, events, answers, number: Cell::new(0), among_drafts: Cell::new(false), first: Cell::new(kept), signing_in: Cell::new(None) })
     }
 
     /// Whether this copy of the program is known to Microsoft.
@@ -413,24 +420,76 @@ impl Mails {
         mails
     }
 
+    /// What the person means with a mail. Among the drafts, and where nothing but drafts is in the conversation, that is what is not sent yet. Everywhere
+    /// else it is all the rest, and drafts only go along to Trash: no label can be put on them.
+    fn meant(&self, mail: u32, to_trash: bool) -> Vec<Mail> {
+        let mut mails = self.together(mail);
+        let drafts = mails.iter().filter(|one| one.flags & DRAFT != 0).count();
+        let named = drafts > 0 && (drafts == mails.len() || self.among_drafts.get());
+        mails.retain(|one| if one.flags & DRAFT != 0 { named || to_trash } else { !named });
+        mails
+    }
+
+    /// The flags of a row in the list. It only has the one of a draft where that is what the person means with it.
+    pub fn meant_by(&self, row: &Row) -> u16 {
+        let drafts = row.flags & DRAFT != 0 && self.meant(row.mail, false).iter().all(|one| one.flags & DRAFT != 0);
+        if drafts { row.flags } else { row.flags & !DRAFT }
+    }
+
     /// Does something with the conversations of these mails, in one step that can be taken back.
     pub fn act(&self, mails: &[u32], action: Action) {
         let each = mails.iter().flat_map(|mail| {
-            let mut mails = self.together(*mail);
+            let mut mails = self.meant(*mail, action == Action::Trash);
+            // No service takes a label for a draft. The pin is our own.
+            mails.retain(|mail| mail.flags & DRAFT == 0 || matches!(action, Action::Trash | Action::Pin | Action::Unpin));
             // A star belongs to one mail. Edison and Gmail put it on the newest, and so do we with a pin.
             if matches!(action, Action::Flag | Action::Pin | Action::Remind(_)) {
                 mails.drain(..mails.len().saturating_sub(1));
             }
             mails
         });
-        self.tell(Event::Act(each.map(|mail| mail.id).collect(), action));
+        let each: Vec<Mail> = each.collect();
+        if action == Action::Trash {
+            self.let_go(each.iter().filter(|mail| mail.flags & DRAFT != 0).map(|mail| mail.id).collect());
+        }
+        self.tell(Event::Act(each.iter().map(|mail| mail.id).collect(), action));
+    }
+
+    /// Deletes one draft and leaves the rest of its conversation as it is.
+    pub fn discard(&self, draft: u32) {
+        self.let_go(vec![draft]);
+        self.tell(Event::Act(vec![draft], Action::Trash));
+    }
+
+    /// The windows in which these drafts are written close, unless something in them is not saved.
+    fn let_go(&self, drafts: Vec<u32>) {
+        let drafts: Vec<(u32, String)> = drafts.into_iter().map(|draft| (draft, self.marker_of(draft))).collect();
+        if !drafts.is_empty() {
+            // They ask for these mails themselves, so they have to wait until nobody else does.
+            DispatchQueue::main().exec_async(move || crate::composer::let_go(&drafts));
+        }
+    }
+
+    /// The marker by which the outbox knows a draft, or nothing if it does not.
+    pub fn marker_of(&self, draft: u32) -> String {
+        self.store.marker_of(draft).ok().flatten().unwrap_or_default()
+    }
+
+    /// The mails that should have left by now, and the drafts that could not be saved.
+    pub fn unsent(&self) -> Vec<Unsent> {
+        self.store.unsent(i64::from(when::now()) * 1000).unwrap_or_default()
+    }
+
+    /// One of them with its head, its text and its files, as far as it was written.
+    pub fn begun(&self, id: i64) -> Option<Begun> {
+        unpacked(&self.store.outgoing_text(id).ok()??)
     }
 
     /// What any of these conversations has, what all of them have, and their account if it is the same one.
     pub fn flags(&self, mails: &[u32]) -> (u16, u16, Option<u16>) {
         let (mut any, mut all, mut account) = (0, u16::MAX, None);
         for (n, mail) in mails.iter().enumerate() {
-            let mails = self.together(*mail);
+            let mails = self.meant(*mail, false);
             let flags = mails.iter().fold(0, |flags, mail| flags | mail.flags);
             (any, all) = (any | flags, all & flags);
             let own = mails.first().map(|mail| mail.account);
@@ -529,6 +588,7 @@ impl Mails {
 
     /// The same list as the last one, whose rows may look different now. What is open and what is on the screen stay.
     pub fn list_again(&self, place: Place, text: &str) {
+        self.among_drafts.set(if text.trim().is_empty() { place.folder == Folder::Drafts } else { text.contains("in:draft") });
         self.send(Ask::List { number: self.number.get(), place, text: text.into() });
     }
 
@@ -583,6 +643,8 @@ impl Mails {
         line.trusted = line.flags & SPAM == 0 && self.store.is_checked(line.said_by) && self.known().doubt(&line.who.0, &line.who.1, false).is_none();
         if line.draft && let Some((mail, _)) = mails.first() {
             line.leaves = self.store.leaves(mail.account, mail.thread, i64::from(when::now()) * 1000).ok().flatten();
+            line.stuck = self.store.hangs(mail.account, mail.thread).unwrap_or(false);
+            line.flags = self.meant_by(&row);
         }
         if settings::with(|settings| settings.show_important) && let Some(label) = self.important_label(line.account) {
             line.important = mails.iter().any(|(mail, _)| self.store.labels_of(mail.id).is_ok_and(|labels| labels.contains(&label)));
@@ -603,7 +665,7 @@ impl Mails {
 
     /// Whether the last word of this conversation is the person's own.
     pub fn is_mine(&self, mail: u32) -> bool {
-        self.together(mail).last().is_some_and(|last| last.flags & (SENT | DRAFT) == SENT)
+        self.meant(mail, false).last().is_some_and(|last| last.flags & (SENT | DRAFT) == SENT)
     }
 
     /// Whom the person wrote to and what about, if this is a mail of their own that nobody answered.
@@ -761,6 +823,7 @@ impl Mails {
                 unread: one.flags & UNREAD != 0,
                 list: (!self.leave(one.id).is_empty()).then(|| self.leaving(&address, one.account, one.date)),
                 draft: one.flags & DRAFT != 0,
+                fate: if one.flags & DRAFT != 0 { self.store.fate(one.id) } else { (None, false) },
                 code: self.code_in(one, head, now),
                 waits: self.store.waits(one.id).map(|until| when::in_mail(until, now)),
                 several: {
@@ -1025,6 +1088,7 @@ fn work(dir: &Path, asked: &Receiver<Ask>, answer: &Sender<Answer>, gmail: Gmail
                     list = true;
                 }
                 Ask::Tell(Tell::Unsent(marker, why)) => answer.send(Answer::Unsent(marker, why))?,
+                Ask::Tell(Tell::Unkept(marker, why)) => answer.send(Answer::Unkept(marker, why))?,
                 Ask::Tell(Tell::Sent(marker)) => answer.send(Answer::Sent(marker))?,
                 Ask::Tell(Tell::Late(marker)) => answer.send(Answer::Late(marker))?,
                 Ask::Tell(Tell::SignIn(address)) => answer.send(Answer::SignIn(address))?,

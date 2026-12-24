@@ -83,6 +83,23 @@ pub fn number(id: &str) -> Option<u64> {
     u64::from_str_radix(id, 16).ok()
 }
 
+/// What a mail begins with that is written further: its head, its marker and text, and its files.
+pub type Begun = (Origin, (String, Letter), Vec<Attached>);
+
+/// The same from a mail that lies here as it would go over the net, with the bytes of its files.
+pub fn unpacked(raw: &[u8]) -> Option<Begun> {
+    let whole = crate::mime::read(raw);
+    let text = serde_json::json!({ "payload": whole.gmail("") }).to_string();
+    let mail: Message = serde_json::from_str(&text).ok()?;
+    let files = mail.files().into_iter().map(|mut file| {
+        if let Some(bytes) = whole.find(&std::mem::take(&mut file.at)).and_then(|part| part.body.clone()) {
+            file.here = bytes;
+        }
+        file
+    }).collect();
+    Some((mail.origin(), mail.letter(), files))
+}
+
 impl Part<'_> {
     fn header(&self, name: &str) -> &str {
         self.headers.iter().find(|h| h.name.eq_ignore_ascii_case(name)).map_or("", |h| &h.value)

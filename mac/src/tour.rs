@@ -277,6 +277,7 @@ fn rule(is: fn(&settings::Rule) -> bool) -> bool {
     settings::with(|settings| matches!(&settings.rules[..], [one] if is(one)))
 }
 
+const DRAFTS: crate::mails::Place = crate::mails::Place { account: None, folder: engine::place::Folder::Drafts };
 const UNREAD: crate::mails::Place = crate::mails::Place { account: None, folder: engine::place::Folder::Unread };
 
 /// Whether Unread lists as many lines as its number says, and an Inbox has no number.
@@ -402,7 +403,7 @@ fn logos() {
     crate::faced(&|_| true);
 }
 
-const STEPS: [Step; 161] = [
+const STEPS: [Step; 177] = [
     ("start", || (), Here(|| { let mut any = false; with_window(|w| any = w.list.len() > 10); any }), Main),
     ("logos beside those who have one", logos, Here(|| crate::faces::face("harbor.goods@post.example", true).is_some() && crate::faces::face("harbor.goods@post.example", false).is_none()), Main),
     ("each row says how its mail begins", || (), Here(|| { let mut all = false; with_window(|w| { let rows = w.list.beginnings(); all = rows.len() > 3 && rows.iter().all(|row| !row.is_empty()); }); all }), Main),
@@ -488,11 +489,27 @@ const STEPS: [Step; 161] = [
     ("an answer to everybody", || press("Reply All"), Here(other), Front),
     // SAFETY: `goToBcc:` takes any sender or none.
     ("a line for Bcc", || _ = unsafe { app().sendAction_to_from(sel!(goToBcc:), None, None) }, Here(|| composer::heads()[2]), Front),
-    ("the original message", || older(), Here(|| older_says("Edit Original Message")), Front),
-    ("it becomes text", || older(), Here(|| composer::in_front().0.contains("wrote:") && composer::original().is_none() && (100.0..300.0).contains(&composer::text_height())), Front),
+    ("the original message", || older("Show Original Message"), Here(|| older_says("Hide Original Message") && older_says("Edit Original Message")), Front),
+    ("the original message hidden", || older("Hide Original Message"), Here(|| older_says("Show Original Message") && !older_says("Edit Original Message")), Front),
+    ("the original message again", || older("Show Original Message"), Here(|| older_says("Edit Original Message")), Front),
+    ("it becomes text", || older("Edit Original Message"), Here(|| composer::in_front().0.contains("wrote:") && !older_says("Hide Original Message") && (100.0..300.0).contains(&composer::text_height())), Front),
     // SAFETY: `undo:` takes any sender or none.
     ("it is as before", || _ = unsafe { app().sendAction_to_from(sel!(undo:), None, None) }, Here(|| !composer::in_front().0.contains("wrote:") && older_says("Edit Original Message")), Front),
     ("the answer closed", shut, Here(|| !other()), Nothing),
+    ("an answer that is not finished", || { press("Reply All"); typed("I would take numbers four to seven."); }, Here(|| composer::in_front().0.contains("four to seven")), Nothing),
+    ("it is a draft", shut, Gmail(|before, now| have(now, "DRAFT") > have(before, "DRAFT")), Nothing),
+    ("a draft in its conversation", || (), Late(|| spot(|press| matches!(press, Press::Discard(_))).is_some()), Main),
+    ("all drafts", || with_window(|w| { w.header.search(""); w.places.choose(DRAFTS); }), Here(|| { let mut any = false; with_window(|w| any = w.place() == DRAFTS && w.list.len() > 0); any }), Main),
+    ("the draft once more", || { with_window(|w| w.places.choose(START)); first_of("winter menu"); }, Late(|| spot(|press| matches!(press, Press::Discard(_))).is_some()), Nothing),
+    ("the draft is deleted", || tap_all(spot(|press| matches!(press, Press::Discard(_)))), Here(|| spot(|press| matches!(press, Press::Discard(_))).is_none() && undo().is_some()), Main),
+    ("it is gone at Gmail too", || (), Gmail(|before, now| have(now, "DRAFT") < have(before, "DRAFT")), Nothing),
+    ("an answer that Gmail refuses", || { press("Reply"); typed("Everything stands on refused.example."); }, Here(|| composer::in_front().0.contains("refused.example")), Nothing),
+    ("it was not sent", || press("Send"), Late(|| sheet().is_some()), Front),
+    ("the word about it is gone", shut, Here(|| sheet().is_none()), Nothing),
+    ("a button for what was not sent", || (), Late(|| foot().is_some()), Main),
+    ("the same in the dark", || theme("dark"), Here(|| crate::draw::themed(|t| t.dark)), Main),
+    ("it opens again", || { theme("light"); with_window(|w| w.foot.press()); }, Here(|| composer::in_front().0.contains("refused.example")), Front),
+    ("it is thrown away", || press("Delete"), Late(|| !other() && foot().is_none()), Main),
     ("only unread has a number", || with_window(|w| { w.header.search(""); w.places.choose(UNREAD); }), Late(numbers), Main),
     ("all inboxes again", || with_window(|w| w.places.choose(START)), Here(|| { let mut back = false; with_window(|w| back = w.place() == START); back }), Nothing),
     ("an invitation", || first_of("spring catalog"), Here(|| coming().is_some()), Main),
@@ -623,12 +640,48 @@ fn is_drawn(wide: f64) -> bool {
 }
 
 /// Presses the button for the older mail under an answer.
-fn older() {
-    composer::original().inspect(|button| _ = button.accessibilityPerformPress());
+fn older(words: &str) {
+    composer::original(words).inspect(|button| _ = button.accessibilityPerformPress());
+}
+
+/// What the button for unsent mail at the foot of the sidebar says.
+fn foot() -> Option<String> {
+    let mut words = None;
+    with_window(|w| words = w.foot.words());
+    words
+}
+
+/// Buttons that cover a part of each other, in the open mail and in every window.
+fn crossed() -> Vec<String> {
+    let mut all = vec![];
+    reader::all().iter().for_each(|reader| all.extend(reader.paper.crossed()));
+    for window in app().windows().to_vec().iter().filter(|window| window.isVisible()) {
+        let mut buttons = vec![];
+        window.contentView().inspect(|ground| gather(ground, &mut buttons));
+        for (n, (one, name)) in buttons.iter().enumerate() {
+            all.extend(buttons[n + 1..].iter().filter(|(other, _)| crate::paper::crosses(*one, *other)).map(|(_, other)| format!("{name} and {other}")));
+        }
+    }
+    all
+}
+
+/// Every button that can be seen under this view, where it stands in the window, and what it says.
+fn gather(view: &NSView, all: &mut Vec<(NSRect, String)>) {
+    if view.isHidden() {
+        return;
+    }
+    let area = view.alignmentRectForFrame(view.bounds());
+    if let Some(button) = view.downcast_ref::<Button>() {
+        return all.push((view.convertRect_toView(area, None), button.words().to_string()));
+    }
+    if let Some(button) = view.downcast_ref::<objc2_app_kit::NSButton>() {
+        return all.push((view.convertRect_toView(area, None), button.title().to_string()));
+    }
+    view.subviews().to_vec().iter().for_each(|view| gather(view, all));
 }
 
 fn older_says(words: &str) -> bool {
-    composer::original().is_some_and(|button| button.words() == words)
+    composer::original(words).is_some()
 }
 
 thread_local! {
@@ -798,7 +851,8 @@ pub fn start(folder: String) {
                     _ = std::fs::read(format!("{data}/mail.db{end}")).and_then(|all| std::fs::write(format!("{folder}/{n:02}.db{end}"), all));
                 }
             }
-            *out.last_mut().expect("just added") = json!({ "step": name, "good": fine, "ms": since.elapsed().as_millis() as u64, "behind": behind });
+            let crossed = there(crossed);
+            *out.last_mut().expect("just added") = json!({ "step": name, "good": fine && crossed.is_empty(), "crossed": crossed, "ms": since.elapsed().as_millis() as u64, "behind": behind });
             if !matches!(of, Nothing) {
                 std::thread::sleep(Duration::from_millis(500));
                 picture(of, format!("{folder}/{n:02}-{}.png", name.replace(' ', "-")));

@@ -108,6 +108,22 @@ mod tests {
         })
     }
 
+    /// The button for the older mail stands in the room between both, where it stood while that was left out.
+    #[test]
+    fn the_room_before_older_mail_is_where_the_mail_ends() {
+        use super::older::{GAP, older, parted};
+        let old = "<blockquote class=\"gmail_quote\"><p>Old</p><p>Older</p></blockquote>";
+        for html in [format!("<div>New</div><br>{old}"), format!("<p>New</p><p>More</p><div>{old}</div>"), format!("<div style=\"padding:9px\"><b>New<br>{old}</b></div>")] {
+            let at = older(&html).unwrap();
+            let lay = |html: &str| scene::Scene::new(html, 600.0, &mut Fonts::new(Box::new(Plain)), &Sizes::default());
+            let (alone, both, plain) = (lay(&html[..at]), lay(&parted(&html, at)), lay(&html));
+            let seam = both.seam.unwrap();
+            assert!((alone.height - seam).abs() <= 20.0, "{html}: {} and {seam}", alone.height);
+            assert!(both.height >= plain.height + GAP * 0.5 && both.runs.len() == plain.runs.len());
+            assert_eq!(plain.seam, None);
+        }
+    }
+
     #[test]
     fn only_the_first_doctype_counts() {
         let picture = "<img width=10 height=10 src=x>";
