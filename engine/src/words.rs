@@ -1,8 +1,8 @@
 //! Which mails hold a word that starts like this? Asked again at every key, so it has to be done within one picture of the screen.
 //!
 //! Sorted files that never change once written, plus the newest mails in memory. A file has the words in order and one list of mails
-//! for each. Everything here can be made again from the store. On 230,000 mails the median key took 0.04 ms and the slowest 2.1, against
-//! 1.1 and 63 for the quickest way to ask SQLite's FTS5, which then finds only the newest 50 (22 December 2026, `race/search`).
+//! for each. Everything here can be made again from the store. Several threads build it at once: 230,000 mails in 2.2 seconds and
+//! 50.0 MB on 16 threads, and the median key takes 0.04 ms. Tantivy with 8 writers takes 10.5 seconds and 56.8 MB for the same (24 December 2026, `race/search`).
 use std::cmp::Ordering as Order;
 use std::fs::{self, File};
 use std::hash::Hasher;
