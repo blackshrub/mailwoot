@@ -61,9 +61,9 @@ pub fn check() {
     unsafe { msg_send![&center(), getNotificationSettingsWithCompletionHandler: &*answered] }
 }
 
-/// The same, as long as there is more that macOS could let us do.
+/// The same, as long as there is more that macOS could let us do. The first time comes by itself, once the window has its first picture.
 pub fn check_again() {
-    if MAY.get() != Some(May::All) {
+    if MAY.get().is_some_and(|may| may != May::All) {
         check();
     }
 }
@@ -146,7 +146,8 @@ pub fn may() -> Option<May> {
 /// Another app came to the front, or the offer is there. While that or System Settings is open the person may turn something on or off, and sees it
 /// here at once.
 pub fn follow() {
-    if !FOLLOWING.replace(true) {
+    // Mailwoot itself comes to the front as it starts, which is no time for questions.
+    if MAY.get().is_some() && !FOLLOWING.replace(true) {
         look();
     }
 }
