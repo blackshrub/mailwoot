@@ -1230,8 +1230,11 @@ mod tests {
         app.send(Event::Online(true));
         let address = app.until("the question for the password", 100, |tell| if let Tell::SignIn(address) = tell { Some(address.clone()) } else { None });
         assert!(address == "a@mail.example" && app.now - start > 40_000, "after {} ms", app.now - start);
-        app.send(Event::Join("a@mail.example".into(), "another".into(), None));
-        app.until("the account again", 1, |tell| matches!(tell, Tell::SignedIn(_)).then_some(()));
+        // Another way to write the same address is the same account.
+        app.send(Event::Join("A@Mail.example".into(), "another".into(), None));
+        app.until("the account again", 1, |tell| matches!(tell, Tell::SignedIn(address) if address == "a@mail.example").then_some(()));
+        assert!(app.store.accounts().unwrap().len() == 1 && kept.borrow().len() == 1);
+        app.send(Event::Woke);
         side.arrive(&["INBOX", "UNREAD"], None, app.now);
         app.until("mail after that", 50, |tell| (!news(tell)?.new.is_empty()).then_some(()));
 

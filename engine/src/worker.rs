@@ -79,6 +79,8 @@ pub enum Event {
     Front(bool),
     /// The person wants to know now whether there is new mail.
     Check,
+    /// The Mac has slept. The time to wait did not go on meanwhile, and the connections of before are dead.
+    Woke,
     Online(bool),
     /// The person does something with these mails.
     Act(Vec<u32>, Action),
@@ -520,6 +522,11 @@ impl Worker {
         (own.account.service.is_empty() != service.is_empty()).then(|| own.account.service().to_string())
     }
 
+    /// An address as the account that is here writes it. Large and small letters do not make another mailbox.
+    fn as_here(&self, address: &str) -> String {
+        self.each.iter().map(|own| &own.account.address).find(|own| own.eq_ignore_ascii_case(address)).map_or_else(|| address.into(), Clone::clone)
+    }
+
     /// The account of an address, which is a new one if need be. `service` is empty for Gmail.
     fn account(&mut self, address: &str, service: &str) -> Result<&mut Own> {
         if let Some(n) = self.each.iter().position(|own| own.account.address == address) {
@@ -835,6 +842,7 @@ impl Worker {
                     self.not_signed_in(&format!("{title}. {text}"));
                     return Ok(());
                 }
+                let address = self.as_here(&address);
                 self.keep(&address, token.refresh_token.clone());
                 let has_face = token.has_face();
                 let own = self.account(&address, "")?;
@@ -933,6 +941,10 @@ impl Worker {
             Event::Check => {
                 self.wondered = now;
                 self.each.iter().filter_map(|own| own.office.as_ref()).for_each(|office| office.check(false));
+                self.poke();
+            }
+            Event::Woke => {
+                self.each.iter().filter_map(|own| own.office.as_ref()).for_each(|office| office.check(true));
                 self.poke();
             }
             Event::Online(online) => {
@@ -1447,6 +1459,7 @@ impl Worker {
 
     /// An address with a password, or at Microsoft, has shown that it works.
     fn joined(&mut self, address: &str, pass: Pass, token: Option<(String, i64)>) -> Result<()> {
+        let address = &*self.as_here(address);
         self.keep(address, pass.text());
         let own = self.account(address, &pass.service.name)?;
         let id = own.account.id;

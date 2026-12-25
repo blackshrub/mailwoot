@@ -37,13 +37,26 @@ impl Why {
         let domain = domain(address);
         let said = |said: &str| if said.is_empty() { String::new() } else { format!("\n\nIt said: {said}") };
         match self {
-            Self::Google => ("This address is at Google".into(), "Choose Google to sign in to it on Google's page.".into()),
-            Self::Microsoft => ("This address is at Microsoft".into(), "Choose Outlook to sign in to it on Microsoft's page. Microsoft takes no password from a mail app.".into()),
+            Self::Google => ("This address is at Google".into(), "Choose \u{201c}Continue with Google\u{201d} to sign in to it on Google's page.".into()),
+            Self::Microsoft => ("This address is at Microsoft".into(), "Choose \u{201c}Continue with Microsoft\u{201d} to sign in to it on Microsoft's page. Microsoft takes no password from a mail app.".into()),
             Self::Away => ("No answer".into(), "Look at the internet connection of this Mac, and try again.".into()),
             Self::Unknown => (format!("The servers of {domain} were not found"), "Type them below. The help pages of your mail service name them, often under IMAP.".into()),
             Self::Unproven(host) => ("This connection is not safe".into(), format!("{host} did not prove that it is this server, so Mailwoot did not send your password. Look whether its name is right, or ask your mail service.")),
+            // No password went there. The person was let in on Microsoft's page, and the mail stays shut until IMAP is on.
+            Self::Refused(name, why) if name == MICROSOFT => (
+                "Outlook does not open this mailbox yet".into(),
+                if at_home(&domain).is_some() {
+                    format!("Outlook.com keeps IMAP off until you turn it on. On outlook.com open Settings, Mail, Forwarding and IMAP, and turn on \u{201c}Let devices and apps use IMAP\u{201d}. Then try again.{}", said(why))
+                } else {
+                    format!("The administrator of {domain} can turn on IMAP for your mailbox. Then try again.{}", said(why))
+                },
+            ),
             Self::Refused(name, why) if page(address, name).is_empty() => (format!("{name} did not take this password"), format!("Look at the address and the password. Some services want IMAP switched on in their settings first, or a password made only for mail apps.{}", said(why))),
             Self::Refused(name, why) => (format!("{name} did not take this password"), format!("{name} wants an app password here, and not the one that you use on its website.{}", said(why))),
+            Self::Mute(name, why) if name == MICROSOFT && at_home(&domain).is_none() => (
+                "Outlook does not let you send".into(),
+                format!("Your mail can be read. For sending, the administrator of {domain} has to turn on \u{201c}Authenticated SMTP\u{201d} for your mailbox.{}", said(why)),
+            ),
             Self::Mute(name, why) => (format!("{name} does not let you send"), format!("Your mail can be read, but the server for outgoing mail did not let Mailwoot in.{}", said(why))),
             Self::Here(service) => (format!("{address} is in Mailwoot already"), format!("It is there with {service}. Remove that account in Settings first if you want to add it in another way.")),
         }
@@ -393,6 +406,16 @@ fn name(answer: &[u8], mut at: usize) -> Option<(String, usize)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_microsoft_refuses_is_not_called_a_password() {
+        let refused = Why::Refused(MICROSOFT.into(), "User is authenticated but not connected.".into());
+        let (title, own) = refused.words("me@outlook.com");
+        assert!(title == "Outlook does not open this mailbox yet" && own.contains("Let devices and apps use IMAP") && own.ends_with("not connected."), "{own}");
+        let company = refused.words("me@studio.example").1;
+        assert!(company.contains("administrator of studio.example") && !company.contains("password"), "{company}");
+        assert!(Why::Mute(MICROSOFT.into(), String::new()).words("me@studio.example").1.contains("Authenticated SMTP"));
+    }
 
     #[test]
     fn knows_the_large_services() {

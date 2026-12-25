@@ -4,6 +4,7 @@
 # It publishes nothing. The app is built on the server before this, with tools/mac/build.sh.
 # MAIL_SERVER is the name in ~/.ssh/config of the machine that builds the app. MAC_NOTARY_PROFILE is what `notarytool store-credentials` saved.
 # MAIL_GOOGLE is the file of the Desktop app client from Google's console. It goes into the app and never into the repo.
+# MAIL_MICROSOFT is the Application (client) ID from Microsoft Entra, which is no secret. Without it the app does not offer Microsoft.
 
 # Tries it up to six times in about three minutes. What it said last is in the log.
 again() {
@@ -40,6 +41,7 @@ main() {
   python3 -c 'import json, sys
 own = json.load(open(sys.argv[1]))["installed"]
 json.dump({"installed": {name: own[name] for name in ("client_id", "client_secret", "auth_uri", "token_uri")}}, open(sys.argv[2], "w"))' "$google" "$app/Contents/Resources/google.json" && chmod 644 "$app/Contents/Resources/google.json" && xattr -cr "$app" || return 1
+  [ -z "${MAIL_MICROSOFT:-}" ] || { printf '{"client_id":"%s"}\n' "$MAIL_MICROSOFT" >"$app/Contents/Resources/microsoft.json" && chmod 644 "$app/Contents/Resources/microsoft.json"; } || return 1
 
   echo "2/5 Signing"
   # Without this macOS does not even ask the person whether the photos in Contacts may be used.

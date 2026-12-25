@@ -82,7 +82,7 @@ use objc2::{MainThreadMarker, MainThreadOnly, Message, class, define_class, msg_
 use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSApplicationTerminateReply, NSApplicationDidHideNotification, NSApplicationDidUnhideNotification, NSAutoresizingMaskOptions as Fit, NSBackingStoreType, NSEvent, NSEventModifierFlags as Held, NSLayoutConstraint, NSMenu,
     NSMenuItem, NSModalResponse, NSRunningApplication, NSScreen, NSSystemColorsDidChangeNotification, NSText, NSTextField, NSView, NSViewController, NSWindow, NSWindowDidBecomeKeyNotification, NSWindowDidResignKeyNotification, NSWindowDidChangeOcclusionStateNotification, NSWindowDidDeminiaturizeNotification,
-    NSWindowDidMiniaturizeNotification, NSWindowOcclusionState, NSWindowStyleMask, NSWindowWillCloseNotification,
+    NSWindowDidMiniaturizeNotification, NSWindowOcclusionState, NSWindowStyleMask, NSWindowWillCloseNotification, NSWorkspace, NSWorkspaceDidWakeNotification,
 };
 use objc2_foundation::{NSArray, NSNotification, NSNotificationCenter, NSObject, NSObjectProtocol, NSRunLoop, NSSize, NSString, NSURL, NSUserDefaults, ns_string};
 
@@ -1138,6 +1138,13 @@ define_class!(
             });
         }
 
+        /// The Mac wakes up. What was due while it slept is due now.
+        #[unsafe(method(woke:))]
+        fn woke(&self, _note: &NSNotification) {
+            measure::log("the Mac woke up");
+            with_mails(|mails| mails.tell(Event::Woke));
+        }
+
         /// The person has chosen another accent colour for their Mac.
         #[unsafe(method(recoloured:))]
         fn recoloured(&self, _note: &NSNotification) {
@@ -2086,7 +2093,7 @@ fn main() {
     }
     // Nobody opens a menu before there is a window, so the window comes first, with its first picture on the screen.
     if WINDOW.with(|w| w.get().is_some()) { later(100, menu) } else { menu() }
-    // SAFETY: `covered:`, `keyed:` and `recoloured:` exist above and take a notification. The delegate lives as long as the program.
+    // SAFETY: `covered:`, `keyed:`, `recoloured:` and `woke:` exist above and take a notification. The delegate lives as long as the program.
     unsafe {
         for change in [
             NSWindowDidChangeOcclusionStateNotification, NSWindowWillCloseNotification, NSWindowDidMiniaturizeNotification, NSWindowDidDeminiaturizeNotification,
@@ -2098,6 +2105,7 @@ fn main() {
             NSNotificationCenter::defaultCenter().addObserver_selector_name_object(&delegate, sel!(keyed:), Some(change), None);
         }
         NSNotificationCenter::defaultCenter().addObserver_selector_name_object(&delegate, sel!(recoloured:), Some(NSSystemColorsDidChangeNotification), None);
+        NSWorkspace::sharedWorkspace().notificationCenter().addObserver_selector_name_object(&delegate, sel!(woke:), Some(NSWorkspaceDidWakeNotification), None);
     }
     app.run();
 }
