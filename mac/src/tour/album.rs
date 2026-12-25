@@ -52,6 +52,15 @@ fn style(name: &str) {
     prefs::choose(|settings| settings.look = name.into());
 }
 
+/// One way that the window can be: its style, its colours, where the open mail stands, the size of everything, and whether the window is as small as it gets.
+fn as_one(look: &str, colours: &str, stands: &str, zoom: u8, small: bool) {
+    let (wide, high) = if small { (900.0, 500.0) } else { (1440.0, 860.0) };
+    with_window(|w| w.window.setContentSize(NSSize::new(wide, high)));
+    prefs::choose(|settings| (settings.look, settings.reading_pane, settings.zoom) = (look.into(), stands.into(), zoom));
+    theme(colours);
+    open("winter menu");
+}
+
 /// The settings of somebody who has used Mailwoot for a while.
 fn dress() {
     for (address, ground, skin, hair, shirt, style) in PEOPLE {
@@ -275,6 +284,22 @@ fn all() -> Vec<Step> {
         ("paper dark", || { prefs::choose(|settings| settings.zoom = 100); theme("dark"); open("olive oil"); }, Here(|| crate::draw::themed(|t| t.dark && t.paper) && is_open("olive oil")), Main),
         ("paper dark writing", || { open("Thursday"); answer(NOTES); }, Here(other), Front),
         ("classic again", || { press("Delete"); theme("light"); style("classic"); crate::later(500, || open("olive oil")); }, Here(|| !other() && crate::draw::themed(|t| !t.dark && !t.paper) && is_open("olive oil")), Main),
+
+        ("look classic under the list", || as_one("classic", "light", "bottom", 100, false), Here(|| is_open("winter menu")), Main),
+        ("look classic over the list", || as_one("classic", "light", "off", 100, false), Here(|| is_open("winter menu")), Main),
+        ("look classic dark under the list", || as_one("classic", "dark", "bottom", 100, false), Here(|| is_open("winter menu")), Main),
+        ("look classic dark over the list", || as_one("classic", "dark", "off", 100, false), Here(|| is_open("winter menu")), Main),
+        ("look classic largest", || as_one("classic", "light", "right", 150, false), Here(|| is_open("winter menu")), Main),
+        ("look classic smallest window", || as_one("classic", "light", "right", 100, true), Here(|| is_open("winter menu")), Main),
+        ("look classic smallest under the list", || as_one("classic", "light", "bottom", 100, true), Here(|| is_open("winter menu")), Main),
+        ("look classic smallest and largest", || as_one("classic", "dark", "right", 150, true), Here(|| is_open("winter menu")), Main),
+        ("look paper dark under the list", || as_one("paper", "dark", "bottom", 100, false), Here(|| is_open("winter menu")), Main),
+        ("look paper dark over the list", || as_one("paper", "dark", "off", 100, false), Here(|| is_open("winter menu")), Main),
+        ("look paper largest", || as_one("paper", "light", "right", 150, false), Here(|| is_open("winter menu")), Main),
+        ("look paper smallest window", || as_one("paper", "light", "right", 100, true), Here(|| is_open("winter menu")), Main),
+        ("look paper smallest and largest", || as_one("paper", "dark", "right", 150, true), Here(|| is_open("winter menu")), Main),
+        ("look classic list alone", || { as_one("classic", "light", "off", 100, false); crate::later(300, || with_window(|w| _ = w.back_to_list())); }, Here(|| true), Main),
+        ("look as before", || { as_one("classic", "light", "right", 100, false); open("olive oil"); }, Here(|| is_open("olive oil")), Nothing),
 
         ("not sent", || { open("Notes from Monday"); answer("The last page goes to refused.example on Wednesday."); press("Send"); }, Late(|| sheet().is_some()), Both),
         ("not sent, in the sidebar", || { shut(); crate::later(400, shut); }, Late(|| foot().is_some() && !other()), Main),

@@ -19,7 +19,7 @@ SYMBOLS = {
         _NSApplicationDidUnhideNotification _NSAttachmentAttributeName _NSDocFormatTextDocumentType _NSDocumentTypeDocumentOption _NSFontAttributeName _NSFontDescriptorSystemDesignSerif _NSFontWeightBold _NSFontWeightMedium _NSFontWeightRegular
         _NSFontWeightSemibold _NSForegroundColorAttributeName _NSLinkAttributeName _NSParagraphStyleAttributeName _NSPasteboardTypeFileURL
         _NSPasteboardTypePNG _NSPasteboardTypeString _NSPasteboardTypeTIFF _NSPrintJobSavingURL _NSPrintSaveJob
-        _NSSplitViewDidResizeSubviewsNotification _NSStrikethroughStyleAttributeName _NSSystemColorsDidChangeNotification
+        _NSSplitViewDidResizeSubviewsNotification _NSStrikethroughStyleAttributeName _NSSystemColorsDidChangeNotification _NSWorkspaceDidWakeNotification
         _NSTextContentTypePassword _NSTextContentTypeUsername _NSToolbarFlexibleSpaceItemIdentifier _NSToolbarSidebarTrackingSeparatorItemIdentifier _NSToolbarSpaceItemIdentifier
         _NSToolbarToggleSidebarItemIdentifier _NSUnderlineStyleAttributeName _NSViewBoundsDidChangeNotification
         _NSViewFrameDidChangeNotification _NSWindowDidBecomeKeyNotification _NSWindowDidBecomeMainNotification
