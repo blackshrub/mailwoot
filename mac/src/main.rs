@@ -1474,7 +1474,7 @@ pub fn dress() {
         app.setAppearance(wanted.and_then(NSAppearance::appearanceNamed).as_deref());
     }
     let best = app.effectiveAppearance().bestMatchFromAppearancesWithNames(&NSArray::from_slice(&[light, dark]));
-    if draw::dress(best.as_deref() == Some(dark), adapts) {
+    if draw::dress(best.as_deref() == Some(dark), adapts, settings::is_paper()) {
         redraw();
     }
 }
@@ -1524,13 +1524,15 @@ pub fn settle_soon() {
 /// Draws everything again, because the look or a setting changed.
 pub fn redraw() {
     let Some(mtm) = MainThreadMarker::new() else { return };
-    let ground = draw::themed(|t| t.ground());
+    let (ground, table) = draw::themed(|t| (t.ground(), t.table()));
     for window in NSApplication::sharedApplication(mtm).windows().to_vec() {
         let Some(root) = window.contentView() else { continue };
         let mut mail = root.downcast_ref::<Root>().is_some();
-        with_window(|w| mail |= w.window == window);
+        let mut main = false;
+        with_window(|w| main = w.window == window);
+        mail |= main;
         if mail || composer::is_ground(&root) || prefs::is_it(&window) {
-            window.setBackgroundColor(Some(&ground));
+            window.setBackgroundColor(Some(if main { &table } else { &ground }));
         }
         each(&root, &|view| {
             tiles::drop_all(view);
@@ -1541,7 +1543,11 @@ pub fn redraw() {
         w.list.redraw();
         w.places.fit();
     });
-    with_window(|w| w.header.redress());
+    with_window(|w| {
+        w.header.redress();
+        w.panes.dress();
+    });
+    composer::arrange();
     reader::all().iter().for_each(|reader| reader.redress());
 }
 
@@ -1705,7 +1711,7 @@ fn build(mtm: MainThreadMarker) -> Window {
         window
     };
     measure::mark("empty window");
-    window.setBackgroundColor(Some(&draw::themed(|t| t.ground())));
+    window.setBackgroundColor(Some(&draw::themed(|t| t.table())));
     window.setMinSize(NSSize::new(900.0, 500.0));
 
     let (high, rest) = (area.size.height, (area.size.width - sidebar::WIDTH - list::WIDTH).max(300.0));
@@ -1743,6 +1749,7 @@ fn build(mtm: MainThreadMarker) -> Window {
         reader.scroll.setHidden(true);
     }
     panes.measure();
+    panes.dress();
     [places.enclosingScrollView(), list.enclosingScrollView()].into_iter().flatten().for_each(|scroll| panes::enlarge(&scroll));
     if !trial {
         window.setFrameAutosaveName(ns_string!("mail"));

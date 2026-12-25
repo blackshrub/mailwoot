@@ -17,6 +17,7 @@ use crate::draw::{Pen, rect, themed};
 use crate::glass;
 use crate::header::{Do, Header};
 use crate::panes;
+use crate::settings;
 use crate::touch::fade;
 
 /// A button and the capsule that it shares with its neighbours are so high, and a button is so wide.
@@ -61,7 +62,11 @@ define_class!(
             let (title, under) = &*self.ivars().0.borrow();
             let NSSize { width, height } = self.bounds().size;
             themed(|t| {
-                if under.is_empty() {
+                if t.paper {
+                    let (top, high) = if under.is_empty() { (0.0, height) } else { (-2.0, 23.0) };
+                    pen.text(&t.title, &t.text, title, 0.0, top, high, width);
+                    pen.text(&t.time, &t.grey, under, 0.0, 20.0, 16.0, width);
+                } else if under.is_empty() {
                     pen.text(&t.heading, &t.text, title, 0.0, 0.0, height, width);
                 } else {
                     pen.text(&t.heading, &t.text, title, 0.0, 1.0, 18.0, width);
@@ -437,7 +442,7 @@ impl Strip {
         CATransaction::begin();
         CATransaction::setDisableActions(true);
         state.line.setFrame(rect(mail - 1.0, 0.0, 1.0, size.height));
-        state.line.setHidden(there.len() < 3);
+        state.line.setHidden(there.len() < 3 || settings::is_paper());
         CATransaction::commit();
     }
 

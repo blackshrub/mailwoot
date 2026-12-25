@@ -75,9 +75,18 @@ impl Blank {
     fn draw(&self, pen: &Pen, what: &What) {
         let (wide, high) = (self.bounds().size.width, self.bounds().size.height);
         themed(|t| {
-            pen.fill(self.bounds(), &t.white);
+            pen.fill(self.bounds(), &t.canvas);
             match what {
                 // As the rows will be: the disc of the sender, their name with the time, the subject and a line of the mail.
+                What::Coming if t.paper => for n in 0..(high / 78.0).ceil() as usize {
+                    let (y, room) = (n as f64 * 78.0, wide - 88.0);
+                    let bar = |x: f64, y: f64, wide: f64| pen.round(rect(x, y, wide, 9.0), 4.5, &t.pill);
+                    pen.disc(rect(22.0, y + 12.0, 36.0, 36.0), &t.pill);
+                    bar(70.0, y + 14.0, room * [0.38, 0.3, 0.45][n % 3]);
+                    bar(wide - 18.0 - 34.0, y + 14.0, 34.0);
+                    bar(70.0, y + 33.0, room * [0.72, 0.85, 0.6][n % 3]);
+                    bar(70.0, y + 52.0, room * [0.95, 0.7, 0.88][n % 3]);
+                },
                 What::Coming => for n in 0..(high / 96.0).ceil() as usize {
                     let y = n as f64 * 96.0;
                     let room = wide - 86.0;
@@ -90,11 +99,12 @@ impl Blank {
                 },
                 What::Nothing(icon, title, text) => {
                     let inner = (wide - 56.0).clamp(120.0, 300.0);
-                    let (title, text) = (wrap(&t.subject, title, inner), wrap(&t.note, text, inner));
+                    let head = if t.paper { &t.title } else { &t.subject };
+                    let (title, text) = (wrap(head, title, inner), wrap(&t.note, text, inner));
                     let mut y = ((high - 62.0 - 24.0 * title.len() as f64 - 8.0 - 18.0 * text.len() as f64) / 2.0 - 24.0).max(16.0);
                     pen.icon(icon(&t.icons), wide / 2.0 - 22.0, y, 44.0, &t.faint);
                     y += 62.0;
-                    for (font, color, lines, step) in [(&t.subject, &t.text, title, 24.0), (&t.note, &t.grey, text, 18.0)] {
+                    for (font, color, lines, step) in [(head, &t.text, title, 24.0), (&t.note, &t.grey, text, 18.0)] {
                         for line in lines {
                             pen.text(font, color, &line, (wide - font.width(&line)) / 2.0, y, step, inner + 20.0);
                             y += step;

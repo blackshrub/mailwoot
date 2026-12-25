@@ -26,6 +26,8 @@ pub enum Style {
     Alarm,
     /// In the toolbar.
     Bar,
+    /// Opens and closes what stands under it. Its words begin with what a press does, for whoever listens. The eye gets the rest of them, and an arrow says that.
+    Fold,
     /// A file: its picture, its name, and in a second line how large it is.
     Card,
     /// One of the person's own accounts: its picture, the name and the address. Where it opens a menu, it is a capsule with a small arrow right behind the words.
@@ -33,6 +35,15 @@ pub enum Style {
 }
 
 pub type Pick = fn(&Icons) -> &Icon;
+
+/// The words of what opens and closes something start so far from its ends, and its arrow takes so much behind them.
+pub const BESIDE: f64 = 10.0;
+pub const ARROW: f64 = 17.0;
+
+/// The part of "Show Original Message" that is the same when it is open.
+pub fn shown(words: &str) -> &str {
+    words.split_once(' ').map_or(words, |(_, rest)| rest)
+}
 
 pub struct State {
     icon: Cell<Option<(Pick, f64)>>,
@@ -282,6 +293,9 @@ impl Button {
             let words = themed(|t| t.side.width(name) + if address.is_empty() { 0.0 } else { t.side.width(address) + 6.0 });
             return (30.0 + words + if self.ivars().menu { 26.0 } else { 0.0 }).ceil();
         }
+        if self.ivars().style == Style::Fold {
+            return (themed(|t| t.side.width(shown(&self.words()))) + 2.0 * BESIDE + ARROW).ceil();
+        }
         let words = themed(|t| self.font(t).width(&self.words()));
         (words + 28.0 + self.ivars().icon.get().map_or(0.0, |(_, size)| size + 8.0)).ceil()
     }
@@ -308,6 +322,12 @@ impl Button {
             if state.style == Style::Person {
                 return self.person(pen, t, area);
             }
+            if state.style == Style::Fold {
+                state.touch.draw(pen, t, 0, area, high / 2.0);
+                let text = state.text.borrow();
+                let long = pen.text(&t.side, &t.grey, shown(&text), BESIDE, 0.0, high, wide - 2.0 * BESIDE - ARROW);
+                return pen.icon(if text.starts_with("Hide") { &t.icons.up } else { &t.icons.below }, BESIDE + long + 5.0, (high - 12.0) / 2.0, 12.0, &t.grey);
+            }
             let full = state.style == Style::Full;
             if full {
                 pen.round(area, high / 2.0, if state.off.get() { &t.pill } else { &t.accent });
@@ -329,7 +349,7 @@ impl Button {
                 Style::Alarm => &t.draft,
                 _ if state.on.get() => &t.accent,
                 Style::Framed | Style::Bar => &t.text,
-                Style::Quiet | Style::Card | Style::Person => &t.grey,
+                Style::Quiet | Style::Card | Style::Person | Style::Fold => &t.grey,
             };
             let text = state.text.borrow();
             let font = self.font(t);

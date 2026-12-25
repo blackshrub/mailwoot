@@ -699,8 +699,10 @@ impl Look {
             let mine = line.behind == Behind::Chosen;
             line.behind.draw(pen, t, rect(10.0, y, wide - 20.0, ROW), 9.0);
             let mut left = 46.0;
+            // On paper only the place that is open has a colour.
+            let tint = if t.paper && !mine { &t.grey } else { &t.accent };
             match line.item {
-                Item::All => pen.icon(&t.icons.inboxes, 20.0, y + 7.0, 18.0, &t.accent),
+                Item::All => pen.icon(&t.icons.inboxes, 20.0, y + 7.0, 18.0, tint),
                 Item::Account(_) => {
                     let own = line.color.map_or_else(|| t.accent.clone(), |color| crate::draw::account(color, t.dark));
                     // The ring keeps the colour that tells the accounts apart.
@@ -728,7 +730,7 @@ impl Look {
                     // The folders of an account are set in under its name.
                     left = if account.is_some() { 38.0 } else { 20.0 };
                     if self.icons {
-                        pen.icon(icon, left, y + 7.0, 18.0, &t.accent);
+                        pen.icon(icon, left, y + 7.0, 18.0, tint);
                         left += 26.0;
                     }
                 }

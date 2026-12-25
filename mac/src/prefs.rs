@@ -1569,6 +1569,37 @@ fn cards(form: &mut Form, wide: f64, high: f64, all: &[(&'static str, &'static s
 }
 
 fn appearance(form: &mut Form, now: &Settings) {
+    form.head("Style");
+    cards(form, 176.0, 146.0, &[("classic", "Classic"), ("paper", "Paper")], if settings::is_paper() { "paper" } else { "classic" }, |pen, t, x, y, value, mine| {
+        // The same window twice: rows with lines and one in colour, or a card in the list beside a sheet.
+        let (color, window) = (if mine { &t.accent } else { &t.grey }, rect(x + 28.0, y + 20.0, 120.0, 78.0));
+        let paper = value == "paper";
+        if paper {
+            pen.round(window, 8.0, &t.field);
+            pen.round(rect(x + 82.0, y + 26.0, 60.0, 66.0), 5.0, &t.white);
+            pen.border(rect(x + 82.0, y + 26.0, 60.0, 66.0), 5.0, color);
+        }
+        for n in 0..4 {
+            let row = rect(x + 34.0, y + 26.0 + 17.0 * f64::from(n), 42.0, 14.0);
+            if n == 1 {
+                pen.round(row, 4.0, if paper { &t.white } else { color });
+                if paper {
+                    pen.border(row, 4.0, color);
+                }
+            } else if !paper && n == 2 {
+                pen.fill(rect(row.origin.x, row.origin.y + 15.0, 42.0, 1.0), &t.line);
+            }
+            pen.round(rect(row.origin.x + 5.0, row.origin.y + 5.0, 26.0, 4.0), 2.0, if n == 1 && !paper { &t.white } else { &t.pill });
+        }
+        if !paper {
+            pen.fill(rect(x + 80.0, window.origin.y, 1.0, 78.0), &t.line);
+        }
+        for (n, (wide, high)) in [(34.0, 7.0), (44.0, 4.0), (40.0, 4.0), (44.0, 4.0), (24.0, 4.0)].into_iter().enumerate() {
+            pen.round(rect(x + 90.0, y + 34.0 + 10.0 * n as f64, wide, high), high / 2.0, if n == 0 { color } else { &t.pill });
+        }
+        pen.border(window, 8.0, color);
+    }, |settings, value| settings.look = value.into());
+    form.say("Classic has lines between messages and the open one in color. Paper lays the open message on a sheet of its own, beside a quieter list.", form.wide());
     form.head("Reading Pane");
     cards(form, 176.0, 146.0, &panes::ALL.map(|one| (one.1, one.2)), panes::ALL.iter().find(|one| one.0 == panes::kind()).map_or("", |one| one.1), |pen, t, x, y, value, mine| {
         // A small window: the sidebar, rows of the list, and the mail as a darker sheet.
@@ -1593,7 +1624,7 @@ fn appearance(form: &mut Form, now: &Settings) {
     form.check("Show icons in the sidebar", now.sidebar_icons, |on| set(|settings| settings.sidebar_icons = on));
     form.check("Show attachments in the message list", now.attachment_cards, |on| set(|settings| settings.attachment_cards = on));
     if !panes::is_wide() {
-        form.choice("Preview lines:", &names(&["None", "1 line", "2 lines", "3 lines", "4 lines"]), usize::from(now.preview_lines.min(4)), |n| set(|settings| settings.preview_lines = n as u8));
+        form.choice("Preview lines:", &names(&["None", "1 line", "2 lines", "3 lines", "4 lines"]), usize::from(now.lines()), |n| set(|settings| *(if settings.look == "paper" { &mut settings.paper_lines } else { &mut settings.preview_lines }) = n as u8));
     }
     form.head("Date and Time");
     const ORDER: [&str; 3] = ["dmy", "mdy", "ymd"];

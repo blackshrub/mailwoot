@@ -10,9 +10,10 @@ use objc2::{msg_send, sel};
 use objc2_app_kit::{NSBezierPath, NSColor, NSView};
 use objc2_foundation::{NSPoint, NSRect, NSSize};
 
-/// The line of a capsule is this much higher than its words, above and below, and the capsule fills all of it but half a point.
-const MORE: f64 = 3.0;
-const FILL: f64 = MORE - 0.5;
+/// The line of a capsule is this much higher than its words, above and below. While somebody writes in the field, macOS draws each line into a picture that ends
+/// with the words, so a capsule ends there too and has its air above them, where the capital letters leave less of it.
+const MORE: f64 = 2.0;
+const ABOVE: f64 = MORE - 1.0;
 
 thread_local! {
     /// For the album: how AppKit asked, once for each way.
@@ -23,16 +24,18 @@ thread_local! {
 extern "C-unwind" fn draw(this: &AnyObject, _: Sel, area: NSRect, _over: *mut NSView) {
     // SAFETY: both methods were asked for before this one took the place of another, and both give a colour.
     let (ground, words): (Option<Retained<NSColor>>, Option<Retained<NSColor>>) = unsafe { (msg_send![this, tokenBackgroundColor], msg_send![this, tokenForegroundColor]) };
-    let area = NSRect::new(NSPoint::new(area.origin.x, area.origin.y - FILL), NSSize::new(area.size.width, area.size.height + 2.0 * FILL));
+    let area = NSRect::new(NSPoint::new(area.origin.x, area.origin.y - ABOVE), NSSize::new(area.size.width, area.size.height + ABOVE));
     let round = area.size.height / 2.0;
     // SAFETY: both methods were asked for as well, take nothing and give a yes or a no.
     let (lit, picked): (bool, bool) = unsafe { (msg_send![this, isHighlighted], msg_send![this, isSelected]) };
-    SEEN.with_borrow_mut(|seen| {
-        let now = format!("{} {area:?} ground {ground:?} words {words:?} lit {lit} picked {picked}", this.class().name().to_string_lossy());
-        if !seen.contains(&now) {
-            seen.push(now);
-        }
-    });
+    if crate::option("--album").is_some() {
+        SEEN.with_borrow_mut(|seen| {
+            let now = format!("{} {area:?} ground {ground:?} words {words:?} lit {lit} picked {picked}", this.class().name().to_string_lossy());
+            if !seen.contains(&now) {
+                seen.push(now);
+            }
+        });
+    }
     let dark = crate::draw::themed(|t| t.dark);
     NSColor::controlAccentColor().colorWithAlphaComponent(if lit || picked { 1.0 } else if dark { 0.3 } else { 0.15 }).setFill();
     NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(area, round, round).fill();

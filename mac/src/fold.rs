@@ -351,6 +351,68 @@ fn end(view: &NSView, all: &CALayer) {
     hold_blends(-1);
 }
 
+const COVER: &str = "cover";
+
+/// What lies over the end of a view while something comes out there.
+fn cover(layer: &CALayer) -> Option<Retained<CALayer>> {
+    // SAFETY: nobody changes the layers while one of them is looked for.
+    unsafe { layer.sublayers() }?.to_vec().into_iter().find(|one| one.name().is_some_and(|name| name.to_string() == COVER))
+}
+
+/// Lets the end of a view, `high` points from the line `top` on, come out from under that line, or go back there: a cover in the colour of the ground goes down over it, or
+/// comes up. `end` is for what can be let go of then. Pressed again on the way, it goes on from where the eye sees it.
+pub fn unroll(view: &NSView, (top, high): (f64, f64), opens: bool, end: impl Fn() + 'static) {
+    let Some(layer) = view.layer() else { return end() };
+    let seen = view.visibleRect();
+    // A way beyond what is there, or beyond the window, would only make the part in sight faster.
+    let far = (seen.origin.y + seen.size.height).min(top + high).max(top);
+    let to = if opens { far } else { top };
+    let old = cover(&layer);
+    let from = old.as_ref().and_then(|old| ahead(old, "position")).unwrap_or(if opens { top } else { far });
+    let cover = silently(|| {
+        old.inspect(|old| old.removeFromSuperlayer());
+        let cover = tiles::plain();
+        cover.setName(Some(&NSString::from_str(COVER)));
+        cover.setAnchorPoint(CGPoint::new(0.0, 0.0));
+        cover.setFrame(rect(0.0, to, view.bounds().size.width, far - top));
+        cover.setZPosition(1.0);
+        crate::draw::themed(|t| cover.setBackgroundColor(Some(&t.white)));
+        cover
+    });
+    let mine = cover.clone();
+    moving(
+        || {
+            layer.addSublayer(&cover);
+            if HOLD.get().is_some() {
+                // SAFETY: the type is the one in Apple's documentation of the time of a layer.
+                let () = unsafe { msg_send![&cover, setSpeed: 0.0_f32] };
+                crate::later(50, crate::composer::halt);
+            }
+            drift(&cover, "position.y", from - to, if opens { OPEN } else { CLOSE });
+        },
+        move || {
+            // Another one may have taken its place.
+            if mine.superlayer().is_some() {
+                end();
+                silently(|| mine.removeFromSuperlayer());
+            }
+        },
+    );
+}
+
+/// For trials: a cover without time of its own goes to the moment that was asked for.
+pub fn halt(layer: &CALayer) {
+    if let Some((after, cover)) = HOLD.get().zip(cover(layer)) {
+        // SAFETY: the type is the one in Apple's documentation of the time of a layer.
+        let () = unsafe { msg_send![&cover, setTimeOffset: after] };
+    }
+}
+
+/// Everything that the layer has is in sight.
+pub fn uncover(layer: &CALayer) {
+    cover(layer).inspect(|cover| silently(|| cover.removeFromSuperlayer()));
+}
+
 /// Layers that are made in here have their colour and their picture at once. Otherwise macOS lets them fade in for a quarter of a second, and what lies
 /// behind the drawer shines through.
 fn silently<T>(make: impl FnOnce() -> T) -> T {

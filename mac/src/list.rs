@@ -35,6 +35,8 @@ use crate::settings;
 use crate::tiles::{self, Ahead, Band, Painter};
 use crate::touch::{Touch, fade, glide, slide, spring, stop};
 
+mod card;
+
 /// So wide the list is until the person moves its edge.
 pub const WIDTH: f64 = 420.0;
 /// Where everything stands side by side: the first line of a row is so much lower, the names have so much room, and the subject comes after them.
@@ -254,7 +256,7 @@ impl Row {
         let (state, size) = (self.ivars(), self.frame().size);
         let line = state.line.borrow().clone();
         let quick = if state.over.get().is_some() { quick(line.flags, size.width) } else { vec![] };
-        let (lines, bars, cards, pictures) = settings::with(|settings| (settings.preview_lines, settings.account_colors, settings.attachment_cards, settings.profile_pictures));
+        let (lines, bars, cards, pictures) = settings::with(|settings| (settings.lines(), settings.account_colors, settings.attachment_cards, settings.profile_pictures));
         let stages = if cards { line.files.iter().map(|card| files::stage(card.mail, card.n).0).collect() } else { vec![] };
         let face = faces::face(&line.who.1, line.trusted);
         Look {
@@ -313,7 +315,9 @@ impl Look {
         // Measured only where a line can be left over.
         let short = most > 1 && words.len() < 400 && t.preview.width(words) <= room * (most - 1) as f64;
         let used = if words.is_empty() { 0 } else if short { Pen::lines(&t.preview, words, room).min(most) } else { most };
-        let top = if self.wide { 50.0 } else { 65.0 + LINE * used as f64 };
+        let top = if self.wide { 50.0 } else { 65.0 + LINE * used as f64 } - if t.paper { if self.wide { 8.0 } else { 12.0 } } else { 0.0 };
+        // How high a card is, the letters on it, what it needs beside its name, and the room between two.
+        let (high, font, beside, gap) = if t.paper { (24.0, &t.time, 36.0, 6.0) } else { (28.0, &t.preview, 42.0, 8.0) };
         if self.wide {
             x += NAMES + GAP;
         }
@@ -321,41 +325,44 @@ impl Look {
         let mut all: Vec<(NSRect, String)> = vec![];
         for (n, card) in self.line.files.iter().enumerate() {
             let name = line::cut(&card.name, 13);
-            let wide = t.preview.width(&name) + 42.0;
+            let wide = font.width(&name) + beside;
             // The number of the others needs its place too.
             let rest = if self.line.filed > n + 1 { MORE } else { 0.0 };
             if n > 0 && wide + rest > room {
                 break;
             }
-            all.push((rect(0.0, top, wide.min(room), 28.0), name));
-            room -= wide + 8.0;
+            all.push((rect(0.0, top, wide.min(room), high), name));
+            room -= wide + gap;
         }
-        let mut spare = room + 8.0 - if self.line.filed > all.len() { MORE } else { 0.0 };
+        let mut spare = room + gap - if self.line.filed > all.len() { MORE } else { 0.0 };
         for ((area, name), card) in all.iter_mut().zip(&self.line.files) {
             if *name != card.name && spare > 6.0 {
-                let most = area.size.width - 42.0 + spare;
+                let most = area.size.width - beside + spare;
                 // The longest name that fits, found by halves.
                 let (mut fits, mut over) = (13, card.name.chars().count() + 1);
                 while over - fits > 1 {
                     let half = usize::midpoint(fits, over);
-                    if t.preview.width(&line::cut(&card.name, half)) <= most { fits = half } else { over = half }
+                    if font.width(&line::cut(&card.name, half)) <= most { fits = half } else { over = half }
                 }
                 *name = line::cut(&card.name, fits);
-                let wide = t.preview.width(name) + 42.0;
+                let wide = font.width(name) + beside;
                 spare -= wide - area.size.width;
                 area.size.width = wide;
             }
             area.origin.x = x;
-            x += area.size.width + 8.0;
+            x += area.size.width + gap;
         }
         all
     }
 
     fn draw(&self, pen: &mut Pen) {
+        if self.theme.wear().paper {
+            return self.draw_card(pen);
+        }
         let (mail, selected, over, t) = (&*self.line, self.selected || self.picked, self.over, self.theme.wear());
         let (wide, height) = (self.size.width, self.size.height);
         let (text, down) = (self.start(), if self.wide { LOWER } else { 0.0 });
-        pen.fill(rect(0.0, 0.0, wide, height), &t.white);
+        pen.fill(rect(0.0, 0.0, wide, height), &t.canvas);
         let ground = rect(EDGE, 1.0, wide - 2.0 * EDGE, height - 3.0);
         // On the accent colour everything is white, and a little less so what matters less.
         let bright = selected && self.keys;
@@ -824,12 +831,14 @@ impl List {
         if !(0.0..self.wide()).contains(&at.x) || y < 0.0 || y >= found.heights.end(n) - found.heights.top(n) {
             return None;
         }
-        let (wide, pictures) = (panes::is_wide(), settings::with(|settings| settings.profile_pictures));
-        let down = if wide { LOWER } else { 0.0 };
+        let (wide, pictures, paper) = (panes::is_wide(), settings::with(|settings| settings.profile_pictures), settings::is_paper());
+        let down = if wide { if paper { card::LOWER } else { LOWER } } else { 0.0 };
         let part = if (4.0 + down..36.0 + down).contains(&y) { quick(meant_by(row), self.wide()).iter().position(|(_, x)| (at.x - x).abs() <= 17.0) } else { None };
-        let ring = if wide { (if pictures { 22.0..60.0 } else { 4.0..26.0 }).contains(&at.x) && (8.0..46.0).contains(&y) } else if pictures { (22.0..60.0).contains(&at.x) && (50.0..80.0).contains(&y) } else { (4.0..26.0).contains(&at.x) && (30.0..60.0).contains(&y) };
+        let ring = if paper {
+            crate::paper::crosses(card::ring(wide, pictures, found.heights.end(n) - found.heights.top(n)), rect(at.x, y, 0.1, 0.1))
+        } else if wide { (if pictures { 22.0..60.0 } else { 4.0..26.0 }).contains(&at.x) && (8.0..46.0).contains(&y) } else if pictures { (22.0..60.0).contains(&at.x) && (50.0..80.0).contains(&y) } else { (4.0..26.0).contains(&at.x) && (30.0..60.0).contains(&y) };
         let part = part.or(ring.then_some(RING)).or_else(|| {
-            let look = self.row(n).filter(|_| y >= if wide { 50.0 } else { 57.0 })?.look();
+            let look = self.row(n).filter(|_| y >= if wide { 50.0 } else { 57.0 } - if paper { 8.0 } else { 0.0 })?.look();
             themed(|t| look.files(t)).iter().position(|(area, _)| (area.origin.x..area.origin.x + area.size.width).contains(&at.x) && (area.origin.y..area.origin.y + area.size.height).contains(&y)).map(|n| FILE + n)
         });
         Some((n, part.unwrap_or(REST)))
@@ -1103,7 +1112,7 @@ impl List {
         {
             let mut found = self.ivars().found.borrow_mut();
             let (lines, cards) = settings::looks();
-            found.heights = Heights::new(&found.rows, lines, cards).parted(found.alike.as_ref().map(|(from, _)| *from));
+            found.heights = Heights::new(&found.rows, lines, cards, crate::mails::sizes()).parted(found.alike.as_ref().map(|(from, _)| *from));
         }
         let end = self.ivars().found.borrow().heights.top(self.len()).max(1.0);
         self.setFrameSize(NSSize::new(self.wide(), end));

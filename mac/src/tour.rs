@@ -408,7 +408,7 @@ fn logos() {
     crate::faced(&|_| true);
 }
 
-const STEPS: [Step; 180] = [
+const STEPS: [Step; 183] = [
     ("start", || (), Here(|| { let mut any = false; with_window(|w| any = w.list.len() > 10); any }), Main),
     ("logos beside those who have one", logos, Here(|| crate::faces::face("harbor.goods@post.example", true).is_some() && crate::faces::face("harbor.goods@post.example", false).is_none()), Main),
     ("each row says how its mail begins", || (), Here(|| { let mut all = false; with_window(|w| { let rows = w.list.beginnings(); all = rows.len() > 3 && rows.iter().all(|row| !row.is_empty()); }); all }), Main),
@@ -494,12 +494,13 @@ const STEPS: [Step; 180] = [
     ("an answer to everybody", || press("Reply All"), Here(other), Front),
     // SAFETY: `goToBcc:` takes any sender or none.
     ("a line for Bcc", || _ = unsafe { app().sendAction_to_from(sel!(goToBcc:), None, None) }, Here(|| composer::heads()[2]), Front),
-    ("the original message", || older("Show Original Message"), Here(|| older_says("Hide Original Message") && older_says("Edit Original Message")), Front),
-    ("the original message hidden", || older("Hide Original Message"), Here(|| older_says("Show Original Message") && !older_says("Edit Original Message")), Front),
-    ("the original message again", || older("Show Original Message"), Here(|| older_says("Edit Original Message")), Front),
-    ("it becomes text", || older("Edit Original Message"), Here(|| composer::in_front().0.contains("wrote:") && !older_says("Hide Original Message") && (100.0..300.0).contains(&composer::text_height())), Front),
+    ("the original message comes out", || { crate::fold::hold(Some(0.06)); older("Show Original Message"); }, Here(|| older_says("Hide Original Message")), Front),
+    ("the original message", || { crate::fold::hold(None); composer::arrive(); }, Here(|| older_says("Hide Original Message") && older_says("Edit")), Front),
+    ("the original message hidden", || older("Hide Original Message"), Here(|| older_says("Show Original Message") && !older_says("Edit")), Front),
+    ("the original message again", || older("Show Original Message"), Here(|| older_says("Edit")), Front),
+    ("it becomes text", || older("Edit"), Here(|| composer::in_front().0.contains("wrote:") && !older_says("Hide Original Message") && (100.0..300.0).contains(&composer::text_height())), Front),
     // SAFETY: `undo:` takes any sender or none.
-    ("it is as before", || _ = unsafe { app().sendAction_to_from(sel!(undo:), None, None) }, Here(|| !composer::in_front().0.contains("wrote:") && older_says("Edit Original Message")), Front),
+    ("it is as before", || _ = unsafe { app().sendAction_to_from(sel!(undo:), None, None) }, Here(|| !composer::in_front().0.contains("wrote:") && older_says("Edit")), Front),
     ("the answer closed", shut, Here(|| !other()), Nothing),
     ("an answer that is not finished", || { press("Reply All"); typed("I would take numbers four to seven."); }, Here(|| composer::in_front().0.contains("four to seven")), Nothing),
     ("the draft is in the list at once", shut, Here(|| { let mut row = false; with_window(|w| row = w.list.has_draft()); row && spot(|press| matches!(press, Press::Discard(_))).is_some() }), Main),
@@ -588,6 +589,8 @@ const STEPS: [Step; 180] = [
     ("no servers are found", || crate::welcome::refused("ana@studionorte.example", &Why::Unknown), Here(crate::welcome::is_open), Front),
     ("an address at Google", || crate::welcome::refused("ana@gmail.com", &Why::Google), Here(crate::welcome::is_open), Front),
     ("another address at Microsoft", || crate::welcome::refused("ana@outlook.com", &Why::Microsoft), Here(crate::welcome::is_open), Front),
+    ("the look of paper", || { crate::welcome::done(); prefs::choose(|settings| settings.look = "paper".into()); click(2, Held::empty()); }, Here(|| is_open(2) && crate::draw::themed(|t| t.paper) && laid()), Main),
+    ("the look from before", || prefs::choose(|settings| settings.look = "classic".into()), Here(|| is_open(2) && crate::draw::themed(|t| !t.paper) && !laid()), Main),
     ("the mail under the list", || { crate::welcome::done(); pane("bottom"); click(2, Held::empty()); }, Here(|| is_open(2) && stand(|list, mail, away| !away && list.size.width > 700.0 && mail.origin.y + mail.size.height <= list.origin.y + 2.0)), Main),
     ("a larger interface", || prefs::choose(|settings| settings.zoom = 130), Here(|| is_open(2) && fills(1.3) && sidebar() > 290.0), Main),
     ("a smaller interface", || { prefs::choose(|settings| (settings.zoom, settings.reading_pane) = (80, "right".into())); click(3, Held::empty()); }, Here(|| is_open(3) && fills(0.8) && stand(|list, mail, away| !away && mail.origin.x >= list.origin.x + list.size.width - 2.0)), Main),
@@ -714,6 +717,18 @@ fn veiled() -> bool {
 fn is_open(row: usize) -> bool {
     let mut is = false;
     with_window(|w| is = w.list.chosen() == Some(row) && w.reader.opened().is_some());
+    is
+}
+
+/// The mail is a sheet of its own, with the ground of the window beside it and under it.
+fn laid() -> bool {
+    let mut is = false;
+    with_window(|w| {
+        let free = |view: &NSView, whole: &NSView| (whole.bounds().size.width - view.frame().size.width, view.frame().origin.y);
+        let Some(ground) = crate::ground(&w.reader.scroll) else { return };
+        // SAFETY: the pane stays for as long as the window.
+        is = unsafe { ground.superview() }.is_some_and(|whole| { let (beside, under) = free(&ground, &whole); beside > 5.0 && under > 5.0 });
+    });
     is
 }
 
@@ -877,6 +892,7 @@ pub fn start(folder: String) {
                 picture(of, format!("{folder}/{n:02}-{}.png", name.replace(' ', "-")));
             }
         }
+        save(&out);
         if album {
             std::process::exit(0);
         }

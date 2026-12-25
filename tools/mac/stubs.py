@@ -16,7 +16,7 @@ libs = {'usr/lib/libSystem.tbd': '/usr/lib/libSystem.B.dylib', 'usr/lib/libobjc.
 SYMBOLS = {
     'AppKit': '''
         _NSAccessibilityPostNotificationWithUserInfo _NSAppearanceNameAqua _NSAppearanceNameDarkAqua _NSApplicationDidHideNotification
-        _NSApplicationDidUnhideNotification _NSAttachmentAttributeName _NSDocFormatTextDocumentType _NSDocumentTypeDocumentOption _NSFontAttributeName _NSFontWeightBold _NSFontWeightRegular
+        _NSApplicationDidUnhideNotification _NSAttachmentAttributeName _NSDocFormatTextDocumentType _NSDocumentTypeDocumentOption _NSFontAttributeName _NSFontDescriptorSystemDesignSerif _NSFontWeightBold _NSFontWeightMedium _NSFontWeightRegular
         _NSFontWeightSemibold _NSForegroundColorAttributeName _NSLinkAttributeName _NSParagraphStyleAttributeName _NSPasteboardTypeFileURL
         _NSPasteboardTypePNG _NSPasteboardTypeString _NSPasteboardTypeTIFF _NSPrintJobSavingURL _NSPrintSaveJob
         _NSSplitViewDidResizeSubviewsNotification _NSStrikethroughStyleAttributeName _NSSystemColorsDidChangeNotification

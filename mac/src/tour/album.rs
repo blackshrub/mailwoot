@@ -48,6 +48,10 @@ fn face(ground: &str, skin: &str, hair: &str, shirt: &str, style: u8) -> String 
         <ellipse cx="32" cy="30" rx="12" ry="14.500" fill="{skin}"/>{before}<circle cx="27.500" cy="31" r="1.500" fill="#2b2220"/><circle cx="36.500" cy="31" r="1.500" fill="#2b2220"/><path d="M28 37.500c2 2.500 6 2.500 8 0" fill="none" stroke="#2b2220" stroke-width="1.600" stroke-linecap="round"/></svg>"##)
 }
 
+fn style(name: &str) {
+    prefs::choose(|settings| settings.look = name.into());
+}
+
 /// The settings of somebody who has used Mailwoot for a while.
 fn dress() {
     for (address, ground, skin, hair, shirt, style) in PEOPLE {
@@ -233,6 +237,31 @@ fn all() -> Vec<Step> {
         ("larger", || { prefs::choose(|settings| (settings.reading_pane, settings.zoom) = ("right".into(), 130)); open("olive oil"); }, Here(|| is_open("olive oil")), Main),
         ("each mail for itself", || { prefs::choose(|settings| (settings.zoom, settings.conversations) = (100, false)); open("olive oil"); }, Here(|| is_open("olive oil")), Main),
         ("conversations again", || prefs::choose(|settings| settings.conversations = true), Here(|| true), Nothing),
+
+        ("paper", || { shut(); all_mail(); style("paper"); open("olive oil"); }, Here(|| is_open("olive oil")), Main),
+        ("paper letter", || open("Four things"), Here(|| is_open("Four things")), Main),
+        ("paper photos", || open("winter menu"), Late(|| is_open("winter menu") && photos() > 1), Main),
+        ("paper everybody", || { open("front door"); crate::later(1_200, || tap_all(spot(|press| matches!(press, Press::To(_))))); }, Here(|| people().1 && people().0 > 5), Main),
+        ("paper quoted text", || { crate::fold::hold(Some(0.08)); tap_all(spot(|press| matches!(press, Press::Older(_)))); }, Here(|| folds().0 == Some(false)), Main),
+        ("paper quoted text is out", || { crate::fold::hold(None); reader::with_front(|reader| reader.paper.arrive()); }, Here(|| true), Main),
+        ("paper swipe", || with_window(|w| w.list.pulled(3, 125.0)), Here(|| true), Main),
+        ("paper swipe back", || with_window(|w| w.list.pulled(3, -125.0)), Here(|| true), Nothing),
+        ("paper writing", || { open("Thursday"); answer(NOTES); }, Here(other), Front),
+        ("paper several people", || composer::choose_people(true), Here(|| true), Front),
+        ("paper original comes out", || { composer::choose_people(false); crate::fold::hold(Some(0.06)); older("Show Original Message"); }, Here(|| older_says("Hide Original Message")), Front),
+        ("paper original", || { crate::fold::hold(None); composer::arrive(); }, Here(|| older_says("Edit")), Front),
+        ("paper original goes back", || older("Hide Original Message"), Here(|| older_says("Show Original Message")), Front),
+        ("paper writing ends", || press("Delete"), Here(|| !other()), Nothing),
+        ("paper subscriptions", || with_window(|w| w.places.choose(Place { account: None, folder: Folder::Subscriptions })), Here(|| crate::subs::ring(3).is_some()), Main),
+        ("paper nothing", || with_window(|w| w.places.choose(Place { account: None, folder: Folder::Trash })), Here(|| crate::blank::is_shown()), Main),
+        ("paper settings", || page(Tab::Appearance), Here(other), Front),
+        ("paper under the list", || { shut(); all_mail(); prefs::choose(|settings| settings.reading_pane = "bottom".into()); open("winter menu"); }, Here(|| is_open("winter menu")), Main),
+        ("paper over the list", || { prefs::choose(|settings| settings.reading_pane = "off".into()); with_window(|w| _ = w.back_to_list()); open("olive oil"); }, Here(|| is_open("olive oil")), Main),
+        ("paper list alone", || with_window(|w| _ = w.back_to_list()), Here(|| true), Main),
+        ("paper large", || { prefs::choose(|settings| (settings.reading_pane, settings.zoom) = ("right".into(), 130)); open("olive oil"); }, Here(|| is_open("olive oil")), Main),
+        ("paper dark", || { prefs::choose(|settings| settings.zoom = 100); theme("dark"); open("olive oil"); }, Here(|| crate::draw::themed(|t| t.dark && t.paper) && is_open("olive oil")), Main),
+        ("paper dark writing", || { open("Thursday"); answer(NOTES); }, Here(other), Front),
+        ("classic again", || { press("Delete"); theme("light"); style("classic"); crate::later(500, || open("olive oil")); }, Here(|| !other() && crate::draw::themed(|t| !t.dark && !t.paper) && is_open("olive oil")), Main),
 
         ("not sent", || { open("Notes from Monday"); answer("The last page goes to refused.example on Wednesday."); press("Send"); }, Late(|| sheet().is_some()), Both),
         ("not sent, in the sidebar", || { shut(); crate::later(400, shut); }, Late(|| foot().is_some() && !other()), Main),

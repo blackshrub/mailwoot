@@ -10,7 +10,7 @@ use objc2::rc::Retained;
 use objc2::runtime::Bool;
 use objc2::{MainThreadMarker, msg_send};
 use objc2_app_kit::{
-    NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication, NSColor, NSColorSpace, NSFont, NSFontWeightBold, NSFontWeightRegular, NSFontWeightSemibold, NSGraphicsContext, NSImage, NSImageSymbolConfiguration, NSWorkspace,
+    NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication, NSColor, NSColorSpace, NSFont, NSFontDescriptorSystemDesignSerif, NSFontWeightBold, NSFontWeightMedium, NSFontWeightRegular, NSFontWeightSemibold, NSGraphicsContext, NSImage, NSImageSymbolConfiguration, NSWorkspace,
 };
 use objc2_foundation::{NSArray, NSRect, NSSize, NSString};
 use objc2_core_foundation::{
@@ -56,6 +56,12 @@ pub struct Theme {
     pub dark: bool,
     /// Mails take on the colours of a dark window.
     pub adapts: bool,
+    /// The look of paper: the mail is a sheet, and the chosen row of the list a card of the same paper.
+    pub paper: bool,
+    /// What the window with the mail is made of. In the classic look it is as white as the rest.
+    pub canvas: Color,
+    canvas_hex: u32,
+    pub card: Color,
     /// Behind everything: white, or nearly black in the dark theme.
     pub white: Color,
     pub text: Color,
@@ -97,6 +103,10 @@ pub struct Theme {
     look: Look,
     pub strong: Font,
     pub plain: Font,
+    /// Only on paper: a sender, and in letters with feet the names of the list and of the conversation.
+    pub name: Font,
+    pub title: Font,
+    pub letter: Font,
     pub preview: Font,
     /// Beside the controls of AppKit, and as large as their own words.
     pub plain_small: Font,
@@ -147,7 +157,7 @@ impl PartialEq for Worn {
 }
 
 thread_local! {
-    static THEME: RefCell<Arc<Theme>> = RefCell::new(Arc::new(Theme::new(false, false)));
+    static THEME: RefCell<Arc<Theme>> = RefCell::new(Arc::new(Theme::new(false, false, false)));
     /// Something could not be drawn, because only the window's thread may ask macOS for it.
     static MISSED: Cell<bool> = const { Cell::new(false) };
 }
@@ -163,10 +173,10 @@ pub fn themed<R>(f: impl FnOnce(&Theme) -> R) -> R {
 }
 
 /// From now on everything is drawn like this. Says whether that is a change.
-pub fn dress(dark: bool, adapts: bool) -> bool {
-    let other = themed(|t| (t.dark, t.adapts, t.look) != (dark, adapts, look(dark)));
+pub fn dress(dark: bool, adapts: bool, paper: bool) -> bool {
+    let other = themed(|t| (t.dark, t.adapts, t.paper, t.look) != (dark, adapts, paper, look(dark)));
     if other {
-        THEME.set(Arc::new(Theme::new(dark, adapts)));
+        THEME.set(Arc::new(Theme::new(dark, adapts, paper)));
     }
     other
 }
@@ -177,7 +187,7 @@ pub fn on_paper<R>(f: impl FnOnce() -> R) -> R {
     if !theme.dark {
         return f();
     }
-    THEME.set(Arc::new(Theme::new(false, false)));
+    THEME.set(Arc::new(Theme::new(false, false, theme.paper)));
     let out = f();
     THEME.set(theme);
     out
@@ -225,21 +235,34 @@ impl Theme {
         native(self.white_hex)
     }
 
-    fn new(dark: bool, adapts: bool) -> Self {
+    /// The same for the window with the mail.
+    pub fn table(&self) -> Retained<NSColor> {
+        native(self.canvas_hex)
+    }
+
+    fn new(dark: bool, adapts: bool, paper: bool) -> Self {
         let pick = |light: u32, night: u32| if dark { night } else { light };
         let look = look(dark);
         let [accent, select, text, grey, faint, line, white, chosen_text, red, orange, yellow] = look.map(|(hex, alpha)| rgba(hex, alpha));
         let (accent_hex, white_hex) = (look[0].0, look[6].0);
+        // The ground of the system with some black or white in it.
+        let mixed = |with: f64, part: f64| (0..3).fold(0, |all, n| all | ((f64::from(white_hex >> (8 * n) & 255) * (1.0 - part) + with * part).round() as u32) << (8 * n));
+        let canvas_hex = if !paper { white_hex } else { mixed(0.0, if dark { 0.4 } else { 0.045 }) };
+        let card = if paper && dark { mixed(255.0, 0.07) } else { white_hex };
         let rgb = |light: u32, night: u32| rgb(pick(light, night));
         // SAFETY: the method exists since macOS 10.10.
         let contrast: bool = unsafe { msg_send![&NSWorkspace::sharedWorkspace(), accessibilityDisplayShouldIncreaseContrast] };
         let more = if contrast { 2.0 } else { 1.0 };
         let veil = |light: f64, night: f64| if dark { rgba(0xffffff, night * more) } else { rgba(0x000000, light * more) };
         // SAFETY: these statics are plain numbers that AppKit exports.
-        let (regular, half, bold) = unsafe { (NSFontWeightRegular, NSFontWeightSemibold, NSFontWeightBold) };
+        let (regular, medium, half, bold) = unsafe { (NSFontWeightRegular, NSFontWeightMedium, NSFontWeightSemibold, NSFontWeightBold) };
         Self {
             dark,
             adapts,
+            paper,
+            canvas: rgba(canvas_hex, 1.0),
+            canvas_hex,
+            card: rgba(card, 1.0),
             white,
             text,
             accent,
@@ -257,7 +280,7 @@ impl Theme {
             important: yellow,
             chosen_text,
             pill: veil(0.08, 0.14),
-            band: rgba(accent_hex, if dark { 0.2 } else { 0.1 }),
+            band: if paper { veil(0.035, 0.06) } else { rgba(accent_hex, if dark { 0.2 } else { 0.1 }) },
             warn: rgba(look[9].0, if dark { 0.22 } else { 0.13 }),
             alarm: rgba(look[8].0, if dark { 0.22 } else { 0.12 }),
             flagged: orange,
@@ -265,10 +288,13 @@ impl Theme {
             field: veil(0.035, 0.05),
             over: veil(0.045, 0.06),
             down: veil(0.1, 0.13),
-            shade: rgba(0x000000, if dark { 0.6 } else { 0.25 }),
+            shade: rgba(0x000000, match (paper, dark) { (false, false) => 0.25, (false, true) => 0.6, (true, false) => 0.13, (true, true) => 0.5 }),
             look,
             strong: Font::system(14.0, half, 0.0),
             plain: Font::system(14.0, regular, 0.0),
+            name: Font::system(13.0, medium, 0.0),
+            title: Font::of(&serif(20.0, half), -0.2),
+            letter: Font::of(&serif(26.0, half), -0.2),
             plain_small: Font::system(13.0, regular, 0.0),
             preview: Font::system(13.0, regular, 0.0),
             side: Font::system(13.0, regular, 0.0),
@@ -300,6 +326,14 @@ pub fn letters(pen: &Pen) {
     }
 }
 
+/// The system font with feet on its letters, as far as this macOS has it.
+pub fn serif(size: f64, weight: f64) -> Retained<NSFont> {
+    let plain = NSFont::systemFontOfSize_weight(size, weight);
+    // SAFETY: the name lives as long as the program.
+    let feet = plain.fontDescriptor().fontDescriptorWithDesign(unsafe { NSFontDescriptorSystemDesignSerif });
+    feet.and_then(|feet| NSFont::fontWithDescriptor_size(&feet, size)).unwrap_or(plain)
+}
+
 pub struct Font {
     attributes: CFRetained<CFDictionary<CFString, CFType>>,
     ascent: f64,
@@ -309,9 +343,12 @@ pub struct Font {
 impl Font {
     /// Edison ships an older cut of the system font. `kern` is what makes a line as wide here as it is there.
     fn system(size: f64, weight: f64, kern: f64) -> Self {
-        let font = NSFont::systemFontOfSize_weight(size, weight);
+        Self::of(&NSFont::systemFontOfSize_weight(size, weight), kern)
+    }
+
+    fn of(font: &NSFont, kern: f64) -> Self {
         // SAFETY: NSFont is toll-free bridged to CTFont, and every such object is a CFType.
-        let as_cf: &CFType = unsafe { &*Retained::as_ptr(&font).cast() };
+        let as_cf: &CFType = unsafe { &*std::ptr::from_ref(font).cast() };
         // SAFETY: constants exported by Core Text and Core Foundation.
         let (font_key, color_key, kern_key, yes) = unsafe {
             (kCTFontAttributeName, kCTForegroundColorFromContextAttributeName, kCTKernAttributeName, kCFBooleanTrue.expect("Core Foundation has it"))

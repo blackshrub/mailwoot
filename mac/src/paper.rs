@@ -14,6 +14,7 @@ use objc2_app_kit::{NSAutoresizingMaskOptions, NSCursor, NSEvent, NSEventModifie
 use objc2_core_foundation::{CGPoint, CGRect};
 use objc2_foundation::{NSArray, NSAttributedString, NSPoint, NSRect, NSSize, NSString, NSURL, NSNotification, NSNotificationCenter};
 
+use crate::button;
 use crate::composer::{self, Start};
 use crate::crowd;
 use crate::deed::{self, Deed};
@@ -29,6 +30,7 @@ use crate::mails::{INBOX_TAG, Leaving, Letter, Meeting, Missing, Tags, Talk, War
 use crate::pages::Page;
 use crate::reader;
 use crate::scenes::{self, Spot};
+use crate::settings;
 use crate::tiles::{self, Painter};
 use crate::touch::{Touch, at_once, fade, is_still};
 use crate::web::Web;
@@ -36,10 +38,21 @@ use crate::web::Web;
 /// What a mail without any rules of its own looks like.
 pub const BASE: &str = "<style>body{margin:0;font:14px -apple-system}</style>";
 
-const SIDE: f64 = 30.0;
-const TOP: f64 = 21.0;
-/// From one closed mail to the next.
-const STEP: f64 = 66.0;
+/// Beside the text. On paper its lines keep the length that reads best, in the middle of the sheet.
+fn side(wide: f64) -> f64 {
+    if settings::is_paper() { ((wide - 760.0) / 2.0).max(36.0).round() } else { 30.0 }
+}
+
+/// The letters of the subject, where it begins and from one of its lines to the next.
+fn headline(t: &Theme) -> (&Font, f64, f64) {
+    if t.paper { (&t.letter, 30.0, 32.0) } else { (&t.subject, 21.0, 22.0) }
+}
+
+/// From one closed mail to the next, and the picture of its sender. On paper it is a single line.
+fn closed() -> (f64, f64) {
+    if settings::is_paper() { (42.0, 26.0) } else { (66.0, 40.0) }
+}
+
 /// From the top of an open mail to its text.
 const HEAD: f64 = 64.0;
 /// From there to the card with everybody, which belongs to the line that opens it.
@@ -176,8 +189,8 @@ fn why(missing: Missing) -> &'static str {
 
 /// How high the first words of a mail are whose text is still at Gmail, and where the button is that asks for it again.
 fn first_words(t: &Theme, words: &str, missing: Missing, wide: f64, top: f64) -> (f64, Option<CGRect>) {
-    let high = LINE * Pen::lines(&t.preview, words, wide - 2.0 * SIDE).clamp(1, 6) as f64 + 14.0 + 20.0;
-    let again = (missing == Missing::Failed).then(|| rect(SIDE, top + high + 12.0, t.label.width(AGAIN) + 28.0, 30.0));
+    let high = LINE * Pen::lines(&t.preview, words, wide - 2.0 * side(wide)).clamp(1, 6) as f64 + 14.0 + 20.0;
+    let again = (missing == Missing::Failed).then(|| rect(side(wide), top + high + 12.0, t.label.width(AGAIN) + 28.0, 30.0));
     (high + again.map_or(0.0, |area| 12.0 + area.size.height) + 20.0, again)
 }
 
@@ -281,7 +294,10 @@ fn reminder(when: &str) -> String {
 }
 
 /// Where the name in a head begins.
-const NAMES: f64 = SIDE + 56.0;
+fn names(wide: f64) -> f64 {
+    side(wide) + 56.0
+}
+
 /// From one button of a head to the next.
 const APART: f64 = 36.0;
 /// Over the line of the name, so that a button of 28 has the same middle as the name.
@@ -290,7 +306,7 @@ const RAISED: f64 = -3.0;
 fn corner(t: &Theme, part: &Part, wide: f64, y: f64) -> Corner {
     let y = y + RAISED;
     // The three dots do not fill their button. They end where the text of the mail ends, not the button.
-    let dots = wide - SIDE - 23.0;
+    let dots = wide - side(wide) - 23.0;
     let more = rect(dots, y, 28.0, 28.0);
     let letter = &part.letter;
     let code = letter.code.as_deref().map(copy);
@@ -308,8 +324,8 @@ fn corner(t: &Theme, part: &Part, wide: f64, y: f64) -> Corner {
     let signs = APART * (1.0 + f64::from(several) + f64::from(eye));
     // The name, its address and the time come first. Where the buttons with words would take their room, they stand at the end of the line below.
     let clip = if letter.files.is_empty() { 0.0 } else { CLIP };
-    let low = pills > 0.0 && dots - pills - signs - 28.0 - NAMES - t.note.width(&letter.time) - clip < TIGHT;
-    let mut x = if low { wide - SIDE + 8.0 } else { dots };
+    let low = pills > 0.0 && dots - pills - signs - 28.0 - names(wide) - t.note.width(&letter.time) - clip < TIGHT;
+    let mut x = if low { wide - side(wide) + 8.0 } else { dots };
     let mut pill = |words: &str| {
         x -= long(words) + 8.0;
         rect(x, if low { y + 30.0 } else { y }, long(words), 28.0)
@@ -335,7 +351,7 @@ struct Warned {
 }
 
 fn warned(t: &Theme, warning: &Warning, wide: f64, y: f64) -> Warned {
-    let across = wide - 2.0 * SIDE;
+    let across = wide - 2.0 * side(wide);
     let (block, trust) = (t.label.width(BLOCK) + 26.0, t.label.width(TRUST) + 26.0);
     let (block, trust) = (if warning.strong { block + 8.0 } else { 0.0 }, if warning.excused { trust + 8.0 } else { 0.0 });
     let buttons = block + trust;
@@ -344,9 +360,9 @@ fn warned(t: &Theme, warning: &Warning, wide: f64, y: f64) -> Warned {
     let room = (across - 48.0 - if below || buttons == 0.0 { 16.0 } else { buttons + 20.0 }).max(100.0);
     let text = 46.0 + 20.0 * Pen::lines(&t.note, &warning.text, room) as f64;
     let high = text + if below { 38.0 } else { 0.0 };
-    let (x, top) = if below { (SIDE + 48.0, y + text - 4.0) } else { (SIDE + across - buttons - 6.0, y + (high - 28.0) / 2.0) };
+    let (x, top) = if below { (side(wide) + 48.0, y + text - 4.0) } else { (side(wide) + across - buttons - 6.0, y + (high - 28.0) / 2.0) };
     Warned {
-        area: rect(SIDE, y, across, high),
+        area: rect(side(wide), y, across, high),
         block: warning.strong.then(|| rect(x, top, block - 8.0, 28.0)),
         trust: warning.excused.then(|| rect(x + block, top, trust - 8.0, 28.0)),
         room,
@@ -359,7 +375,7 @@ const ANSWERS: [(Said, &str, &str); 3] = [(Said::Yes, "Accept", "Accepted"), (Sa
 
 /// The card of a meeting: its ground, how many lines its title has, and its buttons. A button keeps its place when its word changes.
 fn booked(t: &Theme, meeting: &Meeting, wide: f64, y: f64) -> (CGRect, usize, Vec<(CGRect, Said)>) {
-    let across = (wide - 2.0 * SIDE).min(560.0);
+    let across = (wide - 2.0 * side(wide)).min(560.0);
     let room = across - LEAF.0 - 48.0;
     let title = Pen::lines(&t.strong, &meeting.title, room).clamp(1, 3);
     let lines: usize = meeting.lines.iter().map(|line| Pen::lines(&t.note, line, room).clamp(1, 3)).sum();
@@ -367,7 +383,7 @@ fn booked(t: &Theme, meeting: &Meeting, wide: f64, y: f64) -> (CGRect, usize, Ve
     let mut high = 32.0 + text.max(LEAF.1);
     let mut buttons = vec![];
     if meeting.asks {
-        let mut x = SIDE + LEAF.0 + 32.0;
+        let mut x = side(wide) + LEAF.0 + 32.0;
         for (said, ask, done) in ANSWERS {
             let w = t.label.width(ask).max(t.label.width(done) + CHECK) + 28.0;
             buttons.push((rect(x, y + 16.0 + text + 12.0, w, 30.0), said));
@@ -375,7 +391,7 @@ fn booked(t: &Theme, meeting: &Meeting, wide: f64, y: f64) -> (CGRect, usize, Ve
         }
         high = 16.0 + text + 12.0 + 30.0 + 16.0;
     }
-    (rect(SIDE, y, across, high), title, buttons)
+    (rect(side(wide), y, across, high), title, buttons)
 }
 
 /// The clip beside the time of a mail with files.
@@ -392,7 +408,7 @@ const TIGHT: f64 = 200.0;
 fn room_for_names(t: &Theme, part: &Part, wide: f64) -> (f64, f64, bool) {
     let clip = if part.letter.files.is_empty() { 0.0 } else { CLIP };
     let corner = corner(t, part, wide, 0.0);
-    let (whole, below) = (corner.left() - 12.0 - NAMES, corner.below() - 12.0 - NAMES);
+    let (whole, below) = (corner.left() - 12.0 - names(wide), corner.below() - 12.0 - names(wide));
     let beside = whole - t.note.width(&part.letter.time) - 16.0;
     // With the buttons in the line below, the time stays in its place for longer.
     let least = if corner.low.is_some() { TIGHT / 2.0 } else { TIGHT };
@@ -421,7 +437,7 @@ fn every(all: bool) -> &'static str {
 
 fn filed(t: &Theme, part: &Part, wide: f64, y: f64) -> Filed {
     let count = part.letter.files.len();
-    let (room, top) = (wide - 2.0 * SIDE, if count > 1 { FILES } else { 0.0 });
+    let (room, top) = (wide - 2.0 * side(wide), if count > 1 { FILES } else { 0.0 });
     let (photos, others): (Vec<usize>, Vec<usize>) = (0..count).partition(|n| files::is_photo(&part.letter.files[*n]));
     // One line of photos and one of other files, or two of those, so that the text stays in sight.
     let (mut cards, mut at) = (vec![], y + top);
@@ -429,10 +445,10 @@ fn filed(t: &Theme, part: &Part, wide: f64, y: f64) -> Filed {
         let across = (((room + GAP) / (least + GAP)) as usize).max(1);
         let one = ((room + GAP) / across as f64 - GAP).min(most);
         let shown = if part.every { files.len() } else { files.len().min(across * rows) };
-        cards.extend(files[..shown].iter().enumerate().map(|(n, file)| (*file, rect(SIDE + (n % across) as f64 * (one + GAP), at + (n / across) as f64 * (tall + GAP), one, tall))));
+        cards.extend(files[..shown].iter().enumerate().map(|(n, file)| (*file, rect(side(wide) + (n % across) as f64 * (one + GAP), at + (n / across) as f64 * (tall + GAP), one, tall))));
         at += shown.div_ceil(across) as f64 * (tall + GAP);
     }
-    let mut x = SIDE + t.label.width(&count_of(&part.letter)) + 8.0;
+    let mut x = side(wide) + t.label.width(&count_of(&part.letter)) + 8.0;
     let mut button = |words: &str| {
         let w = t.label.width(words) + 16.0;
         x += w + 4.0;
@@ -623,7 +639,7 @@ define_class!(
             self.autoscroll(event);
             let spot = {
                 let parts = state.parts.borrow();
-                parts[part].page.as_ref().and_then(|page| scenes::nearest(page, at.x - SIDE, at.y - parts[part].text_top()))
+                parts[part].page.as_ref().and_then(|page| scenes::nearest(page, at.x - self.side(), at.y - parts[part].text_top()))
             };
             if let Some((spot, _)) = spot.filter(|(spot, _)| *spot != last) {
                 state.moved.set(true);
@@ -972,7 +988,7 @@ impl Paper {
             crate::with_window(|w| for part in state.parts.borrow().iter().filter(|part| part.open && part.high > 0.0) {
                 let Some(page) = part.page.as_ref().filter(|page| !page.scene.unsure) else { continue };
                 for (n, at, area) in scenes::free(page) {
-                    let area = rect(SIDE + area.origin.x, part.text_top() + area.origin.y, area.size.width, area.size.height);
+                    let area = rect(self.side() + area.origin.x, part.text_top() + area.origin.y, area.size.width, area.size.height);
                     if area.origin.y > seen.origin.y + seen.size.height || area.origin.y + area.size.height < seen.origin.y {
                         continue;
                     }
@@ -1006,11 +1022,11 @@ impl Paper {
         Some(match fold {
             Fold::Crowd(at) => parts.get(at).map(|part| Block { top: part.top + part.under, high: part.crowd, gap: part.under - CROWD })?,
             Fold::Files(at) => parts.get(at).map(|part| Block { top: part.text_top() - part.files, high: part.files, gap: 24.0 })?,
-            Fold::Mail(at) => parts.get(at).map(|part| Block { top: part.top, high: if part.open { part.high + 30.0 } else { STEP }, gap: STEP - 40.0 })?,
+            Fold::Mail(at) => parts.get(at).map(|part| Block { top: part.top, high: if part.open { part.high + 30.0 } else { closed().0 }, gap: closed().0 - closed().1 })?,
             // From the second mail to the last closed one, which always stands there itself.
             Fold::Others => {
                 let last = parts.iter().take_while(|part| !part.open).last().filter(|_| parts.len() > 2)?;
-                Block { top: parts[1].top, high: last.top - parts[1].top, gap: STEP - 40.0 }
+                Block { top: parts[1].top, high: last.top - parts[1].top, gap: closed().0 - closed().1 }
             }
             // A web view has no picture of the text that could move.
             Fold::Older(mail) => {
@@ -1027,7 +1043,7 @@ impl Paper {
     /// Carries out what opens or closes something, and lets it come out from under its line while the rest of the mail makes room.
     pub fn unfold(&self, fold: Fold, change: impl FnOnce()) {
         let (state, wide) = (self.ivars(), self.frame().size.width);
-        let sides = if matches!(fold, Fold::Crowd(_)) { (SIDE, wide - SIDE) } else { (0.0, wide) };
+        let sides = if matches!(fold, Fold::Crowd(_)) { (side(wide), wide - side(wide)) } else { (0.0, wide) };
         let seen = self.visibleRect();
         let block = self.block(fold).filter(|block| block.top < seen.origin.y + seen.size.height && block.top + block.high >= seen.origin.y);
         let was = block.filter(|_| !is_still()).map(|block| state.drawer.before(self, fold, block, sides));
@@ -1040,8 +1056,10 @@ impl Paper {
         // The new picture is needed now, so the next frame does not have to draw it again.
         self.show_all();
         self.setNeedsDisplay(false);
-        let arrow = state.press.borrow().iter().find(|(_, press)| matches!(fold, Fold::Crowd(at) if *press == Press::To(at))).map(|(area, _)| {
-            rect(area.origin.x + area.size.width - ARROW + 1.0, area.origin.y + 5.0, 12.0, 12.0)
+        let arrow = state.press.borrow().iter().find_map(|(area, press)| match (fold, press) {
+            (Fold::Crowd(at), Press::To(of)) if at == *of => Some(rect(area.origin.x + area.size.width - ARROW + 1.0, area.origin.y + 5.0, 12.0, 12.0)),
+            (Fold::Older(mail), Press::Older(of)) if mail == *of => Some(rect(area.origin.x + area.size.width - button::BESIDE - 12.0, area.origin.y + 8.0, 12.0, 12.0)),
+            _ => None,
         });
         themed(|t| {
             let (round, color) = if matches!(fold, Fold::Crowd(_)) { (crowd::ROUND, &t.band) } else { (0.0, &t.white) };
@@ -1099,7 +1117,7 @@ impl Paper {
         if self.is_marked() {
             return vec![];
         }
-        let white = themed(|t| t.white.clone());
+        let (white, left) = (themed(|t| t.white.clone()), self.side());
         let mut apart: Vec<(Range<f64>, Painter)> = vec![];
         for part in state.parts.borrow().iter().filter(|part| part.open && part.high > 0.0) {
             let Some(page) = part.page.clone().filter(|page| !page.scene.unsure) else { continue };
@@ -1107,7 +1125,7 @@ impl Paper {
                 let (look, white, top, high) = (scenes::Look::new(&page, &w.reader.pictures, part.letter.id), white.clone(), part.text_top(), f64::from(page.scene.height));
                 apart.push((top..top + high, Arc::new(move |pen: &mut Pen, dirty| {
                     pen.fill(dirty, &white);
-                    scenes::draw_with(pen, &page, &look, (SIDE, top), dirty, None, &[]);
+                    scenes::draw_with(pen, &page, &look, (left, top), dirty, None, &[]);
                 })));
             });
         }
@@ -1121,7 +1139,11 @@ impl Paper {
 
     /// How wide the text of a mail may be.
     pub fn room(&self) -> f32 {
-        (self.frame().size.width - 2.0 * SIDE).max(100.0) as f32
+        (self.frame().size.width - 2.0 * self.side()).max(100.0) as f32
+    }
+
+    fn side(&self) -> f64 {
+        side(self.frame().size.width)
     }
 
     /// Puts another conversation on the paper, or none.
@@ -1144,7 +1166,10 @@ impl Paper {
             .collect();
         // Up to three closed ones stand under each other.
         state.folded.set(parts.iter().take_while(|part| !part.open).count() > 3);
-        state.parts.replace(parts);
+        let none = parts.is_empty();
+        if state.parts.replace(parts).is_empty() != none {
+            crate::with_window(|w| w.panes.dress());
+        }
         if let Some(web) = state.web.get() {
             web.setHidden(true);
         }
@@ -1300,14 +1325,14 @@ impl Paper {
         let anchor = self.anchor(seen.origin.y).filter(|_| !state.steady.get());
         let mut press = vec![];
         let mut last_top = 0.0;
-        let mut y = TOP;
+        let (mut y, (step, disc)) = (themed(|t| headline(t).1), closed());
         {
             let mut parts = state.parts.borrow_mut();
             if !parts.is_empty() {
                 y = self.place_tags(&mut press, wide) + 22.0;
             }
             if state.aside.get() > 0 {
-                press.push((rect(wide - SIDE - 140.0, y - 6.0, 130.0, 25.0), Press::All));
+                press.push((rect(wide - side(wide) - 140.0, y - 6.0, 130.0, 25.0), Press::All));
                 y += 50.0;
             }
             let closed = parts.iter().take_while(|part| !part.open).count();
@@ -1316,8 +1341,8 @@ impl Paper {
                 (part.top, part.high) = (y, 0.0);
                 if state.folded.get() && at > 0 && at + 1 < closed {
                     if at == 1 {
-                        press.push((rect(SIDE - 8.0, y - 8.0, wide - 2.0 * SIDE + 16.0, 56.0), Press::More));
-                        y += STEP;
+                        press.push((rect(side(wide) - 8.0, y - 8.0, wide - 2.0 * side(wide) + 16.0, disc + 16.0), Press::More));
+                        y += step;
                     }
                     continue;
                 }
@@ -1326,9 +1351,9 @@ impl Paper {
                 }
                 let id = part.letter.id;
                 if !part.open {
-                    part.high = 40.0;
-                    press.push((rect(SIDE - 8.0, y - 8.0, wide - 2.0 * SIDE + 16.0, 56.0), Press::Toggle(at)));
-                    y += STEP;
+                    part.high = disc;
+                    press.push((rect(side(wide) - 8.0, y - 8.0, wide - 2.0 * side(wide) + 16.0, disc + 16.0), Press::Toggle(at)));
+                    y += step;
                     continue;
                 }
                 let mut toggle = None;
@@ -1347,15 +1372,15 @@ impl Paper {
                     press.extend(corner.leave.filter(|_| part.letter.list.is_some_and(is_open)).map(|area| (area, Press::Leave(id))));
                     let (_, room, beside) = room_for_names(t, part, wide);
                     let long = t.note.width(&part.letter.crowd.line(&t.note, room - ARROW)).min(room - ARROW);
-                    press.push((rect(SIDE + 50.0, y + 20.0, long + ARROW + 10.0, 22.0), Press::To(at)));
+                    press.push((rect(side(wide) + 50.0, y + 20.0, long + ARROW + 10.0, 22.0), Press::To(at)));
                     if count > 1 {
                         // It ends before the first button, so that no ground of the one lies under the other.
-                        toggle = Some(rect(SIDE - 8.0, y - 8.0, corner.below() - SIDE, 56.0));
+                        toggle = Some(rect(side(wide) - 8.0, y - 8.0, corner.below() - side(wide), 56.0));
                     }
                     // In a narrow window the time has a line of its own there.
                     (part.head, part.crowd, part.under) = if beside && corner.low.is_none() { (HEAD, 0.0, CROWD) } else { (HEAD + 8.0, 0.0, HEAD) };
                     if part.wide {
-                        let placed = part.letter.crowd.placed(t, y + part.under, SIDE, wide);
+                        let placed = part.letter.crowd.placed(t, y + part.under, side(wide), wide);
                         press.extend(placed.people.into_iter().enumerate().map(|(n, area)| (area, Press::Person(at, n))));
                         part.crowd = placed.area.size.height + part.under - CROWD;
                         part.head += part.crowd;
@@ -1401,27 +1426,26 @@ impl Paper {
                 }));
                 part.high = part.head + text;
                 if let Some(folded) = part.page.as_ref().and_then(|page| page.scene.older) {
-                    // As wide for both words, so that nothing of it moves.
-                    let room = themed(|t| t.label.width(older(false)).max(t.label.width(older(true))) + 26.0);
+                    let room = themed(|t| t.side.width(button::shown(older(folded)))) + 2.0 * button::BESIDE + button::ARROW;
                     if folded {
                         part.seam = (part.page.as_ref().map_or(0.0, |page| f64::from(page.scene.width)), text);
                     }
                     let turn = part.turn().filter(|_| !folded);
-                    press.push((rect(SIDE, y + turn.map_or(part.high + 10.0, |turn| part.head + turn), room, TURN), Press::Older(id)));
+                    press.push((rect(side(wide) - button::BESIDE, y + turn.map_or(part.high + 10.0, |turn| part.head + turn), room, TURN), Press::Older(id)));
                     part.high += if turn.is_some() { 0.0 } else { 10.0 + TURN };
                 }
                 y += part.high + 30.0;
             }
             state.foot.set(press.len());
             if let Some(last) = if state.down.get() { parts.first() } else { parts.last() } {
-                let (id, area) = (last.letter.id, rect(SIDE, y, BUTTON.0, BUTTON.1));
+                let (id, area) = (last.letter.id, rect(side(wide), y, BUTTON.0, BUTTON.1));
                 if last.letter.draft {
                     press.push((area, Press::Edit(id)));
-                    press.push((rect(SIDE + BUTTON.0 + 10.0, y, BUTTON.0, BUTTON.1), Press::Discard(id)));
+                    press.push((rect(side(wide) + BUTTON.0 + 10.0, y, BUTTON.0, BUTTON.1), Press::Discard(id)));
                 } else {
                     // With several people both answers have their own button, and what each does is plain.
                     let deeds = if last.letter.several { vec![Press::Reply(id), Press::ReplyAll(id), Press::Forward(id)] } else { vec![Press::Reply(id), Press::Forward(id)] };
-                    press.extend(deeds.into_iter().enumerate().map(|(n, deed)| (rect(SIDE + n as f64 * (BUTTON.0 + 10.0), y, BUTTON.0, BUTTON.1), deed)));
+                    press.extend(deeds.into_iter().enumerate().map(|(n, deed)| (rect(side(wide) + n as f64 * (BUTTON.0 + 10.0), y, BUTTON.0, BUTTON.1), deed)));
                 }
                 y += BUTTON.1 + 30.0;
             }
@@ -1437,7 +1461,7 @@ impl Paper {
         self.setFrameSize(NSSize::new(wide, y.max(window)));
         let to = if start {
             // The newest mail is what the person came for, with the one before it still in view.
-            if last_top > window * 0.5 { last_top - STEP } else { 0.0 }
+            if last_top > window * 0.5 { last_top - step } else { 0.0 }
         } else {
             seen.origin.y + anchor.map_or(0.0, |(part, run, was)| self.stands(part, run).map_or(0.0, |now| now - was))
         };
@@ -1479,7 +1503,7 @@ impl Paper {
             (part.letter.id, part.letter.outside, part.text_top(), part.web, part.page.clone())
         });
         let Some((mail, outside, top, high, page)) = found else { return };
-        let frame = rect(SIDE, top, f64::from(self.room()), high.unwrap_or(GUESS));
+        let frame = rect(self.side(), top, f64::from(self.room()), high.unwrap_or(GUESS));
         let web = state.web.get_or_init(|| Web::new(self.mtm(), self, frame));
         web.setFrame(frame);
         if high.is_none() {
@@ -1530,7 +1554,7 @@ impl Paper {
     fn under(&self, at: NSPoint) -> Option<(usize, Arc<Page>, f64, f64)> {
         let parts = self.ivars().parts.borrow();
         let (n, part) = parts.iter().enumerate().find(|(_, part)| part.open && (part.text_top() - 10.0..part.top + part.high + 10.0).contains(&at.y))?;
-        Some((n, part.page.clone().filter(|page| !page.scene.unsure)?, at.x - SIDE, at.y - part.text_top()))
+        Some((n, part.page.clone().filter(|page| !page.scene.unsure)?, at.x - self.side(), at.y - part.text_top()))
     }
 
     fn text(&self, at: NSPoint) -> Option<(usize, Spot, bool)> {
@@ -1806,13 +1830,14 @@ impl Paper {
 
     /// Puts the label pills behind the last line of the subject, or under it. Gives the end of all of it.
     fn place_tags(&self, press: &mut Vec<(CGRect, Press)>, wide: f64) -> f64 {
-        let (state, right) = (self.ivars(), wide - SIDE);
+        let (state, right) = (self.ivars(), wide - side(wide));
         themed(|t| {
-            let (lines, last) = Pen::end(&t.subject, &state.subject.borrow(), wide - 2.0 * SIDE);
-            let (mut x, mut y) = (if lines > 4 { right } else { SIDE + last + 12.0 }, TOP + 22.0 * (lines.min(4) - 1) as f64);
+            let (font, top, step) = headline(t);
+            let (lines, last) = Pen::end(font, &state.subject.borrow(), wide - 2.0 * side(wide));
+            let (mut x, mut y) = (if lines > 4 { right } else { side(wide) + last + 12.0 }, top + step * (lines.min(4) - 1) as f64 + (step - 22.0) / 2.0);
             let mut add = |w: f64| {
                 if x + w > right {
-                    (x, y) = (SIDE, y + 26.0);
+                    (x, y) = (side(wide), y + 26.0 + (step - 22.0) / 2.0);
                 }
                 let area = rect(x, y + 1.0, w, 20.0);
                 x += w + 8.0;
@@ -1895,8 +1920,9 @@ impl Paper {
         let state = self.ivars();
         let wide = self.frame().size.width;
         let parts = state.parts.borrow();
+        let (step, disc) = closed();
         themed(|t| {
-            pen.fill(dirty, &t.white);
+            pen.fill(dirty, if parts.is_empty() { &t.canvas } else { &t.white });
             if parts.is_empty() {
                 // The list says why there is none.
                 let mut nothing = false;
@@ -1906,12 +1932,14 @@ impl Paper {
                 }
                 let seen = self.visibleRect();
                 let words = "No Message Selected";
-                pen.text(&t.subject, &t.grey, words, (wide - t.subject.width(words)) / 2.0, seen.origin.y + seen.size.height / 2.0 - 12.0, 24.0, wide);
+                let font = if t.paper { &t.title } else { &t.subject };
+                pen.text(font, &t.grey, words, (wide - font.width(words)) / 2.0, seen.origin.y + seen.size.height / 2.0 - 12.0, 24.0, wide);
                 return;
             }
             let subject = state.subject.borrow();
-            if dirty.origin.y < TOP + 4.0 * 22.0 {
-                pen.paragraph(&t.subject, &t.text, &subject, SIDE, TOP, 22.0, wide - 2.0 * SIDE, 4);
+            let (font, top, line) = headline(t);
+            if dirty.origin.y < top + 4.0 * line {
+                pen.paragraph(font, &t.text, &subject, side(wide), top, line, wide - 2.0 * side(wide), 4);
             }
             let press = state.press.borrow();
             if dirty.origin.y < parts[0].top {
@@ -1940,14 +1968,14 @@ impl Paper {
                 && let Some(at) = place(Press::All)
             {
                 let y = press[at].0.origin.y - 5.0;
-                pen.round(rect(SIDE, y, wide - 2.0 * SIDE, 35.0), 10.0, &t.band);
+                pen.round(rect(side(wide), y, wide - 2.0 * side(wide), 35.0), 10.0, &t.band);
                 let text = match state.aside.get() { 1 => "One message of this conversation is in Trash or Spam.".into(), n => format!("{n} messages of this conversation are in Trash or Spam.") };
-                pen.text(&t.note, &t.grey, &text, SIDE + 12.0, y, 35.0, wide - 2.0 * SIDE - 170.0);
-                pen.text_right(&t.note, &t.accent, "Show All", wide - SIDE - 12.0, y, 35.0);
+                pen.text(&t.note, &t.grey, &text, side(wide) + 12.0, y, 35.0, wide - 2.0 * side(wide) - 170.0);
+                pen.text_right(&t.note, &t.accent, "Show All", wide - side(wide) - 12.0, y, 35.0);
             }
             for (at, part) in parts.iter().enumerate() {
                 let y = part.top;
-                if y > dirty.origin.y + dirty.size.height || y + part.high.max(STEP) < dirty.origin.y {
+                if y > dirty.origin.y + dirty.size.height || y + part.high.max(step) < dirty.origin.y {
                     continue;
                 }
                 if part.high == 0.0 {
@@ -1956,10 +1984,11 @@ impl Paper {
                     {
                         state.touch.draw(pen, t, n, press[n].0, 8.0);
                         let hidden = parts.iter().filter(|part| part.high == 0.0).count().to_string();
-                        pen.disc(rect(SIDE, y, 40.0, 40.0), &t.grey);
-                        let w = t.note.width(&hidden);
-                        pen.text(&t.note, &t.on_accent, &hidden, SIDE + 20.0 - w / 2.0, y, 40.0, 40.0);
-                        pen.text(&t.note, &t.grey, "more messages", SIDE + 56.0, y, 40.0, 200.0);
+                        pen.disc(rect(side(wide), y, disc, disc), &t.grey);
+                        let font = if t.paper { &t.time } else { &t.note };
+                        let w = font.width(&hidden);
+                        pen.text(font, &t.on_accent, &hidden, side(wide) + (disc - w) / 2.0, y, disc, disc);
+                        pen.text(&t.note, &t.grey, "more messages", side(wide) + disc + if t.paper { 12.0 } else { 16.0 }, y, disc, 200.0);
                     }
                     continue;
                 }
@@ -1967,14 +1996,28 @@ impl Paper {
                 if let Some(n) = place(Press::Toggle(at)) {
                     state.touch.draw(pen, t, n, press[n].0, 8.0);
                 }
+                let (size, initial) = if part.open { (40.0, &t.initial) } else { (disc, if t.paper { &t.label } else { &t.initial }) };
                 if let Some(face) = faces::face(&letter.who.0, letter.who.1) {
-                    pen.face(&face, rect(SIDE, y, 40.0, 40.0), &t.line);
+                    pen.face(&face, rect(side(wide), y, size, size), &t.line);
                 } else {
-                    pen.gradient(rect(SIDE, y, 40.0, 40.0), letter.disc.0, (letter.disc.1, 1.0), true, false, 1.0);
-                    let w = t.initial.width(&letter.letter);
-                    pen.text(&t.initial, &t.on_accent, &letter.letter, SIDE + 20.0 - w / 2.0, y, 40.0, 40.0);
+                    pen.gradient(rect(side(wide), y, size, size), letter.disc.0, (letter.disc.1, 1.0), true, false, 1.0);
+                    let w = initial.width(&letter.letter);
+                    pen.text(initial, &t.on_accent, &letter.letter, side(wide) + (size - w) / 2.0, y, size, size);
                 }
-                let (left, right) = (SIDE + 56.0, wide - SIDE);
+                let (left, right) = (side(wide) + 56.0, wide - side(wide));
+                if !part.open && t.paper {
+                    // Who, what and when in a line, as in a table of contents.
+                    let mut end = right - pen.text_right(&t.time, &t.grey, &letter.short, right, y, disc) - 14.0;
+                    if !letter.files.is_empty() {
+                        pen.icon(&t.icons.clip, end - 15.0, y + (disc - 15.0) / 2.0, 15.0, &t.grey);
+                        end -= CLIP;
+                    }
+                    let (who, color) = signed(t, letter, &t.text);
+                    let left = side(wide) + disc + 12.0;
+                    let used = pen.text(&t.name, color, &who, left, y, disc, (end - left).min(190.0)).min(190.0) + 12.0;
+                    pen.text(&t.note, &t.grey, &letter.preview.replace('\n', " "), left + used, y, disc, end - left - used);
+                    continue;
+                }
                 if !part.open {
                     let date = pen.text_right(&t.note, &t.grey, &letter.short, right, y + 2.0, 18.0);
                     let mut room = right - left - date - 16.0;
@@ -2012,9 +2055,9 @@ impl Paper {
                     let top = y + part.head - part.files - part.card - part.warn;
                     let Warned { area, block, trust, room } = warned(t, warning, wide, top);
                     pen.round(area, 12.0, &t.warn);
-                    pen.icon(&t.icons.warning, SIDE + 14.0, top + 12.0, 22.0, if warning.strong { &t.draft } else { &t.flagged });
-                    pen.text(&t.strong, &t.text, &warning.title, SIDE + 48.0, top + 12.0, 20.0, room);
-                    pen.paragraph(&t.note, &t.text, &warning.text, SIDE + 48.0, top + 33.0, 20.0, room, 100);
+                    pen.icon(&t.icons.warning, side(wide) + 14.0, top + 12.0, 22.0, if warning.strong { &t.draft } else { &t.flagged });
+                    pen.text(&t.strong, &t.text, &warning.title, side(wide) + 48.0, top + 12.0, 20.0, room);
+                    pen.paragraph(&t.note, &t.text, &warning.text, side(wide) + 48.0, top + 33.0, 20.0, room, 100);
                     for (area, words, ink, wanted) in [(block, BLOCK, &t.accent, Press::Block(letter.id)), (trust, TRUST, &t.grey, Press::Trust(letter.id))] {
                         let Some((area, n)) = area.zip(place(wanted)) else { continue };
                         pen.round(area, 14.0, &t.field);
@@ -2026,7 +2069,7 @@ impl Paper {
                     let top = y + part.head - part.files - part.card;
                     let (area, title, buttons) = booked(t, meeting, wide, top);
                     pen.round(area, 12.0, &t.band);
-                    let leaf = rect(SIDE + 16.0, top + 16.0, LEAF.0, LEAF.1);
+                    let leaf = rect(side(wide) + 16.0, top + 16.0, LEAF.0, LEAF.1);
                     pen.round(leaf, 10.0, &t.white);
                     let middle = |font: &Font, color: &Color, words: &str, y: f64, high: f64| pen.text(font, color, words, leaf.origin.x + (LEAF.0 - font.width(words)) / 2.0, leaf.origin.y + y, high, LEAF.0);
                     middle(&t.label, if meeting.off { &t.grey } else { &t.draft }, &meeting.month, 5.0, 16.0);
@@ -2060,7 +2103,7 @@ impl Paper {
                 let time = if beside {
                     pen.text_right(&t.note, &t.grey, &letter.time, corner.left() - 12.0, y + 1.0, 20.0)
                 } else {
-                    pen.text(&t.note, &t.grey, &letter.time, left, y + 40.0, 20.0, wide - SIDE - left);
+                    pen.text(&t.note, &t.grey, &letter.time, left, y + 40.0, 20.0, wide - side(wide) - left);
                     0.0
                 };
                 if !letter.files.is_empty() {
@@ -2082,14 +2125,14 @@ impl Paper {
                     pen.icon(if part.wide { &t.icons.up } else { &t.icons.below }, left + long + 5.0, y + 25.0, 12.0, &t.grey);
                 }
                 if part.wide {
-                    let placed = letter.crowd.placed(t, y + part.under, SIDE, wide);
+                    let placed = letter.crowd.placed(t, y + part.under, side(wide), wide);
                     letter.crowd.draw(pen, t, &placed, &state.touch, place(Press::Person(at, 0)).unwrap_or(usize::MAX / 2), dirty);
                 }
                 for (wanted, words) in [(Press::SaveAll(letter.id), SAVE_ALL), (Press::Files(at), every(part.every))] {
                     let Some(n) = place(wanted) else { continue };
                     let area = press[n].0;
                     if wanted == Press::SaveAll(letter.id) {
-                        pen.text(&t.label, &t.grey, &count_of(letter), SIDE, area.origin.y, area.size.height, 260.0);
+                        pen.text(&t.label, &t.grey, &count_of(letter), side(wide), area.origin.y, area.size.height, 260.0);
                     }
                     state.touch.draw(pen, t, n, area, 13.0);
                     pen.text(&t.label, &t.accent, words, area.origin.x + 8.0, area.origin.y, area.size.height, area.size.width);
@@ -2143,11 +2186,11 @@ impl Paper {
                 if let Some(missing) = letter.missing.filter(|_| part.page.is_none()) {
                     // Most come at once, and then nobody has to read that they are coming.
                     let top = part.text_top();
-                    let words = Pen::lines(&t.preview, &letter.preview, wide - 2.0 * SIDE).clamp(1, 6);
-                    pen.paragraph(&t.preview, &t.text, &letter.preview, SIDE, top, LINE, wide - 2.0 * SIDE, 6);
+                    let words = Pen::lines(&t.preview, &letter.preview, wide - 2.0 * side(wide)).clamp(1, 6);
+                    pen.paragraph(&t.preview, &t.text, &letter.preview, side(wide), top, LINE, wide - 2.0 * side(wide), 6);
                     let below = top + LINE * words as f64 + 14.0;
                     if missing != Missing::Coming || state.slow.get() {
-                        pen.text(&t.note, &t.grey, why(missing), SIDE, below, 20.0, wide - 2.0 * SIDE);
+                        pen.text(&t.note, &t.grey, why(missing), side(wide), below, 20.0, wide - 2.0 * side(wide));
                     }
                     if let Some(n) = place(Press::Again(letter.id)) {
                         let area = press[n].0;
@@ -2158,15 +2201,15 @@ impl Paper {
                 }
                 if let Some((n, folded)) = place(Press::Older(letter.id)).zip(part.page.as_ref().and_then(|page| page.scene.older)) {
                     let area = press[n].0;
-                    pen.round(area, 14.0, &t.field);
                     state.touch.draw(pen, t, n, area, 14.0);
-                    pen.text(&t.label, &t.accent, older(folded), area.origin.x + 13.0, area.origin.y, area.size.height, area.size.width);
+                    let long = pen.text(&t.side, &t.grey, button::shown(older(folded)), area.origin.x + button::BESIDE, area.origin.y, area.size.height, area.size.width);
+                    pen.icon(if folded { &t.icons.below } else { &t.icons.up }, area.origin.x + button::BESIDE + long + 5.0, area.origin.y + 8.0, 12.0, &t.grey);
                 }
                 if let Some(page) = part.page.as_ref().filter(|page| !page.scene.unsure) {
                     let now = state.hit.get();
                     let hits: Vec<_> = state.hits.borrow().iter().enumerate().filter(|(_, hit)| hit.0 == at).map(|(n, hit)| (hit.1, hit.2, n == now)).collect();
                     let chosen = state.chosen.get().filter(|(one, a, b)| *one == at && a != b).map(|(_, a, b)| (a.min(b), a.max(b)));
-                    crate::with_window(|w| scenes::draw(pen, page, &w.reader.pictures, letter.id, (SIDE, part.text_top()), dirty, chosen, &hits));
+                    crate::with_window(|w| scenes::draw(pen, page, &w.reader.pictures, letter.id, (side(wide), part.text_top()), dirty, chosen, &hits));
                     if (state.fresh.get() == Some(letter.id) || at + 1 == parts.len())
                         && let Some(mail) = state.fresh.take()
                     {
@@ -2185,11 +2228,21 @@ impl Paper {
                     _ => ("Forward", &t.icons.forward),
                 };
                 state.touch.draw(pen, t, n, area, area.size.height / 2.0);
-                pen.border(area, area.size.height / 2.0, &t.line);
+                // On paper the first one is what most people want, and the others stand back.
+                let main = t.paper && n == state.foot.get();
+                let ink = if main { &t.on_accent } else { &t.text };
+                if main {
+                    pen.round(area, area.size.height / 2.0, &t.accent);
+                    state.touch.draw(pen, t, n, area, area.size.height / 2.0);
+                } else if t.paper {
+                    pen.round(area, area.size.height / 2.0, &t.field);
+                } else {
+                    pen.border(area, area.size.height / 2.0, &t.line);
+                }
                 let words = t.answer.width(name);
                 let left = area.origin.x + (area.size.width - words - 26.0) / 2.0;
-                pen.icon(icon, left, area.origin.y + (area.size.height - 18.0) / 2.0, 18.0, &t.text);
-                pen.text(&t.answer, &t.text, name, left + 26.0, area.origin.y, area.size.height, words + 2.0);
+                pen.icon(icon, left, area.origin.y + (area.size.height - 18.0) / 2.0, 18.0, ink);
+                pen.text(&t.answer, ink, name, left + 26.0, area.origin.y, area.size.height, words + 2.0);
             }
         });
     }

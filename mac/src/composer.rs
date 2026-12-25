@@ -24,13 +24,14 @@ use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSAccessibility, NSAlert, NSAlertFirstButtonReturn, NSAlertSecondButtonReturn, NSApplication, NSBackingStoreType, NSControlStateValueOn, NSColorPanel, NSControl, NSControlTextEditingDelegate,
-    NSEvent, NSFocusRingType, NSFont, NSImage, NSMenu, NSMenuItem, NSModalResponse, NSModalResponseOK, NSOpenPanel, NSScrollView, NSScrollerStyle, NSSound, NSTextField, NSTextFieldDelegate, NSTextView, NSTokenField,
+    NSEvent, NSFocusRingType, NSFont, NSFontWeightSemibold, NSImage, NSMenu, NSMenuItem, NSModalResponse, NSModalResponseOK, NSOpenPanel, NSScrollView, NSScrollerStyle, NSSound, NSTextField, NSTextFieldDelegate, NSTextView, NSTokenField,
     NSTokenFieldDelegate, NSTokenStyle, NSView, NSWindow, NSWindowDelegate, NSWindowStyleMask,
 };
 use objc2_foundation::{NSArray, NSData, NSInteger, NSNotification, NSObjectProtocol, NSPoint, NSRange, NSRect, NSSize, NSString, ns_string};
+use objc2_quartz_core::CALayer;
 
 use crate::bar::{Bar, Item};
-use crate::button::{Button, Style};
+use crate::button::{BESIDE, Button, Style};
 use crate::drafts::{self, State};
 use crate::draw::{Pen, rect, themed};
 use crate::editor::{Editor, Format, Given, hex};
@@ -60,6 +61,8 @@ const HIDE: &str = "Hide Original Message";
 /// The card of a file.
 const FILE: f64 = 52.0;
 const SIDE: f64 = 20.0;
+/// The line of the subject on paper.
+const SUBJECT: f64 = 54.0;
 /// Where the text of a field starts.
 const TEXT: f64 = 78.0;
 /// AppKit draws a recipient this far inside its field, and writes this far inside a text.
@@ -257,8 +260,13 @@ define_class!(
             let (Some(pen), size, n) = (Pen::current(), self.bounds().size, *self.ivars()) else { return };
             themed(|t| {
                 pen.fill(self.bounds(), &t.white);
-                pen.text(&t.side, &t.grey, HEADS[n], SIDE, 0.0, ROW, 60.0);
-                pen.fill(rect(SIDE, size.height - 1.0, size.width - 2.0 * SIDE, 1.0), &t.line);
+                // On paper the subject is the head of the page and says so itself, with the only line right under it. The bar stands at the foot.
+                if !t.paper || n != BAR - 1 {
+                    pen.text(&t.side, &t.grey, HEADS[n], SIDE, 0.0, ROW, 60.0);
+                }
+                if !t.paper || n >= BAR - 1 {
+                    pen.fill(rect(SIDE, if t.paper && n == BAR { 0.0 } else { size.height - 1.0 }, size.width - 2.0 * SIDE, 1.0), &t.line);
+                }
                 if n == BAR {
                     for x in [220.0, 349.0, 414.0] {
                         pen.fill(rect(x, 10.0, 1.0, 24.0), &t.line);
@@ -551,6 +559,11 @@ fn accounts() -> Vec<(u16, String, String)> {
     all
 }
 
+/// Puts everything in the windows for writing where the look of now wants it.
+pub fn arrange() {
+    OPEN.with_borrow(Clone::clone).iter().for_each(|sheet| sheet.place());
+}
+
 /// Whether this is what lies under everything in a window for writing.
 pub fn is_ground(view: &NSView) -> bool {
     view.downcast_ref::<Ground>().is_some()
@@ -785,14 +798,14 @@ impl Sheet {
 
     fn make_buttons(self: &Rc<Self>, ground: &NSView) {
         let there = Rc::downgrade(self);
-        let make = |about: &str, press: fn(&Self)| {
+        let make = |style: Style, about: &str, press: fn(&Self)| {
             let there = there.clone();
-            let button = Button::new(self.mtm, rect(SIDE, 0.0, 100.0, UNDER), None, "", about, Style::Framed, false, move || if let Some(sheet) = there.upgrade() { press(&sheet) });
+            let button = Button::new(self.mtm, rect(SIDE, 0.0, 100.0, UNDER), None, "", about, style, false, move || if let Some(sheet) = there.upgrade() { press(&sheet) });
             button.setHidden(true);
             self.desk.addSubview(&button);
             button
         };
-        let _ = self.original.set([make("", Self::turn_original), make("Puts it into your text, where you can shorten or change it. Its layout becomes simpler.", Self::lift_original)]);
+        let _ = self.original.set([make(Style::Fold, "", Self::turn_original), make(Style::Quiet, "Puts it into your text, where you can shorten or change it. Its layout becomes simpler.", Self::lift_original)]);
         let mtm = self.mtm;
         let act = |f: fn(&Self)| {
             let weak = Rc::downgrade(self);
@@ -1127,11 +1140,9 @@ impl Sheet {
         // What is handed on is the point of the mail, so it is never out of sight.
         turn.setHidden(!there || rich::hands_on(&self.quote.borrow()));
         edit.setHidden(!there || folded || !settings::with(|settings| settings.edit_original));
-        // As wide for both words, so that it stays under the pointer as it is.
-        let wide = [HIDE, SHOW].map(|words| { turn.says(words); turn.room() }).into_iter().fold(0.0, f64::max);
         turn.says(if folded { SHOW } else { HIDE });
-        turn.setFrameSize(NSSize::new(wide, UNDER));
-        edit.says("Edit Original Message");
+        turn.setFrameSize(NSSize::new(turn.room(), UNDER));
+        edit.says("Edit");
         edit.setFrameSize(NSSize::new(edit.room(), UNDER));
         self.desk.setNeedsDisplay(true);
     }
@@ -1143,9 +1154,25 @@ impl Sheet {
     }
 
     fn turn_original(&self) {
-        self.folded.set(!self.folded.get());
-        self.lay_quote();
-        self.fit();
+        let folded = !self.folded.get();
+        self.folded.set(folded);
+        if is_still() || self.original.get().is_none() {
+            self.lay_quote();
+            return self.fit();
+        }
+        // It comes out from under its line. On the way back it is there until the line has reached it.
+        if folded {
+            self.original.get().into_iter().for_each(|[turn, edit]| { turn.says(SHOW); edit.setHidden(true); });
+        } else {
+            self.lay_quote();
+            self.fit();
+        }
+        let there = self.desk.ivars().borrow().clone();
+        let high = self.pages.borrow()[1].as_ref().map_or(0.0, |page| f64::from(page.scene.height));
+        crate::fold::unroll(&self.desk, (self.tops()[1], high), !folded, move || if let Some(sheet) = there.upgrade().filter(|sheet| sheet.folded.get()) {
+            sheet.lay_quote();
+            sheet.fit();
+        });
     }
 
     fn lift_original(&self) {
@@ -1201,8 +1228,10 @@ impl Sheet {
         let room = crate::panes::seen(&self.scroll);
         let (top, under) = (self.tops()[1], self.pages.borrow()[1].as_ref().map_or(0.0, |page| f64::from(page.scene.height)));
         if let Some([turn, edit]) = self.original.get() {
-            turn.setFrameOrigin(NSPoint::new(SIDE, top - UNDER - 12.0));
-            edit.setFrameOrigin(NSPoint::new(if turn.isHidden() { SIDE } else { SIDE + turn.frame().size.width + 8.0 }, top - UNDER - 12.0));
+            // Its words begin where the text does.
+            let left = SIDE - BESIDE;
+            turn.setFrameOrigin(NSPoint::new(left, top - UNDER - 12.0));
+            edit.setFrameOrigin(NSPoint::new(if turn.isHidden() { left } else { left + turn.frame().size.width }, top - UNDER - 12.0));
         }
         self.desk.setFrameSize(NSSize::new(room.width, (top + under + 20.0).max(room.height)));
         self.desk.setNeedsDisplay(true);
@@ -1214,12 +1243,25 @@ impl Sheet {
         self.window.setTitle(if subject.length() == 0 { ns_string!("New Message") } else { &subject });
     }
 
+    /// The letters of the subject, which leads the page on paper.
+    fn dress(&self, paper: bool) {
+        let size = if paper { 22.0 } else { 14.0 };
+        if self.subject.font().is_some_and(|font| (font.pointSize() - size).abs() < 0.1) {
+            return;
+        }
+        // SAFETY: a plain number that AppKit exports.
+        let font = if paper { crate::draw::serif(size, unsafe { NSFontWeightSemibold }) } else { NSFont::systemFontOfSize(size) };
+        self.subject.setFont(Some(&font));
+        self.subject.setPlaceholderString(if paper { Some(ns_string!("Subject")) } else { None });
+    }
+
     /// Puts everything where it belongs in a window of this size.
     fn place(&self) {
         let (Some(b), Some(ground)) = (self.buttons.get(), self.window.contentView()) else { return };
         let (wide, high) = (ground.bounds().size.width, ground.bounds().size.height);
-        let shown = self.shown.get();
-        let mut y = 0.0;
+        let (shown, paper) = (self.shown.get(), crate::settings::is_paper());
+        let mut y = if paper { 4.0 } else { 0.0 };
+        self.heads[BAR - 1].setHidden(false);
         let head = |n: usize, top: f64, high: f64| {
             self.heads[n].setFrame(rect(0.0, top, wide, high));
             self.heads[n].setNeedsDisplay(true);
@@ -1251,19 +1293,23 @@ impl Sheet {
         b.signature.setFrameOrigin(NSPoint::new(wide - 56.0, y + 7.0));
         head(BAR - 2, y, ROW);
         y += ROW;
-        self.subject.setFrame(rect(TEXT - 2.0, y + 13.0, wide - TEXT - SIDE, 20.0));
-        head(BAR - 1, y, ROW);
-        y += ROW;
+        self.dress(paper);
+        let tall = if paper { SUBJECT } else { ROW };
+        self.subject.setFrame(if paper { rect(SIDE - 2.0, y + 10.0, wide - 2.0 * SIDE, 32.0) } else { rect(TEXT - 2.0, y + 13.0, wide - TEXT - SIDE, 20.0) });
+        head(BAR - 1, y, tall);
+        y += tall;
+        let bar = if paper { high - ROW } else { y };
         let same = |a: &Retained<Button>, b: &Retained<Button>| Retained::as_ptr(a) == Retained::as_ptr(b);
         let fixed = [&b.cc, &b.bcc, &b.signature, &b.from];
         for button in b.all.iter().filter(|button| !fixed.iter().any(|one| same(one, button))) {
             let frame = button.frame();
-            button.setFrameOrigin(NSPoint::new(frame.origin.x, y + 7.0));
+            button.setFrameOrigin(NSPoint::new(frame.origin.x, bar + 7.0));
             // What does not fit in a narrow window is still in the menu bar.
             button.setHidden(frame.origin.x + frame.size.width > wide);
         }
-        head(BAR, y, ROW);
-        y += ROW;
+        head(BAR, bar, ROW);
+        let high = if paper { bar } else { high };
+        y += if paper { 0.0 } else { ROW };
         // As many lines of cards as they need. Where they would leave no room to write, they stand closer.
         let files = b.files.borrow();
         let wides: Vec<f64> = files.iter().map(|(card, _)| themed(|t| t.preview.width(card.words().lines().next().unwrap_or("")).max(60.0) + 94.0).ceil()).collect();
@@ -1973,6 +2019,20 @@ pub fn attach(paths: &[PathBuf]) {
 pub fn photos() -> usize {
     let sheet = OPEN.with_borrow(|all| all.iter().find(|sheet| sheet.window.isKeyWindow()).cloned());
     sheet.and_then(|sheet| sheet.buttons.get().map(|b| b.files.borrow().iter().filter(|(card, _)| card.photo().is_some()).count())).unwrap_or(0)
+}
+
+/// For trials: the ground of the window in front.
+fn desk() -> Option<Retained<CALayer>> {
+    OPEN.with_borrow(|all| all.iter().find(|sheet| sheet.window.isKeyWindow()).cloned())?.desk.layer()
+}
+
+pub fn halt() {
+    desk().inspect(|layer| crate::fold::halt(layer));
+}
+
+/// For the tour: what opens in the window in front is open at once.
+pub fn arrive() {
+    desk().inspect(|layer| crate::fold::uncover(layer));
 }
 
 /// For the tour: the button for the older mail with these words in the window in front, if it is in sight.

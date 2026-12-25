@@ -175,7 +175,11 @@ pub struct Settings {
     pub adaptive_color: bool,
     pub sidebar_icons: bool,
     pub attachment_cards: bool,
+    /// `classic`, or `paper`: the mail as a sheet on a quiet ground, beside a list without lines.
+    pub look: String,
     pub preview_lines: u8,
+    /// The same for the look of paper, which is made for fewer.
+    pub paper_lines: u8,
     /// Where the mail stands: at the `right` of the list, at the `bottom` of it, or `off`, which is over the list.
     pub reading_pane: String,
     /// A row of the list is a conversation, or else a single mail.
@@ -250,7 +254,9 @@ impl Default for Settings {
             adaptive_color: true,
             sidebar_icons: true,
             attachment_cards: true,
+            look: "classic".into(),
             preview_lines: 3,
+            paper_lines: 1,
             reading_pane: "right".into(),
             conversations: true,
             zoom: 100,
@@ -296,6 +302,11 @@ impl Settings {
         self.own(address)?.signature.checked_sub(1).filter(|n| *n < self.signatures.len())
     }
 
+    /// So many lines of a mail stand in its row, in the look of now.
+    pub fn lines(&self) -> u8 {
+        if self.look == "paper" { self.paper_lines } else { self.preview_lines }.min(4)
+    }
+
     /// The accounts as the person wants to see them: with their names and colours, and in their order.
     pub fn dress(&self, accounts: &mut [Account]) {
         for account in accounts.iter_mut() {
@@ -327,10 +338,15 @@ pub fn is_apart() -> bool {
     LOOKS.load(Relaxed) & 64 != 0
 }
 
+/// The person has chosen the look of paper.
+pub fn is_paper() -> bool {
+    LOOKS.load(Relaxed) & 128 != 0
+}
+
 fn tell(settings: &Settings) {
     let wide = matches!(settings.reading_pane.as_str(), "bottom" | "off");
-    let on = [(settings.attachment_cards, 16), (wide, 32), (!settings.conversations, 64)].iter().filter(|(on, _)| *on).map(|(_, bit)| bit).sum::<u8>();
-    LOOKS.store(settings.preview_lines.min(4) | on, Relaxed);
+    let on = [(settings.attachment_cards, 16), (wide, 32), (!settings.conversations, 64), (settings.look == "paper", 128)].iter().filter(|(on, _)| *on).map(|(_, bit)| bit).sum::<u8>();
+    LOOKS.store(settings.lines() | on, Relaxed);
     let order = match settings.date_format.as_str() { "mdy" => 1, "ymd" => 2, _ => 0 };
     engine::when::write_as(order, settings.hours_24);
 }

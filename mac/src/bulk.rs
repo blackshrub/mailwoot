@@ -269,7 +269,7 @@ impl Bulk {
         let room = wide - 2.0 * SIDE;
         themed(|t| {
             pen.fill(self.bounds(), &t.white);
-            pen.text(&t.subject, &t.text, Folder::Subscriptions.name(), SIDE, TOP, 26.0, room);
+            pen.text(if t.paper { &t.title } else { &t.subject }, &t.text, Folder::Subscriptions.name(), SIDE, TOP, 26.0, room);
             let y = TOP + 34.0;
             let beside = [&state.stop, &state.clear, &state.done].iter().filter(|button| !button.isHidden() && wide >= NARROW).map(|button| button.frame().origin.x - 12.0).fold(wide - SIDE, f64::min) - SIDE;
             match now.news {

@@ -5,14 +5,84 @@ use std::ptr::NonNull;
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
-use objc2::{MainThreadMarker, MainThreadOnly, msg_send};
+use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
-    NSAutoresizingMaskOptions as Fit, NSClipView, NSScrollView, NSScrollerStyle, NSSplitView, NSSplitViewController, NSSplitViewDividerStyle, NSSplitViewItem, NSTitlebarSeparatorStyle,
-    NSView, NSViewController, NSViewFrameDidChangeNotification,
+    NSAutoresizingMaskOptions as Fit, NSClipView, NSColor, NSLayoutAttribute, NSLayoutConstraint, NSScrollView, NSScrollerStyle, NSSplitView, NSSplitViewController, NSSplitViewDividerStyle, NSSplitViewItem, NSTitlebarSeparatorStyle,
+    NSView, NSViewController, NSViewFrameDidChangeNotification, NSWindowOrderingMode,
 };
-use objc2_foundation::{NSNotification, NSNotificationCenter, NSPoint, NSSize, NSString, NSUserDefaults};
+use objc2_core_graphics::{CGColor, CGPath};
+use objc2_foundation::{NSArray, NSNotification, NSNotificationCenter, NSPoint, NSRect, NSSize, NSString, NSUserDefaults};
 
+use crate::draw::themed;
 use crate::{Root, list, settings, sidebar};
+
+/// How round the sheet of the mail is, and the ground that shows beside and under it.
+const ROUND: f64 = 14.0;
+const AROUND: f64 = 10.0;
+
+define_class!(
+    // SAFETY: NSSplitView may be subclassed, and only a method meant for it is overridden.
+    #[unsafe(super(NSSplitView))]
+    #[name = "EmailSplit"]
+    #[ivars = ()]
+    struct Split;
+
+    impl Split {
+        /// The sheet has an edge of its own, so in the look of paper no line stands beside it.
+        #[unsafe(method_id(dividerColor))]
+        fn divider(&self) -> Retained<NSColor> {
+            // SAFETY: the method of the class above takes nothing and gives a color.
+            if settings::is_paper() { NSColor::clearColor() } else { unsafe { msg_send![super(self), dividerColor] } }
+        }
+
+        #[unsafe(method(dividerThickness))]
+        fn thickness(&self) -> f64 {
+            // SAFETY: the method of the class above takes nothing and gives a number.
+            if settings::is_paper() { 0.0 } else { unsafe { msg_send![super(self), dividerThickness] } }
+        }
+
+        #[unsafe(method(drawDividerInRect:))]
+        fn draw_divider(&self, area: NSRect) {
+            if !settings::is_paper() {
+                // SAFETY: the method of the class above, with what it takes.
+                let () = unsafe { msg_send![super(self), drawDividerInRect: area] };
+            }
+        }
+    }
+);
+
+define_class!(
+    // SAFETY: NSView may be subclassed, and only a method meant for it is overridden.
+    #[unsafe(super(NSView))]
+    #[name = "EmailLeaf"]
+    #[ivars = ()]
+    /// The sheet under the mail, with its shadow. The mail itself is cut to the same corners.
+    struct Leaf;
+
+    impl Leaf {
+        #[unsafe(method(layout))]
+        fn lay(&self) {
+            // SAFETY: the method of the class above takes nothing. A path is what the layer expects, and it keeps the path itself.
+            unsafe {
+                let () = msg_send![super(self), layout];
+                if let Some(layer) = self.layer() {
+                    let path = CGPath::with_rounded_rect(self.bounds(), ROUND, ROUND, std::ptr::null());
+                    let () = msg_send![&layer, setShadowPath: &*path];
+                }
+            }
+        }
+    }
+);
+
+fn split(mtm: MainThreadMarker, upright: bool) -> Retained<NSSplitViewController> {
+    let whole = NSSplitViewController::new(mtm);
+    // SAFETY: the usual way to make a view.
+    let split: Retained<Split> = unsafe { msg_send![super(Split::alloc(mtm).set_ivars(())), init] };
+    split.setVertical(upright);
+    split.setDividerStyle(NSSplitViewDividerStyle::Thin);
+    whole.setSplitView(&split);
+    whole
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Kind {
@@ -56,6 +126,10 @@ pub struct Panes {
     list: (Retained<NSViewController>, Retained<Root>),
     mail: (Retained<NSViewController>, Retained<Root>),
     now: Cell<Kind>,
+    /// The sheet under the mail. Made when the look of paper is wanted for the first time.
+    leaf: OnceCell<Retained<Leaf>>,
+    /// Whether a line stood between the panes when they were dressed last.
+    lined: Cell<bool>,
     /// A trial starts the same each time, or its figures say nothing.
     trial: bool,
 }
@@ -83,11 +157,11 @@ impl Panes {
     pub fn new(
         mtm: MainThreadMarker, side: &NSViewController, list: (Retained<NSViewController>, Retained<Root>), mail: (Retained<NSViewController>, Retained<Root>), trial: bool,
     ) -> Self {
-        let outer = NSSplitViewController::new(mtm);
+        let outer = split(mtm, true);
         let first = item(|view| NSSplitViewItem::sidebarWithViewController(view), side, SIDE.0, Some(most(SIDE.1)));
         first.setTitlebarSeparatorStyle(NSTitlebarSeparatorStyle::None);
         outer.addSplitViewItem(&first);
-        let this = Self { outer, inner: OnceCell::new(), list, mail, now: Cell::new(Kind::Right), trial };
+        let this = Self { outer, inner: OnceCell::new(), list, mail, now: Cell::new(Kind::Right), leaf: OnceCell::new(), lined: Cell::new(!settings::is_paper()), trial };
         this.arrange(kind());
         this
     }
@@ -121,12 +195,7 @@ impl Panes {
                 outer.addSplitViewItem(&item(content, mail, 340.0, None));
             }
             Kind::Bottom => {
-                let inner = self.inner.get_or_init(|| {
-                    let inner = NSSplitViewController::new(outer.mtm());
-                    inner.splitView().setVertical(false);
-                    inner.splitView().setDividerStyle(NSSplitViewDividerStyle::Thin);
-                    inner
-                });
+                let inner = self.inner.get_or_init(|| split(outer.mtm(), false));
                 inner.addSplitViewItem(&item(content, list, 150.0, None));
                 inner.addSplitViewItem(&item(content, mail, 200.0, None));
                 outer.addSplitViewItem(&item(content, inner, 560.0, None));
@@ -134,6 +203,71 @@ impl Panes {
             Kind::Off => outer.addSplitViewItem(&item(content, list, 560.0, None)),
         }
         self.now.set(kind);
+    }
+
+    /// Lays the mail on a sheet of its own in the look of paper, or edge to edge. While nothing is open there is no sheet either.
+    pub fn dress(&self) {
+        let (whole, ground) = (self.mail.0.view(), &self.mail.1);
+        let paper = settings::is_paper();
+        let line = if paper { NSTitlebarSeparatorStyle::None } else { NSTitlebarSeparatorStyle::Line };
+        let inner = self.inner.get().map(|inner| inner.splitViewItems().to_vec()).unwrap_or_default();
+        self.outer.splitViewItems().to_vec().iter().skip(1).chain(&inner).for_each(|item| item.setTitlebarSeparatorStyle(line));
+        if self.lined.replace(!paper) == paper {
+            // The line between the panes takes room, or none.
+            [Some(self.split()), self.inner.get().map(|inner| inner.splitView())].into_iter().flatten().for_each(|split| {
+                split.adjustSubviews();
+                split.setNeedsDisplay(true);
+            });
+        }
+        if !paper && self.leaf.get().is_none() {
+            return;
+        }
+        let mine: &AnyObject = ground;
+        for edge in whole.constraints().to_vec() {
+            // SAFETY: what a constraint holds lives as long as the views that it stands between.
+            if unsafe { edge.firstItem() }.is_some_and(|item| std::ptr::eq(&*item, mine)) {
+                edge.setConstant(match edge.firstAttribute() {
+                    _ if !paper => 0.0,
+                    NSLayoutAttribute::Bottom | NSLayoutAttribute::Trailing => -AROUND,
+                    NSLayoutAttribute::Leading if self.now.get() == Kind::Bottom => AROUND,
+                    _ => 0.0,
+                });
+            }
+        }
+        let leaf = self.leaf.get_or_init(|| {
+            // SAFETY: the usual way to make a view.
+            let leaf: Retained<Leaf> = unsafe { msg_send![super(Leaf::alloc(whole.mtm()).set_ivars(())), init] };
+            leaf.setWantsLayer(true);
+            leaf.setTranslatesAutoresizingMaskIntoConstraints(false);
+            whole.addSubview_positioned_relativeTo(&leaf, NSWindowOrderingMode::Below, Some(ground));
+            NSLayoutConstraint::activateConstraints(&NSArray::from_retained_slice(&[
+                leaf.topAnchor().constraintEqualToAnchor(&ground.topAnchor()),
+                leaf.bottomAnchor().constraintEqualToAnchor(&ground.bottomAnchor()),
+                leaf.leadingAnchor().constraintEqualToAnchor(&ground.leadingAnchor()),
+                leaf.trailingAnchor().constraintEqualToAnchor(&ground.trailingAnchor()),
+            ]));
+            leaf
+        });
+        let mut open = false;
+        crate::with_window(|w| open = w.reader.opened().is_some() || crate::subs::shows());
+        leaf.setHidden(!paper || !open);
+        if let Some(layer) = ground.layer() {
+            layer.setCornerRadius(if paper { ROUND } else { 0.0 });
+            layer.setMasksToBounds(paper);
+        }
+        themed(|t| if let Some(layer) = leaf.layer() {
+            layer.setCornerRadius(ROUND);
+            layer.setBackgroundColor(Some(&t.white));
+            layer.setBorderWidth(0.5);
+            layer.setBorderColor(Some(&t.line));
+            let black: Retained<NSColor> = NSColor::blackColor();
+            let shade: &CGColor = &black.CGColor();
+            layer.setShadowColor(Some(shade));
+            layer.setShadowOpacity(if t.dark { 0.45 } else { 0.1 });
+            layer.setShadowRadius(9.0);
+            // Down is a smaller number in a view that begins at the bottom.
+            layer.setShadowOffset(NSSize::new(0.0, -2.0));
+        });
     }
 
     /// Gives every pane its room: as the person left it, or as we think best. The window has its size by now.
@@ -192,6 +326,7 @@ impl Panes {
         self.split().layoutSubtreeIfNeeded();
         self.hang(of_mail);
         self.measure();
+        self.dress();
         true
     }
 

@@ -1020,6 +1020,11 @@ pub fn view() -> Option<Retained<NSView>> {
     PAGE.with_borrow(|page| page.as_ref().map(|(bulk, _)| Retained::into_super(bulk.clone())))
 }
 
+/// Whether the page lies where a mail does.
+pub fn shows() -> bool {
+    PAGE.with_borrow(|page| page.as_ref().is_some_and(|(bulk, _)| !bulk.isHidden()))
+}
+
 /// Brings the page, or takes it away, after the place, the open mail or what is picked became another one.
 pub fn settle() {
     bring();
@@ -1039,6 +1044,7 @@ fn bring() {
             }
             bulk.removeFromSuperview();
             leaving::seen();
+            with_window(|w| w.panes.dress());
             with_mails(|mails| mails.watch_senders(false));
         }
         return;
@@ -1066,6 +1072,7 @@ fn bring() {
     let hidden = !free || searches || page.ivars().senders.borrow().is_empty();
     if bulk.isHidden() != hidden {
         bulk.setHidden(hidden);
+        with_window(|w| w.panes.dress());
         // The keys go where the eyes are, unless the person is typing.
         if hidden && has_keys(&page) {
             give_keys(&list);

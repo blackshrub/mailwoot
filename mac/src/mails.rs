@@ -18,7 +18,7 @@ use engine::first;
 use engine::google::{Code, Door, Google};
 use engine::imap::find::{MICROSOFT, Why as WhyNot};
 use engine::microsoft::Microsoft;
-use engine::heights::Heights;
+use engine::heights::{Heights, LINED, PLAIN, Sizes};
 use engine::index::{BACK, DRAFT, GONE, INBOX, Mail, PINNED, Row, SENT, SPAM, TRASH, UNREAD, place_of};
 use engine::leave::{self, Leave, Stage};
 use engine::line::{Line, line};
@@ -1290,9 +1290,14 @@ fn count_senders(dir: &Path, left: Vec<(String, u16, u32)>, trusted: Vec<String>
     tell
 }
 
+/// How high the rows of the look of now are.
+pub fn sizes() -> &'static Sizes {
+    if settings::is_paper() { &PLAIN } else { &LINED }
+}
+
 fn heights(rows: &[Row]) -> Heights {
     let (lines, cards) = settings::looks();
-    Heights::new(rows, lines, cards)
+    Heights::new(rows, lines, cards, sizes())
 }
 
 fn open_words<'a>(words: &'a mut Option<Arc<Words>>, dir: &Path) -> std::io::Result<&'a Arc<Words>> {
