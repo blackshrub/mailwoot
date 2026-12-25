@@ -16,7 +16,7 @@
 <p align="center"><a href="#the-scoreboard">The scoreboard</a> &nbsp;·&nbsp; <a href="#what-stands-behind-the-line-at-the-top">What stands behind the line, and the race still ahead</a></p>
 
 <p align="center">
-  <a href="https://mailwoot.com">mailwoot.com</a> &nbsp;·&nbsp; <a href="#the-scoreboard">Benchmarks</a> &nbsp;·&nbsp; <a href="#it-tells-you-when-a-sender-pretends">False senders</a> &nbsp;·&nbsp; <a href="#fewer-newsletters-and-you-decide-which">Newsletters</a> &nbsp;·&nbsp; <a href="#a-closer-look">A closer look</a> &nbsp;·&nbsp; <a href="#what-works-today">What works today</a> &nbsp;·&nbsp; <a href="CONTRIBUTING.md">Contribute</a>
+  <a href="https://mailwoot.com">mailwoot.com</a> &nbsp;·&nbsp; <a href="#the-scoreboard">Benchmarks</a> &nbsp;·&nbsp; <a href="#it-tells-you-when-a-sender-pretends">False senders</a> &nbsp;·&nbsp; <a href="#fewer-newsletters-and-you-decide-which">Newsletters</a> &nbsp;·&nbsp; <a href="#a-first-draft-of-your-answer-written-on-your-mac">Draft Reply</a> &nbsp;·&nbsp; <a href="#a-closer-look">A closer look</a> &nbsp;·&nbsp; <a href="#what-works-today">What works today</a> &nbsp;·&nbsp; <a href="CONTRIBUTING.md">Contribute</a>
 </p>
 
 <p align="center">
@@ -122,6 +122,15 @@ Many apps empty your inbox by hiding mail from you. Mailwoot shows you who fills
 - **Archive** clears away what a sender has left in your Inbox, with Undo beside it.
 
 Nothing is hidden, sorted into another tab or thrown away unless you say so.
+
+## A first draft of your answer, written on your Mac
+
+Press Draft Reply and change what you like. No AI company reads your mail, because the model runs on your own Mac. There is no account to make, no key to paste and no MCP server. On our Mac it has written answers in English, German and French with Apple's model, and in Indonesian with Qwen. Read each draft before you send it, because a small model can still get something wrong.
+
+- Type a few words, such as "3 pm is fine, bring the samples", and the draft turns them into sentences in the language of the mail.
+- Where Apple Intelligence is on and knows that language, there is nothing to download.
+- Qwen knows more languages and keeps closer to your notes. It is an open model of 1.3 or 2.7 GB that you download once, and then it writes all your drafts.
+- It writes drafts and never sends one by itself. Until you use it, it downloads nothing and takes no memory.
 
 ## A closer look
 
@@ -310,7 +319,7 @@ One race is still ahead: **whole apps on one Mac, memory included**, against App
 1. Open [Mailwoot.dmg](https://github.com/blackshrub/mailwoot/releases/latest/download/Mailwoot.dmg) and drag Mailwoot to Applications. Apple has checked it, so macOS opens it without a warning.
 2. Open Mailwoot and add your account. For Gmail you sign in on Google's own page. For iCloud, Yahoo and Fastmail you use an app password from your mail service.
 
-New versions come by themselves. Mailwoot looks for one when you open it, and puts it in place when you quit or while its window is closed. You never need to download it again.
+New versions come by themselves. Mailwoot looks for one when you open it, and a moment later the window is back as the new version. While you use it, a button in the sidebar offers the restart. You never need to download it again.
 
 **Google is still reviewing Mailwoot.** Until that is done, Google shows a warning when you add a Gmail account, and only the first 100 accounts can be added. Mail from other services is not affected.
 
@@ -322,6 +331,7 @@ New versions come by themselves. Mailwoot looks for one when you open it, and pu
 - Everybody a mail went to: one click on the line under the sender shows all names and addresses in To, Cc and Bcc
 - The logo of a company beside its mail, from the company itself
 - Writing, answering one person or everybody, and forwarding, with suggestions for recipients, files, pictures and templates
+- [A first draft of your answer](#a-first-draft-of-your-answer-written-on-your-mac), written on your Mac from the mail and a few words that you type
 - Signatures written as they will look, or as HTML with a preview beside it
 - Attachments above the text, where you see them before you read. Photos show on their cards, one click opens a file, and another saves them all
 - Drafts that stand in the list as soon as you close them, also without a network. They are marked in red, with Edit and Delete beside them
@@ -334,6 +344,8 @@ New versions come by themselves. Mailwoot looks for one when you open it, and pu
 - [Every subscription on one page](#fewer-newsletters-and-you-decide-which), and Auto-Read for the ones that you want to keep
 - Swipe to archive, flag, mark as read or throw away, and undo
 - Rules for new mail. Each one shows how many of your mails fit before you turn it on, and can do the same with those
+- The open mail beside the list, under it or over it, a smaller or larger interface, and each mail on a line of its own if you do not like conversations
+- Finding a word in the open mail, and no notifications from a sender that you mute
 - Search on your Mac and in the old mail that is still only at your mail service
 - Search inside attachments of the last 90 days: PDFs, scanned pages and photos with text. The result names the file, and your Mac reads all of them itself
 - Old mail from other apps, brought in as mbox, eml or emlx files
@@ -343,14 +355,9 @@ New versions come by themselves. Mailwoot looks for one when you open it, and pu
 
 ## What comes next
 
-**A first draft of your answer, written on your Mac.** Press Draft Reply and change what you like. No AI company reads your mail, because the model runs on your own Mac. There is no account to make, no key to paste and no MCP server. It is in the app as an early version. On our Mac it has written answers in English, German and French with Apple's model, and in Indonesian with Qwen. Read each draft before you send it, because a small model can still get something wrong.
+Outlook and Microsoft 365, the race against whole apps on one Mac, and a smaller start.
 
-- Type a few words, such as "3 pm is fine, bring the samples", and the draft turns them into sentences in the language of the mail.
-- Where Apple Intelligence is on and knows that language, there is nothing to download.
-- Qwen knows more languages and keeps closer to your notes. It is an open model of 1.3 or 2.7 GB that you download once, and then it writes all your drafts.
-- It writes drafts and never sends one by itself. Until you use it, it downloads nothing and takes no memory.
-
-**Also on the way:** Outlook and Microsoft 365, and copying a verification code from the notification. So are the race against whole apps and a smaller start.
+Copy Code on a notification is in the app already. We have not tried it on a Mac yet, so it is not in the list above. Copying the code from the open mail works.
 
 ## Take a number and make it smaller
 
