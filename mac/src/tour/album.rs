@@ -301,6 +301,15 @@ fn all() -> Vec<Step> {
         ("look classic list alone", || { as_one("classic", "light", "off", 100, false); crate::later(300, || with_window(|w| _ = w.back_to_list())); }, Here(|| true), Main),
         ("look as before", || { as_one("classic", "light", "right", 100, false); open("olive oil"); }, Here(|| is_open("olive oil")), Nothing),
 
+        ("sign in", crate::welcome::open, Here(crate::welcome::is_tidy), Front),
+        ("sign in with IMAP shut", || crate::welcome::refused("ana@outlook.com", &Why::Closed("User is authenticated but not connected.".into())), Here(crate::welcome::is_tidy), Front),
+        ("sign in one of two ways", || crate::welcome::refused("ana@outlook.com", &Why::Microsoft), Here(crate::welcome::is_tidy), Front),
+        ("sign in with no mailbox", || crate::welcome::refused("ana@studionorte.example", &Why::Homeless("The mailbox is either inactive, soft-deleted, or is hosted on-premise.".into())), Here(crate::welcome::is_tidy), Front),
+        ("sign in at Google", || crate::welcome::refused("ana@gmail.com", &Why::Google), Here(crate::welcome::is_tidy), Front),
+        ("sign in dark", || { crate::welcome::done(); theme("dark"); crate::welcome::open(); }, Here(crate::welcome::is_tidy), Front),
+        ("sign in dark one of two ways", || crate::welcome::refused("ana@outlook.com", &Why::Microsoft), Here(crate::welcome::is_tidy), Front),
+        ("sign in done", || { crate::welcome::done(); theme("light"); }, Here(|| !crate::welcome::is_open()), Nothing),
+
         ("not sent", || { open("Notes from Monday"); answer("The last page goes to refused.example on Wednesday."); press("Send"); }, Late(|| sheet().is_some()), Both),
         ("not sent, in the sidebar", || { shut(); crate::later(400, shut); }, Late(|| foot().is_some() && !other()), Main),
         ("thrown away", || { with_window(|w| w.foot.press()); crate::later(600, || { shut(); crate::later(400, || press("Delete")); }); }, Late(|| !other() && foot().is_none()), Nothing),

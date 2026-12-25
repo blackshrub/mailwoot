@@ -72,6 +72,8 @@ pub struct State {
     touch: Touch,
     /// Gets the next key while a new one is asked for, or nothing when the person clicks somewhere instead.
     keys: RefCell<Option<Then<Option<Retained<NSEvent>>>>>,
+    /// What Return does where the main button is one that we draw ourselves.
+    main: RefCell<Option<Rc<dyn Fn()>>>,
     /// The page ends here, whatever stands on it.
     ends: Cell<f64>,
 }
@@ -173,6 +175,10 @@ define_class!(
 
         #[unsafe(method(keyDown:))]
         fn key_down(&self, event: &NSEvent) {
+            let main = self.ivars().main.borrow().clone();
+            if let Some(main) = main.filter(|_| matches!(event.keyCode(), 36 | 76) && !event.isARepeat()) {
+                return main();
+            }
             if !self.key(event) {
                 // SAFETY: hands a key we do not use to the class above.
                 let () = unsafe { msg_send![super(self), keyDown: event] };
@@ -215,6 +221,11 @@ impl Page {
         self.window().inspect(|window| _ = window.makeFirstResponder(Some(self)));
     }
 
+    /// Return does this until the page is built again.
+    pub fn on_return(&self, then: impl Fn() + 'static) {
+        self.ivars().main.replace(Some(Rc::new(then)));
+    }
+
     /// Takes everything away.
     pub fn clear(&self) {
         let state = self.ivars();
@@ -225,6 +236,7 @@ impl Page {
         state.ears.borrow_mut().clear();
         state.words.borrow_mut().clear();
         state.keys.replace(None);
+        state.main.replace(None);
         state.ends.set(0.0);
     }
 

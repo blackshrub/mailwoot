@@ -346,6 +346,12 @@ impl Font {
         Self::of(&NSFont::systemFontOfSize_weight(size, weight), kern)
     }
 
+    /// The words of a button that signs in at another service.
+    pub fn sign_in() -> Self {
+        // SAFETY: a constant that AppKit has had since macOS 10.11.
+        Self::system(14.0, unsafe { objc2_app_kit::NSFontWeightMedium }, 0.0)
+    }
+
     fn of(font: &NSFont, kern: f64) -> Self {
         // SAFETY: NSFont is toll-free bridged to CTFont, and every such object is a CFType.
         let as_cf: &CFType = unsafe { &*std::ptr::from_ref(font).cast() };
@@ -512,6 +518,14 @@ impl Pen {
         CGContext::set_line_width(Some(&self.0), 1.0);
         self.shape(rect(area.origin.x + 0.5, area.origin.y + 0.5, area.size.width - 1.0, area.size.height - 1.0), radius);
         CGContext::stroke_path(Some(&self.0));
+    }
+
+    /// Runs `draw` so that every edge falls between two dots of the screen.
+    pub fn sharp(&self, draw: impl FnOnce()) {
+        CGContext::save_g_state(Some(&self.0));
+        CGContext::set_should_antialias(Some(&self.0), false);
+        draw();
+        CGContext::restore_g_state(Some(&self.0));
     }
 
     /// Runs `draw` with a soft shadow under everything it draws. Core Graphics counts the offset upwards, and both in points of light.

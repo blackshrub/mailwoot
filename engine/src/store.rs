@@ -352,6 +352,11 @@ impl Store {
         self.0.execute("INSERT INTO accounts (id, name, address, color, service) VALUES (?, ?, ?, ?, ?)", params![account.id, account.name, account.address, account.color, account.service]).map(|_| ())
     }
 
+    /// The account has another way to its mail now.
+    pub fn set_service(&self, account: u16, service: &str) -> Result<()> {
+        self.0.execute("UPDATE accounts SET service = ? WHERE id = ?", params![service, account]).map(drop)
+    }
+
     /// Takes an account and all its mail off this Mac. Gives the mails that went, or nothing at all when some mail of it has not reached Gmail yet.
     /// The word index has their words until `Words::clean`.
     pub fn forget(&mut self, account: u16) -> Result<Option<Vec<u32>>> {

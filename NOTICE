@@ -31,6 +31,11 @@ In the pictures of the documents and on the website:
   public domain). In this order they are called there: Autumn Soup (Unsplash); Brunch in Bed (Unsplash); Cardamom buns; Bandnudeln mit Lachs; Horka Litinova Panev Tofu Zlaty Klas 2025; Aéroport de Moscou-Cheremetievo en mai 2018 - cheesecake; Noodle soup in Asia Bowl 2025-07-26; Roasted rack of lamb with potato gratin and ratatouille main course; Roasted asparagus with strawberries-836789; Cajun Pasta at The Revel Patio Grill; Horka Litinova Panev Kureci Maso Zlaty Klas 2025; Lunch in T @ The Dials on 2023-03-23
 - the people, shops and mails are invented, and the faces are drawn (mac/src/tour/album.rs)
 
+On the buttons that sign in at them: the G of Google (mac/icons/google.png, taken unchanged from the buttons that Google gives out for this at
+https://developers.google.com/identity/branding-guidelines) and the four squares of Microsoft (drawn in mac/src/button.rs after the ones at
+https://learn.microsoft.com/entra/identity-platform/howto-add-branding-in-apps). They are trademarks of Google LLC and of Microsoft Corporation, are used by
+their rules only to say where a button leads, and are not under the licence of this program. Neither company is connected with Mailwoot.
+
 Libraries: the names, versions and licences of everything that is built into the app stand in Licences.txt inside it, which `tools/mac/licences.py`
 writes at each build. Among them are SQLite (public domain), rustls and graviola (Apache-2.0, ISC or MIT) for connections to mail servers, and
 resvg, usvg (Apache-2.0 or MIT) and tiny-skia (BSD 3-Clause) for the logos of senders.

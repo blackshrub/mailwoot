@@ -404,7 +404,7 @@ pub fn get(url: &str) -> Result<Option<Vec<u8>>, &'static str> {
         return if option("--updates").is_some() { std::fs::read(path).map(Some).map_err(|_| "The file of this trial is not there.") } else { Ok(None) };
     }
     let (send, (tell, hear)) = (net::sender(), channel());
-    send(Request { method: Method::Get, url: url.into(), token: String::new(), kind: "", body: None }, Box::new(move |reply| drop(tell.send(reply))));
+    send(Request { method: Method::Get, url: url.into(), token: String::new(), kind: "", body: None, more: vec![] }, Box::new(move |reply| drop(tell.send(reply))));
     match hear.recv() {
         Ok(Reply::Answer(200, body)) => Ok(Some(body)),
         Ok(Reply::Answer(404, _)) => Ok(None),

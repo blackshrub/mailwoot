@@ -263,6 +263,12 @@ pub fn small(source: &CGImageSource, n: usize, most: i64) -> Option<CFRetained<C
     }
 }
 
+/// A picture that comes with the program.
+pub fn own(bytes: &[u8]) -> Option<CFRetained<CGImage>> {
+    // SAFETY: no options are given.
+    unsafe { CGImageSource::with_data(&CFData::from_bytes(bytes), None)?.image_at_index(0, None) }
+}
+
 fn decode(bytes: &[u8]) -> Option<Picture> {
     // SAFETY: the options go with the types that ImageIO asks for.
     unsafe {

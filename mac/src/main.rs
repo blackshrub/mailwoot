@@ -72,7 +72,8 @@ use std::time::Duration;
 
 use block2::{Block, RcBlock};
 use dispatch2::{DispatchQueue, DispatchTime, MainThreadBound};
-use engine::imap::find::{MICROSOFT, Why};
+use engine::imap::find::{MICROSOFT, MICROSOFT_IMAP, Why};
+use engine::microsoft::Way;
 use engine::changes::Action;
 use engine::place::Folder;
 use engine::worker::{Doing, Event};
@@ -576,7 +577,8 @@ pub fn sign_in_to(address: &str) {
     let mut answer = Ok(());
     match &*service(address) {
         "Gmail" => with_mails(|mails| answer = mails.sign_in(Some(address))),
-        MICROSOFT => with_mails(|mails| answer = mails.sign_in_microsoft(Some(address))),
+        MICROSOFT => with_mails(|mails| answer = mails.sign_in_microsoft(Way::Graph, Some(address))),
+        MICROSOFT_IMAP => with_mails(|mails| answer = mails.sign_in_microsoft(Way::Imap, Some(address))),
         service => {
             ASKED.set(false);
             welcome::again(address, service);
@@ -592,7 +594,7 @@ pub fn sign_in_to(address: &str) {
 pub fn ending(address: &str) -> String {
     match &*service(address) {
         "Gmail" => "Google has ended the connection".into(),
-        MICROSOFT => "Microsoft has ended the connection".into(),
+        MICROSOFT | MICROSOFT_IMAP => "Microsoft has ended the connection".into(),
         service => format!("{service} no longer takes the password"),
     }
 }

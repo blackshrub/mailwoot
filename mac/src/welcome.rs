@@ -6,6 +6,7 @@ use std::rc::Rc;
 
 use engine::imap::find::{self, Why};
 use engine::imap::{Guard, Host, Service};
+use engine::microsoft::Way;
 use engine::worker::Event;
 use objc2::rc::Retained;
 use objc2::{MainThreadMarker, MainThreadOnly};
@@ -15,7 +16,8 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSPoint, NSSize, NSString, NSURL};
 
-use crate::draw::rect;
+use crate::button::{self, Button, Style};
+use crate::draw::{Font, rect};
 use crate::forms::{Form, Page, STEP};
 use crate::touch::fade;
 use crate::with_mails;
@@ -25,18 +27,22 @@ const HIGH: f64 = 440.0;
 /// The edges of what the person fills in.
 const FROM: f64 = 60.0;
 const TILL: f64 = WIDE - FROM;
+/// So high is a button that signs in at Google or Microsoft.
+const TALL: f64 = 40.0;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Who {
     Google,
     Microsoft,
+    /// The same page, for somebody who wants IMAP there.
+    Imap,
 }
 
 impl Who {
     fn name(self) -> &'static str {
         match self {
             Self::Google => "Google",
-            Self::Microsoft => "Microsoft",
+            Self::Microsoft | Self::Imap => "Microsoft",
         }
     }
 }
@@ -55,7 +61,9 @@ enum Step {
     Servers(Option<(String, String)>),
     /// The administrator of a company has to approve this app first.
     Approval(String, String),
-    /// The person has to let mail apps in at Outlook.com first.
+    /// This address is at Microsoft, which has two ways in.
+    Ways(String, String),
+    /// The person chose IMAP, and it is off at Outlook.com.
     Shut(String, String),
     /// What happened, what helps, and where it goes on. Without that the person starts over.
     Trouble(String, String, Option<Who>),
@@ -95,7 +103,8 @@ struct Welcome {
     page: Retained<Page>,
     /// There was no account yet when it opened.
     first: bool,
-    who: Cell<Who>,
+    /// On whose page the person signs in. Nothing when they typed a password here.
+    who: Cell<Option<Who>>,
     typed: RefCell<Typed>,
 }
 
@@ -139,7 +148,7 @@ pub fn open() {
         page.setWantsLayer(true);
         window.setContentView(Some(&page));
         window.center();
-        OPEN.set(Some(Rc::new(Welcome { window, page, first, who: Cell::new(Who::Google), typed: RefCell::new(Typed::new("")) })));
+        OPEN.set(Some(Rc::new(Welcome { window, page, first, who: Cell::new(None), typed: RefCell::new(Typed::new("")) })));
         with(|welcome| welcome.show(&Step::Start));
     }
     with(|welcome| welcome.window.makeKeyAndOrderFront(None));
@@ -163,12 +172,12 @@ pub fn closed(window: &NSWindow) {
 
 /// The browser is done. The window says so at once, because the first look at a mailbox can take seconds.
 pub fn arrived() {
-    with(|welcome| welcome.show(&Step::Arrived(welcome.who.get())));
+    with(|welcome| welcome.show(&Step::Arrived(welcome.who.get().unwrap_or(Who::Google))));
 }
 
 /// Signing in in the browser came to nothing. Without a reason the person changed their mind.
 pub fn ended(why: &str) {
-    with(|welcome| welcome.show(&if why.is_empty() { Step::Start } else { Step::Trouble("The account was not added".into(), why.into(), Some(welcome.who.get())) }));
+    with(|welcome| welcome.show(&if why.is_empty() { Step::Start } else { Step::Trouble("The account was not added".into(), why.into(), welcome.who.get()) }));
 }
 
 /// Puts what the administrator has to read into the clipboard.
@@ -180,7 +189,7 @@ pub fn copy_request() {
     }
 }
 
-/// The page of Outlook.com with the switch for mail apps.
+/// The page of Outlook.com with the switch for IMAP.
 pub fn open_outlook() {
     crate::paper::open_page("https://outlook.live.com/mail/0/options/mail/forwarding");
 }
@@ -209,16 +218,16 @@ pub fn refused(address: &str, why: &Why) {
             Why::Google => Step::Trouble(title, text, Some(Who::Google)),
             Why::Company => Step::Approval(title, text),
             Why::Closed(_) => Step::Shut(title, text),
-            Why::Microsoft if known => Step::Trouble(title, text, Some(Who::Microsoft)),
+            Why::Microsoft if known => Step::Ways(title, text),
             Why::Microsoft => Step::Trouble(title, "Mailwoot cannot sign in to Microsoft yet. That comes with a later version.".into(), None),
-            Why::Here(_) => Step::Trouble(title, text, None),
+            Why::Here(_) | Why::Homeless(_) => Step::Trouble(title, text, None),
             Why::Unknown => {
                 welcome.change(|typed| typed.address = address.into());
                 welcome.guess();
                 Step::Servers(Some((title, text)))
             }
-            // Whoever came from Microsoft's page typed no password here.
-            _ if welcome.typed.borrow().address.is_empty() => Step::Trouble(title, text, Some(Who::Microsoft)),
+            // Whoever came from Microsoft's page typed no password here. What always works there is the first thing to try.
+            _ if welcome.who.get().is_some() => Step::Trouble(title, text, Some(Who::Microsoft)),
             _ if by_hand => Step::Servers(Some((title, text))),
             _ => Step::Address(Some((title, text))),
         });
@@ -235,12 +244,13 @@ pub fn done() {
 fn begin(who: Who) {
     let mut answer = Ok(());
     with(|welcome| {
-        welcome.who.set(who);
+        welcome.who.set(Some(who));
         // The address that turned out to be there need not be typed again.
         let address = Some(welcome.typed.borrow().address.trim().to_string()).filter(|address| !address.is_empty());
         with_mails(|mails| answer = match who {
             Who::Google => mails.sign_in(address.as_deref()),
-            Who::Microsoft => mails.sign_in_microsoft(address.as_deref()),
+            Who::Microsoft => mails.sign_in_microsoft(Way::Graph, address.as_deref()),
+            Who::Imap => mails.sign_in_microsoft(Way::Imap, address.as_deref()),
         });
         welcome.show(&match answer {
             Ok(()) => Step::Away(who),
@@ -256,12 +266,13 @@ fn join() {
             return;
         }
         let trimmed = |host: &Host| Host { name: host.name.trim().into(), ..host.clone() };
-        let service = typed.by_hand.then(|| Service { name: String::new(), user: typed.user.trim().into(), sender: String::new(), incoming: trimmed(&typed.incoming), outgoing: trimmed(&typed.outgoing), keeps: false });
+        let service = typed.by_hand.then(|| Service { name: String::new(), user: typed.user.trim().into(), sender: String::new(), incoming: trimmed(&typed.incoming), outgoing: trimmed(&typed.outgoing), ..Service::default() });
         let is_open = |host: &Host| host.guard == Guard::None && !host.is_here();
         if service.as_ref().is_some_and(|service| is_open(&service.incoming) || is_open(&service.outgoing)) {
             drop(typed);
             return welcome.show(&Step::Servers(Some(("This Connection Is Not Safe".into(), "Without encryption everybody on the way can read your password. Choose SSL/TLS or STARTTLS. None works only for a server on this Mac.".into()))));
         }
+        welcome.who.set(None);
         with_mails(|mails| mails.tell(Event::Join(typed.address.trim().into(), typed.word.clone(), service)));
         drop(typed);
         welcome.show(&Step::Looking);
@@ -346,6 +357,21 @@ impl Welcome {
             button
         };
         let middle = |wide: f64, y: f64| ((WIDE - wide) / 2.0, y, wide);
+        // Signs in at Google or Microsoft, with their marks. Return goes to the first one, and none is in the accent colour, because both ask to be shown alike.
+        let sign_in = |all: &[Who], y: f64| {
+            let words = |who: &Who| format!("Continue with {}", who.name());
+            let font = Font::sign_in();
+            let widest = all.iter().map(|who| font.width(&words(who))).fold(0.0, f64::max);
+            for (n, who) in all.iter().enumerate() {
+                let (who, service) = (*who, if *who == Who::Google { button::Service::Google } else { button::Service::Microsoft });
+                let area = rect((WIDE - 260.0) / 2.0, y + n as f64 * (TALL + 10.0), 260.0, TALL);
+                page.addSubview(&Button::new(mtm, area, None, &words(&who), "", Style::SignIn(service, widest), false, move || begin(who)));
+            }
+            let first = all[0];
+            page.on_return(move || begin(first));
+            // A button of the system has four points of air in its frame.
+            y + all.len() as f64 * (TALL + 10.0) - 4.0
+        };
         let icon = |side: f64, y: f64| {
             if let Some(icon) = NSApplication::sharedApplication(mtm).applicationIconImage() {
                 let picture = NSImageView::imageViewWithImage(&icon, mtm);
@@ -388,16 +414,10 @@ impl Welcome {
                 let mut known = false;
                 with_mails(|mails| known = mails.has_microsoft());
                 let end = if self.first { head("Welcome to Mailwoot", "All your mail in one fast app.") } else { head("Add an Account", "Where is your mail?") };
-                let mut y = end + 22.0;
-                button("Continue with Google", middle(260.0, y), true, Box::new(|| begin(Who::Google)));
-                if known {
-                    y += 44.0;
-                    button("Continue with Microsoft", middle(260.0, y), false, Box::new(|| begin(Who::Microsoft)));
-                }
-                y += 44.0;
+                let y = sign_in(if known { &[Who::Google, Who::Microsoft] } else { &[Who::Google] }, end + 22.0);
                 button("Another Email Address", middle(260.0, y), false, Box::new(|| go(Step::Address(None))));
                 let own = if known { "Google and Microsoft ask for your password on their own pages" } else { "Google asks for your password on its own page" };
-                words(&format!("{own} in your browser, so Mailwoot never sees it. Your mail is kept on this Mac."), &small, &grey, y + 52.0, 360.0);
+                words(&format!("{own}, so Mailwoot never sees it. Your mail is kept on this Mac."), &small, &grey, y + 48.0, 380.0);
             }
             Step::Away(who) => {
                 let who = *who;
@@ -436,16 +456,23 @@ impl Welcome {
             }
             Step::Shut(name, why) => {
                 let end = trouble(name, why);
-                button("Open Outlook Settings", middle(260.0, end), true, Box::new(open_outlook));
-                button("Continue with Microsoft", middle(260.0, end + 44.0), false, Box::new(|| begin(Who::Microsoft)));
-                button("Back", middle(260.0, end + 88.0), false, Box::new(|| go(Step::Start)));
+                let y = sign_in(&[Who::Microsoft], end);
+                button("Open Outlook Settings", middle(260.0, y), false, Box::new(open_outlook));
+                button("Try IMAP Again", middle(260.0, y + 38.0), false, Box::new(|| begin(Who::Imap)));
+                button("Back", middle(260.0, y + 76.0), false, Box::new(|| go(Step::Start)));
+            }
+            Step::Ways(name, why) => {
+                let end = trouble(name, why);
+                let y = sign_in(&[Who::Microsoft], end);
+                button("Use IMAP Instead", middle(260.0, y), false, Box::new(|| begin(Who::Imap)));
+                button("Back", middle(260.0, y + 38.0), false, Box::new(|| go(Step::Start)));
             }
             Step::Trouble(name, why, next) => {
                 let end = trouble(name, why);
                 match *next {
                     Some(who) => {
-                        button(&format!("Continue with {}", who.name()), middle(260.0, end), true, Box::new(move || begin(who)));
-                        button("Back", middle(260.0, end + 44.0), false, Box::new(|| go(Step::Start)));
+                        let y = sign_in(&[who], end);
+                        button("Back", middle(260.0, y), false, Box::new(|| go(Step::Start)));
                     }
                     None => _ = button("Back", middle(260.0, end), true, Box::new(|| go(Step::Start))),
                 }

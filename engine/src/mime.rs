@@ -291,6 +291,25 @@ fn pieces<'a>(body: &'a [u8], mark: &[u8]) -> Vec<&'a [u8]> {
     all
 }
 
+/// The same mail without the parts of these numbers. Everything else stays as it is.
+pub fn without(raw: &[u8], away: &dyn Fn(&str) -> bool) -> Vec<u8> {
+    fn cut(raw: &[u8], at: &str, away: &dyn Fn(&str) -> bool) -> Vec<u8> {
+        let (headers, start) = headers(raw);
+        let full = header(&headers, "Content-Type");
+        let Some(mark) = param(full, "boundary").filter(|mark| full.trim_start().to_ascii_lowercase().starts_with("multipart/") && !mark.is_empty()) else { return raw.to_vec() };
+        let mut out = raw[..start].to_vec();
+        for (n, piece) in pieces(&raw[start..], mark.as_bytes()).into_iter().enumerate() {
+            let at = if at.is_empty() { format!("{}", n + 1) } else { format!("{at}.{}", n + 1) };
+            if !away(&at) {
+                out.extend([format!("--{mark}\r\n").as_bytes(), &cut(piece, &at, away), b"\r\n"].concat());
+            }
+        }
+        out.extend(format!("--{mark}--\r\n").into_bytes());
+        out
+    }
+    cut(raw, "", away)
+}
+
 /// Packs bytes for a line of SMTP or IMAP.
 pub fn pack(bytes: &[u8]) -> String {
     let mut text = BASE64_STANDARD_NO_PAD.encode(bytes);

@@ -62,6 +62,9 @@ pub struct Service {
     /// The service puts a mail that goes out among the sent ones by itself.
     #[serde(default)]
     pub keeps: bool,
+    /// Where the service answers over HTTP, as Microsoft does. Empty for one that speaks IMAP and SMTP.
+    #[serde(default)]
+    pub graph: String,
 }
 
 impl Service {

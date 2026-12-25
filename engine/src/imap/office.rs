@@ -1,4 +1,4 @@
-//! Answers the calls of the Gmail API for a mail service that speaks IMAP and SMTP. One thread and one connection for each account. While
+//! Answers the calls of the Gmail API for a mail service that speaks IMAP and SMTP, or for Microsoft, which `graph` talks to. One thread and one connection for each account. While
 //! nobody asks for anything the connection sleeps in the Inbox, and the service wakes it when mail comes.
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::io::{Read, Write};
@@ -23,6 +23,10 @@ use crate::mime::{self, Part, header};
 use crate::query::{self, Query};
 use crate::sync::{Call, Method, Reply};
 use crate::{guard, index, people, when, words};
+
+mod graph;
+
+pub use graph::Ask;
 
 pub type Done = Box<dyn FnOnce(Reply) + Send>;
 
@@ -93,8 +97,8 @@ impl Desk {
 }
 
 impl Office {
-    /// `file` holds what is known of the folders. `news` is called when there is something to ask `history` for.
-    pub fn open(file: &Path, service: Service, secret: Secret, config: Arc<ClientConfig>, news: Box<dyn Fn() + Send>) -> std::io::Result<Self> {
+    /// `file` holds what is known of the folders. `news` is called when there is something to ask `history` for. `ask` sends a request over HTTP.
+    pub fn open(file: &Path, service: Service, secret: Secret, config: Arc<ClientConfig>, news: Box<dyn Fn() + Send>, ask: Ask) -> std::io::Result<Self> {
         let books = Books::open(file, i64::from(when::now()) * 1000 + LATER.load(Ordering::Relaxed).cast_signed()).map_err(std::io::Error::other)?;
         let (bell, ear) = UnixStream::pair()?;
         bell.set_nonblocking(true)?;
@@ -102,7 +106,7 @@ impl Office {
         let desk = Arc::new(Desk { queue: Mutex::default(), bell, sleeps: AtomicBool::new(false) });
         let clerk = Clerk {
             desk: desk.clone(), ear, service, secret, config, news, books, talk: None, used: clock(), failed: None, selected: None, prefix: String::new(), others: vec![],
-            stale: true, stirred: false, told: false, round: None, flagged: HashMap::new(), unlisted: None, tries: HashMap::new(), found: (String::new(), vec![]), speed: 0, refused: 0,
+            stale: true, stirred: false, told: false, round: None, flagged: HashMap::new(), unlisted: None, tries: HashMap::new(), found: (String::new(), vec![]), speed: 0, refused: 0, line: graph::Line::new(ask),
         };
         let clerk = std::thread::Builder::new().name("mail service".into()).stack_size(1 << 20).spawn(move || clerk.run())?;
         Ok(Self { desk, clerk: Some(clerk) })
@@ -217,6 +221,8 @@ struct Clerk {
     speed: usize,
     /// So many mails in a row whose structure the service did not tell.
     refused: u32,
+    /// What is known of a service that answers over HTTP.
+    line: graph::Line,
 }
 
 /// The headers of a mail, how its text begins, and its parts, by its number.
@@ -231,6 +237,13 @@ struct Wish {
     label_ids: Vec<String>,
     name: String,
     id: String,
+    message: Where,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct Where {
+    thread_id: String,
 }
 
 fn yes(body: &Json) -> Reply {
@@ -445,6 +458,9 @@ impl Clerk {
     // Folders.
 
     fn list(&mut self) -> Result<HashMap<String, State>> {
+        if self.is_graph() {
+            return self.graph_list().map(|()| HashMap::new());
+        }
         let talk = self.talk()?;
         let (special, counts) = (talk.able("SPECIAL-USE") && talk.able("LIST-EXTENDED"), talk.able("LIST-STATUS"));
         let want = if talk.able("CONDSTORE") { "MESSAGES UIDNEXT UIDVALIDITY UNSEEN HIGHESTMODSEQ" } else { "MESSAGES UIDNEXT UIDVALIDITY UNSEEN" };
@@ -539,6 +555,9 @@ impl Clerk {
 
     /// Brings the books up to date.
     fn look(&mut self, everywhere: bool) -> Result<()> {
+        if self.is_graph() {
+            return self.graph_look(everywhere);
+        }
         self.talk()?;
         match self.file_sent() {
             // It has to wait until the books know the new numbers.
@@ -582,6 +601,9 @@ impl Clerk {
     }
 
     fn look_into(&mut self, id: i64) -> Result<()> {
+        if self.is_graph() {
+            return self.graph_look_into(id);
+        }
         let Some(mut folder) = self.books.folder(id).cloned() else { return Ok(()) };
         let state = self.select(&folder)?;
         if folder.validity != state.validity {
@@ -691,6 +713,9 @@ impl Clerk {
 
     /// Lists some more mails for the first time, the newest of each folder first. False when all are listed.
     fn list_more(&mut self) -> Result<bool> {
+        if self.is_graph() {
+            return self.graph_list_more();
+        }
         let order = |role: Role| match role { Role::Inbox => 0, Role::Trash | Role::Spam => 2, _ => 1 };
         let Some(mut folder) = self.books.folders().iter().filter(|folder| folder.low != 1).min_by_key(|folder| (order(folder.role), folder.role != Role::Sent, folder.id)).cloned() else { return Ok(false) };
         folder = self.begin(&folder)?;
@@ -743,10 +768,15 @@ impl Clerk {
         let number = |name: &str| asked.get(name).and_then(|text| text.parse::<i64>().ok());
         let wish: Wish = call.body.as_ref().and_then(|body| serde_json::from_str(body).ok()).unwrap_or_default();
         let hex = |text: &str| u64::from_str_radix(text, 16).unwrap_or(0);
+        self.line.hint = Some(hex(&wish.message.thread_id)).filter(|thread| *thread != 0);
         let parts: Vec<&str> = path.split('/').collect();
         Ok(match (call.method, &parts[..]) {
             (Method::Get, ["profile"]) => {
-                self.talk()?;
+                if self.is_graph() {
+                    self.fresh()?;
+                } else {
+                    self.talk()?;
+                }
                 if self.books.folders().is_empty() {
                     self.booked(false, |this| this.list().map(drop))?;
                 }
@@ -836,7 +866,8 @@ impl Clerk {
         if page.is_none() {
             self.told = false;
             let round = self.round.is_none_or(|at| clock() > at + ROUND);
-            if round || self.stirred || self.stale {
+            // Microsoft does not say by itself when mail comes.
+            if round || self.stirred || self.stale || self.is_graph() {
                 self.look(round)?;
             }
         }
@@ -893,6 +924,9 @@ impl Clerk {
 
     /// Fetches some of these mails, as many as go in one load. The ones that are in no answer are still to be fetched.
     fn fetch(&mut self, ids: &[u64], fetched: &mut BTreeMap<u64, Reply>) -> Result<()> {
+        if self.is_graph() {
+            return self.graph_fetch(ids, fetched);
+        }
         self.fresh()?;
         let (mut from, mut load, mut some): (Option<i64>, usize, Vec<(u32, Known)>) = (None, 0, vec![]);
         // Over a slow line less comes at once, because a click has to wait for what is on its way.
@@ -963,6 +997,9 @@ impl Clerk {
 
     /// What a list shows of these mails: who wrote, about what, the first words, and which files there are. Many of them come in one answer.
     fn fetch_rows(&mut self, ids: &[u64], fetched: &mut BTreeMap<u64, Reply>) -> Result<()> {
+        if self.is_graph() {
+            return self.graph_rows(ids, fetched);
+        }
         self.fresh()?;
         let (mut from, mut some): (Option<i64>, BTreeMap<u32, Known>) = (None, BTreeMap::new());
         for id in ids {
@@ -1068,7 +1105,7 @@ impl Clerk {
         let by = header(headers, "Received").split_whitespace().skip_while(|word| !word.eq_ignore_ascii_case("by")).nth(1).map(host).unwrap_or_default();
         let own = host(&self.service.incoming.name);
         // Microsoft does not sign its line, and always writes one, above everything that came with the mail.
-        let is_microsoft = ["office365.com", "outlook.com"].contains(&&*own);
+        let is_microsoft = self.is_graph() || ["office365.com", "outlook.com"].contains(&&*own);
         let is_ours = |value: &str| is_microsoft || {
             let who = host(value.split([';', ' ']).next().unwrap_or_default());
             !who.is_empty() && (who == own || who == by)
@@ -1131,6 +1168,9 @@ impl Clerk {
 
     /// The mail as it lies at the service.
     fn whole(&mut self, known: &Known) -> Result<Option<Vec<u8>>> {
+        if self.is_graph() {
+            return self.graph_whole(known);
+        }
         let Some(place) = self.where_is(known)? else { return Ok(None) };
         self.enter_folder(place.folder)?;
         self.section(place.uid, "")
@@ -1153,6 +1193,8 @@ impl Clerk {
         let Some(known) = self.books.mail(id)? else { return gone() };
         let bytes = if let Some(at) = at.strip_prefix('w') {
             self.whole(&known)?.and_then(|raw| mime::read(&raw).find(at).and_then(|part| part.body.clone()))
+        } else if self.is_graph() {
+            self.graph_file(&known, at.strip_prefix('g').unwrap_or(at))?
         } else {
             let at = at.trim_start_matches('s');
             let Some(place) = self.where_is(&known)?.filter(|_| at.bytes().all(|byte| byte.is_ascii_digit() || byte == b'.')) else { return gone() };
@@ -1177,6 +1219,11 @@ impl Clerk {
             return Ok(folder.clone());
         }
         let name = match role { Role::Sent => "Sent", Role::Drafts => "Drafts", Role::Trash => "Trash", Role::Spam => "Junk", _ => "Archive" };
+        if self.is_graph() {
+            self.graph_make(name)?;
+            self.graph_list()?;
+            return self.books.with_role(role).cloned().ok_or_else(|| Trouble::No(format!("Outlook made no folder {name}.")));
+        }
         let name = format!("{}{name}", self.prefix);
         self.run_quietly(&format!("CREATE {}", quote(&name)))?;
         let _ = self.run_quietly(&format!("SUBSCRIBE {}", quote(&name)));
@@ -1198,7 +1245,8 @@ impl Clerk {
         let plan = self.booked(false, |this| {
             let mut plan = this.plan(ids, add, remove)?;
             for _ in 0..3 {
-                if plan.touched.is_empty() || this.verify(&plan.touched)? {
+                // Microsoft moves this very copy or none, so only what is thrown away has to be looked at before.
+                if plan.touched.is_empty() || this.is_graph() && plan.drops.is_empty() || this.verify(&plan.touched)? {
                     break;
                 }
                 plan = this.plan(ids, add, remove)?;
@@ -1281,6 +1329,14 @@ impl Clerk {
                     None => copies.entry((surplus.front().map_or(source, |place| *place).folder, to)).or_default().push(surplus.front().map_or(source, |place| *place).uid),
                 }
             }
+            // What only the copy says that goes away would go with it: a star, or that nobody has read the mail.
+            for (label, bit, flag, on) in [("STARRED", STAR, "\\Flagged", true), ("UNREAD", SEEN, "\\Seen", false)] {
+                if !surplus.is_empty() && has.contains(label) && !add.iter().chain(remove).any(|one| one == label) {
+                    for place in places.iter().filter(|place| (place.flags & bit != 0) != on && !surplus.iter().any(|one| (one.folder, one.uid) == (place.folder, place.uid))) {
+                        flags.entry((place.folder, on, flag)).or_default().push(place.uid);
+                    }
+                }
+            }
             for place in surplus {
                 drops.entry(place.folder).or_default().push(place.uid);
             }
@@ -1291,6 +1347,9 @@ impl Clerk {
     /// Whether these copies are there and as the books say. A mail is never taken out of one folder because of a copy that another program has
     /// thrown away, or that we have marked ourselves before the answer was lost.
     fn verify(&mut self, places: &[Place]) -> Result<bool> {
+        if self.is_graph() {
+            return self.graph_verify(places);
+        }
         let mut all: BTreeMap<i64, BTreeMap<u32, u8>> = BTreeMap::new();
         for place in places {
             all.entry(place.folder).or_default().insert(place.uid, place.flags);
@@ -1324,6 +1383,10 @@ impl Clerk {
         let Plan { count, flags, copies, moves, drops, restored, .. } = plan;
         for ((folder, on, flag), mut uids) in flags {
             uids.sort_unstable();
+            if self.is_graph() {
+                self.graph_mark(folder, on, flag, &uids)?;
+                continue;
+            }
             self.enter_folder(folder)?;
             for some in uids.chunks(PAGE) {
                 self.run_quietly(&format!("UID STORE {} {}FLAGS.SILENT ({flag})", numbers(some.iter().copied()), if on { '+' } else { '-' }))?;
@@ -1347,6 +1410,10 @@ impl Clerk {
         }
         for (folder, mut uids) in drops {
             uids.sort_unstable();
+            if self.is_graph() {
+                self.graph_expunge(folder, &uids)?;
+                continue;
+            }
             self.enter_folder(folder)?;
             for some in uids.chunks(PAGE) {
                 self.expunge(folder, some)?;
@@ -1376,6 +1443,9 @@ impl Clerk {
     }
 
     fn transfer(&mut self, from: i64, to: i64, uids: &[u32], is_move: bool, unsure: &mut BTreeSet<i64>) -> Result<()> {
+        if self.is_graph() {
+            return self.graph_transfer(from, to, uids, is_move);
+        }
         let target = self.books.folder(to).cloned().ok_or_else(|| Trouble::No("There is no such folder any more.".into()))?;
         self.begin(&target)?;
         self.enter_folder(from)?;
@@ -1434,8 +1504,12 @@ impl Clerk {
         if taken || written == self.prefix {
             return Ok(no(409, "Label name exists or conflicts"));
         }
-        self.run_quietly(&format!("CREATE {}", quote(&written)))?;
-        let _ = self.run_quietly(&format!("SUBSCRIBE {}", quote(&written)));
+        if self.is_graph() {
+            self.graph_make(&written)?;
+        } else {
+            self.run_quietly(&format!("CREATE {}", quote(&written)))?;
+            let _ = self.run_quietly(&format!("SUBSCRIBE {}", quote(&written)));
+        }
         self.booked(false, |this| this.list().map(drop))?;
         match self.books.folders().iter().find(|folder| folder.name == written) {
             Some(folder) => Ok(yes(&json!({ "id": folder.label(), "name": self.shown(folder) }))),
@@ -1454,8 +1528,12 @@ impl Clerk {
             if self.selected == Some(folder.id) {
                 self.selected = None;
             }
-            self.run_quietly(&format!("RENAME {} {}", quote(&folder.name), quote(&written)))?;
-            let _ = self.run_quietly(&format!("SUBSCRIBE {}", quote(&written)));
+            if self.is_graph() {
+                self.graph_rename(&folder, &written)?;
+            } else {
+                self.run_quietly(&format!("RENAME {} {}", quote(&folder.name), quote(&written)))?;
+                let _ = self.run_quietly(&format!("SUBSCRIBE {}", quote(&written)));
+            }
             self.booked(false, |this| {
                 this.books.rename(folder.id, &written)?;
                 this.list().map(drop)
@@ -1476,6 +1554,9 @@ impl Clerk {
             }
             self.change(&mails, &[], &[id.to_string()])?;
         }
+        if self.is_graph() {
+            return Ok(if self.graph_drop(&folder)? { Reply::Answer(204, vec![]) } else { no(400, "The folder is not empty.") });
+        }
         let state = self.select(&folder)?;
         let kept = self.books.uids(folder.id)?.len() as u32;
         if state.exists > kept {
@@ -1494,6 +1575,9 @@ impl Clerk {
 
     /// Puts a mail into a folder and gives what the books know of it then.
     fn append(&mut self, folder: &Folder, flags: &str, raw: &[u8], date: Option<i64>) -> Result<Known> {
+        if self.is_graph() {
+            return self.graph_append(folder, raw);
+        }
         let folder = &self.begin(folder)?;
         let date = date.map(written_date).unwrap_or_default();
         let words = self.talk()?.append(&folder.name, flags, &date, &crlf(raw))?;
@@ -1505,7 +1589,7 @@ impl Clerk {
                 let mut bits = if flags.contains("\\Seen") { SEEN } else { 0 };
                 bits |= if flags.contains("\\Flagged") { STAR } else { 0 };
                 let came = books::date(&date).unwrap_or_else(|| i64::from(when::now()) * 1000);
-                this.books.put(folder, &[Head { uid, flags: bits, size: raw.len(), came, headers: headers.clone() }])?;
+                this.books.put(folder, &[Head { uid, flags: bits, size: raw.len(), came, headers: headers.clone(), ..Head::default() }])?;
                 if let Some(known) = this.books.at(folder.id, uid)? {
                     return Ok(known);
                 }
@@ -1522,6 +1606,10 @@ impl Clerk {
 
     /// A mail from another program.
     fn bring(&mut self, raw: &[u8], labels: &[String]) -> Result<Reply> {
+        if self.is_graph() {
+            // Outlook takes a mail from elsewhere only as a draft, which it is not.
+            return Ok(no(400, "Outlook does not take mail from another program."));
+        }
         self.fresh()?;
         let mut to: Vec<Folder> = labels.iter().filter_map(|label| self.books.of_label(label).filter(|folder| !folder.label().is_empty()).cloned()).collect();
         if to.is_empty() {
@@ -1561,6 +1649,9 @@ impl Clerk {
             return Ok(());
         }
         uids.sort_unstable();
+        if self.is_graph() {
+            return self.graph_drop_drafts(folder, &uids);
+        }
         self.enter_folder(folder)?;
         self.booked(false, |this| this.expunge(folder, &uids))
     }
@@ -1587,7 +1678,8 @@ impl Clerk {
         self.look(true)?;
         if self.books.sending(mark)? == Sending::Maybe {
             // Among the sent mails, where the search for a proof comes next, or nobody knows. It is never sent once more by itself.
-            if self.is_sent(mark)? {
+            // A mail that goes out over Graph leaves the drafts by itself, and an own look has just told which ones there are.
+            if self.is_sent(mark)? || self.is_graph() && self.drafts(mark)?.is_empty() {
                 self.drop_drafts(mark, 0)?;
                 self.books.set_sending(mark, Sending::Done, &[])?;
             } else {
@@ -1613,6 +1705,9 @@ impl Clerk {
 
     fn send(&mut self, mark: u64, raw: Option<&[u8]>) -> Result<Reply> {
         self.fresh()?;
+        if self.is_graph() && self.books.sending(mark)? != Sending::Maybe && let Some(draft) = self.drafts(mark)?.first().copied() {
+            return self.graph_send(mark, draft, raw);
+        }
         let raw = match (raw, self.drafts(mark)?.first().copied()) {
             (_, None) => return Ok(no(404, "Not found")),
             (Some(raw), _) => raw.to_vec(),
@@ -1699,17 +1794,23 @@ impl Clerk {
         Ok(yes(&json!({ "messages": some, "nextPageToken": next })))
     }
 
+    /// Whether somebody who searches in a place of this name means this folder.
+    fn is_called(&self, folder: &Folder, name: &str) -> bool {
+        let label = match &*name.to_lowercase() { "sent" => "SENT", "drafts" | "draft" => "DRAFT", "trash" => "TRASH", "spam" | "junk" => "SPAM", "inbox" => "INBOX", _ => "" };
+        if label.is_empty() { self.shown(folder).eq_ignore_ascii_case(name) } else { folder.label() == label }
+    }
+
     fn search_all(&mut self, text: &str) -> Result<Vec<u64>> {
         let now = when::now();
         let context = query::Context { now, offset: &when::offset, account: None, place: &|_| None };
         let Some(query) = query::parse(text, &context) else { return Ok(vec![]) };
+        if self.is_graph() {
+            return self.graph_search(&query);
+        }
         let mut place = None;
         let Some(keys) = keys(&query, &mut place) else { return Ok(vec![]) };
         let wanted = |folder: &&Folder| match &place {
-            Some(name) => {
-                let label = match &*name.to_lowercase() { "sent" => "SENT", "drafts" | "draft" => "DRAFT", "trash" => "TRASH", "spam" | "junk" => "SPAM", "inbox" => "INBOX", _ => "" };
-                if label.is_empty() { self.shown(folder).eq_ignore_ascii_case(name) } else { folder.label() == label }
-            }
+            Some(name) => self.is_called(folder, name),
             None => !matches!(folder.role, Role::Trash | Role::Spam),
         };
         let folders: Vec<Folder> = self.books.folders().iter().filter(wanted).cloned().collect();

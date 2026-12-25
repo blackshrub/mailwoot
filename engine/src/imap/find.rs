@@ -27,8 +27,10 @@ pub enum Why {
     Unproven(String),
     /// The name of the service, and what it said.
     Refused(String, String),
-    /// The mailbox of a person at Outlook.com, which keeps IMAP off until the person turns it on, and what the server said.
+    /// The person chose IMAP, which the mailbox at Outlook.com keeps off until it is turned on there, and what the server said.
     Closed(String),
+    /// Microsoft let the person in and has no mailbox for them, and what it said.
+    Homeless(String),
     /// Reading works. Sending does not, for this reason.
     Mute(String, String),
     /// This address is here already, with another service.
@@ -42,32 +44,35 @@ impl Why {
         let said = |said: &str| if said.is_empty() { String::new() } else { format!("\n\nIt said: {said}") };
         match self {
             Self::Google => ("This address is at Google".into(), "Choose \u{201c}Continue with Google\u{201d} to sign in to it on Google's page.".into()),
-            Self::Microsoft => ("This address is at Microsoft".into(), "Choose \u{201c}Continue with Microsoft\u{201d} to sign in to it on Microsoft's page. Microsoft takes no password from a mail app.".into()),
+            Self::Microsoft => ("This address is at Microsoft".into(), "Choose \u{201c}Continue with Microsoft\u{201d} to sign in to it on Microsoft's page. It works without any setting. IMAP works too, if it is turned on for this mailbox.".into()),
             Self::Away => ("No answer".into(), "Look at the internet connection of this Mac, and try again.".into()),
             Self::Unknown => (format!("The servers of {domain} were not found"), "Type them below. The help pages of your mail service name them, often under IMAP.".into()),
             Self::Unproven(host) => ("This connection is not safe".into(), format!("{host} did not prove that it is this server, so Mailwoot did not send your password. Look whether its name is right, or ask your mail service.")),
-            // No password went there. The person was let in on Microsoft's page, and the mail stays shut until IMAP is on.
             Self::Company => (
                 "Microsoft did not give access".into(),
                 "If its page asked for the approval of an administrator, your company or school decides which mail apps may open its mail. Send your administrator the request. Once it is approved, sign in again.".into(),
             ),
-            Self::Refused(name, why) if name == MICROSOFT => (
-                "Outlook does not open this mailbox yet".into(),
-                format!("The administrator of {domain} can turn on IMAP for your mailbox. Then try again.{}", said(why)),
+            Self::Homeless(why) => (
+                "Microsoft has no mailbox for you".into(),
+                format!("{address} can sign in at Microsoft, and its mail is somewhere else. Go back, choose \u{201c}Another Email Address\u{201d} and sign in at your own mail service.{}", said(why)),
+            ),
+            // No password went there. The person was let in on Microsoft's page, and the mail stays shut until IMAP is on.
+            Self::Refused(name, why) if name == MICROSOFT_IMAP => (
+                "IMAP is off for this mailbox".into(),
+                format!("\u{201c}Continue with Microsoft\u{201d} opens it without IMAP. If you want IMAP, the administrator of {domain} can turn it on for your mailbox.{}", said(why)),
             ),
             Self::Closed(why) => (
-                "Outlook does not open this mailbox yet".into(),
+                "IMAP is off for this mailbox".into(),
                 format!(
-                    "Outlook.com keeps mail apps out until you let them in. In its settings, under Mail, Forwarding and IMAP, turn on \u{201c}Let devices and apps use IMAP\u{201d} and save. Then sign in again.{}{}",
-                    if at_home(&domain).is_some_and(|known| known.name == MICROSOFT) { String::new() } else { format!(" If your mail is not at Outlook.com, add {address} at its own mail service.") },
+                    "\u{201c}Continue with Microsoft\u{201d} opens it without any setting. If you want IMAP, turn on \u{201c}Let devices and apps use IMAP\u{201d} in the settings of Outlook.com, under Mail, Forwarding and IMAP. Then try IMAP again.{}",
                     said(why)
                 ),
             ),
             Self::Refused(name, why) if page(address, name).is_empty() => (format!("{name} did not take this password"), format!("Look at the address and the password. Some services want IMAP switched on in their settings first, or a password made only for mail apps.{}", said(why))),
             Self::Refused(name, why) => (format!("{name} did not take this password"), format!("{name} wants an app password here, and not the one that you use on its website.{}", said(why))),
-            Self::Mute(name, why) if name == MICROSOFT && at_home(&domain).is_none() => (
-                "Outlook does not let you send".into(),
-                format!("Your mail can be read. For sending, the administrator of {domain} has to turn on \u{201c}Authenticated SMTP\u{201d} for your mailbox.{}", said(why)),
+            Self::Mute(name, why) if name == MICROSOFT_IMAP && at_home(&domain).is_none() => (
+                "Outlook does not let you send over SMTP".into(),
+                format!("\u{201c}Continue with Microsoft\u{201d} needs no SMTP. If you want IMAP, the administrator of {domain} has to turn on \u{201c}Authenticated SMTP\u{201d} for your mailbox.{}", said(why)),
             ),
             Self::Mute(name, why) => (format!("{name} does not let you send"), format!("Your mail can be read, but the server for outgoing mail did not let Mailwoot in.{}", said(why))),
             Self::Here(service) => (format!("{address} is in Mailwoot already"), format!("It is there with {service}. Remove that account in Settings first if you want to add it in another way.")),
@@ -89,6 +94,8 @@ struct Known {
 const NONE: (&str, u16, Guard) = ("", 0, Guard::Tls);
 const GOOGLE: &str = "Gmail";
 pub const MICROSOFT: &str = "Outlook";
+/// The same for whoever chose IMAP there.
+pub const MICROSOFT_IMAP: &str = "Outlook (IMAP)";
 
 const KNOWN: &[Known] = &[
     Known { name: GOOGLE, domains: &["gmail.com", "googlemail.com"], exchangers: &["google.com", "googlemail.com"], incoming: NONE, outgoing: NONE, page: "" },
@@ -180,6 +187,7 @@ impl Maybe {
 pub fn join(address: &str, word: &str, by_hand: Option<Service>, config: &Arc<ClientConfig>, fetch: &dyn Fn(&[String]) -> Vec<Reply>) -> Result<Service, Why> {
     let secret = Secret::Word(word.into());
     let maybe = match by_hand {
+        Some(service) if is_microsoft(&service.incoming.name) => return Err(Why::Microsoft),
         Some(service) => {
             let user = if service.user.is_empty() { address } else { &service.user };
             let name = if service.name.is_empty() { domain(address) } else { service.name.clone() };
@@ -192,12 +200,18 @@ pub fn join(address: &str, word: &str, by_hand: Option<Service>, config: &Arc<Cl
     enter(&maybe, &if maybe.short { [short, address] } else { [address, short] }, &secret, config)
 }
 
-/// The same for somebody who signed in on the page of Microsoft.
+/// Whether a server of this name is one of Microsoft's, which takes no password.
+fn is_microsoft(host: &str) -> bool {
+    let host = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    ["office365.com", "outlook.com"].iter().any(|own| host == *own || host.strip_suffix(own).is_some_and(|rest| rest.ends_with('.')))
+}
+
+/// The same for somebody who signed in on the page of Microsoft and wants IMAP.
 pub fn join_microsoft(address: &str, token: &str, personal: bool, config: &Arc<ClientConfig>) -> Result<Service, Why> {
     // A person's own address goes out through another server than one of a company.
     let own = personal || at_home(&domain(address)).is_some_and(|known| known.name == MICROSOFT);
     let outgoing = host((if own { "smtp-mail.outlook.com" } else { "smtp.office365.com" }, 587, Guard::Start));
-    let maybe = Maybe { name: MICROSOFT.into(), incoming: vec![host(("outlook.office365.com", 993, Guard::Tls))], outgoing: vec![outgoing], short: false };
+    let maybe = Maybe { name: MICROSOFT_IMAP.into(), incoming: vec![host(("outlook.office365.com", 993, Guard::Tls))], outgoing: vec![outgoing], short: false };
     match enter(&maybe, &[address], &Secret::Token(token.into()), config) {
         Ok(service) => Ok(Service { keeps: true, ..service }),
         // Microsoft has just let the person in, so only the mailbox can be shut.
@@ -233,7 +247,7 @@ fn enter(maybe: &Maybe, users: &[&str], secret: &Secret, config: &Arc<ClientConf
             match smtp::knock(host, sender, secret, config) {
                 Ok(()) => {
                     let sender = if sender == user { String::new() } else { sender.into() };
-                    return Ok(Service { name: maybe.name.clone(), user: user.into(), sender, incoming: incoming.clone(), outgoing: host.clone(), keeps: false });
+                    return Ok(Service { name: maybe.name.clone(), user: user.into(), sender, incoming: incoming.clone(), outgoing: host.clone(), ..Service::default() });
                 }
                 Err(Trouble::Refused(said) | Trouble::No(said)) => why = Why::Mute(maybe.name.clone(), super::spoken(&said).into()),
                 Err(_) => break,
@@ -267,7 +281,7 @@ fn look_up(domain: &str, config: &Arc<ClientConfig>, fetch: &dyn Fn(&[String]) -
         if let Reply::Answer(200, page) = reply && let Some(maybe) = read(&String::from_utf8_lossy(page), domain) {
             return match maybe.incoming[0].name.as_str() {
                 name if name.ends_with(".gmail.com") || name.ends_with(".googlemail.com") => Err(Why::Google),
-                name if name.ends_with(".office365.com") || name.ends_with(".outlook.com") => Err(Why::Microsoft),
+                name if is_microsoft(name) => Err(Why::Microsoft),
                 _ => Ok(maybe),
             };
         }
@@ -427,13 +441,14 @@ mod tests {
     #[test]
     fn what_microsoft_refuses_is_not_called_a_password() {
         let said = String::from("User is authenticated but not connected.");
-        let (refused, closed) = (Why::Refused(MICROSOFT.into(), said.clone()), Why::Closed(said));
+        let (refused, closed) = (Why::Refused(MICROSOFT_IMAP.into(), said.clone()), Why::Closed(said));
         let (title, own) = closed.words("me@outlook.com");
-        assert!(!own.contains("its own mail service") && closed.words("me@mail.example").1.contains("add me@mail.example at its own mail service"));
-        assert!(title == "Outlook does not open this mailbox yet" && own.contains("Let devices and apps use IMAP") && own.ends_with("not connected."), "{own}");
+        assert!(title == "IMAP is off for this mailbox" && own.contains("Let devices and apps use IMAP") && own.contains("without any setting") && own.ends_with("not connected."), "{own}");
+        assert!(Why::Homeless(String::new()).words("me@mail.example").1.starts_with("me@mail.example can sign in at Microsoft"));
+        assert!(is_microsoft("outlook.office365.com") && is_microsoft("Outlook.com") && !is_microsoft("mail.myoutlook.com"));
         let company = refused.words("me@studio.example").1;
         assert!(company.contains("administrator of studio.example") && !company.contains("password"), "{company}");
-        assert!(Why::Mute(MICROSOFT.into(), String::new()).words("me@studio.example").1.contains("Authenticated SMTP"));
+        assert!(Why::Mute(MICROSOFT_IMAP.into(), String::new()).words("me@studio.example").1.contains("Authenticated SMTP"));
     }
 
     #[test]

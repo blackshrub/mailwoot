@@ -2,7 +2,7 @@
 //! an address on this computer. The password never comes here.
 use std::fmt::Write as _;
 use std::io::{self, Read, Write};
-use std::net::{Ipv4Addr, TcpListener};
+use std::net::{Ipv4Addr, Ipv6Addr, TcpListener, TcpStream};
 use std::path::Path;
 use std::time::Duration;
 
@@ -133,19 +133,23 @@ impl Google {
     /// Asks where the photo of the person is.
     pub fn face(&self, token: &str) -> Request {
         let api = if self.api_uri == gmail() { "https://www.googleapis.com" } else { &self.api_uri };
-        Request { method: Method::Get, url: format!("{api}/oauth2/v2/userinfo?fields=picture"), token: token.into(), kind: "", body: None }
+        Request { method: Method::Get, url: format!("{api}/oauth2/v2/userinfo?fields=picture"), token: token.into(), kind: "", body: None, more: vec![] }
     }
 
     fn token(&self, asked: &[(&str, &str)]) -> Request {
         let body = form(&[asked, &[("client_id", &self.client_id), ("client_secret", &self.client_secret)]].concat());
-        Request { method: Method::Post, url: self.token_uri.clone(), token: String::new(), kind: "application/x-www-form-urlencoded", body: Some(body.into_bytes()) }
+        Request { method: Method::Post, url: self.token_uri.clone(), token: String::new(), kind: "application/x-www-form-urlencoded", body: Some(body.into_bytes()), more: vec![] }
     }
 }
 
 impl Door {
     /// `here` is how the service calls this computer.
     pub(crate) fn open(here: &str, page: &str, asked: &[(&str, &str)], random: &[u8; 48], sha256: impl Fn(&[u8]) -> [u8; 32]) -> io::Result<Self> {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let mut listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        // A browser looks for "localhost" at the longer address first. When another program answers there under the same number, it gets what is meant for us.
+        while TcpStream::connect((Ipv6Addr::LOCALHOST, listener.local_addr()?.port())).is_ok() {
+            listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        }
         let door = format!("http://{here}:{}", listener.local_addr()?.port());
         let (state, verifier) = (BASE64_URL_SAFE_NO_PAD.encode(&random[..16]), BASE64_URL_SAFE_NO_PAD.encode(&random[16..]));
         let challenge = BASE64_URL_SAFE_NO_PAD.encode(sha256(verifier.as_bytes()));

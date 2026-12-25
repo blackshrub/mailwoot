@@ -21,6 +21,8 @@ main() {
   fi
   codesign --force --deep -s - "$app" 2>/dev/null
   echo "{\"installed\":{\"client_id\":\"trial\",\"client_secret\":\"trial\",\"auth_uri\":\"$at/auth\",\"token_uri\":\"$at/token\",\"api_uri\":\"$at\"}}" >"$dir/data/google.json"
+  # Known to Microsoft under an invented name, so that its button is there.
+  echo '{"client_id":"trial"}' >"$dir/data/microsoft.json"
   echo '{"user0@mail.example":"key-0","user1@mail.example":"key-1","user2@mail.example":"key-2"}' >"$dir/keys.json"
   serve="3 60 shown"; album=
   if [ "$kind" = album ]; then

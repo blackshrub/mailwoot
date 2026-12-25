@@ -5,6 +5,7 @@
 mod album;
 mod fuzz;
 mod gmail;
+mod graph;
 mod imap;
 mod mime;
 mod serve;
@@ -19,6 +20,7 @@ use engine::store::{Account, Store, stop_after};
 use engine::sync::{Call, Reply, Sync};
 
 use crate::gmail::{Gmail, Labels, OWN, Random};
+use crate::graph::Graph;
 use crate::imap::Imap;
 
 /// A mail service, as the trial sees it.
@@ -673,16 +675,16 @@ fn main() {
     let dir: PathBuf = std::env::temp_dir().join(format!("trial-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let gmail = |r: Random, now: i64, _: &Path| Gmail::new(r, now);
-    if let Some(how @ ("trace" | "trace-imap")) = args.first().map(|a| &**a) {
+    if let Some(how @ ("trace" | "trace-imap" | "trace-graph")) = args.first().map(|a| &**a) {
         let seed = args[1].parse().unwrap();
-        let report = if how == "trace" { run(seed, &dir, true, gmail) } else { run(seed, &dir, true, Imap::new) };
+        let report = match how { "trace" => run(seed, &dir, true, gmail), "trace-imap" => run(seed, &dir, true, Imap::new), _ => run(seed, &dir, true, Graph::new) };
         return report.bad.iter().for_each(|line| println!("BAD {line}"));
     }
-    let is_imap = args.first().is_some_and(|a| a == "imap");
-    let args = if is_imap { &args[1..] } else { &args[..] };
+    let who = args.first().map_or("", |who| who).to_string();
+    let args = if matches!(&*who, "imap" | "graph") { &args[1..] } else { &args[..] };
     let runs: u64 = args.first().map_or(1000, |n| n.parse().unwrap());
     let first: u64 = args.get(1).map_or(1, |n| n.parse().unwrap());
-    let reports: Vec<(u64, Report)> = (first..first + runs).map(|seed| (seed, if is_imap { run(seed, &dir, false, Imap::new) } else { run(seed, &dir, false, gmail) })).collect();
+    let reports: Vec<(u64, Report)> = (first..first + runs).map(|seed| (seed, match &*who { "imap" => run(seed, &dir, false, Imap::new), "graph" => run(seed, &dir, false, Graph::new), _ => run(seed, &dir, false, gmail) })).collect();
     let sum = |f: fn(&Report) -> u32| reports.iter().map(|(_, r)| u64::from(f(r))).sum::<u64>();
     println!("{runs} runs: {} clicks, {} mails sent, {} answers lost, {} times killed", sum(|r| r.clicks), sum(|r| r.posts), sum(|r| r.lost), sum(|r| r.kills));
     let bad: Vec<_> = reports.iter().filter(|(_, r)| !r.bad.is_empty()).collect();

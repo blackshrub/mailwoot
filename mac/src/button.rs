@@ -8,7 +8,7 @@ use objc2_core_foundation::CFRetained;
 use objc2_core_graphics::CGImage;
 use objc2_foundation::{NSPoint, NSRect, NSString};
 
-use crate::draw::{Font, Pen, Theme, rect, themed};
+use crate::draw::{Font, Pen, Theme, rect, rgb, themed};
 use crate::icons::{Icon, Icons};
 use crate::touch::{Touch, come, fade};
 
@@ -32,7 +32,20 @@ pub enum Style {
     Card,
     /// One of the person's own accounts: its picture, the name and the address. Where it opens a menu, it is a capsule with a small arrow right behind the words.
     Person,
+    /// Signs in at another service, in the colours that Google and Microsoft both ask for, and with their mark. What stands under each other begins at the
+    /// same place, so each knows how wide the longest words are.
+    SignIn(Service, f64),
 }
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Service {
+    Google,
+    Microsoft,
+}
+
+/// The mark of a service is so large, and so far from the words.
+const MARK: f64 = 20.0;
+const AFTER: f64 = 10.0;
 
 pub type Pick = fn(&Icons) -> &Icon;
 
@@ -216,6 +229,9 @@ impl Button {
     #[expect(clippy::too_many_arguments)]
     pub fn new(mtm: MainThreadMarker, frame: NSRect, icon: Option<(Pick, f64)>, text: &str, hint: &str, style: Style, menu: bool, act: impl Fn() + 'static) -> Retained<Self> {
         let state = State { icon: Cell::new(icon), text: RefCell::new(text.into()), style, act: Box::new(act), touch: Touch::default(), on: Cell::new(false), off: Cell::new(false), menu, photo: RefCell::default() };
+        if let Style::SignIn(Service::Google, _) = style {
+            *state.photo.borrow_mut() = crate::pictures::own(include_bytes!("../icons/google.png"));
+        }
         // SAFETY: the usual way to make a view.
         let this: Retained<Self> = unsafe { msg_send![super(Self::alloc(mtm).set_ivars(state)), initWithFrame: frame] };
         this.setWantsLayer(true);
@@ -334,6 +350,9 @@ impl Button {
             if state.style == Style::Person {
                 return self.person(pen, t, area);
             }
+            if let Style::SignIn(service, widest) = state.style {
+                return self.sign_in(pen, t, area, service, widest);
+            }
             if state.style == Style::Fold {
                 state.touch.draw(pen, t, 0, area, high / 2.0);
                 let text = state.text.borrow();
@@ -361,7 +380,7 @@ impl Button {
                 Style::Alarm => &t.draft,
                 _ if state.on.get() => &t.accent,
                 Style::Framed | Style::Bar => &t.text,
-                Style::Quiet | Style::Card | Style::Person | Style::Fold => &t.grey,
+                Style::Quiet | Style::Card | Style::Person | Style::Fold | Style::SignIn(..) => &t.grey,
             };
             let text = state.text.borrow();
             let font = self.font(t);
@@ -383,6 +402,27 @@ impl Button {
                 pen.icon(&t.icons.below, (x + 3.0).min(wide - 14.0), (high - 14.0) / 2.0, 14.0, color);
             }
         });
+    }
+
+    /// The colours, the line around it and the size of the mark are those of Google's rules for its button, and Microsoft's allow the same.
+    fn sign_in(&self, pen: &Pen, t: &Theme, area: NSRect, service: Service, widest: f64) {
+        let (state, high) = (self.ivars(), area.size.height);
+        let (ground, line, ink) = if t.dark { (0x13_1314, 0x8e_918f, 0xe3_e3e3) } else { (0xff_ffff, 0x74_7775, 0x1f_1f1f) };
+        pen.round(area, high / 2.0, &rgb(ground));
+        state.touch.draw(pen, t, 0, area, high / 2.0);
+        pen.border(area, high / 2.0, &rgb(line));
+        let (x, y) = (((area.size.width - MARK - AFTER - widest) / 2.0).round(), (high - MARK) / 2.0);
+        match (service, &*state.photo.borrow()) {
+            (Service::Google, Some(mark)) => crate::scenes::image(&pen.0, mark, rect(x, y, MARK, MARK)),
+            (Service::Google, None) => {}
+            // Four squares of nine points with one between them, sharp on every screen.
+            (Service::Microsoft, _) => pen.sharp(|| {
+                for (right, down, color) in [(0.0, 0.0, 0xf2_5022), (10.0, 0.0, 0x7f_ba00), (0.0, 10.0, 0x00_a4ef), (10.0, 10.0, 0xff_b900)] {
+                    pen.fill(rect(x + 0.5 + right, y + 0.5 + down, 9.0, 9.0), &rgb(color));
+                }
+            }),
+        }
+        pen.text(&Font::sign_in(), &rgb(ink), &state.text.borrow(), x + MARK + AFTER, 0.0, high, widest + 2.0);
     }
 
     fn card(&self, pen: &Pen, t: &Theme, area: NSRect) {

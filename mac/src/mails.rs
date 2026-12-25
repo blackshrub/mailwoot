@@ -17,7 +17,7 @@ use engine::doubt::{Doubt, Known, Names};
 use engine::first;
 use engine::google::{Code, Door, Google};
 use engine::imap::find::{MICROSOFT, Why as WhyNot};
-use engine::microsoft::{Microsoft, is_company};
+use engine::microsoft::{Microsoft, Way, is_company};
 use engine::heights::{Heights, LINED, PLAIN, Sizes};
 use engine::index::{BACK, DRAFT, GONE, INBOX, Mail, PINNED, Row, SENT, SPAM, TRASH, UNREAD, place_of};
 use engine::leave::{self, Leave, Stage};
@@ -358,7 +358,7 @@ impl Mails {
         Some(format!(
             "Please approve Mailwoot for our organization. It is a mail app for the Mac (https://mailwoot.com), and Microsoft lets only an administrator approve it.\n\n\
              Sign in here with an administrator account and accept:\n{}\n\n\
-             Mailwoot asks to read and send mail over IMAP and SMTP. Each person still signs in and opens only the mail that this person may open anyway. \
+             Mailwoot asks to read and send the mail of the person who signs in. Each person still signs in and opens only the mail that this person may open anyway. \
              After you accept, the browser goes to \"localhost\" and may say that it cannot open the page. The approval is saved by then.\n",
             microsoft(&self.dir)?.approval()
         ))
@@ -377,9 +377,9 @@ impl Mails {
     }
 
     /// The same at Microsoft.
-    pub fn sign_in_microsoft(&self, address: Option<&str>) -> Result<(), String> {
+    pub fn sign_in_microsoft(&self, way: Way, address: Option<&str>) -> Result<(), String> {
         let microsoft = microsoft(&self.dir).ok_or("This copy of Mailwoot was built without its registration at Microsoft, so it cannot sign in there yet.")?;
-        self.in_browser(MICROSOFT, |random| microsoft.door(address, random, net::sha256), { let microsoft = microsoft.clone(); move |code| Event::Admit(microsoft, code) })
+        self.in_browser(MICROSOFT, |random| microsoft.door(way, address, random, net::sha256), { let microsoft = microsoft.clone(); move |code| Event::Admit(microsoft, way, code) })
     }
 
     fn in_browser(&self, who: &str, door: impl FnOnce(&[u8; 48]) -> std::io::Result<Door>, then: impl FnOnce(Code) -> Event + Send + 'static) -> Result<(), String> {

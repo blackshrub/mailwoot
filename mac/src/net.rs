@@ -100,6 +100,9 @@ pub fn sender() -> impl Fn(Request, Done) {
         if !request.token.is_empty() {
             head("Authorization", &format!("Bearer {}", request.token));
         }
+        for (name, value) in &request.more {
+            head(name, value);
+        }
         let harmless = request.method == Method::Get;
         if let Some(body) = request.body {
             head("Content-Type", request.kind);

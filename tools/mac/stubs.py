@@ -37,7 +37,7 @@ SYMBOLS = {
         _CGContextDrawLinearGradient _CGContextDrawTiledImage _CGContextEOClip _CGContextEOFillPath _CGContextFillEllipseInRect _CGContextFillPath _CGContextFillRect
         _CGContextGetCTM _CGContextMoveToPoint _CGContextRestoreGState _CGContextSaveGState _CGContextScaleCTM
         _CGContextSetFillColorWithColor _CGContextSetInterpolationQuality _CGContextSetLineDash _CGContextSetLineWidth _CGContextSetRGBFillColor
-        _CGContextSetRGBStrokeColor _CGContextSetShadowWithColor _CGContextSetStrokeColorWithColor _CGContextSetTextMatrix
+        _CGContextSetRGBStrokeColor _CGContextSetShadowWithColor _CGContextSetShouldAntialias _CGContextSetStrokeColorWithColor _CGContextSetTextMatrix
         _CGContextSetTextPosition _CGContextStrokePath _CGContextTranslateCTM _CGGradientCreateWithColorComponents _CGImageGetHeight
         _CGImageGetWidth _CGPathAddCurveToPoint _CGPathApply _CGPathAddLineToPoint _CGPathAddQuadCurveToPoint _CGPathCloseSubpath _CGPathCreateMutable
         _CGPathCreateWithRoundedRect _CGPathMoveToPoint _kCGColorSpaceSRGB''',

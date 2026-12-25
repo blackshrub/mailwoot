@@ -71,6 +71,9 @@ pub struct Head {
     /// When it came into the folder, in milliseconds.
     pub came: i64,
     pub headers: Vec<(String, String)>,
+    /// Its own number and that of its conversation, where the service knows them better than the headers do.
+    pub id: Option<u64>,
+    pub thread: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -239,7 +242,10 @@ impl Books {
             CREATE INDEX IF NOT EXISTS by_mail ON places (mail, folder, flags);
             CREATE TABLE IF NOT EXISTS journal (n INTEGER PRIMARY KEY, id INTEGER NOT NULL, kind INTEGER NOT NULL, added TEXT NOT NULL, removed TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS origins (id INTEGER PRIMARY KEY, folder INTEGER NOT NULL);
-            CREATE TABLE IF NOT EXISTS sending (mark INTEGER PRIMARY KEY, step INTEGER NOT NULL, raw BLOB NOT NULL);")?;
+            CREATE TABLE IF NOT EXISTS sending (mark INTEGER PRIMARY KEY, step INTEGER NOT NULL, raw BLOB NOT NULL);
+            CREATE TABLE IF NOT EXISTS talks (theirs INTEGER PRIMARY KEY, ours INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS links (folder INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, link TEXT NOT NULL DEFAULT '');
+            CREATE TABLE IF NOT EXISTS names (uid INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, marker TEXT NOT NULL DEFAULT '', thread INTEGER NOT NULL DEFAULT 0, row TEXT NOT NULL DEFAULT '');")?;
         // A new file starts at a number that no earlier one can have reached, so nobody goes on from a place that this one does not know.
         db.execute("INSERT OR IGNORE INTO facts VALUES ('first', ?)", [now])?;
         let mut this = Self { db, folders: vec![], was: BTreeMap::new(), new: BTreeSet::new(), opened: now };
@@ -409,7 +415,7 @@ impl Books {
             let get = |name: &str| header(&head.headers, name).trim();
             let at = format!("{}.{}.{}", folder.id, folder.validity, head.uid);
             // Each version of a draft is a mail of its own, although its marker stays the same.
-            let id = if folder.role == Role::Drafts { number(&["draft", &at]) } else { identity(&head.headers, &at) };
+            let id = if folder.role == Role::Drafts { number(&["draft", &at]) } else { head.id.unwrap_or_else(|| identity(&head.headers, &at)) };
             let marker = marker(&head.headers).map_or_else(|| nameless(id), String::from);
             let known: Option<i64> = self.db.prepare_cached("SELECT n FROM mails WHERE id = ?")?.query_row([id.cast_signed()], |row| row.get(0)).optional()?;
             let n = match known {
@@ -421,12 +427,7 @@ impl Books {
                     // The folder counts from when the mail came. After a move from another service that is the day of the move, and the mail knows better.
                     let written = date(get("Date")).filter(|date| *date > 0);
                     let date = match written { Some(date) if head.came == 0 || head.came - date > 7 * 86_400_000 => date, _ => head.came };
-                    let refs = get("References");
-                    let mut before = names(refs).chain(names(get("In-Reply-To")));
-                    let parent = names(get("In-Reply-To")).chain(names(refs).rev()).take(20).find_map(|one| {
-                        self.db.prepare_cached("SELECT thread FROM mails WHERE mark = ? LIMIT 1").and_then(|mut one_| one_.query_row([mark(one).cast_signed()], |row| row.get::<_, i64>(0)).optional()).transpose()
-                    }).transpose()?;
-                    let thread = parent.map_or_else(|| before.next().map(mark), |thread| Some(thread.cast_unsigned())).unwrap_or_else(|| mark(names(get("Message-ID")).next().unwrap_or(&marker)));
+                    let thread = head.thread.map_or_else(|| self.belongs(&head.headers, &marker), Ok)?;
                     self.db.prepare_cached("INSERT INTO mails (id, mark, thread, date) VALUES (?, ?, ?, ?)")?.execute(params![id.cast_signed(), mark(&marker).cast_signed(), thread.cast_signed(), date])?;
                     let n = self.db.last_insert_rowid();
                     self.was.insert(n, (id, None));
@@ -437,6 +438,17 @@ impl Books {
             self.db.prepare_cached("INSERT OR REPLACE INTO places VALUES (?, ?, ?, ?, ?)")?.execute(params![folder.id, head.uid, n, head.flags, head.size as i64])?;
         }
         Ok(())
+    }
+
+    /// The conversation of a mail, by the mails that it answers.
+    pub fn belongs(&self, headers: &[(String, String)], marker: &str) -> Result<u64> {
+        let get = |name: &str| header(headers, name).trim();
+        let refs = get("References");
+        let mut before = names(refs).chain(names(get("In-Reply-To")));
+        let parent = names(get("In-Reply-To")).chain(names(refs).rev()).take(20).find_map(|one| {
+            self.db.prepare_cached("SELECT thread FROM mails WHERE mark = ? LIMIT 1").and_then(|mut one_| one_.query_row([mark(one).cast_signed()], |row| row.get::<_, i64>(0)).optional()).transpose()
+        }).transpose()?;
+        Ok(parent.map_or_else(|| before.next().map(mark), |thread| Some(thread.cast_unsigned())).unwrap_or_else(|| mark(names(get("Message-ID")).next().unwrap_or(marker))))
     }
 
     /// A mail that was moved or copied by us, and whose new number the service told.
@@ -655,6 +667,80 @@ impl Books {
         self.db.prepare_cached("SELECT mark, raw FROM sending WHERE step = 3 LIMIT 1")?.query_row([], |row| Ok((row.get::<_, i64>(0)?.cast_unsigned(), row.get(1)?))).optional()
     }
 
+    // For a service that has long names in place of numbers.
+
+    /// What the service calls a folder, and from where its changes are read next.
+    pub fn link(&self, folder: i64) -> Result<Option<(String, String)>> {
+        self.db.prepare_cached("SELECT id, link FROM links WHERE folder = ?")?.query_row([folder], |row| Ok((row.get(0)?, row.get(1)?))).optional()
+    }
+
+    /// The folder that the service calls so.
+    pub fn linked(&self, id: &str) -> Result<Option<i64>> {
+        self.db.prepare_cached("SELECT folder FROM links WHERE id = ?")?.query_row([id], |row| row.get(0)).optional()
+    }
+
+    pub fn set_link(&self, folder: i64, id: &str, link: &str) -> Result<()> {
+        self.db.prepare_cached("INSERT OR REPLACE INTO links VALUES (?, ?, ?)")?.execute(params![folder, id, link]).map(drop)
+    }
+
+    pub fn drop_links(&self) -> Result<()> {
+        self.db.prepare_cached("DELETE FROM links WHERE folder NOT IN (SELECT id FROM folders)")?.execute([]).map(drop)
+    }
+
+    /// The number of a mail that the service calls so, which it gets when it has none.
+    pub fn uid(&self, id: &str) -> Result<u32> {
+        if let Some(uid) = self.db.prepare_cached("SELECT uid FROM names WHERE id = ?")?.query_row([id], |row| row.get(0)).optional()? {
+            return Ok(uid);
+        }
+        self.db.prepare_cached("INSERT INTO names (id) VALUES (?)")?.execute([id])?;
+        Ok(self.db.last_insert_rowid() as u32)
+    }
+
+    pub fn name(&self, uid: u32) -> Result<Option<String>> {
+        self.db.prepare_cached("SELECT id FROM names WHERE uid = ?")?.query_row([uid], |row| row.get(0)).optional()
+    }
+
+    /// The marker and the conversation that we gave a mail when we wrote it. The service may give it others when it goes out.
+    pub fn own(&self, uid: u32) -> Result<Option<(String, u64)>> {
+        self.db.prepare_cached("SELECT marker, thread FROM names WHERE uid = ? AND marker != ''")?.query_row([uid], |row| Ok((row.get(0)?, row.get::<_, i64>(1)?.cast_unsigned()))).optional()
+    }
+
+    pub fn set_own(&self, uid: u32, marker: &str, thread: u64) -> Result<()> {
+        self.db.prepare_cached("UPDATE names SET marker = ?, thread = ? WHERE uid = ?")?.execute(params![marker, thread.cast_signed(), uid]).map(drop)
+    }
+
+    /// To which conversation a draft belongs that is on its way to the service. When nobody hears how it is called there, it is still known by its marker.
+    pub fn mean(&self, marker: &str, thread: u64) -> Result<()> {
+        let uid = self.uid(&format!("draft {marker}"))?;
+        self.set_own(uid, marker, thread)
+    }
+
+    pub fn meant(&self, marker: &str) -> Result<Option<u64>> {
+        self.db.prepare_cached("SELECT thread FROM names WHERE id = ?")?.query_row([format!("draft {marker}")], |row| row.get::<_, i64>(0)).optional().map(|thread| thread.map(i64::cast_unsigned))
+    }
+
+    /// The service counts a mail of the person to this conversation, which has another number here.
+    pub fn join_talk(&self, theirs: u64, ours: u64) -> Result<()> {
+        if theirs == ours || !self.thread(theirs)?.is_empty() {
+            return Ok(());
+        }
+        self.db.prepare_cached("INSERT OR IGNORE INTO talks VALUES (?, ?)")?.execute(params![theirs.cast_signed(), ours.cast_signed()]).map(drop)
+    }
+
+    /// The number here of a conversation at the service.
+    pub fn talk(&self, theirs: u64) -> Result<u64> {
+        Ok(self.db.prepare_cached("SELECT ours FROM talks WHERE theirs = ?")?.query_row([theirs.cast_signed()], |row| row.get::<_, i64>(0)).optional()?.map_or(theirs, i64::cast_unsigned))
+    }
+
+    /// What a list shows of a mail came with the listing. It is kept until somebody asks for it.
+    pub fn set_row(&self, uid: u32, row: &str) -> Result<()> {
+        self.db.prepare_cached("UPDATE names SET row = ? WHERE uid = ?")?.execute(params![row, uid]).map(drop)
+    }
+
+    pub fn row(&self, uid: u32) -> Result<Option<String>> {
+        self.db.prepare_cached("SELECT row FROM names WHERE uid = ? AND row != ''")?.query_row([uid], |row| row.get(0)).optional()
+    }
+
     /// Every mail with where it lies, for a look from outside.
     pub fn all(&self) -> Result<HashMap<u64, Labels>> {
         self.db.prepare_cached("SELECT id, n FROM mails")?.query_map([], |row| Ok((row.get::<_, i64>(0)?.cast_unsigned(), row.get::<_, i64>(1)?)))?
@@ -669,7 +755,7 @@ mod tests {
     fn head(uid: u32, flags: u8, marker: &str, more: &[(&str, &str)]) -> Head {
         let mut headers = vec![("Message-ID".into(), format!("<{marker}>")), ("From".into(), "a@x.example".into())];
         headers.extend(more.iter().map(|(name, value)| ((*name).into(), (*value).into())));
-        Head { uid, flags, size: 100, came: 1_800_000_000_000, headers }
+        Head { uid, flags, size: 100, came: 1_800_000_000_000, headers, ..Head::default() }
     }
 
     fn books(name: &str) -> Books {

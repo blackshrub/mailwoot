@@ -13,13 +13,13 @@ use serde::Deserialize;
 
 use crate::changes::{Action, Undo};
 use crate::google::{Code, Google, Token, form};
-use crate::imap::find::{self, Why as WhyNot};
+use crate::imap::find::{self, MICROSOFT, Why as WhyNot};
 use crate::imap::office::Office;
 use crate::imap::{Pass, Secret, Service, wire};
 use crate::invite::Said;
 use crate::index::{DRAFT, GONE, INBOX, LIST, Mail, SENT, SPAM, TRASH, UNREAD};
 use crate::message::{Message, attached, number};
-use crate::microsoft::{self, Microsoft};
+use crate::microsoft::{self, Microsoft, Way};
 use crate::outbox::{Post, Written};
 use crate::people::addresses;
 use crate::query::{self, Context};
@@ -42,6 +42,8 @@ pub struct Request {
     pub token: String,
     pub kind: &'static str,
     pub body: Option<Vec<u8>>,
+    /// Other headers.
+    pub more: Vec<(&'static str, String)>,
 }
 
 pub type Done = Box<dyn FnOnce(Reply) + Send>;
@@ -61,8 +63,8 @@ pub enum Event {
     /// The person wants the mail of this address here, with this password. The servers are found, unless the person names them.
     Join(String, String, Option<Service>),
     /// The two steps of signing in with Microsoft.
-    Admit(Microsoft, Code),
-    Admitted(Reply),
+    Admit(Microsoft, Way, Code),
+    Admitted(Way, Reply),
     /// The keys that macOS did not give yet when the program started.
     Unlocked(Keys),
     /// What became of the try with this number. With the key for the next hour, and when it ends.
@@ -71,6 +73,8 @@ pub enum Event {
     Unjoin,
     /// A page that is open to everybody.
     Fetch(String, Done),
+    /// The mail service of an account that answers over HTTP is asked this.
+    Ask(Request, Done),
     /// The service of this account says that something changed.
     Stirred(u16),
     /// Where Google has the photo of this address.
@@ -472,14 +476,14 @@ impl Worker {
 
     /// Goes on with this key at the service of the account, until it ends.
     fn enter(&mut self, account: u16, secret: Secret, ends: i64) {
-        let (file, config, back) = (self.books(account), self.config(), self.back.clone());
+        let (file, config, back, asks) = (self.books(account), self.config(), self.back.clone(), self.back.clone());
         let Some(own) = self.each.iter_mut().find(|own| own.account.id == account) else { return };
         let Some(pass) = &own.pass else { return };
         (own.ends, own.next) = (ends, 0);
         if let Some(office) = &own.office {
             return office.secret(secret);
         }
-        match Office::open(&file, pass.service.clone(), secret, config, Box::new(move || drop(back.send(Event::Stirred(account))))) {
+        match Office::open(&file, pass.service.clone(), secret, config, Box::new(move || drop(back.send(Event::Stirred(account)))), Box::new(move |request, done| drop(asks.send(Event::Ask(request, done))))) {
             Ok(office) => own.office = Some(office),
             Err(trouble) => {
                 own.next = now() + 60_000;
@@ -697,7 +701,7 @@ impl Worker {
             }
             if own.next <= now && own.ends <= now + 60_000 {
                 let request = match &own.pass {
-                    Some(pass) => self.around.microsoft.as_ref().map(|microsoft| microsoft.refresh(&pass.key)),
+                    Some(pass) => self.around.microsoft.as_ref().map(|microsoft| microsoft.refresh(if pass.service.graph.is_empty() { Way::Imap } else { Way::Graph }, &pass.key)),
                     None => self.google.as_ref().map(|google| google.refresh(&own.key)),
                 };
                 let Some(request) = request else { continue };
@@ -707,7 +711,9 @@ impl Worker {
                 continue;
             }
             if own.next <= now && let Some(office) = &own.office {
-                own.sync.every = if !office.sleeps() || self.every == FRONT { FOLDERS } else { FOLDERS_BACK };
+                // One small question over HTTP tells what is new at Microsoft, as it does at Gmail.
+                let is_quick = own.pass.as_ref().is_some_and(|pass| !pass.service.graph.is_empty());
+                own.sync.every = if is_quick { self.every } else if !office.sleeps() || self.every == FRONT { FOLDERS } else { FOLDERS_BACK };
                 while let Some(call) = own.sync.next(&mut self.store, now)? {
                     let (id, number, back) = (own.account.id, call.number, self.back.clone());
                     office.call(call, false, Box::new(move |reply| drop(back.send(Event::Answer(id, number, reply)))));
@@ -724,7 +730,7 @@ impl Worker {
                     let Call { number, method, path, body, raw } = call;
                     let (api, token, body) = (&google.api_uri, own.token.clone(), body.map(String::into_bytes));
                     let request = match raw {
-                        None => Request { method, url: format!("{api}/gmail/v1/users/me/{path}"), token, kind: "application/json", body },
+                        None => Request { method, url: format!("{api}/gmail/v1/users/me/{path}"), token, kind: "application/json", body, more: vec![] },
                         // Mails go up as they are, which allows large ones and saves a quarter of the bytes.
                         Some(raw) => Request {
                             method, url: format!("{api}/upload/gmail/v1/users/me/{path}{}uploadType=multipart", if path.contains('?') { '&' } else { '?' }), token, kind: "multipart/related; boundary=part-of-mail",
@@ -732,6 +738,7 @@ impl Worker {
                                 format!("--{MARK}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n").as_bytes(), &body.unwrap_or_default(),
                                 format!("\r\n--{MARK}\r\nContent-Type: message/rfc822\r\n\r\n").as_bytes(), &raw, format!("\r\n--{MARK}--\r\n").as_bytes(),
                             ].concat()),
+                            more: vec![],
                         },
                     };
                     (self.around.send)(request, Box::new(move |reply| drop(back.send(Event::Answer(id, number, reply)))));
@@ -753,7 +760,7 @@ impl Worker {
             }
             let _ = write!(body, "--{MARK}--\r\n");
             let request = Request {
-                method: Method::Post, url: format!("{}/batch/gmail/v1", google.api_uri), token: String::new(), kind: "multipart/mixed; boundary=part-of-mail", body: Some(body.into_bytes()),
+                method: Method::Post, url: format!("{}/batch/gmail/v1", google.api_uri), token: String::new(), kind: "multipart/mixed; boundary=part-of-mail", body: Some(body.into_bytes()), more: vec![],
             };
             (self.around.send)(request, Box::new(move |reply| drop(back.send(Event::Answers(calls, reply)))));
         }
@@ -819,7 +826,7 @@ impl Worker {
             Event::Exchanged(reply) => match &reply {
                 Reply::Answer(200, body) if let Some(token) = serde_json::from_slice::<Token>(body).ok().filter(Token::is_enough) => {
                     let api = self.google.as_ref().map_or("", |google| &google.api_uri);
-                    let request = Request { method: Method::Get, url: format!("{api}/gmail/v1/users/me/profile"), token: token.access_token.clone(), kind: "", body: None };
+                    let request = Request { method: Method::Get, url: format!("{api}/gmail/v1/users/me/profile"), token: token.access_token.clone(), kind: "", body: None, more: vec![] };
                     let back = self.back.clone();
                     (self.around.send)(request, Box::new(move |reply| drop(back.send(Event::Known(token, reply)))));
                 }
@@ -875,15 +882,31 @@ impl Worker {
                     Ok(Pass { service, word, key: String::new() })
                 }, None);
             }
-            Event::Admit(microsoft, code) => {
+            Event::Admit(microsoft, way, code) => {
                 let back = self.back.clone();
-                (self.around.send)(microsoft.exchange(&code), Box::new(move |reply| drop(back.send(Event::Admitted(reply)))));
+                (self.around.send)(microsoft.exchange(way, &code), Box::new(move |reply| drop(back.send(Event::Admitted(way, reply)))));
                 self.around.microsoft = Some(microsoft);
             }
-            Event::Admitted(reply) => match &reply {
-                Reply::Answer(200, body) if let Some(token) = serde_json::from_slice::<Token>(body).ok().filter(microsoft::is_enough) && let Some(address) = microsoft::address(&token) => {
+            Event::Admitted(way, reply) => match &reply {
+                Reply::Answer(200, body) if let Some(token) = serde_json::from_slice::<Token>(body).ok().filter(|token| microsoft::is_enough(way, token)) && let Some(address) = microsoft::address(&token) => {
                     let (whose, access, personal) = (address.clone(), token.access_token.clone(), microsoft::is_personal(&token));
                     let (key, ends) = (token.refresh_token, now + token.expires_in * 1000);
+                    if way == Way::Graph {
+                        self.joining += 1;
+                        let (number, back, api) = (self.joining, self.back.clone(), self.around.microsoft.as_ref().map_or_else(String::new, |microsoft| microsoft.api.clone()));
+                        let service = Service { name: MICROSOFT.into(), user: whose, keeps: true, graph: api.clone(), ..Service::default() };
+                        // Whoever can sign in at Microsoft need not have a mailbox there.
+                        let request = Request { method: Method::Get, url: format!("{api}/me/mailFolders/inbox?$select=id"), token: access, kind: "", body: None, more: vec![] };
+                        (self.around.send)(request, Box::new(move |reply| {
+                            let found = match &reply {
+                                Reply::Answer(200, _) => Ok(Pass { service, word: String::new(), key }),
+                                Reply::Answer(400..=428 | 430..=499, body) => Err(WhyNot::Homeless(why(body))),
+                                _ => Err(WhyNot::Away),
+                            };
+                            let _ = back.send(Event::Joined(number, address, found, Some((token.access_token, ends))));
+                        }));
+                        return Ok(());
+                    }
                     self.join(address, move |config, _| find::join_microsoft(&whose, &access, personal, config).map(|service| Pass { service, word: String::new(), key }), Some((token.access_token, ends)));
                 }
                 Reply::Answer(200, _) => self.not_signed_in("Microsoft did not let Mailwoot read and send the mail of this account. Please try again and accept what its page asks."),
@@ -915,11 +938,12 @@ impl Worker {
             }
             Event::Fetch(url, done) => {
                 if self.online && url.starts_with("https://") {
-                    (self.around.send)(Request { method: Method::Get, url, token: String::new(), kind: "", body: None }, done);
+                    (self.around.send)(Request { method: Method::Get, url, token: String::new(), kind: "", body: None, more: vec![] }, done);
                 } else {
                     done(Reply::Unsent);
                 }
             }
+            Event::Ask(request, done) => if self.online { (self.around.send)(request, done) } else { done(Reply::Unsent) },
             Event::Stirred(id) => {
                 if let Some(own) = self.each.iter_mut().find(|own| own.account.id == id) {
                     own.sync.poke();
@@ -1184,7 +1208,7 @@ impl Worker {
                     give(Reply::Unsent);
                     return Ok(());
                 }
-                let request = Request { method: Method::Post, url, token: String::new(), kind: "application/x-www-form-urlencoded", body: Some(b"List-Unsubscribe=One-Click".to_vec()) };
+                let request = Request { method: Method::Post, url, token: String::new(), kind: "application/x-www-form-urlencoded", body: Some(b"List-Unsubscribe=One-Click".to_vec()), more: vec![] };
                 (self.around.send)(request, give);
             }
             Event::Search(text, account) => {
@@ -1296,7 +1320,7 @@ impl Worker {
         let own = own.filter(|own| !own.token.is_empty());
         let (Some(google), Some(own)) = (self.google.as_ref().filter(|_| self.online), own) else { return done(Reply::Unsent) };
         let url = format!("{}/gmail/v1/users/me/{path}", google.api_uri);
-        (self.around.send)(Request { method, url, token: own.token.clone(), kind: if body.is_some() { "application/json" } else { "" }, body }, done);
+        (self.around.send)(Request { method, url, token: own.token.clone(), kind: if body.is_some() { "application/json" } else { "" }, body, more: vec![] }, done);
     }
 
     /// Asks all accounts for changes now.
@@ -1464,6 +1488,13 @@ impl Worker {
         self.keep(address, pass.text());
         let own = self.account(address, &pass.service.name)?;
         let id = own.account.id;
+        // The same mailbox over another way.
+        if own.account.service != pass.service.name {
+            own.account.service.clone_from(&pass.service.name);
+            self.store.set_service(id, &pass.service.name)?;
+            self.tell_accounts();
+        }
+        let Some(own) = self.each.iter_mut().find(|own| own.account.id == id) else { return Ok(()) };
         if own.pass.as_ref().is_some_and(|had| had.service != pass.service) {
             // Whatever still waits there is asked anew at the other one, which numbers its mails in its own way.
             own.office = None;

@@ -126,7 +126,7 @@ fn thread(mail: &Mail) -> u64 {
 }
 
 /// `Fri, 15 Jan 2027 08:00:00 +0000`, or with lines between, as IMAP has it.
-fn day(ms: i64, imap: bool) -> String {
+pub fn day(ms: i64, imap: bool) -> String {
     let (days, rest) = (ms.div_euclid(86_400_000), ms.rem_euclid(86_400_000) / 1000);
     let (mut year, mut left) = (1970, days);
     let long = |year: i64| if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) { 366 } else { 365 };
@@ -229,7 +229,7 @@ impl World {
 }
 
 /// Waits until the thread is gone, because its files change hands now.
-fn end(office: Option<Office>) {
+pub fn end(office: Option<Office>) {
     if let Some(office) = office {
         office.end();
     }
@@ -239,7 +239,7 @@ fn body(raw: &str) -> String {
     raw.split_once("\r\n\r\n").map_or("", |(_, body)| body).trim_end().into()
 }
 
-fn beside(path: &Path, end: &str) -> PathBuf {
+pub fn beside(path: &Path, end: &str) -> PathBuf {
     format!("{}{end}", path.display()).into()
 }
 
@@ -295,9 +295,9 @@ impl Side for Imap {
             (world.books.clone(), world.habits.keeps)
         };
         let host = |port| Host { name: "127.0.0.1".into(), port, guard: Guard::None };
-        let service = Service { name: "Invented".into(), user: "a@mail.example".into(), sender: String::new(), incoming: host(self.port), outgoing: host(self.door), keeps };
+        let service = Service { name: "Invented".into(), user: "a@mail.example".into(), sender: String::new(), incoming: host(self.port), outgoing: host(self.door), keeps, ..Service::default() };
         let news = self.news.clone();
-        self.office = Some(Office::open(&path, service, Secret::Word(WORD.into()), wire::config(Box::new(|_, _| false)), Box::new(move || news.store(true, Ordering::Relaxed))).unwrap());
+        self.office = Some(Office::open(&path, service, Secret::Word(WORD.into()), wire::config(Box::new(|_, _| false)), Box::new(move || news.store(true, Ordering::Relaxed)), Box::new(|_, done| done(Reply::Unsent))).unwrap());
     }
 
     /// The program is killed when the service has had so many more commands, unless it is dead before.
@@ -1058,7 +1058,7 @@ fn post(world: &Arc<Mutex<World>>, mut line: Line) -> Option<()> {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
     use std::sync::mpsc::{Receiver, Sender};
@@ -1076,16 +1076,16 @@ mod tests {
 
     use super::*;
 
-    struct App {
+    pub struct App {
         worker: Worker,
         events: Receiver<Event>,
         back: Sender<Event>,
         told: Rc<RefCell<Vec<Tell>>>,
         /// What the Keychain holds.
         kept: Rc<RefCell<Keys>>,
-        store: Store,
+        pub store: Store,
         words: Arc<Words>,
-        now: i64,
+        pub now: i64,
     }
 
     impl App {
@@ -1094,7 +1094,7 @@ mod tests {
             Self::at(dir, kept, None, Box::new(|_, done| done(Reply::Unsent)))
         }
 
-        fn at(dir: &Path, kept: &Rc<RefCell<Keys>>, microsoft: Option<Microsoft>, send: Box<dyn Fn(Request, Done)>) -> Self {
+        pub fn at(dir: &Path, kept: &Rc<RefCell<Keys>>, microsoft: Option<Microsoft>, send: Box<dyn Fn(Request, Done)>) -> Self {
             let (back, events) = channel();
             let told = Rc::<RefCell<Vec<Tell>>>::default();
             let around = Around {
@@ -1120,7 +1120,7 @@ mod tests {
         }
 
         /// Runs until this was told. The clock of the program goes as fast as `speed` says.
-        fn until<T>(&mut self, what: &str, speed: i64, mut is: impl FnMut(&Tell) -> Option<T>) -> T {
+        pub fn until<T>(&mut self, what: &str, speed: i64, mut is: impl FnMut(&Tell) -> Option<T>) -> T {
             let start = Instant::now();
             while start.elapsed() < Duration::from_secs(10) {
                 while let Ok(event) = self.events.try_recv() {
@@ -1137,12 +1137,12 @@ mod tests {
             panic!("{what} does not come");
         }
 
-        fn send(&self, event: Event) {
+        pub fn send(&self, event: Event) {
             self.back.send(event).unwrap();
         }
     }
 
-    fn news(tell: &Tell) -> Option<&News> {
+    pub fn news(tell: &Tell) -> Option<&News> {
         if let Tell::News(news) = tell { Some(news) } else { None }
     }
 
@@ -1159,7 +1159,7 @@ mod tests {
         side.calm();
         let old: Vec<u64> = (0..40).map(|n| side.arrive(if n % 3 == 0 { &["INBOX", "UNREAD"] } else { &["label_1"] }, None, now - 86_400_000 + n * 1000)).collect();
         let host = |port| Host { name: "127.0.0.1".into(), port, guard: Guard::None };
-        let service = Service { name: String::new(), user: String::new(), sender: String::new(), incoming: host(side.port), outgoing: host(side.door), keeps: false };
+        let service = Service { name: String::new(), user: String::new(), sender: String::new(), incoming: host(side.port), outgoing: host(side.door), ..Service::default() };
         let kept = Rc::<RefCell<Keys>>::default();
         let mut app = App::start(&dir, &kept);
 
@@ -1273,7 +1273,7 @@ mod tests {
         lock(&side.world).word = "hour 1".into();
         side.arrive(&["INBOX"], None, 1_700_000_000_000);
         let host = |port| Host { name: "127.0.0.1".into(), port, guard: Guard::None };
-        let service = Service { name: "Outlook".into(), user: "a@mail.example".into(), sender: String::new(), incoming: host(side.port), outgoing: host(side.door), keeps: true };
+        let service = Service { name: "Outlook".into(), user: "a@mail.example".into(), sender: String::new(), incoming: host(side.port), outgoing: host(side.door), keeps: true, ..Service::default() };
         let pass = |key: &str| Pass { service: service.clone(), word: String::new(), key: key.into() };
         let kept = Rc::new(RefCell::new(Keys::from([("a@mail.example".to_string(), pass("key 0").text())])));
         let asked = Rc::<RefCell<Vec<String>>>::default();
@@ -1293,7 +1293,7 @@ mod tests {
         let microsoft = serde_json::from_str(r#"{"client_id":"ours","page":"https://login.example"}"#).unwrap();
         let mut app = App::at(&dir, &kept, Some(microsoft), Box::new(send));
         app.until("the mail", 1, |tell| (!news(tell)?.changed.is_empty()).then_some(()));
-        assert_eq!(*asked.borrow(), ["grant_type=refresh_token&refresh_token=key+0&client_id=ours".replace('+', "%20")]);
+        assert!(matches!(&asked.borrow()[..], [one] if one.starts_with("grant_type=refresh_token&refresh_token=key%200&client_id=ours&scope=https%3A%2F%2Foutlook.office.com%2FIMAP.AccessAsUser.All")), "{:?}", asked.borrow());
         assert_eq!(Pass::read(&kept.borrow()["a@mail.example"]).unwrap().key, "key 1");
 
         // The hour is over: the next key comes before the service refuses this one.
@@ -1318,7 +1318,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    fn settle(app: &mut App) {
+    pub fn settle(app: &mut App) {
         for _ in 0..20 {
             while let Ok(event) = app.events.try_recv() {
                 app.worker.take(event, app.now).unwrap();
