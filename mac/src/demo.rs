@@ -29,11 +29,8 @@ pub fn browser(page: &str) -> Option<bool> {
     Some(Command::new("/usr/bin/open").args(["-na", "Google Chrome", "--args", &format!("--user-data-dir={profile}"), page]).status().is_ok_and(|end| end.success()))
 }
 
-/// Brings the program to the front, also when macOS does not want to take the place of the browser.
 fn forward() {
-    if let Some(app) = std::env::current_exe().ok().as_deref().and_then(|path| path.ancestors().nth(3)) {
-        let _ = Command::new("/usr/bin/open").arg(app).status();
-    }
+    crate::forward();
     there(crate::bring);
     wait(5, || there(|| front().is_some()));
 }

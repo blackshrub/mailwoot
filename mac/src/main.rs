@@ -626,6 +626,7 @@ fn ask_to_sign_in() {
 
 /// This address has a key again, or for the first time.
 fn signed_in(address: &str) {
+    measure::log("signed in");
     LOST.with_borrow_mut(|lost| lost.retain(|one| one != address));
     ASKED.set(false);
     let mut there = false;
@@ -867,6 +868,7 @@ fn take_answer(wait: Duration) -> bool {
         Some(Answer::Face(address, at)) => faces::own(&address, at),
         Some(Answer::SignedIn(address)) => signed_in(&address),
         Some(Answer::NotJoined(address, why)) => {
+            measure::log(&format!("not joined: {why:?}"));
             ASKED.set(false);
             if welcome::is_open() {
                 welcome::refused(&address, &why);
@@ -879,6 +881,7 @@ fn take_answer(wait: Duration) -> bool {
             }
         }
         Some(Answer::NotSignedIn(why)) => {
+            measure::log(&format!("not signed in: {why}"));
             ASKED.set(false);
             if welcome::is_open() {
                 welcome::ended(&why);
@@ -1393,6 +1396,14 @@ fn front() {
     with_mails(|mails| mails.tell(Event::Front(NSApplication::sharedApplication(mtm).isActive() && seen)));
     look(seen);
     quiet::look();
+}
+
+/// Comes to the front when the browser is done. macOS does not let a program take the place of another one by itself, and `open` may do it.
+/// It takes a moment, so not on the main thread.
+pub fn forward() {
+    if let Some(app) = std::env::current_exe().ok().as_deref().and_then(|path| path.ancestors().nth(3)).filter(|app| app.extension().is_some_and(|end| end == "app")) {
+        let _ = std::process::Command::new("/usr/bin/open").arg(app).status();
+    }
 }
 
 /// The window, in front of everything else. Makes it if the program ran without one.

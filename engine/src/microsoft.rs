@@ -47,7 +47,7 @@ impl Microsoft {
         let whose = address.map_or(("prompt", "select_account"), |address| ("login_hint", address));
         let asked = [("client_id", &*self.client_id), ("response_type", "code"), ("response_mode", "query"), ("scope", &*scope), whose];
         // Any port is allowed for this name, and not for the number of this computer.
-        Door::open("Microsoft", "localhost", &format!("{}/authorize", self.page), &asked, random, sha256)
+        Door::open("localhost", &format!("{}/authorize", self.page), &asked, random, sha256)
     }
 
     /// The page where the administrator of a company or a school approves this app for everybody there.

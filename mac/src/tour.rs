@@ -460,7 +460,7 @@ fn swiping() -> (bool, bool) {
     now
 }
 
-const STEPS: [Step; 191] = [
+const STEPS: [Step; 192] = [
     ("start", || (), Here(|| { let mut any = false; with_window(|w| any = w.list.len() > 10); any }), Main),
     ("logos beside those who have one", logos, Here(|| crate::faces::face("harbor.goods@post.example", true).is_some() && crate::faces::face("harbor.goods@post.example", false).is_none()), Main),
     ("each row says how its mail begins", || (), Here(|| { let mut all = false; with_window(|w| { let rows = w.list.beginnings(); all = rows.len() > 3 && rows.iter().all(|row| !row.is_empty()); }); all }), Main),
@@ -645,6 +645,7 @@ const STEPS: [Step; 191] = [
     ("an address with a password", || crate::welcome::again("ana@icloud.com", "iCloud"), Here(crate::welcome::is_open), Front),
     ("the password is refused", || crate::welcome::refused("ana@icloud.com", &Why::Refused("iCloud".into(), "Authentication failed".into())), Here(crate::welcome::is_open), Front),
     ("no servers are found", || crate::welcome::refused("ana@studionorte.example", &Why::Unknown), Here(crate::welcome::is_open), Front),
+    ("the browser is done", crate::welcome::arrived, Here(crate::welcome::is_open), Front),
     ("a company has to approve", || crate::welcome::refused("", &Why::Company), Here(crate::welcome::is_open), Front),
     ("an address at Google", || crate::welcome::refused("ana@gmail.com", &Why::Google), Here(crate::welcome::is_open), Front),
     ("another address at Microsoft", || crate::welcome::refused("ana@outlook.com", &Why::Microsoft), Here(crate::welcome::is_open), Front),

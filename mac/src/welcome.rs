@@ -46,6 +46,8 @@ enum Step {
     Start,
     /// The person is in the browser.
     Away(Who),
+    /// The browser is done, and the mail is being opened.
+    Arrived(Who),
     /// An address and its password, with what went wrong the last time.
     Address(Option<(String, String)>),
     Looking,
@@ -155,6 +157,11 @@ pub fn closed(window: &NSWindow) {
         OPEN.take();
         with_mails(|mails| mails.tell(Event::Unjoin));
     }
+}
+
+/// The browser is done. The window says so at once, because the first look at a mailbox can take seconds.
+pub fn arrived() {
+    with(|welcome| welcome.show(&Step::Arrived(welcome.who.get())));
 }
 
 /// Signing in in the browser came to nothing. Without a reason the person changed their mind.
@@ -371,6 +378,14 @@ impl Welcome {
                 wheel(end + 20.0);
                 button("Open the Page Again", middle(200.0, end + 58.0), false, Box::new(move || begin(who)));
                 button("Back", middle(200.0, end + 102.0), false, Box::new(|| go(Step::Start)));
+            }
+            Step::Arrived(who) => {
+                let end = head("Signing In", &format!("{} let you in. Mailwoot opens your mail now.", who.name()));
+                wheel(end + 20.0);
+                button("Back", middle(200.0, end + 58.0), false, Box::new(|| {
+                    with_mails(|mails| mails.tell(Event::Unjoin));
+                    go(Step::Start);
+                }));
             }
             Step::Looking => {
                 let typed = self.typed.borrow();

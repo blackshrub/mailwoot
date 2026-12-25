@@ -396,12 +396,17 @@ impl Mails {
         self.signing_in.set(Some(Instant::now()));
         let (events, ask) = (self.events.clone(), self.ask.clone());
         std::thread::spawn(move || {
-            match door.wait() {
+            let end = door.wait();
+            if matches!(end, Ok(Ok(_))) {
+                DispatchQueue::main().exec_async(crate::welcome::arrived);
+            }
+            match end {
                 Ok(Ok(code)) => drop(events.send(then(code))),
                 Ok(Err(reason)) if is_company(&reason) => drop(ask.send(Ask::Tell(Tell::NotJoined(String::new(), WhyNot::Company)))),
                 Ok(Err(_)) => drop(ask.send(Ask::Tell(Tell::NotSignedIn(String::new())))),
-                Err(_) => {}
+                Err(_) => return,
             }
+            crate::forward();
         });
         Ok(())
     }
