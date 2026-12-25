@@ -97,7 +97,7 @@ The page on the left is [HTTPLeaks](https://github.com/cure53/HTTPLeaks), made b
 
 `hello@mailwoot.com` and `hello@mailwооt.com` are two different addresses. The second has two Cyrillic letters, and nobody can see that. Mailwoot can.
 
-<img src="docs/images/warning.webp" width="896" alt="An invented mail from PayPal Support, help@paypa1.example. Above its text stands: This may be a fake sender. The address ends in paypa1.example. It looks like PayPal, but it belongs to somebody else.">
+<img src="docs/images/warning.webp" width="896" alt="An invented mail from PayPal Support, help@paypa1.example. Above its text stands: This may be a fake sender. The address ends in paypa1.example. It looks like PayPal, but it belongs to somebody else. Beside it are the buttons Block and Trust Sender.">
 
 | It warns you about | Such as |
 | --- | --- |
@@ -115,7 +115,7 @@ All of it happens on your Mac. Looking at one sender takes 0.004 ms, nothing is 
 
 Many apps empty your inbox by hiding mail from you. Mailwoot shows you who fills it, and you say what happens.
 
-<img src="docs/images/subscriptions.webp" width="896" alt="The page Subscriptions: six senders, how much each of them wrote in 90 days, and beside each the buttons Auto-Read and Unsubscribe. Auto-Read is on for the first one.">
+<img src="docs/images/subscriptions.webp" width="896" alt="The page Subscriptions: six senders, how much each of them wrote in 90 days, and under each the buttons Auto-Read and Unsubscribe.">
 
 - **Unsubscribe** tells the sender, one of them or as many as you pick at once. The page says how each one went. If they still write after two weeks, the page says so, and you can block them.
 - **Auto-Read** is for a newsletter that you want to keep. It stays in your Inbox and comes in as read, and so do its old issues.
@@ -127,7 +127,14 @@ Nothing is hidden, sorted into another tab or thrown away unless you say so.
 
 Press Draft Reply and change what you like. No AI company reads your mail, because the model runs on your own Mac. There is no account to make, no key to paste and no MCP server. On our Mac it has written answers in English, German and French with Apple's model, and in Indonesian with Qwen. Read each draft before you send it, because a small model can still get something wrong.
 
-- Type a few words, such as "3 pm is fine, bring the samples", and the draft turns them into sentences in the language of the mail.
+You type a few words and press Draft Reply. A moment later the whole answer stands there:
+
+<p>
+  <img src="docs/images/draft-before.webp" width="49%" alt="A window for writing with the note: 3 pm ok. will bring the samples. need the final size from you.">
+  <img src="docs/images/draft-after.webp" width="49%" alt="The same window after Draft Reply: Hi Laura, 3 pm on Thursday works for me. I will bring the paper samples, including the uncoated ones. I need the final size from you. See you then.">
+</p>
+
+- The draft is in the language of the mail, and says no more than the mail and your words do.
 - Where Apple Intelligence is on and knows that language, there is nothing to download.
 - Qwen knows more languages and keeps closer to your notes. It is an open model of 1.3 or 2.7 GB that you download once, and then it writes all your drafts.
 - It writes drafts and never sends one by itself. Until you use it, it downloads nothing and takes no memory.
@@ -206,7 +213,7 @@ Not every line goes down each time. The first build of version 0.1.2 took 66 MB 
 
 In its last step the index lost 9 MB and is built in 2.3 seconds instead of 13.3, because eight threads now share the work. Its middle search went from 0.04 to 0.05 ms, which is within what one run differs from the next. The first four come from the Mac, the others from the index on our server.
 
-These are the figures of version 0.1.2, which measured itself on 24 December 2026. The one to download is 0.1.6. In a race of four turns each it opened a folder in 10.4 ms, where 0.1.5 took 12.4. The report has [that race and every run since](docs/benchmarks.md#versions-013-to-016), with the figures of 0.1.1. Both ran with the look of macOS 27, in a window of 1728 x 1084 points, without a connection to Gmail. [How they were taken](docs/benchmarks.md#on-a-mac)
+These are the figures of version 0.1.2, which measured itself on 24 December 2026. The one to download is 0.1.7. In a race of four turns each, version 0.1.6 opened a folder in 10.4 ms, where 0.1.5 took 12.4. The report has [that race and every run since](docs/benchmarks.md#versions-013-to-017), with the figures of 0.1.1. Both ran with the look of macOS 27, in a window of 1728 x 1084 points, without a connection to Gmail. [How they were taken](docs/benchmarks.md#on-a-mac)
 
 ## The engine in your mail app
 
@@ -325,11 +332,20 @@ New versions come by themselves. Mailwoot looks for one when you open it, and a 
 
 ## What works today
 
+<table>
+<tr><td width="33%" valign="top"><img src="docs/images/feature-photos.webp" alt="A mail with twelve photos. Three of them show on cards above the text, with Save All and Show All."><br>Photos and files stand above the text</td><td width="33%" valign="top"><img src="docs/images/feature-invitation.webp" alt="An invitation to a meeting on 28 December, with the buttons Accept, Maybe and Decline."><br>Answer an invitation where it stands</td><td width="33%" valign="top"><img src="docs/images/feature-code.webp" alt="A mail with the code 482 913, and a button Copy 482913 beside the sender."><br>Copy a code in one click</td></tr>
+<tr><td width="33%" valign="top"><img src="docs/images/feature-file.webp" alt="A search that found the word moored inside the file Berth contract.pdf."><br>Find a word inside a PDF or a scan</td><td width="33%" valign="top"><img src="docs/images/feature-send-later.webp" alt="Send Later: later today, tomorrow, next week, or a date and time of your own."><br>Send it later</td><td width="33%" valign="top"><img src="docs/images/feature-paper.webp" alt="The style Paper: the open mail lies on a sheet of its own."><br>Pick Paper, the second style</td></tr>
+<tr><td width="33%" valign="top"><img src="docs/images/feature-dark.webp" alt="The dark window with an open newsletter, which is dark too."><br>Use it in the dark</td><td width="33%" valign="top"><img src="docs/images/feature-remind.webp" alt="Remind Me if Nobody Answers: tomorrow, in 3 days, in a week, or a date and time of your own."><br>Hear about it when nobody answers</td><td width="33%" valign="top"><img src="docs/images/feature-rule.webp" alt="A rule for bills from the printer. It says that 3 messages on this Mac fit."><br>See what a rule will do first</td></tr>
+<tr><td width="33%" valign="top"><img src="docs/images/feature-signature.webp" alt="A signature in HTML, and below it how it will look."><br>Write a signature as HTML</td><td width="33%" valign="top"><img src="docs/images/feature-snooze.webp" alt="Snooze: later today, tomorrow, next week, or a date and time of your own."><br>Put a mail off until it suits you</td><td width="33%" valign="top"><img src="docs/images/feature-under.webp" alt="The list at the top, and the open mail with its photos below it."><br>Have the open mail below the list</td></tr>
+<tr><td width="33%" valign="top"><img src="docs/images/feature-templates.webp" alt="Three templates, one of them open: Quote for menu cards."><br>Keep a template for what you write often</td><td width="33%" valign="top"><img src="docs/images/feature-labels.webp" alt="Apply Labels: Clients, Family and Invoices, with a field to search or type a new name."><br>Give it a label</td><td width="33%" valign="top"><img src="docs/images/feature-find.webp" alt="The open mail with a field for a word, and the places where it stands marked."><br>Find a word in the open mail</td></tr>
+</table>
+
 - Gmail, iCloud, Yahoo, Fastmail, GMX and other mail over IMAP and SMTP. You type the address and the password, and Mailwoot finds the servers. IMAP is new here: it was tested against a mail server that we made up to fail in every way, so [tell us](https://github.com/blackshrub/mailwoot/issues) when yours does something else
 - All your accounts in one list, with Unread, Spam, Trash and Sent across all of them
 - Whole conversations, with the pictures of the mail. Older mail under an answer is folded away until you ask for it
 - Everybody a mail went to: one click on the line under the sender shows all names and addresses in To, Cc and Bcc
 - The logo of a company beside its mail, from the company itself
+- Two styles to choose from: Classic, and Paper, which lays the open mail on a sheet of its own with a larger subject
 - Writing, answering one person or everybody, and forwarding, with suggestions for recipients, files, pictures and templates
 - [A first draft of your answer](#a-first-draft-of-your-answer-written-on-your-mac), written on your Mac from the mail and a few words that you type
 - Signatures written as they will look, or as HTML with a preview beside it

@@ -96,6 +96,10 @@ h1 span { white-space: nowrap }
 .next .when { font-weight: 600 }
 .next .lead { margin-top: 18px; max-width: 41rem; font-size: 19px; color: var(--fold-soft) }
 .next .catch div { border-color: #ffffff2b }
+.drafts { margin-top: 48px; display: grid; grid-template-columns: 1fr 1fr; gap: 40px 32px }
+.drafts figure { margin: 0 }
+.drafts figcaption { margin-bottom: 14px; font-weight: 650 }
+.drafts img { display: block; width: 100%; height: auto }
 .next .catch dd { color: var(--fold-soft) }
 .next .also { margin-top: 64px }
 
@@ -108,6 +112,11 @@ h1 span { white-space: nowrap }
 .row.whole p { max-width: 720px }
 .row.whole figure { height: auto }
 .row .slim img { max-width: 430px; margin-inline: auto }
+.shows { margin-top: 88px }
+.shows > div { margin-top: 32px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 40px 28px }
+.shows figure { margin: 0 }
+.shows img { display: block; width: 100%; height: auto; aspect-ratio: 4 / 3; object-fit: cover; object-position: 50% 0; border-radius: 12px; box-shadow: 0 0 0 1px var(--line) }
+.shows figcaption { margin-top: 12px; font-weight: 600; line-height: 1.35 }
 .also { margin-top: 88px; display: grid; grid-template-columns: 5fr 7fr; gap: 24px 72px }
 .also ul { margin: 0; padding: 0; list-style: none; columns: 2; column-gap: 40px }
 .also li { padding: 9px 0; break-inside: avoid }
@@ -161,6 +170,7 @@ footer p { max-width: 38rem }
   .clock { text-align: left }
   .lanes li { grid-template-columns: 1fr; gap: 0; height: auto; padding: 9px 0 13px }
   .row, .also, .gmail dl, .catch, .looks, .learns, .figures { grid-template-columns: 1fr }
+  .shows > div { grid-template-columns: 1fr 1fr }
   .row { margin-top: 56px }
   .row figure { height: auto; padding: 20px 20px 0; max-height: 360px }
   .does, .guard, .score, .alone, .gmail, .next { margin-top: 72px }
@@ -185,6 +195,8 @@ footer p { max-width: 38rem }
   .pair { grid-template-columns: 1fr; gap: 10px }
   .pair button { min-height: 84px }
   .letter { width: 150%; margin-left: 20px }
+  .drafts { grid-template-columns: 1fr }
+  .shows > div { grid-template-columns: 1fr; gap: 32px }
   .also ul { columns: 1 }
   .fold { margin-top: -84px }
 }

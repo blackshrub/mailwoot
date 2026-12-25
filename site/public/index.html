@@ -19,7 +19,7 @@
 <meta name="twitter:card" content="summary_large_image">
 <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#0d1420" media="(prefers-color-scheme: dark)">
-<script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"WebSite","@id":"https://mailwoot.com/#site","name":"Mailwoot","url":"https://mailwoot.com/"},{"@type":"SoftwareApplication","@id":"https://mailwoot.com/#app","name":"Mailwoot","url":"https://mailwoot.com/","description":"A native mail app for Mac, open source and without Electron. Gmail, iCloud, Yahoo and other IMAP accounts in one window, results while you type, and a warning when a sender is not real.","applicationCategory":"CommunicationApplication","operatingSystem":"macOS 14 or newer","processorRequirements":"Apple silicon","softwareVersion":"0.1.6","downloadUrl":"https://github.com/blackshrub/mailwoot/releases/latest/download/Mailwoot.dmg","image":"https://mailwoot.com/logo-512.png","screenshot":"https://mailwoot.com/img/window.webp","license":"https://www.gnu.org/licenses/gpl-3.0.html","sameAs":"https://github.com/blackshrub/mailwoot"},{"@type":"SoftwareSourceCode","name":"Mailwoot","codeRepository":"https://github.com/blackshrub/mailwoot","programmingLanguage":"Rust","targetProduct":{"@id":"https://mailwoot.com/#app"},"license":"https://www.gnu.org/licenses/gpl-3.0.html"}]}</script>
+<script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"WebSite","@id":"https://mailwoot.com/#site","name":"Mailwoot","url":"https://mailwoot.com/"},{"@type":"SoftwareApplication","@id":"https://mailwoot.com/#app","name":"Mailwoot","url":"https://mailwoot.com/","description":"A native mail app for Mac, open source and without Electron. Gmail, iCloud, Yahoo and other IMAP accounts in one window, results while you type, and a warning when a sender is not real.","applicationCategory":"CommunicationApplication","operatingSystem":"macOS 14 or newer","processorRequirements":"Apple silicon","softwareVersion":"0.1.7","downloadUrl":"https://github.com/blackshrub/mailwoot/releases/latest/download/Mailwoot.dmg","image":"https://mailwoot.com/logo-512.png","screenshot":"https://mailwoot.com/img/window.webp","license":"https://www.gnu.org/licenses/gpl-3.0.html","sameAs":"https://github.com/blackshrub/mailwoot"},{"@type":"SoftwareSourceCode","name":"Mailwoot","codeRepository":"https://github.com/blackshrub/mailwoot","programmingLanguage":"Rust","targetProduct":{"@id":"https://mailwoot.com/#app"},"license":"https://www.gnu.org/licenses/gpl-3.0.html"}]}</script>
 <link rel="preload" href="/funnel.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/style.css">
 </head>
@@ -39,7 +39,7 @@
 </div>
 </header>
 <svg class="edge" viewBox="0 0 1440 250" preserveAspectRatio="none" aria-hidden="true"><path d="M0 0H1440C1330 6 1246 46 1176 76L812 226Q720 262 628 226L264 76C194 46 110 6 0 0Z"/></svg>
-<div class="letter"><picture><source media="(max-width: 600px)" srcset="/img/window-phone.webp" width="1500" height="1414"><img src="/img/window.webp" width="2200" height="1380" fetchpriority="high" alt="The window of Mailwoot: the accounts at the left, the list of mails beside them, and an open invoice with pictures."></picture></div>
+<div class="letter"><picture><source media="(max-width: 600px)" srcset="/img/window-phone.webp" width="1500" height="1367"><img src="/img/window.webp" width="2200" height="1367" fetchpriority="high" alt="The window of Mailwoot: three accounts at the left, the list of mails with the faces of their senders, and an open newsletter with a bowl of pumpkin soup."></picture></div>
 <svg class="fold" viewBox="0 0 1440 250" preserveAspectRatio="none" aria-hidden="true"><path d="M0 250V214L628 24Q720 -12 812 24L1440 214V250Z"/></svg>
 </div>
 
@@ -278,7 +278,7 @@
 <div><dt>6<small>MB</small></dt><dd>to download, with three engines inside. On your Mac it takes 14.0 MB.</dd></div>
 <div><dt>0</dt><dd>servers of ours between you and your mail service.</dd></div>
 </dl>
-<p class="how">Version 0.1.2 timed itself on 24 December 2026, on a MacBook Pro with M4 Pro, with invented mail and no connection to Gmail. Version 0.1.6 is the one to download. In a race of four turns each it opened a folder in 10.4 ms, where 0.1.5 took 12.4. The report has that race and every run since. The senders and the index were timed on our server, and the tests below ran there too. <a href="https://github.com/blackshrub/mailwoot/blob/main/docs/benchmarks.md#figures-without-a-rival">Where each figure comes from</a></p>
+<p class="how">Version 0.1.2 timed itself on 24 December 2026, on a MacBook Pro with M4 Pro, with invented mail and no connection to Gmail. Version 0.1.7 is the one to download. In a race of four turns each, version 0.1.6 opened a folder in 10.4 ms, where 0.1.5 took 12.4. The report has that race and every run since. The senders and the index were timed on our server, and the tests below ran there too. <a href="https://github.com/blackshrub/mailwoot/blob/main/docs/benchmarks.md#figures-without-a-rival">Where each figure comes from</a></p>
 <div class="plot"><h3>What it had to survive</h3><p>An invented Gmail swallowed 241,579 answers, and the program was killed 26,247 times in the middle of its work. Then came mails that were broken at random. The slowest took 38 ms.</p></div>
 <figure class="chart"><picture><source media="(max-width: 760px)" srcset="/img/charts/trust-narrow.svg" width="404" height="362"><img src="/img/charts/trust.svg" width="876" height="251" loading="lazy" alt="Squares that stand for 10,000 each. 65,826 mails sent: 0 lost or sent twice. 355,753 clicks: 0 undone. 3,079,643 broken mails: 0 crashes."></picture></figure>
 <div class="plot"><h3>Tested with a page made to spy on you</h3><p>The page is called HTTPLeaks, and a security firm made it. The 53 addresses are all pictures. The holes were counted by the scanner Trivy, in our 129 libraries and in the 528 of Mailspring 2.0.2.</p></div>
@@ -297,7 +297,7 @@
 <h3>It looks at every sender for you</h3>
 <p>The address always stands beside the name. A mail that pretends gets a warning above its text, with the reason. There is nothing to set up.</p>
 </div>
-<picture class="shot"><source media="(max-width: 600px)" srcset="/img/warning-phone.webp" width="1322" height="808"><img src="/img/warning.webp" width="2118" height="808" loading="lazy" alt="An invented mail from PayPal Support, help@paypa1.example. Above its text stands: This may be a fake sender. The address ends in paypa1.example. It looks like PayPal, but it belongs to somebody else."></picture>
+<picture class="shot"><img src="/img/warning.webp" width="1310" height="844" loading="lazy" alt="An invented mail from PayPal Support, help@paypa1.example. Above its text stands: This may be a fake sender. The address ends in paypa1.example. It looks like PayPal, but it belongs to somebody else. Beside it are the buttons Block and Trust Sender."></picture>
 <dl class="catch">
 <div><dt>Addresses that look right</dt><dd>A digit in place of a letter, r and n in place of m, or a letter of another alphabet.</dd></div>
 <div><dt>Names that are borrowed</dt><dd>The name is that of a bank, a shop or somebody you know, and the address belongs to a stranger.</dd></div>
@@ -314,7 +314,7 @@
 <h2>What it does today</h2>
 <div class="row">
 <div><h3>All your accounts in one list</h3><p>Unread, Spam, Trash and Sent work across every account you add, at Gmail, iCloud, Yahoo, Fastmail or another service with IMAP. The colored edge of a mail shows which account it came to.</p></div>
-<figure><img src="/img/accounts.webp" width="1310" height="1180" loading="lazy" alt="The sidebar with 21 accounts, and the list with mail from all of them."></figure>
+<figure><img src="/img/accounts.webp" width="1310" height="1180" loading="lazy" alt="The sidebar with three accounts, and one list with the mail of all of them."></figure>
 </div>
 <div class="row">
 <div><h3>Results while you type</h3><p>Our index answers a key in 0.05 ms, in 230,000 mails. Mail that is too old to be on your Mac is looked up at your mail service in the same list.</p></div>
@@ -322,42 +322,50 @@
 </div>
 <div class="row">
 <div><h3>Off a mailing list in one click</h3><p>Unsubscribe tells the sender, so the mail stops in your other apps too. Block keeps out one address or its whole domain.</p></div>
-<figure><img src="/img/leave.webp" width="1310" height="922" loading="lazy" alt="A mail in a window of its own, with the buttons Unsubscribe and Block beside the sender."></figure>
+<figure><img src="/img/leave.webp" width="1310" height="764" loading="lazy" alt="A newsletter with the buttons Unsubscribe and Block beside its sender."></figure>
 </div>
 <div class="row whole">
 <div><h3>Every newsletter on one page</h3><p>See who writes to you through a list, how much they send and how much of it you read. Pick one or many, unsubscribe, and see how each of them went. Mailwoot tells you later if they still write. A newsletter that you want to keep can go on Auto-Read: it stays in your Inbox and comes in as read, and so do its old issues. Nothing is hidden or moved unless you say so.</p></div>
-<figure><img src="/img/subscriptions.webp" width="2146" height="1060" loading="lazy" alt="The page Subscriptions: six senders, how much each of them wrote in 90 days, and beside each the buttons Auto-Read and Unsubscribe. Auto-Read is on for the first one."></figure>
+<figure><img src="/img/subscriptions.webp" width="1310" height="1544" loading="lazy" alt="The page Subscriptions: six senders, how much each of them wrote in 90 days, and under each the buttons Auto-Read and Unsubscribe."></figure>
+</div>
+<div class="shows">
+<h3>See for yourself</h3>
+<div>
+<figure><img src="/img/feature-photos.webp" width="1320" height="1100" loading="lazy" alt="A mail with twelve photos. Three of them show on cards above the text, with Save All and Show All."><figcaption>Photos and files stand above the text</figcaption></figure>
+<figure><img src="/img/feature-invitation.webp" width="1320" height="1100" loading="lazy" alt="An invitation to a meeting on 28 December, with the buttons Accept, Maybe and Decline."><figcaption>Answer an invitation where it stands</figcaption></figure>
+<figure><img src="/img/feature-code.webp" width="1320" height="1100" loading="lazy" alt="A mail with the code 482 913, and a button Copy 482913 beside the sender."><figcaption>Copy a code in one click</figcaption></figure>
+<figure><img src="/img/feature-file.webp" width="836" height="627" loading="lazy" alt="A search that found the word moored inside the file Berth contract.pdf."><figcaption>Find a word inside a PDF or a scan</figcaption></figure>
+<figure><img src="/img/feature-send-later.webp" width="992" height="744" loading="lazy" alt="Send Later: later today, tomorrow, next week, or a date and time of your own."><figcaption>Send it later</figcaption></figure>
+<figure><img src="/img/feature-paper.webp" width="1320" height="984" loading="lazy" alt="The style Paper: the open mail lies on a sheet of its own."><figcaption>Pick Paper, the second style</figcaption></figure>
+<figure><img src="/img/feature-dark.webp" width="1320" height="984" loading="lazy" alt="The dark window with an open newsletter, which is dark too."><figcaption>Use it in the dark</figcaption></figure>
+<figure><img src="/img/feature-remind.webp" width="992" height="744" loading="lazy" alt="Remind Me if Nobody Answers: tomorrow, in 3 days, in a week, or a date and time of your own."><figcaption>Hear about it when nobody answers</figcaption></figure>
+<figure><img src="/img/feature-rule.webp" width="1702" height="1276" loading="lazy" alt="A rule for bills from the printer. It says that 3 messages on this Mac fit."><figcaption>See what a rule will do first</figcaption></figure>
+<figure><img src="/img/feature-signature.webp" width="1702" height="1276" loading="lazy" alt="A signature in HTML, and below it how it will look."><figcaption>Write a signature as HTML</figcaption></figure>
+<figure><img src="/img/feature-snooze.webp" width="992" height="744" loading="lazy" alt="Snooze: later today, tomorrow, next week, or a date and time of your own."><figcaption>Put a mail off until it suits you</figcaption></figure>
+<figure><img src="/img/feature-under.webp" width="1320" height="984" loading="lazy" alt="The list at the top, and the open mail with its photos below it."><figcaption>Have the open mail below the list</figcaption></figure>
+<figure><img src="/img/feature-templates.webp" width="1702" height="1276" loading="lazy" alt="Three templates, one of them open: Quote for menu cards."><figcaption>Keep a template for what you write often</figcaption></figure>
+<figure><img src="/img/feature-labels.webp" width="821" height="616" loading="lazy" alt="Apply Labels: Clients, Family and Invoices, with a field to search or type a new name."><figcaption>Give it a label</figcaption></figure>
+<figure><img src="/img/feature-find.webp" width="1320" height="1100" loading="lazy" alt="The open mail with a field for a word, and the places where it stands marked."><figcaption>Find a word in the open mail</figcaption></figure>
+</div>
 </div>
 <div class="also">
 <h3>Also in there</h3>
 <ul>
 <li>Whole conversations, pictures included</li>
 <li>Everybody in To, Cc and Bcc on a click</li>
-<li>A first draft of your answer, written on your Mac</li>
-<li>Send later, or take a sent mail back</li>
-<li>A reminder when nobody answers</li>
-<li>Verification codes copied in one click</li>
-<li>Answers to meeting invitations</li>
+<li>A moment to take a sent mail back</li>
 <li>Drafts that are saved while you type, and stand in the list as soon as you close them</li>
 <li>Mail that was not sent stays in sight, and says why it did not go</li>
-<li>Labels, pins and snooze</li>
-<li>Attachments above the text, with photos on their cards</li>
-<li>Search in PDFs, scans and photos, read on your Mac</li>
-<li>Signatures you can write as HTML</li>
-<li>Templates for what you write often</li>
+<li>Pins for mail that has to stay at the top</li>
 <li>Company logos beside their mail</li>
 <li>Old mail from other apps, brought in from files</li>
 <li>Swipe actions, and undo</li>
-<li>The open mail beside the list, under it or over it</li>
 <li>A smaller or larger interface</li>
 <li>Conversations, or each mail on its own line</li>
-<li>Finding a word in the open mail</li>
 <li>No notifications from senders that you mute</li>
-<li>Rules that show what they will do first</li>
 <li>Shortcuts you can change, and ⌘K to search</li>
 <li>Updates that come by themselves, and bring you back to the same mail</li>
 <li>Notifications with the window closed</li>
-<li>Light and dark, in your accent color</li>
 </ul>
 </div>
 </section>
@@ -367,6 +375,10 @@
 <p class="when">Draft Reply, in the app today</p>
 <h2>A first draft of your answer, written on your Mac</h2>
 <p class="lead">Press Draft Reply, and change what you like. No AI company reads your mail, because the model runs on the Mac in front of you. Mailwoot writes drafts and never sends one by itself. On our Mac it has written answers in English, German and French with Apple’s model, and in Indonesian with Qwen. Read each draft before you send it, because a small model can still get something wrong.</p>
+<div class="drafts">
+<figure><figcaption>What you type</figcaption><img src="/img/draft-before.webp" width="960" height="790" loading="lazy" alt="A window for writing with the note: 3 pm ok. will bring the samples. need the final size from you."></figure>
+<figure><figcaption>What Draft Reply makes of it</figcaption><img src="/img/draft-after.webp" width="960" height="790" loading="lazy" alt="The same window with the answer: Hi Laura, 3 pm on Thursday works for me. I will bring the paper samples, including the uncoated ones. I need the final size from you. See you then."></figure>
+</div>
 <dl class="catch">
 <div><dt>Nothing to connect</dt><dd>No account with an AI service, no key to paste and no MCP server.</dd></div>
 <div><dt>Nothing to download with Apple Intelligence</dt><dd>Where it is on and knows the language of the mail, macOS already has all that is needed.</dd></div>
