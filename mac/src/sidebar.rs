@@ -17,15 +17,18 @@ use objc2_foundation::{NSArray, NSRect, NSSize, NSString};
 use crate::deed::{self, Deed};
 use crate::draw::{Pen, Worn, rect};
 use crate::faces::Face;
+use crate::fold::{Lines, Slip};
 use crate::mails::{Place, START, Unread};
 use crate::settings;
 use crate::tiles::{self, Painter};
-use crate::touch::{Behind, Touch, fade};
+use crate::touch::{Behind, Touch, at_once, fade, is_still};
 
 pub const WIDTH: f64 = 232.0;
 const ROW: f64 = 32.0;
 /// Where the rows start, and where the heading over the accounts stands.
 const ALL: f64 = 4.0;
+/// So wide at the right edge of an account is what only opens and closes it.
+const ARROW: f64 = 40.0;
 const HEADING: f64 = ALL + ROW * (1 + Folder::GATHERED.len()) as f64 + 14.0;
 
 #[derive(Default)]
@@ -37,6 +40,8 @@ pub struct PlacesState {
     counts: RefCell<Unread>,
     /// What is on the screen now.
     drawn: RefCell<Option<Arc<Look>>>,
+    /// The folders that come out from under their account, or go back.
+    lines: Lines,
 }
 
 define_class!(
@@ -59,14 +64,7 @@ define_class!(
 
         #[unsafe(method(updateLayer))]
         fn update_layer(&self) {
-            let mut look = None;
-            crate::with_mails(|mails| look = Some(Arc::new(self.look(&mails.accounts.borrow()))));
-            let Some(look) = look else { return };
-            let was = self.ivars().drawn.replace(Some(look.clone()));
-            let again = |area: Range<f64>| was.as_ref().is_none_or(|was| look.differs(was, &area));
-            let other = look.clone();
-            let painter: Painter = Arc::new(move |pen: &mut Pen, dirty| other.draw(pen, dirty));
-            tiles::show(self, self.bounds(), &again, &[(0.0..f64::INFINITY, painter)], &|_| None, &|pen, dirty| look.draw(pen, dirty));
+            self.show();
         }
 
         /// The rows reach from edge to edge, so they are drawn again when somebody drags the column wider or narrower.
@@ -100,8 +98,10 @@ define_class!(
         fn mouse_down(&self, event: &NSEvent) {
             let at = self.at(event);
             self.ivars().touch.down(self, at);
-            if let Some((item, _)) = at.and_then(|n| self.rows().into_iter().nth(n)) {
-                self.choose(item.place());
+            let Some((item, _)) = at.and_then(|n| self.rows().into_iter().nth(n)) else { return };
+            match item {
+                Item::Account(account) if self.convertPoint_fromView(event.locationInWindow(), None).x > self.bounds().size.width - ARROW => self.unfold(account),
+                _ => self.choose(item.place()),
             }
         }
 
@@ -248,8 +248,8 @@ pub fn rename_label(account: u16, number: u32) {
 
 pub fn delete_label(account: u16, number: u32) {
     let Some((gmail, name)) = label(account, number) else { return };
-    let text = "The label comes off all its mails, on this Mac and everywhere else. The mails themselves stay. This cannot be taken back.";
-    crate::ask(&format!("Delete the label \"{name}\"?"), text, &["Delete".into()], move |_| {
+    let text = "The label comes off all its messages, on this Mac and everywhere else. The messages themselves stay. This cannot be undone.";
+    crate::ask(&format!("Delete the label \u{201c}{name}\u{201d}?"), text, &["Delete".into()], move |_| {
         crate::with_window(|w| if w.place().folder == Folder::Label(number) { w.places.choose(Place { account: Some(account), folder: Folder::Inbox }) });
         crate::with_mails(|mails| mails.tell(Event::Label(account, Some(gmail.clone()), None)));
     });
@@ -405,6 +405,10 @@ impl Places {
         }
         let (account, menu) = (account.unwrap_or(0), NSMenu::new(self.mtm()));
         for (name, action) in names {
+            // What changes the mail stands apart from what changes the labels and the account.
+            if name.starts_with("New Label") && menu.numberOfItems() > 0 {
+                menu.addItem(&NSMenuItem::separatorItem(self.mtm()));
+            }
             // SAFETY: the methods exist in this class and take the item, and any object may be kept with one.
             unsafe {
                 let item = NSMenuItem::initWithTitle_action_keyEquivalent(NSMenuItem::alloc(self.mtm()), &NSString::from_str(name), Some(action), &NSString::new());
@@ -511,6 +515,69 @@ impl Places {
         self.setNeedsDisplay(true);
     }
 
+    /// Draws every line that is another one now.
+    fn show(&self) {
+        let mut look = None;
+        crate::with_mails(|mails| look = Some(Arc::new(self.look(&mails.accounts.borrow()))));
+        let Some(look) = look else { return };
+        let was = self.ivars().drawn.replace(Some(look.clone()));
+        let again = |area: Range<f64>| was.as_ref().is_none_or(|was| look.differs(was, &area));
+        let other = look.clone();
+        let painter: Painter = Arc::new(move |pen: &mut Pen, dirty| other.draw(pen, dirty));
+        tiles::show(self, self.bounds(), &again, &[(0.0..f64::INFINITY, painter)], &|_| None, &|pen, dirty| look.draw(pen, dirty));
+        self.ivars().lines.drawn(self);
+    }
+
+    /// Shows the folders of an account or puts them away. What is open beside the sidebar stays.
+    fn unfold(&self, account: u16) {
+        self.open(if self.ivars().open.get() == Some(account) { None } else { Some(account) });
+    }
+
+    /// The folders of this account come out from under its line and push the accounts below along. The ones of another account go back at the same time.
+    fn open(&self, account: Option<u16>) {
+        let (state, wide) = (self.ivars(), self.bounds().size.width);
+        state.lines.stop(self);
+        let was = self.rows();
+        let folders = |rows: &[(Item, f64)]| {
+            let mut own = rows.iter().filter_map(|(item, y)| if let Item::Folder(Some(account), _) = item { Some((*account, *y)) } else { None });
+            let (account, top) = own.next()?;
+            Some((account, top, own.last().map_or(top, |(_, y)| y) + ROW - top))
+        };
+        let picture = |top: f64, high: f64| tiles::still(self, rect(0.0, top, wide, high));
+        let away = folders(&was).filter(|_| !is_still()).map(|(account, top, high)| (account, top, high, picture(top, high)));
+        state.open.set(account);
+        at_once(self);
+        self.fit();
+        if is_still() {
+            return;
+        }
+        // The new lines are needed now, so the next frame does not have to draw them again.
+        self.show();
+        self.setNeedsDisplay(false);
+        let now = self.rows();
+        let come = folders(&now);
+        let at = |rows: &[(Item, f64)], account| rows.iter().find(|(item, _)| *item == Item::Account(account)).map(|(_, y)| *y);
+        let mut cuts = vec![0.0, self.frame().size.height];
+        cuts.extend(away.as_ref().and_then(|away| at(&now, away.0)).map(|y| y + ROW));
+        cuts.extend(come.iter().flat_map(|(_, top, high)| [*top, top + high]));
+        cuts.sort_by(f64::total_cmp);
+        cuts.dedup();
+        let part = |cut: &[f64]| {
+            let (from, high) = (cut[0], cut[1] - cut[0]);
+            let new = come.is_some_and(|(_, top, _)| top == from);
+            // The folders that come move with their account, everything else with its own first line.
+            let first = if new { come.map(|(account, ..)| Item::Account(account)) } else { now.iter().find(|(_, y)| *y >= from).map(|(item, _)| *item) };
+            let y = |rows: &[(Item, f64)]| rows.iter().find(|(item, _)| Some(*item) == first).map(|(_, y)| *y);
+            let by = y(&was).zip(y(&now)).map_or(0.0, |(was, now)| was - now);
+            Slip { top: (from + by, from), high: (if new { 0.0 } else { high }, high), picture: picture(from, high) }
+        };
+        let mut parts: Vec<Slip> = cuts.windows(2).map(part).collect();
+        if let Some((account, top, high, picture)) = away {
+            parts.extend(at(&now, account).map(|y| Slip { top: (top, y + ROW), high: (high, 0.0), picture }));
+        }
+        state.lines.go(self, parts);
+    }
+
     /// Goes to a place. As in Edison, the first click on an account opens its Inbox and its folders, and another one closes them again.
     pub fn choose(&self, place: Place) {
         let state = self.ivars();
@@ -526,8 +593,8 @@ impl Places {
         });
         if place.folder == Folder::Inbox && place.account.is_some() {
             let open = if again && state.open.get() == place.account { None } else { place.account };
-            if state.open.replace(open) != open {
-                self.fit();
+            if state.open.get() != open {
+                self.open(open);
             }
         }
     }
@@ -553,8 +620,11 @@ impl Places {
         let (chosen, open) = (state.chosen.get(), state.open.get());
         let line = |(n, (item, y)): (usize, (Item, f64))| {
             let account = if let Item::Account(id) = item { accounts.iter().find(|account| account.id == id) } else { None };
-            // An open account shows its Inbox as a line of its own, and that one is marked.
-            let mine = chosen == Some(item.place()) && !matches!(item, Item::Account(id) if open == Some(id));
+            // An open account shows its folders as lines of their own, and one of those is marked. A closed one stands for all of them.
+            let mine = match item {
+                Item::Account(id) => open != Some(id) && chosen.is_some_and(|place| place.account == Some(id)),
+                _ => chosen == Some(item.place()),
+            };
             Line {
                 y,
                 behind: if mine { Behind::Chosen } else { state.touch.behind(n) },
@@ -567,6 +637,7 @@ impl Places {
                 count: self.number(item.place()).filter(|n| *n > 0),
                 color: account.map(|account| account.color).filter(|color| *color != settings::NO_COLOR),
                 face: account.and_then(|account| crate::faces::face(&account.address, true)),
+                open: if let Item::Account(id) = item { Some(open == Some(id)) } else { None },
                 item,
             }
         };
@@ -589,6 +660,8 @@ struct Line {
     behind: Behind,
     name: String,
     count: Option<u32>,
+    /// Only for an account: whether its folders are in sight.
+    open: Option<bool>,
     color: Option<u32>,
     face: Option<Face>,
 }
@@ -666,6 +739,11 @@ impl Look {
                 let n = n.to_string();
                 pen.text_right(&t.count, &t.grey, &n, end, y + 9.0, 14.0);
                 end -= t.count.width(&n) + 8.0;
+            }
+            // The arrow says that there are folders behind the name. With many accounts it is in the way, so a closed one has it only under the pointer.
+            if let Some(open) = line.open.filter(|open| *open || line.behind != Behind::Nothing) {
+                pen.icon(if open { &t.icons.below } else { &t.icons.next }, wide - 32.0, y + 10.0, 12.0, &t.grey);
+                end = wide - ARROW - 2.0;
             }
             pen.text(if mine { &t.chosen } else { &t.side }, &t.text, &line.name, left, y + 7.5, 17.0, end - left);
         }

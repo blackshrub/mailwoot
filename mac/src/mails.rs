@@ -235,8 +235,8 @@ impl Meeting {
         let over = invite.end < now && invite.repeats.is_empty();
         let others = invite.guests.iter().filter(|guest| guest.address != invite.organizer.address && name(guest) != "You").count();
         let who = match invite.wants {
-            _ if off => if invite.wants == Wants::Cancel { format!("{host} canceled this meeting") } else { "This meeting was canceled in a later mail".into() },
-            Wants::Answer if newer.is_some() => "A later mail changes this invitation".into(),
+            _ if off => if invite.wants == Wants::Cancel { format!("{host} canceled this meeting") } else { "This meeting was canceled in a later message".into() },
+            Wants::Answer if newer.is_some() => "A later message changes this invitation".into(),
             Wants::Answer | Wants::Nothing if over => "This meeting is over".into(),
             Wants::Answer => match others {
                 0 => format!("{host} invites you"),

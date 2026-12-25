@@ -10,10 +10,11 @@ use dispatch2::{DispatchQoS, DispatchQueue, DispatchRetained, GlobalQueueIdentif
 use engine::runs::{Run, split};
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
+use objc2::{class, msg_send};
 use objc2_app_kit::NSView;
 use objc2_core_foundation::{CFDictionary, CFNumber, CFRetained, CGAffineTransform, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{CGBitmapContextCreate, CGColorSpace, CGContext, CGImageAlphaInfo, kCGColorSpaceSRGB};
-use objc2_foundation::NSString;
+use objc2_foundation::{NSArray, NSString};
 use objc2_io_surface::{
     IOSurfaceLockOptions, IOSurfacePurgeabilityState, IOSurfaceRef, kIOSurfaceBytesPerElement, kIOSurfaceColorSpace, kIOSurfaceHeight, kIOSurfacePixelFormat, kIOSurfaceWidth,
 };
@@ -346,7 +347,7 @@ fn hang(layer: &CALayer, band: &Band, top: f64, wide: f64, scale: f64) {
         layer.addSublayer(one);
     };
     let colored = |color: u32| {
-        let one = CALayer::new();
+        let one = plain();
         one.setBackgroundColor(Some(&rgb(color & 0xff_ffff)));
         one.setOpaque(true);
         one
@@ -358,7 +359,7 @@ fn hang(layer: &CALayer, band: &Band, top: f64, wide: f64, scale: f64) {
         let one = match (run.flat, picture) {
             (Some(color), _) => colored(color),
             (None, Some(picture)) => {
-                let one = CALayer::new();
+                let one = plain();
                 // SAFETY: a layer takes a surface as its picture.
                 unsafe { one.setContents(Some(&*from_ref(&**picture).cast::<AnyObject>())) };
                 one.setOpaque(run.solid);
@@ -371,9 +372,31 @@ fn hang(layer: &CALayer, band: &Band, top: f64, wide: f64, scale: f64) {
     }
 }
 
+/// A layer that shows what it has at once. macOS lets a layer fade in when it comes into sight, and it decides that when the frame is sent, where
+/// `setDisableActions` is over already. So the layer itself has to say that it does not want this.
+pub fn plain() -> Retained<CALayer> {
+    thread_local! {
+        static NONE: Retained<AnyObject> = {
+            // SAFETY: the types are the ones in Apple's documentation, and there are as many keys as objects. NSNull means: no motion for this.
+            unsafe {
+                let nothing: Retained<AnyObject> = msg_send![class!(NSNull), null];
+                let keys = NSArray::from_retained_slice(&["onOrderIn", "onOrderOut", "sublayers", "contents", "bounds", "position", "backgroundColor", "opacity", "hidden"].map(NSString::from_str));
+                let values = NSArray::from_retained_slice(&vec![nothing; keys.count()]);
+                msg_send![class!(NSDictionary), dictionaryWithObjects: &*values, forKeys: &*keys]
+            }
+        };
+    }
+    let layer = CALayer::new();
+    // SAFETY: the dictionary has names of actions and null objects, as Apple's documentation asks.
+    NONE.with(|none| {
+        let () = unsafe { msg_send![&layer, setActions: &**none] };
+    });
+    layer
+}
+
 /// A picture of what stands in `area` of a view now. It stays as it is when the view draws itself again.
 pub fn still(view: &NSView, area: CGRect) -> Retained<CALayer> {
-    let still = CALayer::new();
+    let still = plain();
     still.setAnchorPoint(CGPoint::new(0.0, 0.0));
     still.setFrame(area);
     still.setMasksToBounds(true);
@@ -383,7 +406,7 @@ pub fn still(view: &NSView, area: CGRect) -> Retained<CALayer> {
         if place.origin.y >= end || place.origin.y + place.size.height <= top {
             continue;
         }
-        let copy = CALayer::new();
+        let copy = plain();
         copy.setFrame(rect(place.origin.x - area.origin.x, place.origin.y - top, place.size.width, place.size.height));
         // SAFETY: the picture is one that a layer has already, and nobody writes into it any more.
         unsafe { copy.setContents(one.contents().as_deref()) };
@@ -393,6 +416,11 @@ pub fn still(view: &NSView, area: CGRect) -> Retained<CALayer> {
         still.addSublayer(&copy);
     }
     still
+}
+
+/// Takes what the view has drawn out of sight, or shows it again. It stays where it is and what it is.
+pub fn veil(view: &NSView, on: bool) {
+    view.layer().inspect(|layer| bands(layer).iter().for_each(|(_, one)| one.setHidden(on)));
 }
 
 /// Lets go of all of it. The view draws itself again when it is told to.

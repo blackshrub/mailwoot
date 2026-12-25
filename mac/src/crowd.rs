@@ -124,6 +124,15 @@ impl Crowd {
     }
 
     /// What can be done with one of the people, and with everybody in the same row.
+    /// Everybody's name, for VoiceOver.
+    pub fn spoken(&self) -> String {
+        format!("To {}", self.names.join(", "))
+    }
+
+    pub fn person(&self, n: usize) -> String {
+        self.rows.iter().flat_map(|(label, row)| row.iter().map(move |one| format!("{label} {} {}", one.0, one.1))).nth(n).unwrap_or_default()
+    }
+
     pub fn menu(&self, mtm: MainThreadMarker, n: usize) -> Option<Retained<NSMenu>> {
         let menu = NSMenu::new(mtm);
         let mut before = 0;
@@ -164,6 +173,6 @@ fn add(mtm: MainThreadMarker, menu: &NSMenu, words: &str, action: objc2::runtime
 pub fn deeds(mtm: MainThreadMarker, menu: &NSMenu, (name, address): &Person) {
     let short = if name.is_empty() { address } else { name };
     add(mtm, menu, &format!("Copy {address}"), sel!(copyLink:), address);
-    add(mtm, menu, &format!("New Email to {short}"), sel!(openLink:), &format!("mailto:{address}"));
+    add(mtm, menu, &format!("New Message to {short}"), sel!(openLink:), &format!("mailto:{address}"));
     add(mtm, menu, &format!("Search for {short}"), sel!(searchFor:), &format!("from:{address}"));
 }

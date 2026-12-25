@@ -31,7 +31,7 @@ const FIELD: f64 = 300.0;
 const LEAST: f64 = 140.0;
 /// The room for the name of the place where the list goes on under the buttons of the mail.
 const TITLE: f64 = 230.0;
-pub const SEARCH: &str = "Search all emails";
+pub const SEARCH: &str = "Search all mail";
 
 #[derive(Default)]
 pub struct WordsState(RefCell<(String, String)>);

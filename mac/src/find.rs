@@ -16,6 +16,46 @@ use crate::reader;
 
 pub const WIDE: f64 = 360.0;
 pub const HIGH: f64 = 44.0;
+/// How far the mail goes down for it.
+pub const ROOM: f64 = HIGH + 8.0;
+
+define_class!(
+    /// The line that the field stands on. The mail slides down from over it, so that the field never covers a word of the mail.
+    // SAFETY: NSView may be subclassed, and only methods meant for it are overridden.
+    #[unsafe(super(NSView))]
+    #[name = "EmailFinderLine"]
+    pub struct Strip;
+
+    impl Strip {
+        #[unsafe(method(isFlipped))]
+        fn is_flipped(&self) -> bool {
+            true
+        }
+
+        #[unsafe(method(drawRect:))]
+        fn draw_rect(&self, dirty: NSRect) {
+            if let Some(pen) = Pen::current() {
+                themed(|t| pen.fill(dirty, &t.white));
+            }
+        }
+
+        /// What lies under it gets no clicks.
+        #[unsafe(method(mouseDown:))]
+        fn mouse_down(&self, _event: &objc2_app_kit::NSEvent) {}
+    }
+
+    // SAFETY: the protocol has no extra conditions.
+    unsafe impl NSObjectProtocol for Strip {}
+);
+
+impl Strip {
+    pub fn new(mtm: MainThreadMarker, wide: f64) -> Retained<Self> {
+        // SAFETY: the usual way to make a view.
+        let this: Retained<Self> = unsafe { msg_send![super(Self::alloc(mtm).set_ivars(())), initWithFrame: rect(0.0, 0.0, wide, ROOM)] };
+        this.setAutoresizingMask(Fit::ViewWidthSizable);
+        this
+    }
+}
 
 #[derive(Default)]
 pub struct State {
@@ -93,8 +133,8 @@ impl Finder {
         this.setAutoresizingMask(Fit::ViewMinXMargin);
         let field = NSTextField::initWithFrame(NSTextField::alloc(mtm), rect(38.0, 13.0, 160.0, 18.0));
         field.setFont(Some(&NSFont::systemFontOfSize(14.0)));
-        field.setPlaceholderString(Some(&NSString::from_str("Find in thread")));
-        field.setAccessibilityLabel(Some(&NSString::from_str("Find in thread")));
+        field.setPlaceholderString(Some(&NSString::from_str("Find in conversation")));
+        field.setAccessibilityLabel(Some(&NSString::from_str("Find in conversation")));
         field.setBezeled(false);
         field.setDrawsBackground(false);
         field.setFocusRingType(NSFocusRingType::None);

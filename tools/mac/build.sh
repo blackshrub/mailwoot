@@ -13,7 +13,8 @@ python3 -I "$root/tools/mac/stubs.py" "$kit/stub"
 [ "$kit/target/aarch64-apple-darwin/ship/email" -nt "$root/tools/mac/stubs.py" ] || rm -f "$kit"/target/aarch64-apple-darwin/ship/deps/email-*
 what=${1:-build}
 # A check wants to be quick, and what goes to a Mac wants to be fast.
-[ "$what" = build ] && how=ship || how=release
+# MAIL_HOW=release makes one to look at in a third of the time. What is measured or published is always `ship`.
+[ "$what" = build ] && how=${MAIL_HOW:-ship} || how=release
 # The invented mail services of the tour come from the same source as the app that meets them.
 [ "$what" != build ] || "$root/tools/test.sh" build --release -q -p trial &
 boxed() { BOX_WORK=$root BOX_TARGET=$kit/target BOX_DIR=$root BOX_JOBS=24 BOX_ARGS="--ro-bind $kit/rustup $kit/rustup --bind $kit/cargo $kit/cargo --ro-bind $kit/stub $kit/stub \
@@ -31,7 +32,7 @@ boxed "$what" --profile $how --target aarch64-apple-darwin -p email-mac
 wait
 app="$out/Mailwoot.app"
 rm -rf "$app"; mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-cp "$kit/target/aarch64-apple-darwin/ship/email" "$app/Contents/MacOS/email"
+cp "$kit/target/aarch64-apple-darwin/$how/email" "$app/Contents/MacOS/email"
 cp "$root/mac/Info.plist" "$app/Contents/Info.plist"
 # Assets.car is the layered icon, which only Apple's actool can make: tools/mac/tour.sh does so from Mailwoot.icon.
 cp "$root/mac/Mailwoot.icns" "$root/mac/Assets.car" "$out/Licences.txt" "$app/Contents/Resources/"

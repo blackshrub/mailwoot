@@ -16,7 +16,7 @@ use objc2_app_kit::{
     NSFont, NSImage, NSModalResponseOK, NSOpenPanel, NSProgressIndicator, NSProgressIndicatorStyle, NSScrollView, NSScrollerStyle, NSSearchField, NSSearchFieldDelegate, NSSplitViewController, NSSplitViewItem, NSSwitch, NSTextField, NSTextFieldDelegate, NSView, NSWindow,
     NSWindowButton, NSWindowCollectionBehavior, NSWindowStyleMask, NSWorkspace,
 };
-use objc2_foundation::{NSData, NSDate, NSLocale, NSNotification, NSObjectProtocol, NSRect, NSSize, NSString, NSURL, NSUserDefaults, ns_string};
+use objc2_foundation::{NSArray, NSData, NSDate, NSLocale, NSNotification, NSObjectProtocol, NSRect, NSSize, NSString, NSURL, NSUserDefaults, ns_string};
 
 use crate::bar::{Bar, Item};
 use crate::button::{Button, Pick, Style};
@@ -28,6 +28,7 @@ use crate::editor::{Editor, Format, Given};
 use crate::faces;
 use crate::forms::{Form, LEFT, Page, STEP, put, right};
 use crate::keys::{self, KEYS};
+use crate::marks::{self, About, Is};
 use crate::settings::{self, Own, Rule, Settings, Text};
 use crate::sidebar::{delete_label, make_label, rename_label};
 use crate::touch::{Touch, fade};
@@ -73,7 +74,9 @@ const SIDE: f64 = 220.0;
 const TOP: f64 = 46.0;
 const ROW: f64 = 32.0;
 /// Where the right half of a page with a list begins.
-const HALF: f64 = 320.0;
+const HALF: f64 = 306.0;
+/// Where the fields beside a list begin.
+const BESIDE: f64 = HALF + 14.0;
 
 /// Edison's colours for accounts.
 const COLORS: [u32; 24] = [
@@ -198,14 +201,24 @@ define_class!(
 
         #[unsafe(method(mouseDown:))]
         fn down(&self, event: &NSEvent) {
-            self.ivars().touch.down(self, self.at(event));
+            let at = self.at(event);
+            self.ivars().touch.down(self, at);
+            with(|prefs| if let Some((tab, ..)) = at.and_then(|row| prefs.tabs().get(row).copied()) { prefs.show(tab, false) });
         }
 
         #[unsafe(method(mouseUp:))]
         fn up(&self, event: &NSEvent) {
-            if let Some(row) = self.ivars().touch.up(self, self.at(event)) {
-                with(|prefs| if let Some((tab, ..)) = prefs.tabs().get(row) { prefs.show(*tab, false) });
-            }
+            self.ivars().touch.up(self, self.at(event));
+        }
+
+        #[unsafe(method_id(accessibilityChildren))]
+        fn children(&self) -> Option<Retained<NSArray>> {
+            let mut rows = vec![];
+            with(|prefs| rows = prefs.tabs().iter().enumerate().map(|(n, (tab, name, _))| {
+                let tab = *tab;
+                About { words: (*name).into(), area: rect(8.0, TOP + n as f64 * ROW, SIDE - 16.0, ROW), is: Is::Pick(prefs.tab.get() == tab, Rc::new(move || with(|prefs| prefs.show(tab, false)))) }
+            }).collect());
+            Some(marks::all(self, rows))
         }
 
         /// Escape closes the window, as in the system's own settings.
@@ -477,8 +490,8 @@ impl Prefs {
             Tab::Shortcuts => self.shortcuts(&mut form),
             Tab::Signatures => self.texts(&mut form, &now, false),
             Tab::Templates => self.texts(&mut form, &now, true),
-            Tab::Snooze => times(&mut form, (now.snooze, now.snooze_day), |settings| (&mut settings.snooze, &mut settings.snooze_day)),
-            Tab::Schedule => times(&mut form, (now.later, now.later_day), |settings| (&mut settings.later, &mut settings.later_day)),
+            Tab::Snooze => times(&mut form, "What the clock button of a message offers. A snoozed message leaves the Inbox and comes back at that time.", (now.snooze, now.snooze_day), |settings| (&mut settings.snooze, &mut settings.snooze_day)),
+            Tab::Schedule => times(&mut form, "What Send Later offers in a new message. The message leaves by itself at that time.", (now.later, now.later_day), |settings| (&mut settings.later, &mut settings.later_day)),
             Tab::Blocked => self.blocked(&mut form, &now),
             Tab::Rules => self.rules(&mut form, &now),
         }
@@ -493,10 +506,11 @@ impl Prefs {
     }
 
     /// The accounts under each other, one of them chosen.
-    fn list(&self, form: &mut Form, x: f64) {
+    fn list(&self, form: &mut Form) {
+        let x = LEFT - 8.0;
         let chosen = self.chosen().map(|own| own.address);
         for own in all() {
-            let (area, mine) = (rect(x, form.y, HALF - 18.0 - x, 64.0), chosen.as_ref() == Some(&own.address));
+            let (area, mine) = (rect(x, form.y, HALF - LEFT, 64.0), chosen.as_ref() == Some(&own.address));
             let (letter, colors) = picture("", &own.address);
             let (name, address) = (own.name.clone(), own.address.clone());
             form.known(&format!("{name} {address}"), rect(x + 66.0, form.y + 14.0, 160.0, 36.0));
@@ -535,19 +549,19 @@ impl Prefs {
             press(form, WIDE - LEFT, form.y - 3.0, true, "Open System Settings", crate::notify::open_settings);
             form.y += STEP;
         }
-        form.head("Email Notifications");
+        form.head("New Mail");
         let top = form.y;
-        self.list(form, LEFT);
+        form.y += 4.0;
+        self.list(form);
         let end = form.y;
         let Some(own) = self.chosen() else { return form.say("There is no account yet. Add one on the Accounts page.", 500.0) };
         let mine = now.accounts.get(&own.address).cloned().unwrap_or_default();
-        (form.x, form.y) = (HALF + 20.0, top);
-        form.paint(rect(HALF, top - 10.0, 1.0, (end - top + 20.0).max(330.0)), |pen, t, area| pen.fill(area, &t.line));
+        (form.x, form.y) = (BESIDE, top + 4.0);
         form.small(&own.name);
         form.say(match &*mine.notify {
-            "none" => "No notifications will be sent for this account.",
-            "important" if own.service.is_empty() => "Notifications will be sent for emails that Gmail marks as important in this account.",
-            _ => "Notifications will be sent for all emails for this account.",
+            "none" => "You are not notified of new mail in this account.",
+            "important" if own.service.is_empty() => "You are notified of mail that Gmail marks as important in this account.",
+            _ => "You are notified of all new mail in this account.",
         }, 380.0);
         // Other services do not say what is important.
         for (value, name) in [("none", "None"), ("", "All mail"), ("important", "Important mail only")].into_iter().filter(|(value, _)| *value != "important" || own.service.is_empty()) {
@@ -558,14 +572,16 @@ impl Prefs {
             });
             form.y -= 9.0;
         }
-        form.y += 24.0;
-        form.check("New mail notification sound", now.notification_sound, |on| set(|settings| settings.notification_sound = on));
-        form.choice("Number on the Dock icon:", &names(&["Unread mail", "None"]), usize::from(now.count_badge == "hide"), |n| set(|settings| settings.count_badge = ["unread", "hide"][n].into()));
-        let open = Button::new(form.page.mtm(), rect(form.x, form.y + 4.0, 250.0, 34.0), None, "Open macOS Notification Settings", "", Style::Framed, false, crate::notify::open_settings);
-        form.known("Open macOS Notification Settings", rect(form.x, form.y + 4.0, 250.0, 34.0));
-        form.add(&open);
         form.x = LEFT;
-        form.y = end.max(top + 340.0);
+        form.y = form.y.max(end) + 10.0;
+        form.paint(rect(HALF, top + 4.0, 1.0, form.y - top - 14.0), |pen, t, area| pen.fill(area, &t.line));
+        form.head("Sound and Dock");
+        form.check("Play a sound for new mail", now.notification_sound, |on| set(|settings| settings.notification_sound = on));
+        form.choice("Number on the Dock icon:", &names(&["Unread mail", "None"]), usize::from(now.count_badge == "hide"), |n| set(|settings| settings.count_badge = ["unread", "hide"][n].into()));
+        form.row();
+        form.before("Banners, and what they show while the screen is locked");
+        press(form, WIDE - LEFT, form.y - 3.0, true, "Open System Settings", crate::notify::open_settings);
+        form.y += STEP;
         form.head("Muted Senders");
         form.say("Their mail comes into your Inbox without a notification. To add somebody, open the menu of a message with the right mouse button and choose Mute Notifications from Sender.", form.wide());
         if now.muted.is_empty() {
@@ -626,13 +642,15 @@ impl Prefs {
 
     fn accounts(&self, form: &mut Form, now: &Settings) {
         let mtm = form.page.mtm();
-        form.y = 14.0;
-        self.list(form, 24.0);
-        press(form, 36.0, form.y + 10.0, false, "Add Account\u{2026}", crate::add_account);
+        form.part();
+        form.y += 4.0;
+        let top = form.y;
+        self.list(form);
+        press(form, LEFT, form.y + 10.0, false, "Add Account\u{2026}", crate::add_account);
         let end = form.y + 60.0;
         let Some(own) = self.chosen() else { return };
         let mine = now.accounts.get(&own.address).cloned().unwrap_or_default();
-        (form.x, form.y) = (HALF + 20.0, 28.0);
+        (form.x, form.y) = (BESIDE, top + 4.0);
         if crate::is_lost(&own.address) {
             let address = own.address.clone();
             form.say(&format!("{}, so no new mail comes for this account.", crate::ending(&address)), WIDE - LEFT - form.x);
@@ -657,17 +675,21 @@ impl Prefs {
         };
         line(form, "Description:", if mine.name.is_empty() { &own.name } else { &mine.name }, "", |own, typed| own.name = typed.trim().into());
         line(form, "Sender Name:", &mine.sender, "The name that others see", |own, typed| own.sender = typed.trim().into());
-        line(form, "Always CC:", &mine.cc, "Comma-separated email addresses", |own, typed| own.cc = typed);
-        line(form, "Always BCC:", &mine.bcc, "Comma-separated email addresses", |own, typed| own.bcc = typed);
+        line(form, "Always Cc:", &mine.cc, "Comma-separated email addresses", |own, typed| own.cc = typed);
+        line(form, "Always Bcc:", &mine.bcc, "Comma-separated email addresses", |own, typed| own.bcc = typed);
         form.y += 8.0;
         let left = form.before("Color:");
-        let color = mine.color.unwrap_or(own.color);
+        // An account that has none of its own got one out of another row, and the nearest one here stands for it.
+        let color = mine.color.unwrap_or_else(|| {
+            let far = |one: u32| (0..3).map(|n| (one >> (8 * n) & 255).abs_diff(own.color >> (8 * n) & 255).pow(2)).sum::<u32>();
+            COLORS.into_iter().filter(|one| *one != settings::NO_COLOR).min_by_key(|one| far(*one)).unwrap_or(own.color)
+        });
         for (n, one) in COLORS.into_iter().enumerate() {
             let area = rect(left + (n % 12) as f64 * 29.0, form.y + (n / 12) as f64 * 29.0, 24.0, 24.0);
             form.paint(area, move |pen, t, area| {
                 if one == settings::NO_COLOR {
                     pen.border(area, 12.0, &t.line);
-                    pen.icon(&t.icons.close, area.origin.x + 6.0, area.origin.y + 6.0, 12.0, &t.flagged);
+                    pen.icon(&t.icons.close, area.origin.x + 6.0, area.origin.y + 6.0, 12.0, &t.grey);
                 } else {
                     pen.disc(area, &rgb(one));
                 }
@@ -683,11 +705,11 @@ impl Prefs {
         }
         form.y += 66.0;
         form.column = 0.0;
-        form.say("A small strip of color will appear on email rows in grouped folders. It can be turned off on the Appearance page.", till - form.x);
+        form.say("A small strip in this color marks the messages of this account where several accounts are shown together. It can be turned off on the Appearance page.", till - form.x);
         form.y += 8.0;
         form.small("Aliases");
         form.say(&if own.service.is_empty() {
-            "Other addresses that this account may write from. Gmail has to know them first, under \"Send mail as\" in its settings.".to_string()
+            "Other addresses that this account may write from. Gmail has to know them first, under \u{201c}Send mail as\u{201d} in its settings.".to_string()
         } else {
             format!("Other addresses that this account may write from. {} has to allow them first.", own.service())
         }, till - form.x);
@@ -724,7 +746,7 @@ impl Prefs {
         }));
         form.known("Move Up Move Down Remove Account", rect(form.x, form.y, x + 150.0 - form.x, 34.0));
         form.y = (form.y + 50.0).max(end);
-        form.paint(rect(HALF, 0.0, 1.0, form.y.max(HIGH - 60.0)), |pen, t, area| pen.fill(area, &t.line));
+        form.paint(rect(HALF, top, 1.0, form.y - top - 16.0), |pen, t, area| pen.fill(area, &t.line));
         form.x = LEFT;
     }
 
@@ -789,9 +811,9 @@ impl Prefs {
         }
         let mtm = form.page.mtm();
         let (one, about) = if templates {
-            ("Template", "A way to quickly reuse frequently sent replies in email. In a new message, choose one with the button beside the paper clip. Changes are saved automatically.")
+            ("Template", "Answers that you send often. In a new message, choose one with the button beside the paper clip. Changes are saved as you type.")
         } else {
-            ("Signature", "Create email signatures to automatically add to the end of your messages. Add a different signature for each account, or use the same one for several accounts.")
+            ("Signature", "A signature stands at the end of your messages. Each account can have its own, or several accounts share one. Changes are saved as you type.")
         };
         form.say(about, form.wide());
         form.part();
@@ -809,7 +831,7 @@ impl Prefs {
         let top = form.y;
         let open = self.text.get().min(all.len().saturating_sub(1));
         for (n, text) in all.iter().enumerate() {
-            let area = rect(LEFT - 8.0, form.y, HALF - LEFT - 14.0, 54.0);
+            let area = rect(LEFT - 8.0, form.y, HALF - LEFT, 54.0);
             let title = if text.title.is_empty() { format!("Untitled {one}") } else { text.title.clone() };
             let preview = compose::plain(&text.html).split_whitespace().collect::<Vec<_>>().join(" ");
             form.known(&title, rect(LEFT + 8.0, form.y + 8.0, 180.0, 18.0));
@@ -838,14 +860,16 @@ impl Prefs {
             form.y = end;
             return;
         };
-        (form.x, form.y) = (HALF - 4.0, top);
-        form.paint(rect(HALF - 14.0, top, 1.0, 400.0), |pen, t, area| pen.fill(area, &t.line));
+        (form.x, form.y) = (BESIDE, top);
         let till = WIDE - LEFT;
         let put_in = move |change: &dyn Fn(&mut Text)| set_text(|settings| if let Some(text) = of(settings, templates).get_mut(open) { change(text) });
+        // Two fields under each other begin in one line.
+        form.column = if templates { 62.0 } else { 0.0 };
         form.field("Name:", &text.title, "", till, move |typed| put_in(&|text| text.title.clone_from(&typed)));
         if templates {
             form.field("Subject:", &text.subject, "", till, move |typed| put_in(&|text| text.subject.clone_from(&typed)));
         }
+        form.column = 0.0;
         let bar = form.y + 2.0;
         if text.raw && !templates {
             self.by_hand(form, text, (bar, till), seen, put_in);
@@ -934,19 +958,18 @@ impl Prefs {
                 turn();
             });
             form.y += 56.0;
-            form.small("Use this signature as the default for:");
+            form.small("Put this signature under mail from");
             for own in crate::prefs::all() {
                 let on = now.accounts.get(&own.address).is_some_and(|mine| mine.signature == open + 1);
                 form.check(&own.name, on, move |on| {
                     set_own(&own.address, |own| own.signature = if on { open + 1 } else { 0 });
                 });
-                form.y -= 8.0;
             }
-            form.y += 14.0;
+            form.y += 10.0;
         }
         let title = text.title.clone();
         form.add(&Button::new(mtm, rect(form.x, form.y, 170.0, 34.0), Some((|i| &i.trash, 16.0)), &format!("Delete {one}"), "", Style::Framed, false, move || {
-            crate::ask(&format!("Delete \"{title}\"?"), "This cannot be taken back.", &["Delete".into()], move |_| {
+            crate::ask(&format!("Delete \u{201c}{title}\u{201d}?"), "This cannot be taken back.", &["Delete".into()], move |_| {
                 set(|settings| {
                     let texts = of(settings, templates);
                     if open < texts.len() {
@@ -963,6 +986,7 @@ impl Prefs {
             });
         }));
         form.known(&format!("Delete {one}"), rect(form.x, form.y, 170.0, 34.0));
+        form.paint(rect(HALF, top, 1.0, (form.y + 34.0).max(end - 20.0) - top), |pen, t, area| pen.fill(area, &t.line));
         form.y = (form.y + 50.0).max(end);
         form.x = LEFT;
     }
@@ -1002,7 +1026,7 @@ impl Prefs {
     }
 
     fn blocked(&self, form: &mut Form, now: &Settings) {
-        form.say("Contacts you have blocked in your email will appear here. To unblock them, remove their name from this list.", 760.0);
+        form.say("Senders you have blocked appear here. To unblock somebody, remove them from the list.", 760.0);
         form.part();
         let find = self.find.borrow().to_lowercase();
         let mut all: Vec<&(String, u32)> = now.blocked.iter().filter(|(who, _)| who.to_lowercase().contains(&find)).collect();
@@ -1119,9 +1143,9 @@ fn count_fits(n: usize) {
     let words = move |all: usize| match (lacks, on, all) {
         (Some(lacks), ..) => lacks.to_string(),
         (_, true, 0) => "Every new mail that fits is handled as it comes in.".into(),
-        (_, true, _) => format!("Every new mail that fits is handled as it comes in. {} already here.", fitting(all)),
+        (_, true, _) => format!("Every new mail that fits is handled as it comes in. {} already.", fitting(all)),
         (_, false, 0) => "No mail on this Mac fits. Check the words, or turn the rule on for mail to come.".into(),
-        (_, false, _) => format!("{} on this Mac. Look at what it finds, then turn the rule on.", fitting(all)),
+        (_, false, _) => format!("{}. Look at what it finds, then turn the rule on.", fitting(all)),
     };
     let text = rule.text();
     with_mails(|mails| mails.fits(&rule, move |fit| DispatchQueue::main().exec_async(move || with(|prefs| {
@@ -1136,7 +1160,7 @@ fn count_fits(n: usize) {
 }
 
 fn fitting(count: usize) -> String {
-    if count == 1 { "One mail that fits is".into() } else { format!("{count} mails that fit are") }
+    if count == 1 { "1 message on this Mac fits".into() } else { format!("{count} messages on this Mac fit") }
 }
 
 impl Prefs {
@@ -1158,7 +1182,7 @@ impl Prefs {
         let top = form.y;
         let open = self.text.get().min(now.rules.len() - 1);
         for (n, rule) in now.rules.iter().enumerate() {
-            let area = rect(LEFT - 8.0, form.y, HALF - LEFT - 14.0, 54.0);
+            let area = rect(LEFT - 8.0, form.y, HALF - LEFT, 54.0);
             form.known(&rule.name(), rect(LEFT + 8.0, form.y + 8.0, 180.0, 18.0));
             form.hit(area, 8.0, move || {
                 with(|prefs| prefs.text.set(n));
@@ -1181,8 +1205,7 @@ impl Prefs {
         // The search builds this page too, out of sight.
         let seen = std::ptr::eq(form.page, &*self.page);
         let rule = &now.rules[open];
-        (form.x, form.y) = (HALF - 4.0, top);
-        form.paint(rect(HALF - 14.0, top, 1.0, 560.0), |pen, t, area| pen.fill(area, &t.line));
+        (form.x, form.y) = (BESIDE, top);
         let till = WIDE - LEFT;
         form.column = 110.0;
         form.before("Use this rule");
@@ -1196,7 +1219,8 @@ impl Prefs {
         });
         form.y += 30.0;
         let label = NSTextField::wrappingLabelWithString(&NSString::from_str(" "), mtm);
-        label.setFrame(rect(form.x, form.y, till - form.x, 36.0));
+        // AppKit writes two points inside its field.
+        label.setFrame(rect(form.x - 2.0, form.y, till - form.x + 2.0, 36.0));
         label.setTextColor(Some(&NSColor::secondaryLabelColor()));
         label.setFont(Some(&NSFont::systemFontOfSize(12.0)));
         form.add(&label);
@@ -1206,11 +1230,11 @@ impl Prefs {
             with(|prefs| prefs.page.setNeedsDisplay(true));
         });
         form.y += 6.0;
-        form.small("When a new mail has");
+        form.small("When a new message has");
         form.field("From:", &rule.from, "Names, addresses or @domains, with commas between", till, move |typed| change_rule(open, |rule| rule.from = typed));
         form.field("To:", &rule.to, "One of your addresses, for example", till, move |typed| change_rule(open, |rule| rule.to = typed));
         form.field("Subject:", &rule.subject, "Words in the subject", till, move |typed| change_rule(open, |rule| rule.subject = typed));
-        form.field("Text:", &rule.words, "Words anywhere in the mail", till, move |typed| change_rule(open, |rule| rule.words = typed));
+        form.field("Text:", &rule.words, "Words anywhere in the message", till, move |typed| change_rule(open, |rule| rule.words = typed));
         let own = all();
         let addresses: Vec<String> = std::iter::once(String::new()).chain(own.iter().map(|own| own.address.clone())).collect();
         let shown: Vec<String> = std::iter::once("All accounts".into()).chain(own.iter().map(|own| own.name.clone())).collect();
@@ -1233,7 +1257,7 @@ impl Prefs {
         let shown: Vec<String> = labels.iter().map(|label| if label.is_empty() { "None".into() } else { label.clone() }).collect();
         form.choice("Label:", &shown, among(&labels, &rule.label), move |n| change_rule(open, |rule| rule.label.clone_from(&labels[n])));
         const PLACES: [&str; 3] = ["", "archive", "trash"];
-        form.choice("Then:", &names(&["Leave it in the Inbox", "Archive it", "Move it to Trash"]), among(&PLACES, &rule.place.as_str()), move |n| change_rule(open, |rule| rule.place = PLACES[n].into()));
+        form.choice("Where it goes:", &names(&["Leave it in the Inbox", "Archive it", "Move it to Trash"]), among(&PLACES, &rule.place.as_str()), move |n| change_rule(open, |rule| rule.place = PLACES[n].into()));
         form.y += 10.0;
         press(form, form.x, form.y, false, "Show These Mails", move || {
             let rule = settings::with(|settings| settings.rules.get(open).cloned()).unwrap_or_default();
@@ -1250,18 +1274,19 @@ impl Prefs {
             }
             match fit.len() {
                 0 => crate::say("No mail fits", "Nothing on this Mac fits this rule yet. New mail that does is handled once the rule is on.", None),
-                n => crate::ask(&format!("Do this with {} now?", if n == 1 { "one mail".into() } else { format!("{n} mails") }), "You can take it back right after.", &["Do It".into()], move |_| deed::rule_now(&rule, fit.clone())),
+                n => crate::ask(&format!("Do this with {} now?", if n == 1 { "1 message".into() } else { format!("{n} messages") }), "You can take it back right after.", &["Do It".into()], move |_| deed::rule_now(&rule, fit.clone())),
             }
         });
         form.y += 50.0;
         press(form, form.x, form.y, false, "Delete Rule", move || {
             let title = settings::with(|settings| settings.rules.get(open).map(Rule::name)).unwrap_or_default();
-            crate::ask(&format!("Delete \"{title}\"?"), "Mail that it has handled stays as it is.", &["Delete".into()], move |_| {
+            crate::ask(&format!("Delete \u{201c}{title}\u{201d}?"), "Mail that it has handled stays as it is.", &["Delete".into()], move |_| {
                 settings::change(|settings| if open < settings.rules.len() { _ = settings.rules.remove(open) });
                 deed::tell_own_rules();
                 again();
             });
         });
+        form.paint(rect(HALF, top, 1.0, (form.y + 34.0).max(end - 20.0) - top), |pen, t, area| pen.fill(area, &t.line));
         form.y = (form.y + 50.0).max(end);
         (form.x, form.column) = (LEFT, 0.0);
         if seen {
@@ -1315,7 +1340,7 @@ fn held(name: &str) -> Option<Retained<NSImage>> {
 fn insert_picture(name: &str, bytes: &[u8]) {
     let kind = compose::kind_of(name);
     if !kind.starts_with("image/") || bytes.len() > 2 << 20 {
-        return crate::ask("This picture cannot be used", "Take a PNG, JPEG or GIF picture of up to 2 MB. It goes along with every mail.", &[], |_| {});
+        return crate::ask("This picture cannot be used", "Take a PNG, JPEG or GIF picture of up to 2 MB. It goes along with every message.", &[], |_| {});
     }
     let line = rich::Line { pieces: vec![rich::Piece::Picture(compose::packed(kind, bytes), None)], ..rich::Line::default() };
     with(|prefs| if let Some(editor) = &*prefs.editor.borrow() { editor.insert(&[line], &held) });
@@ -1398,7 +1423,7 @@ fn drafts(form: &mut Form) {
         COMING.set(Some(bar));
     }
     form.y += STEP;
-    let about = format!("Press Draft Reply in an answer, and a model on this Mac writes one from the mail and from the notes that you have typed. Apple Intelligence does that where it is on and knows the language of the mail. Qwen, an open model, knows more languages and keeps closer to your notes. You download it once, {}, and it writes all drafts from then on. No mail leaves this Mac, and you send each answer yourself.", drafts::size());
+    let about = format!("Press Draft Reply in an answer, and a model on this Mac writes one from the message and from the notes that you have typed. Apple Intelligence does that where it is on and knows the language of the mail. Qwen, an open model, knows more languages and keeps closer to your notes. You download it once, {}, and it writes all drafts from then on. No mail leaves this Mac, and you send each answer yourself.", drafts::size());
     form.say(if let State::Failed(why) = state { why } else { &about }, WIDE - 2.0 * LEFT);
 }
 
@@ -1417,13 +1442,13 @@ fn general(form: &mut Form, now: &Settings) {
     if let Some(is_ours) = crate::is_default() {
         form.head("Default App");
         form.row();
-        form.before(if is_ours { "Mailwoot opens the mail links on web pages" } else { "Another app opens the mail links on web pages" });
+        form.before(if is_ours { "Mailwoot opens the email links on web pages" } else { "Another app opens the email links on web pages" });
         if !is_ours {
             press(form, WIDE - LEFT, form.y - 3.0, true, "Use Mailwoot", crate::make_default);
         }
         form.y += STEP;
     }
-    form.head("Email");
+    form.head("General");
     form.check("Open Mailwoot at login", login::state() == login::State::On, |on| {
         let done = login::set(on);
         set(|settings| settings.opens_at_login = on && done);
@@ -1437,41 +1462,41 @@ fn general(form: &mut Form, now: &Settings) {
         again();
     });
     if now.menu_bar_icon {
-        form.check("Show the number of unread mails beside it", now.menu_bar_count, |on| set(|settings| settings.menu_bar_count = on));
+        form.check("Show the number of unread messages beside it", now.menu_bar_count, |on| set(|settings| settings.menu_bar_count = on));
     }
-    form.check("Show important markers", now.show_important, |on| set(|settings| settings.show_important = on));
+    form.check("Mark messages that Gmail thinks are important", now.show_important, |on| set(|settings| settings.show_important = on));
     form.check("Show labels", now.show_labels, |on| set(|settings| settings.show_labels = on));
     const AFTER: [&str; 3] = ["next", "previous", "return"];
-    form.choice("After archiving or deleting:", &names(&["Open next", "Open previous", "Return to email list"]), among(&AFTER, &&*now.action_after_remove), |n| set(|settings| settings.action_after_remove = AFTER[n].into()));
+    form.choice("After archiving or deleting:", &names(&["Open the next one", "Open the previous one", "Return to the list"]), among(&AFTER, &&*now.action_after_remove), |n| set(|settings| settings.action_after_remove = AFTER[n].into()));
     let mut from = vec![String::new()];
     from.extend(all().into_iter().map(|own| own.address));
-    let shown: Vec<_> = from.iter().map(|address| if address.is_empty() { "Automatically select best account".into() } else { address.clone() }).collect();
-    form.choice("Send new mail from:", &shown, among(&from, &now.default_account), move |n| set(|settings| settings.default_account.clone_from(&from[n])));
-    form.check("Send mail sound", now.send_sound, |on| set(|settings| settings.send_sound = on));
+    let shown: Vec<_> = from.iter().map(|address| if address.is_empty() { "The account that fits best".into() } else { address.clone() }).collect();
+    form.choice("Send new messages from:", &shown, among(&from, &now.default_account), move |n| set(|settings| settings.default_account.clone_from(&from[n])));
+    form.check("Play a sound when a message is sent", now.send_sound, |on| set(|settings| settings.send_sound = on));
     const UNDO: [i64; 5] = [5, 15, 30, 60, 0];
-    form.choice("Undo time window:", &names(&["5 seconds", "15 seconds", "30 seconds", "60 seconds", "Disable"]), among(&UNDO, &now.undo_send_delay), |n| set(|settings| settings.undo_send_delay = UNDO[n]));
+    form.choice("Time to undo sending:", &names(&["5 seconds", "15 seconds", "30 seconds", "60 seconds", "Off"]), among(&UNDO, &now.undo_send_delay), |n| set(|settings| settings.undo_send_delay = UNDO[n]));
     form.head("Reading and Responding");
     const READ: [i64; 4] = [0, 500, 2000, -1];
-    form.choice("When reading messages, mark as read after:", &names(&["Instantly", "After \u{bd} Second", "After 2 Seconds", "Manually"]), among(&READ, &now.mark_as_read_delay), |n| set(|settings| settings.mark_as_read_delay = READ[n]));
-    form.check("Automatically load images in open emails", now.autoload_images, |on| set(|settings| settings.autoload_images = on));
-    form.check("Include original email when replying to a message", now.include_original, |on| {
+    form.choice("Mark as read:", &names(&["At once", "After half a second", "After 2 seconds", "Only by hand"]), among(&READ, &now.mark_as_read_delay), |n| set(|settings| settings.mark_as_read_delay = READ[n]));
+    form.check("Load images automatically", now.autoload_images, |on| set(|settings| settings.autoload_images = on));
+    form.check("Include the original message in replies", now.include_original, |on| {
         set(|settings| settings.include_original = on);
         again();
     });
     const COPIES: [&str; 3] = ["none", "cc", "cc+bcc"];
-    form.choice("Show CC, BCC when composing new draft:", &names(&["None", "CC", "CC and BCC"]), among(&COPIES, &&*now.show_cc_and_bcc), |n| set(|settings| settings.show_cc_and_bcc = COPIES[n].into()));
+    form.choice("Fields of a new message:", &names(&["To", "To and Cc", "To, Cc and Bcc"]), among(&COPIES, &&*now.show_cc_and_bcc), |n| set(|settings| settings.show_cc_and_bcc = COPIES[n].into()));
     if now.include_original {
         form.check("Show the original message while writing a reply", now.show_original, |on| set(|settings| settings.show_original = on));
     }
-    form.check("Allow editing the original message when replying or forwarding", now.edit_original, |on| set(|settings| settings.edit_original = on));
+    form.check("Make the original message editable in replies and forwards", now.edit_original, |on| set(|settings| settings.edit_original = on));
     form.check("Group messages by conversation", now.conversations, |on| set(|settings| settings.conversations = on));
-    form.check("Display conversations in descending chronological order", now.newest_first, |on| set(|settings| settings.newest_first = on));
-    form.check("Allow system text replacement when typing", now.autocorrect, |on| set(|settings| settings.autocorrect = on));
-    form.check("Check messages for spelling", now.spellcheck, |on| set(|settings| settings.spellcheck = on));
+    form.check("Show the newest message of a conversation first", now.newest_first, |on| set(|settings| settings.newest_first = on));
+    form.check("Use the text replacements of macOS while typing", now.autocorrect, |on| set(|settings| settings.autocorrect = on));
+    form.check("Check spelling while typing", now.spellcheck, |on| set(|settings| settings.spellcheck = on));
     drafts(form);
     form.head("Attachments");
-    form.check("Open containing folder after downloading attachments", now.open_folder_after_download, |on| set(|settings| settings.open_folder_after_download = on));
-    form.check("When dragging files into the composer, always add as an attachment", now.drop_as_attachment, |on| set(|settings| settings.drop_as_attachment = on));
+    form.check("Show attachments in Finder after saving them", now.open_folder_after_download, |on| set(|settings| settings.open_folder_after_download = on));
+    form.check("Attach dropped pictures instead of placing them in the text", now.drop_as_attachment, |on| set(|settings| settings.drop_as_attachment = on));
     let folder = std::path::Path::new(&now.download_folder).file_name().map(|name| name.to_string_lossy().into_owned());
     let mut folders = names(&["Downloads", "Choose Folder\u{2026}"]);
     if let Some(folder) = &folder {
@@ -1566,7 +1591,7 @@ fn appearance(form: &mut Form, now: &Settings) {
     let shown: Vec<String> = sizes.iter().map(|size| if *size == 100 { "100% (Default)".into() } else { format!("{size}%") }).collect();
     form.choice("Interface size:", &shown, among(&sizes, &now.zoom), move |n| set(|settings| settings.zoom = sizes[n]));
     form.check("Show icons in the sidebar", now.sidebar_icons, |on| set(|settings| settings.sidebar_icons = on));
-    form.check("Show attachment cards in the email list", now.attachment_cards, |on| set(|settings| settings.attachment_cards = on));
+    form.check("Show attachments in the message list", now.attachment_cards, |on| set(|settings| settings.attachment_cards = on));
     if !panes::is_wide() {
         form.choice("Preview lines:", &names(&["None", "1 line", "2 lines", "3 lines", "4 lines"]), usize::from(now.preview_lines.min(4)), |n| set(|settings| settings.preview_lines = n as u8));
     }
@@ -1575,7 +1600,7 @@ fn appearance(form: &mut Form, now: &Settings) {
     form.choice("Date format:", &names(&["DD/MM/YY", "MM/DD/YY", "YY/MM/DD"]), among(&ORDER, &&*now.date_format), |n| set(|settings| settings.date_format = ORDER[n].into()));
     form.check("Use 24-hour clock", now.hours_24, |on| set(|settings| settings.hours_24 = on));
     form.head("Account Colors");
-    form.check("Show account colors in the email list", now.account_colors, |on| set(|settings| settings.account_colors = on));
+    form.check("Show account colors in the message list", now.account_colors, |on| set(|settings| settings.account_colors = on));
     form.head("Layout");
     cards(form, 220.0, 146.0, &[("yes", "Profile Pictures"), ("no", "No Profile Pictures")], if now.profile_pictures { "yes" } else { "no" }, |pen, t, x, y, value, mine| {
         let (color, left) = (if mine { &t.accent } else { &t.pill }, if value == "yes" { 76.0 } else { 28.0 });
@@ -1611,15 +1636,15 @@ fn appearance(form: &mut Form, now: &Settings) {
             pen.border(disc, 18.0, &t.line);
         }
     }, |settings, value| settings.theme = value.into());
-    form.check("Enable Adaptive Coloring for emails", now.adaptive_color, |on| set(|settings| settings.adaptive_color = on));
-    form.say("Email content takes on the colors of the dark theme, so that white pages do not glare. Without it every message stands on white paper.", form.wide());
+    form.check("Adapt messages to the dark theme", now.adaptive_color, |on| set(|settings| settings.adaptive_color = on));
+    form.say("Messages take on dark colors, so that white pages do not glare. Without it every message stands on white paper.", form.wide());
 }
 
 fn actions(form: &mut Form, now: &Settings) {
     let shown: Vec<String> = DEEDS.iter().map(|deed| deed.1.to_string()).collect();
     let at = |value: &str| DEEDS.iter().position(|deed| deed.0 == value).unwrap_or(0);
     form.head("Quick Actions");
-    form.check("Show quick actions when hovering over emails in your list", now.quick_actions, |on| set(|settings| settings.quick_actions = on));
+    form.check("Show quick actions under the pointer in the message list", now.quick_actions, |on| set(|settings| settings.quick_actions = on));
     let quick = now.quick.clone();
     form.paint(rect(LEFT + 14.0, form.y, 472.0, 132.0), move |pen, t, area| {
         let (x, y) = (area.origin.x, area.origin.y);
@@ -1654,7 +1679,8 @@ fn actions(form: &mut Form, now: &Settings) {
 }
 
 /// The page for coming back later, or the one for sending later.
-fn times(form: &mut Form, (at, day): ([u16; 3], u8), of: fn(&mut Settings) -> (&mut [u16; 3], &mut u8)) {
+fn times(form: &mut Form, about: &str, (at, day): ([u16; 3], u8), of: fn(&mut Settings) -> (&mut [u16; 3], &mut u8)) {
+    form.say(about, form.wide());
     form.part();
     let midnight = when::midnight(when::now(), 0);
     // The clock of these fields follows our own setting, not the one of the Mac.

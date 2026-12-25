@@ -34,7 +34,7 @@ pub struct Account {
 /// A square that goes from left to right in four pictures.
 const MOVES: &str = "R0lGODlheAAkAIEAAPrw3Nx4KAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQAFAAAACwAAAAAeAAkAAAIlgABCBxIsKDBgwgTKlzIsKHDhxAjSpxIsaLFixgzatzIsaPHjyBDihxJsqTJkyhTqlzJsqXLlzBBBphJs6bNmTFzErzJs6bOnz2D/tQZtOfQnEV5Ho2Z9OZSmE1tPn0Z1efUllVpXsWaNcBWll29flUZdizZrmZTlk17ci3bkm7fjowrt67du3jz6t3Lt6/fv4ADC/YbEAAh+QQBFAACACwIAAoAKwARAIH68NwoWqAAAAAAAAAIaQABCBxIsKBAAQgTJgzAsKHDhwwNSiSosCLEiw4naqyoEKNHjRM5LvR4EaREkQhJljRZEKUAlRBZtkQJ86FMijRrNrw50KXOnTwB+PwZIKjQnD+NDk0adKlOpUifNo1aE6pIokWnXiUaEAAh+QQBFAACACwiAAoAKwARAIH68NzceCgAAAAAAAAIaQABCBxIsKBAAQgTJgzAsKHDhwwNSiSosCLEiw4naqyoEKNHjRM5LvR4EaREkQhJljRZEKUAlRBZtkQJ86FMijRrNrw50KXOnTwB+PwZIKjQnD+NDk0adKlOpUifNo1aE6pIokWnXiUaEAAh+QQBFAACACw8AAoAKwARAIH68NwoWqAAAAAAAAAIaQABCBxIsKBAAQgTJgzAsKHDhwwNSiSosCLEiw4naqyoEKNHjRM5LvR4EaREkQhJljRZEKUAlRBZtkQJ86FMijRrNrw50KXOnTwB+PwZIKjQnD+NDk0adKlOpUifNo1aE6pIokWnXiUaEAA7";
 
-const PAGES: &str = "http://127.0.0.1:48123/leave";
+pub const PAGES: &str = "http://127.0.0.1:48123/leave";
 
 /// An invented photo of a plate on a table, standing or lying, as the simplest file that has dots: a bitmap.
 fn plate(n: usize) -> Vec<u8> {
@@ -58,6 +58,10 @@ fn plate(n: usize) -> Vec<u8> {
 }
 
 impl Server {
+    pub fn of(accounts: Vec<Account>) -> Self {
+        Self { accounts, requests: 0, fetched: vec![] }
+    }
+
     pub fn new(accounts: u64, mails: u32, now: i64) -> Self {
         let accounts = (0..accounts).map(|n| {
             let mut gmail = Gmail::honest(Random(n + 1), now, &format!("user{n}@mail.example"));
@@ -68,7 +72,7 @@ impl Server {
             gmail.now = now;
             Account { gmail, token: 0, revoked: false, closed: false }
         });
-        Self { accounts: accounts.collect(), requests: 0, fetched: vec![] }
+        Self::of(accounts.collect())
     }
 
     /// Accounts with mail to look at: the invented mail of `sample`, with files, labels, drafts and lists that can be left.
@@ -200,7 +204,7 @@ impl Server {
             gmail.now = now;
             Account { gmail, token: 0, revoked: false, closed: false }
         });
-        Self { accounts: accounts.collect(), requests: 0, fetched: vec![] }
+        Self::of(accounts.collect())
     }
 
     /// Answers a request as Google does. `token` is what follows `Bearer`.
@@ -284,9 +288,14 @@ fn now() -> i64 {
 }
 
 /// Offers the server on this computer until the program is killed. A new mail comes every ten seconds, and every minute there is a report.
-/// With `shown` the mails are ones to look at, and none comes by itself.
-pub fn run(port: u16, accounts: u64, mails: u32, shown: bool) {
-    let server = Arc::new(Mutex::new(if shown { Server::shown(accounts, mails, now()) } else { Server::new(accounts, mails, now()) }));
+/// With `shown` or `album` the mails are ones to look at, and none comes by itself.
+pub fn run(port: u16, accounts: u64, mails: u32, kind: &str) {
+    let shown = !kind.is_empty();
+    let server = Arc::new(Mutex::new(match kind {
+        "album" => crate::album::server(now()),
+        "shown" => Server::shown(accounts, mails, now()),
+        _ => Server::new(accounts, mails, now()),
+    }));
     let listener = TcpListener::bind(("127.0.0.1", port)).expect("the port is free");
     println!("ready");
     let world = server.clone();

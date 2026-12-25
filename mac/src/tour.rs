@@ -24,6 +24,9 @@ use crate::paper::Press;
 use crate::sidebar::first;
 use crate::{measure, reader, settings, with_window};
 
+mod album;
+
+#[derive(Clone, Copy)]
 enum Good {
     /// Something in our own windows.
     Here(fn() -> bool),
@@ -39,9 +42,11 @@ use Good::{Gmail, Here, Late};
 enum Of {
     Main,
     Front,
+    /// The sheet together with the window that it hangs on.
+    Both,
     Nothing,
 }
-use Of::{Front, Main, Nothing};
+use Of::{Both, Front, Main, Nothing};
 
 const PAGES: [(&str, Tab); 13] = [
     ("general", Tab::General), ("notifications", Tab::Notifications), ("labels", Tab::Labels), ("accounts", Tab::Accounts), ("appearance", Tab::Appearance), ("actions", Tab::Actions),
@@ -791,12 +796,22 @@ fn picture(of: Of, path: String) {
         let window = match of {
             Main => main,
             Front => sheet().or_else(front).or(main),
+            Both => sheet().and_then(|sheet| sheet.sheetParent()).or(main),
             Nothing => None,
         };
         if let Some(view) = window.as_ref().filter(|window| window.sheetParent().is_some()).and_then(|sheet| sheet.contentView()) {
             let mut all = vec![];
             words(&view, &mut all);
             println!("{}: {}", path.rsplit('/').next().unwrap_or_default(), all.join(" | "));
+        }
+        if let (Both, Some(window), Some(sheet)) = (of, &window, sheet()) {
+            // Between the two lies one of the system that takes the light from what is under the sheet.
+            let dims = app().windows().to_vec().into_iter().filter(|one| one.isVisible() && one.class().name().to_string_lossy().contains("Dim")).map(|one| one.windowNumber());
+            measure::shoot_all(window, &[sheet.windowNumber()].into_iter().chain(dims).collect::<Vec<_>>(), &path);
+            // A question of the system is not on that picture. It draws itself on one of its own, and this says where it belongs.
+            let (under, over) = (window.frame(), sheet.frame());
+            println!("sheet of {}: {} {} {} {}", path.rsplit('/').next().unwrap_or_default(), over.origin.x - under.origin.x, under.origin.y + under.size.height - over.origin.y - over.size.height, over.size.width, over.size.height);
+            return measure::shoot(&sheet, &path.replace(".png", ".sheet.png"));
         }
         window.inspect(|window| measure::shoot(window, &path));
     });
@@ -824,7 +839,8 @@ pub fn start(folder: String) {
             // SAFETY: the method takes a flag.
             let () = unsafe { msg_send![&app(), activateIgnoringOtherApps: true] };
         });
-        for (n, (name, act, good, of)) in STEPS.into_iter().enumerate() {
+        let album = crate::option("--album").is_some();
+        for (n, (name, act, good, of)) in if album { album::steps() } else { STEPS.to_vec() }.into_iter().enumerate() {
             // Another app can come to the front in the middle of a tour. Then keys and new windows do not come here, and the notes say so.
             let behind = there(|| !app().isActive());
             if behind {
@@ -860,6 +876,9 @@ pub fn start(folder: String) {
                 std::thread::sleep(Duration::from_millis(500));
                 picture(of, format!("{folder}/{n:02}-{}.png", name.replace(' ', "-")));
             }
+        }
+        if album {
+            std::process::exit(0);
         }
         there(|| composer::open(Start::New));
         std::thread::sleep(Duration::from_millis(500));

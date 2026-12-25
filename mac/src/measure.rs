@@ -562,12 +562,17 @@ impl Ticker {
 /// Saves a picture of our own window with the word over its lower edge, which needs no permission. Newer systems may have dropped the call, so it is
 /// looked up first.
 pub fn shoot(window: &NSWindow, path: &str) {
+    let over = crate::toast::window().filter(|over| over.parentWindow().is_some_and(|under| *under == *window));
+    shoot_all(window, &over.iter().map(|over| over.windowNumber()).collect::<Vec<_>>(), path);
+}
+
+/// The same with these windows over it, the one on top first.
+pub fn shoot_all(window: &NSWindow, over: &[isize], path: &str) {
     type Call = unsafe extern "C" fn(CGRect, *const CFArray, u32) -> *mut CGImage;
     const WITHOUT_SHADOW_AND_SHARP: u32 = 1 | 1 << 3;
     let all = CGRect::new(CGPoint::new(f64::INFINITY, f64::INFINITY), CGSize::new(0.0, 0.0));
-    let over = crate::toast::window().filter(|over| over.parentWindow().is_some_and(|under| *under == *window));
     // The numbers themselves stand in the list where a list usually has pointers, the one on top first.
-    let mut numbers: Vec<*const c_void> = over.iter().map(|over| over.windowNumber()).chain([window.windowNumber()]).map(|n| n as usize as *const c_void).collect();
+    let mut numbers: Vec<*const c_void> = over.iter().copied().chain([window.windowNumber()]).map(|n| n as usize as *const c_void).collect();
     // SAFETY: the calls have these signatures in CFArray.h and CGWindow.h. A list without callbacks never follows what it holds, and the image is ours.
     unsafe {
         let call = libc::dlsym(libc::RTLD_DEFAULT, c"CGWindowListCreateImageFromArray".as_ptr());

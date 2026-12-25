@@ -96,21 +96,21 @@ impl Deed {
             Read => "Mark as Unread",
             Flag if all & FLAGGED != 0 => "Unflag",
             Flag => "Flag",
-            Pin if all & PINNED != 0 => "Unpin Thread",
-            Pin => "Pin Thread",
-            Snooze => "Snooze Thread\u{2026}",
+            Pin if all & PINNED != 0 => "Unpin",
+            Pin => "Pin",
+            Snooze => "Snooze\u{2026}",
             Remind if any & WAITS != 0 => "Cancel Reminder",
             Remind => "Remind Me if Nobody Answers\u{2026}",
             Move => "Move to Folder\u{2026}",
             Labels => "Apply Labels\u{2026}",
             Block => "Block Sender\u{2026}",
             Leave => "Unsubscribe",
-            Print => "Print Thread\u{2026}",
+            Print => "Print\u{2026}",
             Pdf => "Export to PDF\u{2026}",
             Original => "Show Original",
-            Find => "Find in Thread",
+            Find => "Find in Conversation",
             Popout => "Open in New Window",
-            CopyLink => "Copy Link to Thread",
+            CopyLink => "Copy Link",
             Accept => "Accept Invitation",
             Maybe => "Answer with Maybe",
             Decline => "Decline Invitation",
@@ -394,7 +394,7 @@ pub fn has_text(mails: &[u32], then: impl FnOnce() + Send + 'static) -> bool {
     if missing.is_empty() {
         return true;
     }
-    toast::wait("Getting the text of this mail\u{2026}", 30.0);
+    toast::wait("Getting the text of this message\u{2026}", 30.0);
     // Whoever reads one of them may have asked for it already, so this looks at what is here instead of counting answers.
     with_mails(|own| missing.iter().for_each(|mail| own.fetch(*mail, || reader::all().iter().for_each(|reader| reader.relabel()))));
     wait_for(missing, Instant::now(), then);
@@ -412,7 +412,7 @@ fn wait_for(mails: Vec<u32>, since: Instant, then: impl FnOnce() + Send + 'stati
     if left.iter().any(|(_, why)| *why != Missing::Coming) || since.elapsed() > LONG {
         toast::hide();
         let why = if crate::is_offline() { "This Mac is offline. Try again when it is online." } else { "The mail service did not answer. Please try again in a moment." };
-        return crate::say("The text of this mail could not be fetched", why, None);
+        return crate::say("The text of this message could not be fetched", why, None);
     }
     crate::later(30, move || wait_for(left.into_iter().map(|(mail, _)| mail).collect(), since, then));
 }

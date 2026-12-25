@@ -157,6 +157,8 @@ struct Reader {
     lines: Vec<Line>,
     /// The last line has begun, even if there is nothing on it.
     begun: bool,
+    /// A paragraph ended or begins here, so there is room before the next line.
+    apart: bool,
 }
 
 #[derive(Clone, Default)]
@@ -182,6 +184,10 @@ fn colour(value: &str) -> Option<u32> {
 impl Reader {
     fn line(&mut self, around: &Around) -> &mut Line {
         if !self.begun {
+            // Between a paragraph and its neighbours there is room, and here an empty line is that room.
+            if std::mem::take(&mut self.apart) && let Some(quote) = self.lines.last().filter(|line| !line.pieces.is_empty()).map(|line| line.quote && around.quote) {
+                self.lines.push(Line { quote, ..Line::default() });
+            }
             self.lines.push(Line { pieces: vec![], list: around.list, deep: around.deep, quote: around.quote, side: around.side });
             self.begun = true;
         }
@@ -241,7 +247,7 @@ impl Reader {
             return self.text(&text, around);
         }
         let mut inner = around.clone();
-        let mut block = false;
+        let (mut block, mut apart) = (false, false);
         let attr = |name: &str| dom.attr(node, name).map(|value| {
             let mut out = String::new();
             decode_attr(value, &mut out);
@@ -274,7 +280,8 @@ impl Reader {
             Tag::Ul | Tag::Ol => (inner.list, inner.deep, block) = (if one.tag == Tag::Ol { List::Numbers } else { List::Bullets }, (if around.list == List::None { 0 } else { around.deep }) + 1, true),
             Tag::Blockquote => (inner.quote, block) = (true, true),
             Tag::H1 | Tag::H2 | Tag::H3 => (inner.look.bold, block) = (true, true),
-            Tag::Div | Tag::P | Tag::Li | Tag::Tr | Tag::Table | Tag::Section | Tag::H4 | Tag::H5 | Tag::H6 | Tag::Center | Tag::Body => block = true,
+            Tag::P => (block, apart) = (true, true),
+            Tag::Div | Tag::Li | Tag::Tr | Tag::Table | Tag::Section | Tag::H4 | Tag::H5 | Tag::H6 | Tag::Center | Tag::Body => block = true,
             _ => {}
         }
         for rule in attr("style").unwrap_or_default().split(';') {
@@ -294,6 +301,8 @@ impl Reader {
                 "text-align" => inner.side = match small.as_str() { "center" => Side::Center, "right" => Side::Right, _ => Side::Left },
                 "margin-left" if inner.list == List::None => inner.deep = small.strip_suffix("px").and_then(|wide| wide.trim().parse::<f32>().ok()).map_or(inner.deep, |wide| (wide / 40.0).round().clamp(0.0, f32::from(DEEPEST)) as u8),
                 "white-space" => inner.exact = small.starts_with("pre"),
+                // Mails of Outlook have paragraphs that stand as close as lines.
+                "margin" | "margin-top" | "margin-bottom" if small.starts_with('0') => apart = false,
                 _ => {}
             }
         }
@@ -305,6 +314,7 @@ impl Reader {
         inner.deep = inner.deep.min(DEEPEST);
         if block {
             self.begun = false;
+            self.apart |= apart;
         }
         let had = self.lines.len();
         let mut child = one.first;
@@ -318,6 +328,7 @@ impl Reader {
                 self.line(&inner);
             }
             self.begun = false;
+            self.apart |= apart;
         }
     }
 }
@@ -463,7 +474,10 @@ mod tests {
     fn reads_what_others_wrote() {
         let words = |html: &str| from_html(html).iter().map(|line| line.pieces.iter().map(|piece| if let Piece::Text(text, _) = piece { text.clone() } else { "*".into() }).collect::<String>()).collect::<Vec<_>>();
         assert_eq!(words("<div dir=\"ltr\">Hi  there,<div><br></div>\n<div>How are\n you?</div></div>"), ["Hi there,", "", "How are you?"]);
-        assert_eq!(words("<p>a</p><p>b<br>c</p>"), ["a", "b", "c"]);
+        assert_eq!(words("<p>a</p><p>b<br>c</p>"), ["a", "", "b", "c"]);
+        assert_eq!(words("<div>x</div><p>a</p><div>b</div><div>c</div>"), ["x", "", "a", "", "b", "c"]);
+        assert_eq!(words("<p style=\"margin:0\">a</p><p style=\"margin:0\">b</p>"), ["a", "b"]);
+        assert_eq!(words("<p>a</p><p><br></p><p>b</p>c"), ["a", "", "", "b", "", "c"]);
         assert_eq!(words("<div style=\"white-space:pre-wrap\">x\n\n y</div>"), ["x", "", " y"]);
         assert_eq!(words("<style>p{}</style><b>a</b> <img src=\"cid:1\">"), ["a *"]);
         assert_eq!(from_html("<img src=\"//a.example/1.png\" width=\"30\">")[0].pieces[0], Piece::Picture("https://a.example/1.png".into(), Some(30)));

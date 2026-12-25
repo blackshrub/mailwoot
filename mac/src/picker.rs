@@ -1,22 +1,24 @@
 //! Asks where conversations shall go, or which labels they shall have. A name that is not there yet can be made on the spot.
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashSet;
+use std::rc::Rc;
 
 use engine::changes::Action;
 use engine::place::Folder;
 use engine::worker::Event;
 use objc2::rc::Retained;
 use objc2::runtime::{ProtocolObject, Sel};
-use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSAccessibility, NSBackingStoreType, NSControl, NSControlTextEditingDelegate, NSEvent, NSFont, NSScrollView, NSScrollerStyle, NSSearchField, NSSearchFieldDelegate, NSTextField, NSTextFieldDelegate, NSTextView, NSView,
     NSWindow, NSWindowStyleMask,
 };
-use objc2_foundation::{NSNotification, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString};
+use objc2_foundation::{NSArray, NSNotification, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString};
 
 use crate::button::{Button, Pick, Style};
 use crate::deed;
 use crate::draw::{Pen, rect, themed};
+use crate::marks::{self, About, Is};
 use crate::touch::{Touch, fade};
 use crate::{with_mails, with_window};
 
@@ -27,7 +29,8 @@ pub enum Kind {
 }
 
 const WIDE: f64 = 380.0;
-const HIGH: f64 = 460.0;
+/// All that is not the list: the title, the field and the buttons.
+const AROUND: f64 = 164.0;
 const ROW: f64 = 36.0;
 
 struct Entry {
@@ -45,6 +48,8 @@ pub struct State {
     /// The label whose place is open. Moving takes it off.
     from: Option<u32>,
     entries: Vec<Entry>,
+    /// How high the list is. A long one scrolls.
+    room: f64,
     /// The ones that fit what was typed.
     shown: RefCell<Vec<usize>>,
     typed: RefCell<String>,
@@ -89,7 +94,7 @@ define_class!(
                     state.touch.draw(&pen, t, row, area, 8.0);
                     let (name, icon): (String, Pick) = match entry {
                         Some(entry) => (entry.name.clone(), entry.icon),
-                        None => (format!("Create \"{}\"", state.typed.borrow()), |i| &i.plus),
+                        None => (format!("Create \u{201c}{}\u{201d}", state.typed.borrow()), |i| &i.plus),
                     };
                     pen.icon(icon(&t.icons), 20.0, y + 9.0, 18.0, if entry.is_some() { &t.grey } else { &t.accent });
                     pen.text(&t.side, if entry.is_some() { &t.text } else { &t.accent }, &name, 48.0, y, ROW, WIDE - 100.0);
@@ -101,6 +106,21 @@ define_class!(
                     pen.text(&t.side, &t.grey, "No labels yet. Type a name to make one.", 24.0, 6.0, ROW, WIDE - 40.0);
                 }
             });
+        }
+
+        #[unsafe(method_id(accessibilityChildren))]
+        fn children(&self) -> Option<Retained<NSArray>> {
+            let (state, this) = (self.ivars(), self.retain());
+            let on = |entry: &Entry| entry.label.is_some_and(|label| state.on.borrow().contains(&label));
+            let mut rows: Vec<(String, bool)> = state.shown.borrow().iter().map(|n| (state.entries[*n].name.clone(), on(&state.entries[*n]))).collect();
+            if self.can_make() {
+                rows.push((format!("Create {}", state.typed.borrow()), false));
+            }
+            Some(marks::all(self, rows.into_iter().enumerate().map(|(row, (words, on))| {
+                let this = this.clone();
+                let act = Rc::new(move || this.choose(row));
+                About { words, area: rect(0.0, row as f64 * ROW, WIDE, ROW), is: if state.kind == Kind::Labels { Is::Pick(on, act) } else { Is::Press(act) } }
+            }).collect()))
         }
 
         #[unsafe(method(mouseMoved:))]
@@ -116,6 +136,11 @@ define_class!(
         #[unsafe(method(mouseDown:))]
         fn down(&self, event: &NSEvent) {
             self.ivars().touch.down(self, self.at(event));
+        }
+
+        #[unsafe(method(mouseDragged:))]
+        fn dragged(&self, event: &NSEvent) {
+            self.ivars().touch.drag(self, self.at(event));
         }
 
         #[unsafe(method(mouseUp:))]
@@ -189,7 +214,7 @@ impl Choices {
         let state = self.ivars();
         let typed = state.typed.borrow().to_lowercase();
         state.shown.replace(state.entries.iter().enumerate().filter(|(_, entry)| entry.name.to_lowercase().contains(&typed)).map(|(n, _)| n).collect());
-        self.setFrameSize(NSSize::new(WIDE, (self.count().max(1) as f64 * ROW).max(HIGH - 190.0)));
+        self.setFrameSize(NSSize::new(WIDE, (self.count().max(1) as f64 * ROW).max(state.room)));
         self.setNeedsDisplay(true);
     }
 
@@ -264,8 +289,11 @@ pub fn open(kind: Kind, mails: &[u32], account: Option<u16>) {
     });
     let own: HashSet<u32> = entries.iter().filter_map(|entry| entry.label).collect();
     had.retain(|label| own.contains(label) && kind == Kind::Labels);
+    // One more line than there are, for the name of a new one.
+    let room = (entries.len() + 1).clamp(4, 9) as f64 * ROW;
+    let high = room + AROUND;
     let state = State {
-        kind, mails: mails.to_vec(), account, from, entries, shown: RefCell::default(), typed: RefCell::default(), on: RefCell::new(had.clone()), had, now: Cell::new(0), touch: Touch::default(),
+        room, kind, mails: mails.to_vec(), account, from, entries, shown: RefCell::default(), typed: RefCell::default(), on: RefCell::new(had.clone()), had, now: Cell::new(0), touch: Touch::default(),
         sheet: OnceCell::new(),
     };
     // SAFETY: the usual way to make a view.
@@ -274,11 +302,11 @@ pub fn open(kind: Kind, mails: &[u32], account: Option<u16>) {
     view.fit();
     // SAFETY: the usual way to make a window. It is let go of when the sheet ends, so AppKit may not release it as well.
     let sheet = unsafe {
-        let sheet = NSWindow::initWithContentRect_styleMask_backing_defer(NSWindow::alloc(mtm), rect(0.0, 0.0, WIDE, HIGH), NSWindowStyleMask::Titled, NSBackingStoreType::Buffered, false);
+        let sheet = NSWindow::initWithContentRect_styleMask_backing_defer(NSWindow::alloc(mtm), rect(0.0, 0.0, WIDE, high), NSWindowStyleMask::Titled, NSBackingStoreType::Buffered, false);
         sheet.setReleasedWhenClosed(false);
         sheet
     };
-    let root = crate::root(mtm, WIDE, HIGH);
+    let root = crate::root(mtm, WIDE, high);
     let title = if kind == Kind::Move { "Move to Folder" } else { "Apply Labels" };
     let label = |text: &str, frame: NSRect, size: f64| {
         let field = NSTextField::labelWithString(&NSString::from_str(text), mtm);
@@ -291,7 +319,7 @@ pub fn open(kind: Kind, mails: &[u32], account: Option<u16>) {
     field.setPlaceholderString(Some(&NSString::from_str("Search, or type a new name")));
     field.setAccessibilityLabel(Some(&NSString::from_str(title)));
     root.addSubview(&field);
-    let scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), rect(0.0, 94.0, WIDE, HIGH - 190.0 + 26.0));
+    let scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), rect(0.0, 94.0, WIDE, room));
     scroll.setHasVerticalScroller(true);
     scroll.setScrollerStyle(NSScrollerStyle::Overlay);
     scroll.setDrawsBackground(false);
@@ -300,9 +328,9 @@ pub fn open(kind: Kind, mails: &[u32], account: Option<u16>) {
     let (first, second) = (view.clone(), view.clone());
     let half = (WIDE - 52.0) / 2.0;
     let wide = if kind == Kind::Labels { half } else { WIDE - 40.0 };
-    root.addSubview(&Button::new(mtm, rect(20.0, HIGH - 58.0, wide, 38.0), None, "Cancel", "", Style::Framed, false, move || first.close()));
+    root.addSubview(&Button::new(mtm, rect(20.0, high - 58.0, wide, 38.0), None, "Cancel", "", Style::Framed, false, move || first.close()));
     if kind == Kind::Labels {
-        root.addSubview(&Button::new(mtm, rect(32.0 + half, HIGH - 58.0, half, 38.0), None, "Apply", "", Style::Full, false, move || second.finish()));
+        root.addSubview(&Button::new(mtm, rect(32.0 + half, high - 58.0, half, 38.0), None, "Apply", "", Style::Full, false, move || second.finish()));
     }
     // SAFETY: the view is in the same window as the field.
     unsafe { field.setDelegate(Some(ProtocolObject::from_ref(&*view))) };

@@ -60,7 +60,7 @@ pub fn renew() {
     add("All Inboxes", sel!(goToAccount:), 0);
     names.iter().enumerate().for_each(|(n, name)| add(name, sel!(goToAccount:), n + 1));
     menu.addItem(&NSMenuItem::separatorItem(mtm));
-    add("New Email", sel!(command:), KEYS.iter().position(|key| key.what == What::New).unwrap_or_default());
+    add("New Message", sel!(command:), KEYS.iter().position(|key| key.what == What::New).unwrap_or_default());
     add("Settings\u{2026}", sel!(showSettings:), 0);
     menu.addItem(&NSMenuItem::separatorItem(mtm));
     add("Quit Mailwoot", sel!(terminate:), 0);

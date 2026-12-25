@@ -541,7 +541,7 @@ define_class!(
             let (name, color) = look(action);
             let (wide, middle) = (self.bounds().size.width, self.bounds().size.height / 2.0);
             themed(|t| {
-                pen.fill(self.bounds(), &rgb(if sure { color } else { 0xe6e6e6 }));
+                if sure { pen.fill(self.bounds(), &rgb(color)) } else { pen.fill(self.bounds(), &t.pill) }
                 let icon = match action {
                     Action::Archive => &t.icons.archive,
                     Action::Trash => &t.icons.trash,
@@ -549,12 +549,18 @@ define_class!(
                     Action::Unread => &t.icons.unread,
                     _ => &t.icons.read,
                 };
-                if right {
-                    pen.icon(icon, 10.0, middle - 22.0, 44.0, &t.on_accent);
-                    pen.text(&t.swipe, &t.on_accent, name, 54.0, middle - 8.0, 16.0, 96.0);
+                // White does not show on the ground that says that letting go does nothing yet.
+                let ink = if sure { &t.on_accent } else { &t.grey };
+                let long = t.swipe.width(name);
+                // The symbol stands over its word, both in the middle of what the shortest swipe that counts opens. A row of one line has them side by side.
+                let across = if right { SHORT / 2.0 + 4.0 } else { wide - SHORT / 2.0 - 4.0 };
+                if middle >= 30.0 {
+                    pen.icon(icon, across - 14.0, middle - 25.0, 28.0, ink);
+                    pen.text(&t.swipe, ink, name, across - long / 2.0, middle + 6.0, 16.0, 96.0);
                 } else {
-                    pen.icon(icon, wide - 54.0, middle - 22.0, 44.0, &t.on_accent);
-                    pen.text_right(&t.swipe, &t.on_accent, name, wide - 54.0, middle - 8.0, 16.0);
+                    let x = if right { 14.0 } else { wide - 14.0 - long - 30.0 };
+                    pen.icon(icon, x, middle - 12.0, 24.0, ink);
+                    pen.text(&t.swipe, ink, name, x + 30.0, middle - 8.0, 16.0, 96.0);
                 }
             });
         }
@@ -1396,6 +1402,21 @@ impl List {
         self.on_screen(|line| line.preview.clone())
     }
 
+    /// The subjects of the rows on the screen, for the album.
+    pub fn subjects(&self) -> Vec<String> {
+        self.on_screen(|line| line.subject.clone())
+    }
+
+    /// For the album: a row as far to the side as fingers have moved it, or back in its place.
+    pub fn pulled(&self, n: usize, by: f64) {
+        let state = self.ivars();
+        let begun = state.swipe.get().or_else(|| self.mail(n).map(|mail| Swipe { n, mail, x: 0.0, speed: 0.0, time: 0.0, does: None }));
+        begun.into_iter().for_each(|swipe| self.pull(swipe, by));
+        if by < 0.0 {
+            state.swipe.set(None);
+        }
+    }
+
     /// Whether a row on the screen says that there is a draft, for the tour.
     pub fn has_draft(&self) -> bool {
         self.on_screen(|line| line.draft).contains(&true)
@@ -1405,7 +1426,15 @@ impl List {
         let seen = self.visibleRect();
         let rows = self.ivars().rows.borrow();
         let on = |row: &&Retained<Row>| !row.isHidden() && row.frame().origin.y < seen.origin.y + seen.size.height && row.frame().origin.y + row.frame().size.height > seen.origin.y;
-        rows.iter().filter(on).map(|row| tell(&row.ivars().line.borrow())).collect()
+        let mut rows: Vec<_> = rows.iter().filter(on).collect();
+        rows.sort_by_key(|row| row.ivars().n.get());
+        rows.into_iter().map(|row| tell(&row.ivars().line.borrow())).collect()
+    }
+
+    /// The row on the screen whose subject has these words, for the album.
+    pub fn holding(&self, words: &str) -> Option<usize> {
+        let rows = self.ivars().rows.borrow();
+        rows.iter().filter(|row| !row.isHidden() && row.ivars().line.borrow().subject.contains(words)).map(|row| row.ivars().n.get()).min()
     }
 
     /// The middle of a row, for the tour.

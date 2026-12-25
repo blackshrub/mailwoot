@@ -17,6 +17,8 @@ use crate::draw::{Pen, Theme};
 pub struct Touch {
     over: Cell<Option<usize>>,
     down: Cell<Option<usize>>,
+    /// Where the press began, also while the pointer has left it.
+    held: Cell<Option<usize>>,
 }
 
 impl Touch {
@@ -37,6 +39,16 @@ impl Touch {
 
     /// The finger feels it at once, so the answer is whole in the next frame. Only letting go blends.
     pub fn down(&self, view: &NSView, at: Option<usize>) {
+        self.held.set(at);
+        self.shown(view, at);
+    }
+
+    /// The pointer moves while the button is held down. Beside the control the press lets go, and back on it, it holds again.
+    pub fn drag(&self, view: &NSView, at: Option<usize>) {
+        self.shown(view, self.held.get().filter(|held| Some(*held) == at));
+    }
+
+    fn shown(&self, view: &NSView, at: Option<usize>) {
         if self.down.replace(at) != at {
             if at.is_some() { at_once(view) } else { fade(view) }
         }
@@ -44,9 +56,18 @@ impl Touch {
 
     /// The button that was held down, if the pointer is still on it.
     pub fn up(&self, view: &NSView, at: Option<usize>) -> Option<usize> {
-        let held = self.down.get();
+        let held = self.held.get();
         self.down(view, None);
+        // Nothing told where the pointer went in the meantime.
+        self.over(view, at);
         held.filter(|_| held == at)
+    }
+
+    /// A control that nobody can press answers no pointer.
+    pub fn rest(&self) {
+        for one in [&self.over, &self.down, &self.held] {
+            one.set(None);
+        }
     }
 
     pub fn behind(&self, n: usize) -> Behind {
@@ -85,12 +106,15 @@ impl Behind {
     }
 }
 
+/// macOS keeps a `CATransition` under this name, whatever name it is given. Under any other one it is not found again, and nothing stops it.
+const BLEND: &str = "transition";
+
 /// Draws the view again in the next frame, also while it still blends into what it was before.
 pub fn at_once(view: &NSView) {
     // SAFETY: as in `fade`.
     unsafe {
         let layer: *mut AnyObject = msg_send![view, layer];
-        let () = msg_send![layer, removeAnimationForKey: &*NSString::from_str("blend")];
+        let () = msg_send![layer, removeAnimationForKey: &*NSString::from_str(BLEND)];
     }
     view.setNeedsDisplay(true);
 }
@@ -116,7 +140,7 @@ pub fn fade(view: &NSView) {
         if !layer.is_null() {
             let blend: Retained<AnyObject> = msg_send![class!(CATransition), animation];
             let () = msg_send![&blend, setDuration: 0.12_f64];
-            let () = msg_send![layer, addAnimation: &*blend, forKey: &*NSString::from_str("blend")];
+            let () = msg_send![layer, addAnimation: &*blend, forKey: &*NSString::from_str(BLEND)];
         }
     }
     view.setNeedsDisplay(true);

@@ -11,7 +11,7 @@ use engine::changes::Action;
 use engine::page::layout::Sizes;
 use objc2::rc::Retained;
 use objc2::{MainThreadMarker, MainThreadOnly};
-use objc2_app_kit::{NSAutoresizingMaskOptions as Fit, NSBackingStoreType, NSScrollView, NSView, NSWindow, NSWindowStyleMask};
+use objc2_app_kit::{NSAnimatablePropertyContainer, NSAutoresizingMaskOptions as Fit, NSBackingStoreType, NSScrollView, NSView, NSWindow, NSWindowOrderingMode, NSWindowStyleMask};
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 
 use crate::composer::{self, Start};
@@ -25,7 +25,7 @@ use crate::paper::{BASE, Paper};
 use crate::pictures::Pictures;
 use crate::settings;
 use crate::stack::Stack;
-use crate::touch::{come, fade, leave};
+use crate::touch::{come, fade, glide};
 
 /// So long the window waits for a page before it shows the head of the mail without it. Nearly every page takes less than one.
 const PATIENCE: Duration = Duration::from_millis(12);
@@ -522,12 +522,13 @@ impl Reader {
         // SAFETY: the pane has been in its window since it was made.
         let Some(root) = (unsafe { self.scroll.superview() }).filter(|_| self.open.get().is_some()) else { return };
         let finder = self.finder.borrow_mut().get_or_insert_with(|| {
-            let pane = self.scroll.frame();
-            let finder = Finder::new(self.scroll.mtm(), NSPoint::new(pane.origin.x + pane.size.width - find::WIDE - 16.0, pane.origin.y + 4.0));
-            let under = crate::glass::under(&finder);
-            root.addSubview(&under);
-            come(&under);
-            self.under.replace(Some(under));
+            let (mtm, wide) = (self.scroll.mtm(), root.bounds().size.width);
+            let finder = Finder::new(mtm, NSPoint::new(wide - find::WIDE - 16.0, 4.0));
+            let strip = find::Strip::new(mtm, wide);
+            strip.addSubview(&crate::glass::under(&finder));
+            root.addSubview_positioned_relativeTo(&strip, NSWindowOrderingMode::Below, Some(&self.scroll));
+            self.under.replace(Some(strip.into_super()));
+            self.lower(find::ROOM, || ());
             finder
         }).clone();
         self.paper.open_all();
@@ -554,11 +555,19 @@ impl Reader {
         }
     }
 
+    /// The mail goes down from the upper edge of its pane, or back up to it. What stands under it comes out, and is covered again.
+    fn lower(&self, by: f64, then: impl Fn() + 'static) {
+        // SAFETY: the pane has been in its window since it was made.
+        let Some(pane) = (unsafe { self.scroll.superview() }).map(|root| root.bounds()) else { return then() };
+        let (scroll, to) = (self.scroll.clone(), NSRect::new(NSPoint::new(0.0, by), NSSize::new(pane.size.width, pane.size.height - by)));
+        glide(if by > 0.0 { 0.15 } else { 0.12 }, move || scroll.animator().setFrame(to), then);
+    }
+
     pub fn stop_seeking(&self) {
         let Some(under) = self.under.take() else { return };
         self.finder.take();
         self.paper.seek("");
-        leave(under);
+        self.lower(0.0, move || under.removeFromSuperview());
         if let Some(window) = self.paper.window() {
             window.makeFirstResponder(Some(&self.paper));
         }

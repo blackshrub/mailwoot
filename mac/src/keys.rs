@@ -52,6 +52,19 @@ pub struct Key {
     pub what: What,
 }
 
+/// Names of actions that are called otherwise now. Whoever gave one of them keys of their own keeps those.
+const CALLED: [(&str, &str); 13] = [
+    ("Get new emails", "Check for Mail"), ("Find in Thread", "Find in Conversation"), ("Return to thread list", "Return to the list"), ("Open selected thread", "Open the selected conversation"),
+    ("Move to newer thread", "Newer conversation"), ("Move to older thread", "Older conversation"), ("Select thread", "Select the conversation"), ("Select all threads", "Select all"),
+    ("Deselect all threads", "Deselect all"), ("Select all read threads", "Select all read conversations"), ("Select all unread threads", "Select all unread conversations"),
+    ("Select all flagged threads", "Select all flagged conversations"), ("Select all unflagged threads", "Select all unflagged conversations"),
+];
+
+/// What an action from the settings is called today.
+pub fn called(name: String) -> String {
+    CALLED.iter().find(|one| one.0 == name).map_or(name, |one| one.1.into())
+}
+
 const fn key(group: &'static str, name: &'static str, usual: &'static str, what: What) -> Key {
     Key { group, name, usual, what }
 }
@@ -60,7 +73,7 @@ pub const KEYS: [Key; 61] = [
     key("Application", "New Message", "c,d,cmd+n", What::New),
     key("Application", "Search", "/,cmd+k", What::Search),
     key("Application", "Undo", "cmd+z", What::Undo),
-    key("Application", "Get new emails", "shift+cmd+n", What::Refresh),
+    key("Application", "Check for Mail", "shift+cmd+n", What::Refresh),
     key("Application", "Keyboard Shortcuts", "?", What::Keys),
     key("Actions", "Reply", "r,cmd+r", What::Deed(Deed::Reply)),
     key("Actions", "Reply All", "a,shift+cmd+r", What::Deed(Deed::ReplyAll)),
@@ -77,7 +90,7 @@ pub const KEYS: [Key; 61] = [
     key("Actions", "Mark as Not Important", "-", What::Important(false)),
     key("Actions", "Pin or Unpin", "", What::Deed(Deed::Pin)),
     key("Actions", "Print", "cmd+p", What::Deed(Deed::Print)),
-    key("Actions", "Find in Thread", "cmd+f", What::Deed(Deed::Find)),
+    key("Actions", "Find in Conversation", "cmd+f", What::Deed(Deed::Find)),
     key("Actions", "Find Next", "cmd+g", What::Hit(1)),
     key("Actions", "Find Previous", "shift+cmd+g", What::Hit(-1)),
     key("Composer", "Send Message", "cmd+return", What::Write("sendMail:")),
@@ -95,23 +108,23 @@ pub const KEYS: [Key; 61] = [
     key("Composer", "Italic", "cmd+i", What::Write("makeItalic:")),
     key("Composer", "Paste without Style", "shift+cmd+v", What::Write("pastePlainly:")),
     key("Composer", "Attach File", "shift+cmd+a", What::Write("attachFiles:")),
-    key("Navigation", "Return to thread list", "escape,u", What::Back),
-    key("Navigation", "Open selected thread", "return,o", What::Open),
-    key("Navigation", "Move to newer thread", "up,k", What::Step(-1)),
-    key("Navigation", "Move to older thread", "down,j", What::Step(1)),
+    key("Navigation", "Return to the list", "escape,u", What::Back),
+    key("Navigation", "Open the selected conversation", "return,o", What::Open),
+    key("Navigation", "Newer conversation", "up,k", What::Step(-1)),
+    key("Navigation", "Older conversation", "down,j", What::Step(1)),
     key("Navigation", "Scroll the message down", "space,pagedown", What::Page(1)),
     key("Navigation", "Scroll the message up", "shift+space,pageup", What::Page(-1)),
     key("Navigation", "Scroll the list down", "shift+pagedown", What::Leaf(1)),
     key("Navigation", "Scroll the list up", "shift+pageup", What::Leaf(-1)),
     key("Navigation", "Previous folder", "cmd+up", What::Place(-1)),
     key("Navigation", "Next folder", "cmd+down,cmd+j", What::Place(1)),
-    key("Selection", "Select thread", "x", What::Toggle),
-    key("Selection", "Select all threads", "* a", What::Select(None)),
-    key("Selection", "Deselect all threads", "* n", What::None),
-    key("Selection", "Select all read threads", "* r", What::Select(Some((UNREAD, false)))),
-    key("Selection", "Select all unread threads", "* u", What::Select(Some((UNREAD, true)))),
-    key("Selection", "Select all flagged threads", "* s", What::Select(Some((FLAGGED, true)))),
-    key("Selection", "Select all unflagged threads", "* t", What::Select(Some((FLAGGED, false)))),
+    key("Selection", "Select the conversation", "x", What::Toggle),
+    key("Selection", "Select all", "* a", What::Select(None)),
+    key("Selection", "Deselect all", "* n", What::None),
+    key("Selection", "Select all read conversations", "* r", What::Select(Some((UNREAD, false)))),
+    key("Selection", "Select all unread conversations", "* u", What::Select(Some((UNREAD, true)))),
+    key("Selection", "Select all flagged conversations", "* s", What::Select(Some((FLAGGED, true)))),
+    key("Selection", "Select all unflagged conversations", "* t", What::Select(Some((FLAGGED, false)))),
     key("Go to", "Go to Inbox", "g i", What::Go(Folder::Inbox)),
     key("Go to", "Go to Flagged", "g s", What::Go(Folder::Flagged)),
     key("Go to", "Go to Sent", "g t", What::Go(Folder::Sent)),

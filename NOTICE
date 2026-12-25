@@ -27,6 +27,9 @@ Worked out from the following, by tools/meaning.py, which words mean the same in
 In the pictures of the documents and on the website:
 - the letters are Funnel Display (docs/art/funnel-display.woff2, site/public/funnel.woff2), Copyright 2023 The Funnel Project Authors, SIL Open Font License 1.1
 - the newsletters in docs/images/likeness-* and docs/images/wall-* are templates of Sendwithus, Apache License 2.0, with their photos replaced by boxes
+- the twelve photos of dishes (trial/files/photos/01.jpg to 12.jpg) come from Wikimedia Commons, where their makers gave them to everybody (CC0, and number 4 is in the
+  public domain). In this order they are called there: Autumn Soup (Unsplash); Brunch in Bed (Unsplash); Cardamom buns; Bandnudeln mit Lachs; Horka Litinova Panev Tofu Zlaty Klas 2025; Aéroport de Moscou-Cheremetievo en mai 2018 - cheesecake; Noodle soup in Asia Bowl 2025-07-26; Roasted rack of lamb with potato gratin and ratatouille main course; Roasted asparagus with strawberries-836789; Cajun Pasta at The Revel Patio Grill; Horka Litinova Panev Kureci Maso Zlaty Klas 2025; Lunch in T @ The Dials on 2023-03-23
+- the people, shops and mails are invented, and the faces are drawn (mac/src/tour/album.rs)
 
 Libraries: the names, versions and licences of everything that is built into the app stand in Licences.txt inside it, which `tools/mac/licences.py`
 writes at each build. Among them are SQLite (public domain), rustls and graviola (Apache-2.0, ISC or MIT) for connections to mail servers, and

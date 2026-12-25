@@ -9,9 +9,10 @@ use objc2_app_kit::{
     NSAccessibility, NSButton, NSControl, NSControlSize, NSControlStateValueOff, NSControlStateValueOn, NSControlTextEditingDelegate, NSEvent, NSFont, NSMenuItem, NSPopUpButton, NSSecureTextField, NSSwitch, NSTextField, NSTextFieldDelegate, NSView,
 };
 use objc2_core_foundation::CGRect;
-use objc2_foundation::{NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString};
+use objc2_foundation::{NSArray, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSPointInRect, NSRect, NSSize, NSString};
 
 use crate::draw::{Pen, Theme, rect, themed};
+use crate::marks::{self, About, Is};
 use crate::touch::Touch;
 
 type Paint = Box<dyn Fn(&Pen, &Theme, CGRect)>;
@@ -141,12 +142,33 @@ define_class!(
             self.ivars().touch.down(self, self.at(event));
         }
 
+        #[unsafe(method(mouseDragged:))]
+        fn dragged(&self, event: &NSEvent) {
+            self.ivars().touch.drag(self, self.at(event));
+        }
+
         #[unsafe(method(mouseUp:))]
         fn up(&self, event: &NSEvent) {
             let hit = self.ivars().touch.up(self, self.at(event)).and_then(|n| self.ivars().hits.borrow().get(n).map(|(_, _, then)| then.clone()));
             if let Some(then) = hit {
                 then();
             }
+        }
+
+        /// The controls of AppKit, the rows that can be pressed, and the words that belong to neither.
+        #[unsafe(method_id(accessibilityChildren))]
+        fn children(&self) -> Option<Retained<NSArray>> {
+            let (state, words) = (self.ivars(), self.ivars().words.borrow());
+            let within = |area: &CGRect, one: &CGRect| NSPointInRect(NSPoint::new(one.origin.x + 4.0, one.origin.y + one.size.height / 2.0), *area);
+            let hits = state.hits.borrow();
+            let mut all: Vec<About> = hits.iter().map(|(area, _, then)| {
+                let inside: Vec<&str> = words.iter().filter(|(_, one)| within(area, one)).map(|(words, _)| words.as_str()).collect();
+                About { words: if inside.is_empty() { "Color".into() } else { inside.join(", ") }, area: *area, is: Is::Press(then.clone()) }
+            }).collect();
+            let named: Vec<String> = self.subviews().to_vec().iter().filter_map(|one| one.accessibilityLabel()).map(|label| label.to_string()).collect();
+            let alone = |words: &str, one: &CGRect| !hits.iter().any(|(area, ..)| within(area, one)) && !named.iter().any(|name| name == words.trim_end_matches(':'));
+            all.extend(words.iter().filter(|(words, one)| alone(words, one)).map(|(words, area)| About { words: words.clone(), area: *area, is: Is::Text }));
+            Some(marks::all(self, all))
         }
 
         #[unsafe(method(keyDown:))]

@@ -338,7 +338,8 @@ fn tell(settings: &Settings) {
 /// A file that cannot be read counts as none, so a damaged one never keeps the app from starting.
 pub fn open(dir: &Path) {
     let file = dir.join("settings.json");
-    let settings: Settings = std::fs::read(&file).ok().and_then(|text| serde_json::from_slice(&text).ok()).unwrap_or_default();
+    let mut settings: Settings = std::fs::read(&file).ok().and_then(|text| serde_json::from_slice(&text).ok()).unwrap_or_default();
+    settings.keys = std::mem::take(&mut settings.keys).into_iter().map(|(name, keys)| (crate::keys::called(name), keys)).collect();
     tell(&settings);
     NOW.set((file, settings));
 }

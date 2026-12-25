@@ -82,14 +82,14 @@ SYMBOLS = {
         _pthread_attr_setstacksize _pthread_create _pthread_detach _pthread_get_stackaddr_np _pthread_get_stacksize_np _pthread_join
         _pthread_main_np _pthread_mutex_destroy _pthread_mutex_init _pthread_mutex_lock _pthread_mutex_trylock _pthread_mutex_unlock
         _pthread_mutexattr_destroy _pthread_mutexattr_init _pthread_mutexattr_settype _pthread_self _pthread_set_qos_class_self_np
-        _pthread_setname_np _pthread_threadid_np _pwrite _read _readdir _realloc _recv _rename _renamex_np _sched_yield _send _setgid _setgroups
+        _pthread_setname_np _pthread_threadid_np _pwrite _read _readv _readdir _realloc _recv _rename _renamex_np _sched_yield _send _setgid _setgroups
         _setpgid _setsid _setsockopt _setuid _setxattr _sigaction _sigaddset _sigaltstack _sigemptyset _signal _sinf _socket _socketpair _stat _statvfs
         _strerror_r _strlen _sysconf _sysctlbyname _tan _unlink _unlinkat _waitpid _write _writev''',
     'libobjc': '''
         _class_addIvar _class_addMethod _class_addProtocol _class_getInstanceVariable _class_getName _class_isMetaClass _ivar_getOffset
         _objc_alloc _objc_allocateClassPair _objc_autoreleasePoolPop _objc_autoreleasePoolPush _objc_autoreleaseReturnValue _objc_copyWeak _objc_destroyWeak _objc_getClass _objc_getProtocol
         _objc_initWeak _objc_loadWeakRetained _objc_msgSend _objc_msgSendSuper _objc_registerClassPair _objc_release _objc_retain
-        _objc_retainAutoreleasedReturnValue _object_getClass _sel_getName _sel_registerName''',
+        _objc_retainAutoreleasedReturnValue _class_getInstanceMethod _class_replaceMethod _class_copyMethodList _method_getName _method_getImplementation _method_getTypeEncoding _objc_copyClassList _object_getClass _sel_getName _sel_registerName''',
     'libresolv': '''
         _res_9_query''',
     # Only names that macOS 14 has too. With a newer one, such as `sqlite3_set_clientdata` of SQLite 3.44, the app would not open there.

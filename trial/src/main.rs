@@ -2,6 +2,7 @@
 //! Each run is a person who sorts and sends mail while the connection breaks and the program is killed. At the end the mails on this side, the
 //! mails at Gmail and what the person did must agree, and every mail must have gone out exactly once. `trial imap <runs> [first seed]` and
 //! `trial trace-imap <seed>` do the same with a service that speaks IMAP and SMTP.
+mod album;
 mod fuzz;
 mod gmail;
 mod imap;
@@ -653,8 +654,8 @@ fn run<S: Side>(seed: u64, dir: &Path, trace: bool, make: impl Fn(Random, i64, &
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().is_some_and(|a| a == "serve") {
-        let number = |n: usize| args[n].parse::<u32>().expect("usage: trial serve <port> <accounts> <mails in each> [shown]");
-        return serve::run(number(1) as u16, number(2).into(), number(3), args.get(4).is_some_and(|a| a == "shown"));
+        let number = |n: usize| args[n].parse::<u32>().expect("usage: trial serve <port> <accounts> <mails in each> [shown or album]");
+        return serve::run(number(1) as u16, number(2).into(), number(3), args.get(4).map_or("", |a| a));
     }
     if args.first().is_some_and(|a| a == "fuzz") {
         let number = |n: usize| args.get(n).and_then(|a| a.parse().ok()).unwrap_or(1);

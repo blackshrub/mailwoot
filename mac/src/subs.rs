@@ -236,6 +236,11 @@ define_class!(
             self.ivars().touch.down(self, at);
         }
 
+        #[unsafe(method(mouseDragged:))]
+        fn mouse_dragged(&self, event: &NSEvent) {
+            self.ivars().touch.drag(self, self.at(event));
+        }
+
         #[unsafe(method(mouseUp:))]
         fn mouse_up(&self, event: &NSEvent) {
             let (up, held) = (self.ivars().touch.up(self, self.at(event)), self.ivars().held.take());
@@ -382,6 +387,10 @@ fn is_blocked(one: &Sender) -> bool {
     settings::with(|settings| settings.blocked.iter().any(|(who, _)| engine::worker::fits(who, &one.address)))
 }
 
+fn messages(n: u32) -> String {
+    if n == 1 { "1 message".into() } else { format!("{} messages", count(n as usize)) }
+}
+
 fn count(n: usize) -> String {
     grouped(n as u64)
 }
@@ -430,8 +439,8 @@ fn facts(one: &Sender, how: How) -> String {
     }
     let mut said = match one.lately {
         0 => format!("Last mail: {}.", when::in_mail(one.last, now)),
-        n if is_quiet(one) => format!("{} in 90 days, read by itself.", count(n as usize)),
-        n => format!("{} in 90 days, you read {}.", count(n as usize), if one.read == 0 { "none".into() } else { count(one.read as usize) }),
+        n if is_quiet(one) => format!("{} in 90 days, marked as read for you.", messages(n)),
+        n => format!("{} in 90 days, {} read.", messages(n), match one.read { 0 => "none".into(), read if read >= n => "all".into(), read => count(read as usize) }),
     };
     if !one.inbox.is_empty() {
         said += &format!(" {} in your Inbox", count(one.inbox.len()));

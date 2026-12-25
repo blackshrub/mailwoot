@@ -15,6 +15,8 @@ use crate::header::symbol;
 pub enum Item {
     /// Its name, what it says under the pointer, its symbol, and what it does.
     Press(&'static str, &'static str, &'static str, Rc<dyn Fn()>),
+    /// The same with its name beside the symbol, for what nobody would guess from a symbol alone.
+    Named(&'static str, &'static str, &'static str, Rc<dyn Fn()>),
     /// The same for the one thing that the window is for, in the accent colour.
     Main(&'static str, &'static str, &'static str, Rc<dyn Fn()>),
     /// Opens a menu, which is put together when somebody looks.
@@ -30,7 +32,7 @@ impl Item {
         // SAFETY: names that AppKit exports.
         unsafe {
             match self {
-                Self::Press(name, ..) | Self::Main(name, ..) | Self::Menu(name, ..) => NSString::from_str(name),
+                Self::Press(name, ..) | Self::Named(name, ..) | Self::Main(name, ..) | Self::Menu(name, ..) => NSString::from_str(name),
                 Self::Space => NSToolbarSpaceItemIdentifier.into(),
                 Self::Stretch => NSToolbarFlexibleSpaceItemIdentifier.into(),
                 Self::Side => NSToolbarSidebarTrackingSeparatorItemIdentifier.into(),
@@ -84,7 +86,7 @@ define_class!(
     impl Bar {
         #[unsafe(method(pressed:))]
         fn pressed(&self, item: &NSToolbarItem) {
-            if let Some(Item::Press(.., then) | Item::Main(.., then)) = self.ivars().get(item.tag() as usize) {
+            if let Some(Item::Press(.., then) | Item::Named(.., then) | Item::Main(.., then)) = self.ivars().get(item.tag() as usize) {
                 then();
             }
         }
@@ -106,10 +108,11 @@ impl Bar {
         this
     }
 
-    /// Another symbol and other words under the pointer for a button that does something else for a while.
-    pub fn change(&self, window: &NSWindow, name: &str, hint: &str, icon: &str) {
+    /// Other words, another symbol and other words under the pointer for a button that does something else for a while.
+    pub fn change(&self, window: &NSWindow, name: &str, title: &str, hint: &str, icon: &str) {
         let Some(bar) = window.toolbar() else { return };
         for item in bar.items().to_vec().iter().filter(|item| item.itemIdentifier().to_string() == name) {
+            item.setTitle(&NSString::from_str(title));
             item.setToolTip(Some(&NSString::from_str(hint)));
             item.setImage(symbol(icon, hint).as_deref());
         }
@@ -123,7 +126,7 @@ impl Bar {
         let (mtm, called) = (self.mtm(), name.to_string());
         let (n, one) = self.ivars().iter().enumerate().find(|(_, item)| item.name().to_string() == called)?;
         let (item, hint, icon) = match one {
-            Item::Press(_, hint, icon, _) | Item::Main(_, hint, icon, _) => {
+            Item::Press(_, hint, icon, _) | Item::Named(_, hint, icon, _) | Item::Main(_, hint, icon, _) => {
                 let item = NSToolbarItem::initWithItemIdentifier(NSToolbarItem::alloc(mtm), name);
                 // SAFETY: `pressed:` exists above, and the item goes with this object.
                 unsafe {
@@ -144,6 +147,9 @@ impl Bar {
         item.setLabel(name);
         item.setToolTip(Some(&NSString::from_str(hint)));
         item.setImage(symbol(icon, &called).as_deref());
+        if matches!(one, Item::Named(..)) {
+            item.setTitle(name);
+        }
         item.setBordered(true);
         item.setAutovalidates(false);
         // Since macOS 26. Before that every button looks the same.

@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use block2::RcBlock;
 use objc2::rc::Retained;
-use objc2::{class, msg_send};
+use objc2::{Message, class, msg_send};
 use objc2_app_kit::NSView;
 use objc2_core_foundation::{CGPoint, CGRect};
 use objc2_foundation::NSString;
@@ -118,6 +118,10 @@ pub struct Look<'a> {
 impl Drawer {
     /// Keeps the look of everything that is about to move.
     pub fn before(&self, view: &NSView, fold: Fold, block: Block, sides: (f64, f64)) -> Before {
+        silently(|| self.keep(view, fold, block, sides))
+    }
+
+    fn keep(&self, view: &NSView, fold: Fold, block: Block, sides: (f64, f64)) -> Before {
         // On its way it goes on from where the eye sees it.
         let high = self.motion.take().map_or(block.high, |motion| {
             let high = if motion.fold == fold { motion.block.high + ahead(&motion.rest, "position").map_or(0.0, |now| now - motion.rest.position().y) } else { block.high };
@@ -138,6 +142,10 @@ impl Drawer {
 
     /// Moves everything from there to its new place, where the view has drawn it already.
     pub fn go(&self, view: &NSView, was: Before, now: Block, look: &Look) {
+        silently(|| self.start(view, was, now, look));
+    }
+
+    fn start(&self, view: &NSView, was: Before, now: Block, look: &Look) {
         let (Some(layer), seen) = (view.layer(), view.visibleRect()) else { return };
         let whole = matches!(was.fold, Fold::Crowd(_));
         let end = (seen.origin.y + seen.size.height).max(was.seen.origin.y + was.seen.size.height);
@@ -150,7 +158,7 @@ impl Drawer {
         let picture = if now.high > was.block.high || whole && now.high > 0.0 { tiles::still(view, area) } else { was.drawer };
         let seconds = if opens { OPEN } else { CLOSE };
 
-        let (all, ground, drawer) = (CALayer::new(), CALayer::new(), CALayer::new());
+        let (all, ground, drawer) = (tiles::plain(), tiles::plain(), tiles::plain());
         all.setFrame(rect(0.0, 0.0, wide, view.bounds().size.height));
         // Over the picture of the view, and under the views inside it.
         all.setZPosition(-0.5);
@@ -246,9 +254,111 @@ impl Drawer {
         layers.into_iter().flatten().for_each(|one| one.removeFromSuperlayer());
     }
 
+    /// For the album: every motion that runs in the drawer, in its view and in what the view lies in.
+    pub fn runs(&self, view: &NSView) -> String {
+        let all = |layer: &CALayer| layer.animationKeys().map(|keys| keys.to_vec().iter().map(|key| key.to_string()).collect::<Vec<_>>().join("+")).unwrap_or_default();
+        let mut said = vec![];
+        if let Some(motion) = self.motion.borrow().as_ref() {
+            said.push(format!("all [{}]", all(&motion.all)));
+            // SAFETY: nobody changes the layers while they are counted.
+            unsafe { motion.all.sublayers() }.iter().flat_map(|some| some.to_vec()).for_each(|one| said.push(format!("part {} [{}]", one.opacity(), all(&one))));
+        }
+        let mut layer = view.layer();
+        while let Some(one) = layer {
+            said.push(format!("over {} [{}]", one.opacity(), all(&one)));
+            layer = one.superlayer();
+        }
+        said.join(", ")
+    }
+
     pub fn count(&self) -> usize {
         self.count.get()
     }
+}
+
+/// A part of a list on its way: its top and its height before and after, and the picture of all of it.
+pub struct Slip {
+    pub top: (f64, f64),
+    pub high: (f64, f64),
+    pub picture: Retained<CALayer>,
+}
+
+/// Lines that come out from under another one and go back there, in a view whose ground lets through what lies behind the window. There the end cannot
+/// lie under the motion, so what the view has drawn is out of sight until everything has arrived.
+#[derive(Default)]
+pub struct Lines(Rc<RefCell<Option<Retained<CALayer>>>>);
+
+impl Lines {
+    /// All parts together are the whole view.
+    pub fn go(&self, view: &NSView, parts: Vec<Slip>) {
+        self.stop(view);
+        let Some(layer) = view.layer() else { return };
+        let wide = view.bounds().size.width;
+        let all = tiles::plain();
+        let parts: Vec<_> = silently(|| {
+            let put = |part: Slip| {
+                let clip = tiles::plain();
+                clip.setAnchorPoint(CGPoint::new(0.0, 0.0));
+                clip.setFrame(rect(0.0, part.top.1, wide, part.high.1));
+                clip.setMasksToBounds(true);
+                part.picture.setPosition(CGPoint::new(0.0, 0.0));
+                clip.addSublayer(&part.picture);
+                all.addSublayer(&clip);
+                (clip, part.top.0 - part.top.1, part.high.0 - part.high.1)
+            };
+            parts.into_iter().map(put).collect()
+        });
+        hold_blends(1);
+        self.0.replace(Some(all.clone()));
+        let (here, there, mine) = (self.0.clone(), view.retain(), all.clone());
+        moving(
+            || {
+                tiles::veil(view, true);
+                layer.addSublayer(&all);
+                for (clip, by, taller) in &parts {
+                    for (path, by) in [("position.y", *by), ("bounds.size.height", *taller)] {
+                        if by.abs() > 0.5 {
+                            drift(clip, path, by, OPEN);
+                        }
+                    }
+                }
+            },
+            move || {
+                let arrived = here.borrow_mut().take_if(|all| *all == mine);
+                arrived.inspect(|all| end(&there, all));
+            },
+        );
+    }
+
+    /// Everything is at its end at once.
+    pub fn stop(&self, view: &NSView) {
+        self.0.take().inspect(|all| end(view, all));
+    }
+
+    /// The view has drawn itself again. What is on its way stays the only thing in sight.
+    pub fn drawn(&self, view: &NSView) {
+        if self.0.borrow().is_some() {
+            tiles::veil(view, true);
+        }
+    }
+}
+
+fn end(view: &NSView, all: &CALayer) {
+    silently(|| {
+        tiles::veil(view, false);
+        all.removeFromSuperlayer();
+    });
+    hold_blends(-1);
+}
+
+/// Layers that are made in here have their colour and their picture at once. Otherwise macOS lets them fade in for a quarter of a second, and what lies
+/// behind the drawer shines through.
+fn silently<T>(make: impl FnOnce() -> T) -> T {
+    CATransaction::begin();
+    CATransaction::setDisableActions(true);
+    let made = make();
+    CATransaction::commit();
+    made
 }
 
 /// Carries out `start` without the blending that layers do by themselves, and calls `end` when all that moves has arrived.

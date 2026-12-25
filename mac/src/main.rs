@@ -3,6 +3,7 @@ mod bar;
 mod blank;
 mod bulk;
 mod button;
+mod capsule;
 mod composer;
 mod crowd;
 mod deed;
@@ -27,6 +28,7 @@ mod list;
 mod login;
 mod measure;
 mod mails;
+mod marks;
 mod moment;
 mod net;
 mod notes;
@@ -200,15 +202,15 @@ impl Window {
             Folder::Inbox => nothing(|i| &i.inbox, "Your Inbox Is Empty", "New mail shows up here by itself."),
             Folder::Today => nothing(|i| &i.today, "No Mail Today", "Mail that comes in today shows up here."),
             Folder::Unread => nothing(|i| &i.read, "No Unread Mail", "You have read everything."),
-            Folder::Flagged => nothing(|i| &i.flag, "No Flagged Mail", "Flag a mail to find it here again."),
-            Folder::Pinned => nothing(|i| &i.pin, "No Pinned Mail", "A pinned mail stays at the top of its Inbox and is listed here."),
-            Folder::Snoozed => nothing(|i| &i.snoozed, "No Snoozed Mail", "A snoozed mail waits here and returns to the Inbox at the time you choose."),
-            Folder::Drafts => nothing(|i| &i.drafts, "No Drafts", "A mail that you start stays here until you send it, and a scheduled one until it leaves."),
+            Folder::Flagged => nothing(|i| &i.flag, "No Flagged Mail", "Flag a message to find it here again."),
+            Folder::Pinned => nothing(|i| &i.pin, "No Pinned Mail", "A pinned conversation stays at the top of its Inbox and is listed here."),
+            Folder::Snoozed => nothing(|i| &i.snoozed, "No Snoozed Mail", "A snoozed conversation waits here and returns to the Inbox at the time you choose."),
+            Folder::Drafts => nothing(|i| &i.drafts, "No Drafts", "A message that you start stays here until you send it, and a scheduled one until it leaves."),
             Folder::Spam => nothing(|i| &i.spam, "No Spam", if gmail { "Gmail deletes mail in Spam after 30 days." } else { "Your mail service deletes mail in Spam after some time." }),
             Folder::Trash => nothing(|i| &i.trash, "Trash Is Empty", if gmail { "Gmail deletes mail in Trash after 30 days." } else { "Your mail service deletes mail in Trash after some time." }),
             Folder::Sent => nothing(|i| &i.sent, "No Sent Mail", "Mail that you send is listed here."),
             Folder::Subscriptions => nothing(|i| &i.lists, "No Subscriptions", "Mail that you can unsubscribe from is listed here. It stays in your Inbox as well."),
-            Folder::Label(_) => nothing(|i| &i.email, "No Mail with This Label", "Drag a mail onto the label, or choose Labels in its menu."),
+            Folder::Label(_) => nothing(|i| &i.email, "No Mail with This Label", "Drag a message onto the label, or choose Labels in its menu."),
         }
     }
 
@@ -267,7 +269,11 @@ impl Window {
             self.back.take();
             let named = text.split_once("in:").map(|(_, rest)| rest.trim_start().trim_start_matches('"'));
             let named = named.map_or("", |rest| rest.split(['"', ' ', ')']).next().unwrap_or_default());
-            self.header.name(&format!("Searching {}", if named.is_empty() && place.account.is_none() { "All" } else { named }));
+            let mut scope = if named.is_empty() { "All Mail".to_string() } else { named.to_string() };
+            if let (true, Some(account)) = (named.is_empty(), place.account) {
+                with_mails(|mails| if let Some(own) = mails.accounts.borrow().iter().find(|own| own.id == account) { scope.clone_from(&own.name) });
+            }
+            self.header.name(&format!("Results in {scope}"));
         }
         self.asking.set(!text.trim().is_empty());
         self.tell();
@@ -663,7 +669,7 @@ fn tell_person(title: &str, text: &str) {
 /// Takes the mail off this Mac and gets it again, or takes the accounts and settings away too. Nothing at the mail services changes.
 pub fn clean(all: bool) {
     if composer::busy() {
-        return tell_person("You are still writing a mail", "Send it or close its window first, so that nothing you wrote is lost.");
+        return tell_person("You are still writing a message", "Send it or close its window first, so that nothing you wrote is lost.");
     }
     let (title, text, button) = if all {
         ("Remove all accounts and settings from this Mac?", "Your mail stays at your mail service. Accounts, settings, signatures, templates and rules go, and so do pins, snoozes and reminders, because they are kept only on this Mac. This cannot be undone.", "Remove All")
@@ -833,7 +839,7 @@ fn take_answer(wait: Duration) -> bool {
         Some(Answer::Late(marker)) => {
             composer::sent(&marker);
             recall();
-            toast::warn("Too late to take back. The mail has been sent.");
+            toast::warn("Too late to take back. The message has been sent.");
         }
         Some(Answer::Unsent(marker, why)) => {
             recall();
@@ -949,6 +955,14 @@ define_class!(
         #[unsafe(method(isFlipped))]
         fn is_flipped(&self) -> bool {
             true
+        }
+
+        /// Whoever goes through a window with Tab reaches everything in it, also what came later.
+        #[unsafe(method(viewDidMoveToWindow))]
+        fn came(&self) {
+            if let Some(window) = self.window() && NSApplication::sharedApplication(self.mtm()).isFullKeyboardAccessEnabled() {
+                window.setAutorecalculatesKeyViewLoop(true);
+            }
         }
 
         #[unsafe(method(viewDidChangeEffectiveAppearance))]
@@ -1826,18 +1840,18 @@ pub fn menu() {
             Do("Hide Mailwoot", sel!(hide:), "h", cmd), Do("Hide Others", sel!(hideOtherApplications:), "h", more(Held::Option)), Do("Show All", sel!(unhideAllApplications:), "", none), Line,
             Do("Quit Mailwoot", sel!(terminate:), "q", cmd),
         ]),
-        ("File", vec![Key("New Email", What::New), Key("Check for Mail", What::Refresh), Line, Do("Import Mail\u{2026}", sel!(importMail:), "", none), Do("Stop Importing", sel!(stopImport:), "", none), Line, Do("Close Window", sel!(performClose:), "w", cmd), Entry::Deed(Deed::Print)]),
+        ("File", vec![Key("New Message", What::New), Key("Check for Mail", What::Refresh), Line, Do("Import Mail\u{2026}", sel!(importMail:), "", none), Do("Stop Importing", sel!(stopImport:), "", none), Line, Do("Close Window", sel!(performClose:), "w", cmd), Entry::Deed(Deed::Print)]),
         ("Edit", vec![
             Do("Undo", sel!(undo:), "z", cmd), Do("Redo", sel!(redo:), "z", more(Held::Shift)), Line, Do("Cut", sel!(cut:), "x", cmd), Do("Copy", sel!(copy:), "c", cmd),
             Do("Paste", sel!(paste:), "v", cmd), Do("Paste without Style", sel!(pasteAsPlainText:), "v", more(Held::Option | Held::Shift)), Do("Select All", sel!(selectAll:), "a", cmd), Line,
-            Entry::Deed(Deed::Find), Key("Find Next", What::Hit(1)), Key("Find Previous", What::Hit(-1)), Key("Search All Emails", What::Search), Line,
+            Entry::Deed(Deed::Find), Key("Find Next", What::Hit(1)), Key("Find Previous", What::Hit(-1)), Key("Search All Mail", What::Search), Line,
             Do("Start Dictation\u{2026}", sel!(startDictation:), "", none), Do("Emoji & Symbols", sel!(orderFrontCharacterPalette:), " ", more(Held::Control)),
         ]),
         ("View", vec![
-            Key("Previous Message", What::Step(-1)), Key("Next Message", What::Step(1)), Line, Key("Go to All Inboxes", What::Go(Folder::Inbox)), Key("Go to Unread", What::Go(Folder::Unread)),
+            Key("Newer Conversation", What::Step(-1)), Key("Older Conversation", What::Step(1)), Line, Key("Go to All Inboxes", What::Go(Folder::Inbox)), Key("Go to Unread", What::Go(Folder::Unread)),
             Key("Go to Sent", What::Go(Folder::Sent)), Line, Pane(0), Pane(1), Pane(2), Line, Talks, Line, Do("Show Sidebar", sel!(toggleSidebar:), "s", more(Held::Control)),
         ]),
-        ("Thread", vec![
+        ("Message", vec![
             Entry::Deed(Deed::Reply), Entry::Deed(Deed::ReplyAll), Entry::Deed(Deed::Forward), Line, Entry::Deed(Deed::Accept), Entry::Deed(Deed::Maybe), Entry::Deed(Deed::Decline), Line, Entry::Deed(Deed::Archive), Entry::Deed(Deed::Flag), Entry::Deed(Deed::Trash), Entry::Deed(Deed::Move),
             Entry::Deed(Deed::Labels), Entry::Deed(Deed::Snooze), Entry::Deed(Deed::Remind), Entry::Deed(Deed::Pin), Line, Entry::Deed(Deed::Read), Do("Mark All as Read\u{2026}", sel!(readAll:), "", none), Entry::Deed(Deed::Spam), Entry::Deed(Deed::Rule), Entry::Deed(Deed::Block), Entry::Deed(Deed::Leave), Line,
             Entry::Deed(Deed::Popout), Entry::Deed(Deed::CopyLink), Entry::Deed(Deed::Pdf), Entry::Deed(Deed::Original),

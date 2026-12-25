@@ -21,6 +21,8 @@ const HIGH: f64 = 28.0;
 const GAP: f64 = 8.0;
 /// With less room than this the buttons stand in a line of their own.
 pub const NARROW: f64 = 700.0;
+/// From here on the buttons for the chosen ones stand beside "Select All", and below that they always have a line of their own.
+const ONE_LINE: f64 = 520.0;
 
 const ABOUT: &str = "Everybody you can unsubscribe from. Auto-Read keeps their mail in the Inbox and marks it as read.";
 
@@ -201,7 +203,8 @@ impl Bulk {
         if before.picked == now.picked { fade(self) } else { at_once(self) }
     }
 
-    /// Puts everything in its place for the room there is. What comes and goes has its room all the time, so that nothing below it jumps.
+    /// Puts everything in its place for the room there is. The buttons for the chosen ones have their room all the time, so that a choice moves nothing. The
+    /// buttons under the news take theirs only when there is news, which the person has asked for.
     fn arrange(&self) {
         let (state, size) = (self.ivars(), self.bounds().size);
         let (wide, narrow) = (size.width, size.width < NARROW);
@@ -227,7 +230,7 @@ impl Bulk {
         let mut room = wide - 2.0 * SIDE;
         if narrow {
             from_left(&[&state.stop, &state.clear, &state.done], y + 48.0);
-            y += 38.0;
+            y += if news.iter().any(|button| !button.isHidden()) { 38.0 } else { 0.0 };
         } else {
             from_right(&news, y + 8.0);
             room -= news.iter().filter(|button| !button.isHidden()).map(|button| button.room() + GAP).sum::<f64>() + 12.0;
@@ -243,9 +246,10 @@ impl Bulk {
             x += put(button, x, y) - GAP / 2.0;
         }
         y += HIGH + 10.0;
-        put(&state.all, SIDE - 14.0, y);
+        let after = SIDE - 14.0 + put(&state.all, SIDE - 14.0, y);
         let [leave, block, unblock, clean, quiet] = &state.deeds;
-        if narrow {
+        let needs: f64 = [leave, block, unblock, clean, quiet].iter().filter(|button| !button.isHidden()).map(|button| button.room() + GAP).sum();
+        if wide < ONE_LINE || after + needs > wide - SIDE + GAP {
             y += HIGH + 6.0;
             from_left(&[leave, block, unblock, clean, quiet], y);
         } else {
@@ -286,8 +290,13 @@ impl Bulk {
                 Some((round, ..)) => _ = pen.text(&t.strong, &t.text, &format!("Unsubscribing\u{2026} {} of {}", round.over, round.all), SIDE, y + 2.0, 20.0, beside),
             }
             if now.picked > 0 {
-                let all = state.all.frame();
-                pen.text(&t.side, &t.grey, &format!("{} selected", grouped(now.picked as u64)), all.origin.x + all.size.width + 10.0, all.origin.y, HIGH, 120.0);
+                let (all, words) = (state.all.frame(), format!("{} selected", grouped(now.picked as u64)));
+                let (x, y) = (all.origin.x + all.size.width + 10.0, all.origin.y);
+                // The buttons beside it come first. The blue lines below say it too.
+                let end = state.deeds.iter().filter(|button| !button.isHidden() && button.frame().origin.y == y).map(|button| button.frame().origin.x).fold(wide - SIDE, f64::min);
+                if x + t.side.width(&words) + 8.0 <= end {
+                    pen.text(&t.side, &t.grey, &words, x, y, HIGH, 120.0);
+                }
             }
             pen.fill(rect(0.0, state.end.get(), wide, 1.0), &t.line);
         });

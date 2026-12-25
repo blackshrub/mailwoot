@@ -60,7 +60,7 @@ fn ask(looked: Looked) {
         return if !looked.closed.is_empty() {
             crate::say("These files could not be read", "macOS keeps some folders closed to other apps, such as the one of Apple Mail. In Apple Mail, choose Mailbox > Export Mailbox, and then pick the exported folder here.", None)
         } else if looked.torn > 0 {
-            crate::say("These mails are not complete", TORN, None)
+            crate::say("These messages are not complete", TORN, None)
         } else {
             crate::say("No mail found", "Mailwoot reads mbox, eml and emlx files, as Apple Mail, Thunderbird and Google Takeout write them. It cannot read the pst and olm files of Outlook.", None)
         };
@@ -76,7 +76,7 @@ fn ask(looked: Looked) {
         if count == 1 { "it" } else { "them" }, bring::LABEL, how_long(count), compose::size(looked.bytes as usize),
     );
     if looked.torn > 0 {
-        text += &format!("\n\n{} left out. {TORN}", if looked.torn == 1 { "One mail is".into() } else { format!("{} mails are", grouped(looked.torn as u64)) });
+        text += &format!("\n\n{} left out. {TORN}", if looked.torn == 1 { "1 message is".into() } else { format!("{} messages are", grouped(looked.torn as u64)) });
     }
     if let Some(closed) = looked.closed.first() {
         let name = closed.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
@@ -105,7 +105,7 @@ fn ask(looked: Looked) {
 const TORN: &str = "Apple Mail keeps their attachments elsewhere. Choose Mailbox > Export Mailbox there, and then pick the exported folder here.";
 
 fn many(count: u64) -> String {
-    if count == 1 { "one mail".into() } else { format!("{} mails", grouped(count)) }
+    if count == 1 { "1 message".into() } else { format!("{} messages", grouped(count)) }
 }
 
 /// Gmail lets an account have about sixty in a minute: a look whether it is there, the way up, and the way back to this Mac.
@@ -126,7 +126,7 @@ pub fn ended(brought: &Brought) {
     };
     let text = format!("Imported {}{there}", many(brought.came));
     if brought.failed > 0 {
-        let failed = if brought.failed == 1 { "One mail".into() } else { format!("{} mails", grouped(brought.failed)) };
+        let failed = if brought.failed == 1 { "1 message".into() } else { format!("{} messages", grouped(brought.failed)) };
         return crate::say(&format!("{failed} could not be imported"), &format!("{text}. Either your mail service did not take the rest, or the files have changed since. You can import them again, and nothing comes twice."), None);
     }
     if brought.all > 0 {

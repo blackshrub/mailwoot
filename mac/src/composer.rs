@@ -23,8 +23,8 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSAccessibility, NSAlert, NSAlertFirstButtonReturn, NSAlertSecondButtonReturn, NSApplication, NSBackingStoreType, NSColorPanel, NSControl, NSControlTextEditingDelegate,
-    NSEvent, NSFocusRingType, NSFont, NSImage, NSMenu, NSMenuItem, NSModalResponse, NSModalResponseOK, NSOpenPanel, NSPopUpButton, NSScrollView, NSScrollerStyle, NSSound, NSTextField, NSTextFieldDelegate, NSTextView, NSTokenField,
+    NSAccessibility, NSAlert, NSAlertFirstButtonReturn, NSAlertSecondButtonReturn, NSApplication, NSBackingStoreType, NSControlStateValueOn, NSColorPanel, NSControl, NSControlTextEditingDelegate,
+    NSEvent, NSFocusRingType, NSFont, NSImage, NSMenu, NSMenuItem, NSModalResponse, NSModalResponseOK, NSOpenPanel, NSScrollView, NSScrollerStyle, NSSound, NSTextField, NSTextFieldDelegate, NSTextView, NSTokenField,
     NSTokenFieldDelegate, NSTokenStyle, NSView, NSWindow, NSWindowDelegate, NSWindowStyleMask,
 };
 use objc2_foundation::{NSArray, NSData, NSInteger, NSNotification, NSObjectProtocol, NSPoint, NSRange, NSRect, NSSize, NSString, ns_string};
@@ -82,7 +82,6 @@ pub struct Sheet {
     mtm: MainThreadMarker,
     window: Retained<NSWindow>,
     fields: [Retained<NSTokenField>; 3],
-    from: Retained<NSPopUpButton>,
     subject: Retained<NSTextField>,
     scroll: Retained<NSScrollView>,
     desk: Retained<Desk>,
@@ -160,6 +159,7 @@ struct Buttons {
     bcc: Retained<Button>,
     cc: Retained<Button>,
     signature: Retained<Button>,
+    from: Retained<Button>,
     /// The card of each file, and the cross on it.
     files: RefCell<Vec<(Retained<Button>, Retained<Button>)>>,
 }
@@ -234,7 +234,7 @@ fn later(wait: Duration, then: impl Fn() + 'static) {
 }
 
 /// What stands before each line of the head. The last one is the bar for the looks of the text.
-const HEADS: [&str; 6] = ["To:", "Cc:", "Bcc:", "From:", "", ""];
+const HEADS: [&str; 6] = ["To:", "Cc:", "Bcc:", "From:", "Subject:", ""];
 const BAR: usize = HEADS.len() - 1;
 
 define_class!(
@@ -310,13 +310,6 @@ define_class!(
         fn pick(&self, item: &NSMenuItem) {
             if let Some(sheet) = self.sheet() {
                 sheet.picked(item.tag());
-            }
-        }
-
-        #[unsafe(method(fromChanged:))]
-        fn from_changed(&self, _sender: Option<&AnyObject>) {
-            if let Some(sheet) = self.sheet() {
-                sheet.from_changed();
             }
         }
 
@@ -499,6 +492,8 @@ const SIZE: isize = 200;
 const TEMPLATE: isize = 300;
 const SIGNATURE: isize = 400;
 const REMIND: isize = 500;
+/// The last one, because there can be more than a hundred.
+const ACCOUNT: isize = 1000;
 
 fn line(field: &NSTokenField) -> String {
     field.objectValue().and_then(|all| all.downcast::<NSArray>().ok()).map(|all| {
@@ -513,9 +508,18 @@ fn fill(field: &NSTokenField, people: &str) {
     unsafe { field.setObjectValue(Some(&NSArray::from_retained_slice(&all))) };
 }
 
-/// Text of the model as lines that can be edited.
+/// Text of the model as lines that can be edited, with an empty one between two paragraphs. The points of a list stay together.
 fn plain(text: &str) -> Vec<Line> {
-    text.lines().map(|line| Line { pieces: if line.trim().is_empty() { vec![] } else { vec![Piece::Text(line.trim().into(), Look::default())] }, ..Line::default() }).collect()
+    let mut all: Vec<Line> = vec![];
+    let mut before = "";
+    for line in text.lines().map(str::trim).filter(|line| !line.is_empty()) {
+        if !before.is_empty() && !(line.starts_with(['-', '*', '\u{2022}']) && before.starts_with(['-', '*', '\u{2022}'])) {
+            all.push(Line::default());
+        }
+        all.push(Line { pieces: vec![Piece::Text(line.into(), Look::default())], ..Line::default() });
+        before = line;
+    }
+    all
 }
 
 /// The model wrote more for the answer with this marker, or has ended. One that was stopped is not listened to any more.
@@ -612,7 +616,7 @@ pub fn open_unsent(one: &Unsent) {
 
 /// What the person hears about a mail that did not leave, or a draft that could not be saved.
 pub fn reason(draft: bool, why: &str) -> (&'static str, String) {
-    let title = if draft { "This draft could not be saved" } else { "This mail was not sent" };
+    let title = if draft { "This draft could not be saved" } else { "This message was not sent" };
     (title, match why {
         "" if draft => "Your mail service did not accept it. It is still on this Mac.".into(),
         "" => "Nobody knows whether it went out. Look in Sent before you send it again.".into(),
@@ -653,7 +657,7 @@ pub fn open(start: Start) {
     }
     let own = accounts();
     if own.is_empty() {
-        return crate::say("Add an account first", "A mail needs an account that it can leave from.", None);
+        return crate::say("Add an account first", "A message needs an account to be sent from.", None);
     }
     let sheet = Sheet::new(mtm, own);
     OPEN.with_borrow_mut(|all| all.push(sheet.clone()));
@@ -700,6 +704,7 @@ impl Sheet {
             field.setFocusRingType(NSFocusRingType::None);
             ground.addSubview(field);
         };
+        crate::capsule::round();
         let fields = ["To", "Cc", "Bcc"].map(|name| {
             let field = NSTokenField::initWithFrame(NSTokenField::alloc(mtm), rect(TEXT, 0.0, 200.0, 24.0));
             bare(&field);
@@ -710,33 +715,14 @@ impl Sheet {
             unsafe { field.setDelegate(Some(ProtocolObject::from_ref(&*ground))) };
             field
         });
-        let subject = NSTextField::initWithFrame(NSTextField::alloc(mtm), rect(SIDE - 2.0, 0.0, 200.0, 20.0));
+        let subject = NSTextField::initWithFrame(NSTextField::alloc(mtm), rect(TEXT - 2.0, 0.0, 200.0, 20.0));
         bare(&subject);
-        subject.setPlaceholderString(Some(&NSString::from_str("Subject")));
+        subject.setAccessibilityLabel(Some(&NSString::from_str("Subject")));
         if let Some(cell) = subject.cell() {
             cell.setScrollable(true);
         }
         // SAFETY: the ground lives as long as its fields.
         unsafe { subject.setDelegate(Some(ProtocolObject::from_ref(&*ground))) };
-        let from = NSPopUpButton::initWithFrame_pullsDown(NSPopUpButton::alloc(mtm), rect(TEXT - 10.0, 0.0, 300.0, 26.0), false);
-        from.setBordered(false);
-        from.setFont(Some(&usual));
-        from.setAccessibilityLabel(Some(&NSString::from_str("From")));
-        for (n, (_, name, address)) in accounts.iter().enumerate() {
-            // Two of the same words would be one entry, so the number is what counts.
-            let item = NSMenuItem::new(mtm);
-            item.setTitle(&NSString::from_str(&if name.is_empty() { address.clone() } else { format!("{name}  {address}") }));
-            item.setTag(n as isize);
-            from.menu().inspect(|menu| menu.addItem(&item));
-        }
-        // SAFETY: `fromChanged:` exists above and takes the sender.
-        unsafe {
-            from.setTarget(Some(&ground));
-            from.setAction(Some(sel!(fromChanged:)));
-        }
-        from.sizeToFit();
-        ground.addSubview(&from);
-
         let text = Editor::new(mtm, rect(SIDE - INSIDE, 12.0, wide - 2.0 * (SIDE - INSIDE), 40.0));
         desk.addSubview(&text);
         let scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), rect(0.0, 0.0, wide, 200.0));
@@ -749,7 +735,7 @@ impl Sheet {
         window.setDelegate(Some(ProtocolObject::from_ref(&*ground)));
 
         let this = Rc::new(Self {
-            mtm, window, fields, from, subject, scroll, desk, text, buttons: OnceCell::new(), bar: OnceCell::new(), shown: Cell::new([true, true, false]), accounts, account: Cell::new(0),
+            mtm, window, fields, subject, scroll, desk, text, buttons: OnceCell::new(), bar: OnceCell::new(), shown: Cell::new([true, true, false]), accounts, account: Cell::new(0),
             marker: RefCell::default(), thread: Cell::new(None), origin: RefCell::default(), old: Cell::new(false), files: RefCell::default(), quote: RefCell::default(),
             folded: Cell::new(false), lifted: RefCell::default(), pages: RefCell::default(), original: OnceCell::new(), quoted: Cell::new(0), people: OnceCell::new(), version: Cell::new(0), saved: Cell::new(0), written: Cell::new(false), written_here: Cell::new(false),
             waiting: Cell::new(0), due: Cell::new(None), away: Cell::new(false), signed: RefCell::default(), typed: RefCell::default(), heads, leaves: Cell::new(0), later: Cell::new(None), remind: Cell::new(0), drafting: RefCell::default(), first: RefCell::default(), refused: RefCell::default(),
@@ -791,7 +777,7 @@ impl Sheet {
         ];
         let drafts = is_answer && drafts::can();
         if drafts {
-            items.insert(1, Item::Press(DRAFT.0, DRAFT.1, DRAFT.2, act(Self::draft)));
+            items.insert(1, Item::Named(DRAFT.0, DRAFT.1, DRAFT.2, act(Self::draft)));
             items.insert(2, Item::Space);
         }
         self.bar.set(Bar::new(&self.window, if drafts { "answering" } else { "writing" }, items)).ok();
@@ -853,11 +839,24 @@ impl Sheet {
         let cc = keep(Button::new(mtm, rect(0.0, 0.0, 40.0, 28.0), None, "Cc", "Add Cc (\u{21e7}\u{2318}C)", Style::Quiet, false, act(|s| s.go_to(CC))));
         let bcc = keep(Button::new(mtm, rect(0.0, 0.0, 44.0, 28.0), None, "Bcc", "Add Bcc (\u{21e7}\u{2318}B)", Style::Quiet, false, act(|s| s.go_to(BCC))));
         let signature = keep(Button::icon(mtm, (0.0, 0.0), |i| &i.signature, 23.0, "Signature", act(Self::ask_signature)));
-        self.buttons.set(Buttons { all, bold, italic, under, strike, font, size, quote, code, numbers, bullets, sides, bcc, cc, signature, files: RefCell::default() }).ok();
+        let several = self.accounts.len() > 1;
+        let hint = if several { "Choose the account that sends this message" } else { "" };
+        let from = keep(Button::new(mtm, rect(TEXT, 0.0, 200.0, 28.0), None, "", hint, Style::Person, several, act(|s| {
+            let names: Vec<String> = s.accounts.iter().map(|(_, name, address)| if name.is_empty() { address.clone() } else { format!("{name}  {address}") }).collect();
+            s.menu(ACCOUNT, &names, |b| &b.from);
+        })));
+        self.buttons.set(Buttons { all, from, bold, italic, under, strike, font, size, quote, code, numbers, bullets, sides, bcc, cc, signature, files: RefCell::default() }).ok();
     }
 
     fn account(&self) -> &(u16, String, String) {
         &self.accounts[self.account.get().min(self.accounts.len() - 1)]
+    }
+
+    /// The line that says which account sends this.
+    fn show_from(&self) {
+        let (Some(b), (_, name, address)) = (self.buttons.get(), self.account()) else { return };
+        b.from.says(&if name.is_empty() || name == address { address.clone() } else { format!("{name}\n{address}") });
+        self.place();
     }
 
     fn people(&self) -> &People {
@@ -895,7 +894,7 @@ impl Sheet {
         }
         let account = head.as_ref().map(|(account, ..)| *account).or(first);
         self.account.set(account.and_then(|id| self.accounts.iter().position(|own| own.0 == id)).unwrap_or(0));
-        self.from.selectItemWithTag(self.account.get() as isize);
+        self.show_from();
         *self.marker.borrow_mut() = marker(&self.account().2);
         match (start, head) {
             (Start::Unsent(id), _) => {
@@ -907,7 +906,7 @@ impl Sheet {
                     found = mails.begun(id);
                 });
                 self.account.set(account.and_then(|id| self.accounts.iter().position(|own| own.0 == id)).unwrap_or(0));
-                self.from.selectItemWithTag(self.account.get() as isize);
+                self.show_from();
                 self.written_here.set(true);
                 self.waiting.set(self.waiting.get() + 1);
                 self.loaded(0, start, found);
@@ -991,7 +990,7 @@ impl Sheet {
                     self.tell("This draft cannot be opened now", "Mailwoot could not fetch it from your mail service. The draft is unchanged. Please try again when the Mac is online.");
                     self.forget();
                 }
-                Start::Forward(_) => self.tell("The files of this mail are missing", "Mailwoot could not fetch them from your mail service. What you see is sent without them."),
+                Start::Forward(_) => self.tell("The files of this message are missing", "Mailwoot could not fetch them from your mail service. What you see is sent without them."),
                 _ => {}
             }
             return self.ready();
@@ -1056,7 +1055,7 @@ impl Sheet {
                 sheet.waiting.set(sheet.waiting.get() - 1);
                 match bytes {
                     Some(bytes) => sheet.add(File { name, kind, id, bytes }, false),
-                    None => sheet.tell("A file is missing", &format!("\"{name}\" could not be fetched from your mail service. The mail is sent without it unless you attach it again.")),
+                    None => sheet.tell("A file is missing", &format!("\u{201c}{name}\u{201d} could not be fetched from your mail service. The message is sent without it unless you attach it again.")),
                 }
                 sheet.ready();
             })))));
@@ -1192,7 +1191,7 @@ impl Sheet {
     /// Where the signature begins, and where the older mail does.
     fn tops(&self) -> [f64; 2] {
         let text = self.text.frame();
-        let first = text.origin.y + text.size.height + 10.0;
+        let first = text.origin.y + text.size.height + 16.0;
         let signed = self.pages.borrow()[0].as_ref().map_or(0.0, |page| f64::from(page.scene.height) + 10.0);
         [first, first + signed + if self.original.get().is_none_or(|both| both.iter().all(|button| button.isHidden())) { 0.0 } else { UNDER + 12.0 }]
     }
@@ -1234,8 +1233,9 @@ impl Sheet {
             let room = wide - TEXT - if n == TO { 116.0 } else { SIDE };
             // More people than fit in one line make the field higher, up to four lines.
             let needs = field.cell().map_or(22.0, |cell| cell.cellSizeForBounds(rect(0.0, 0.0, room, 1000.0)).height).clamp(16.0, 96.0);
-            let row = (needs + 22.0).max(ROW);
-            field.setFrame(rect(TEXT - INSIDE, y + (row - needs) / 2.0, room + INSIDE, needs));
+            let row = (needs + 18.0).max(ROW);
+            // Three points further, so that the capsules begin where the one of From does.
+            field.setFrame(rect(TEXT - INSIDE + 3.0, y + (row - needs) / 2.0, room + INSIDE - 3.0, needs));
             head(n, y, row);
             if n == TO {
                 // The one that is left stands at the end of the line.
@@ -1247,16 +1247,15 @@ impl Sheet {
         b.cc.setHidden(shown[CC]);
         b.bcc.setHidden(shown[BCC]);
         // Asked each time, so that an address that was cut in a narrow window is whole again in a wide one.
-        let needs = self.from.cell().map_or(180.0, |cell| cell.cellSize().width);
-        self.from.setFrame(rect(TEXT - 10.0, y + 9.0, needs.min(wide - TEXT - 70.0), 26.0));
+        b.from.setFrame(rect(TEXT, y + 8.0, b.from.room().min(wide - TEXT - 70.0), 28.0));
         b.signature.setFrameOrigin(NSPoint::new(wide - 56.0, y + 7.0));
         head(BAR - 2, y, ROW);
         y += ROW;
-        self.subject.setFrame(rect(SIDE - 2.0, y + 13.0, wide - 2.0 * SIDE, 20.0));
+        self.subject.setFrame(rect(TEXT - 2.0, y + 13.0, wide - TEXT - SIDE, 20.0));
         head(BAR - 1, y, ROW);
         y += ROW;
         let same = |a: &Retained<Button>, b: &Retained<Button>| Retained::as_ptr(a) == Retained::as_ptr(b);
-        let fixed = [&b.cc, &b.bcc, &b.signature];
+        let fixed = [&b.cc, &b.bcc, &b.signature, &b.from];
         for button in b.all.iter().filter(|button| !fixed.iter().any(|one| same(one, button))) {
             let frame = button.frame();
             button.setFrameOrigin(NSPoint::new(frame.origin.x, y + 7.0));
@@ -1427,7 +1426,7 @@ impl Sheet {
         *self.drafting.borrow_mut() = Some((drafts::write(self.marker.borrow().clone(), ask), before));
         self.window.setSubtitle(ns_string!("Writing a draft on this Mac\u{2026}"));
         if let Some(bar) = self.bar.get() {
-            bar.change(&self.window, DRAFT.0, "Stop writing", "stop.fill");
+            bar.change(&self.window, DRAFT.0, "Stop", "Stop writing", "stop.fill");
         }
         crate::toast::speak(&self.text, "Writing a draft");
     }
@@ -1439,7 +1438,7 @@ impl Sheet {
             return self.tell("The model is still on its way", &words);
         }
         let words = format!(
-            "Apple Intelligence is off on this Mac, or it does not know the language of this mail. Mailwoot can use Qwen instead, an open model that knows many languages. It is downloaded once, {} large.\n\nIt runs on this Mac, so no mail leaves it. The draft uses the mail that you answer, and what you have typed as notes. You read it, change it, and send it yourself. You can delete the model again in Settings.",
+            "Apple Intelligence is off on this Mac, or it does not know the language of this message. Mailwoot can use Qwen instead, an open model that knows many languages. It is downloaded once, {} large.\n\nIt runs on this Mac, so no mail leaves it. The draft uses the mail that you answer, and what you have typed as notes. You read it, change it, and send it yourself. You can delete the model again in Settings.",
             drafts::size()
         );
         self.ask("Download a model that writes drafts?", &words, Some(("Download", Box::new(|_| drafts::get()))));
@@ -1454,7 +1453,7 @@ impl Sheet {
         self.fit();
         self.tell_remind();
         if let Some(bar) = self.bar.get() {
-            bar.change(&self.window, DRAFT.0, DRAFT.1, DRAFT.2);
+            bar.change(&self.window, DRAFT.0, DRAFT.0, DRAFT.1, DRAFT.2);
         }
     }
 
@@ -1529,7 +1528,7 @@ impl Sheet {
             }
         } else if self.version.get() != self.saved.get() {
             if self.waiting.get() > 0 {
-                return self.tell("Files are still coming", "This mail is saved as soon as they are here. Please wait a moment before you close it.");
+                return self.tell("Files are still coming", "This message is saved as soon as they are here. Please wait a moment before you close it.");
             }
             self.save();
             self.forget();
@@ -1602,7 +1601,7 @@ impl Sheet {
         self.window.makeFirstResponder(None);
         if self.waiting.get() > 0 {
             self.due.set(Some(after));
-            return crate::toast::wait("The mail leaves as soon as its files are here", 60.0);
+            return crate::toast::wait("The message leaves as soon as its files are here", 60.0);
         }
         let shown = self.shown.get();
         let typed: Vec<String> = self.fields.iter().zip(shown).filter(|(_, shown)| *shown).map(|(field, _)| line(field)).collect();
@@ -1612,25 +1611,25 @@ impl Sheet {
         });
         let wrong: Vec<String> = tokens.filter_map(|token| Some(token.downcast_ref::<NSString>()?.to_string())).filter(|token| !compose::is_address(token)).collect();
         if let Some(wrong) = wrong.first() {
-            return self.tell("An address is not valid", &format!("\"{wrong}\" is not an email address. Correct it or remove it, then send again."));
+            return self.tell("An address is not valid", &format!("\u{201c}{wrong}\u{201d} is not an email address. Correct it or remove it, then send again."));
         }
         if typed.iter().all(|line| addresses(line).is_empty()) {
-            self.tell("Cannot send", "You need to provide one or more recipients before sending the message.");
+            self.tell("Nobody to send it to", "Type at least one address in To, Cc or Bcc.");
             return;
         }
         let html = self.text.read();
         let words: String = html.iter().flat_map(|line| &line.pieces).filter_map(|piece| if let Piece::Text(text, _) = piece { Some(text.to_lowercase() + " ") } else { None }).collect();
         let mut missing = vec![];
         if self.subject.stringValue().to_string().trim().is_empty() {
-            missing.push("This mail has no subject.");
+            missing.push("This message has no subject.");
         }
-        if self.files.borrow().is_empty() && ["attach", "enclosed", "lampir"].iter().any(|word| words.contains(word)) {
+        if self.files.borrow().is_empty() && ["attach", "enclosed", "lampir", "anhang", "anbei", "angeh\u{e4}ngt", "pi\u{e8}ce jointe", "ci-joint", "adjunt", "allegat", "bijlage", "em anexo"].iter().any(|word| words.contains(word)) {
             missing.push("The text speaks of an attachment, but there is none.");
         }
         if missing.is_empty() {
             self.leave(after);
         } else {
-            self.ask("Send this mail anyway?", &missing.join(" "), Some(("Send Anyway", Box::new(move |sheet| sheet.leave(after)))));
+            self.ask("Send this message anyway?", &missing.join(" "), Some(("Send Anyway", Box::new(move |sheet| sheet.leave(after)))));
         }
     }
 
@@ -1692,12 +1691,12 @@ impl Sheet {
         for path in paths {
             let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
             if path.is_dir() {
-                self.tell("A folder cannot be attached", &format!("Compress \"{name}\" in the Finder first, and attach the archive."));
+                self.tell("A folder cannot be attached", &format!("Compress \u{201c}{name}\u{201d} in the Finder first, and attach the archive."));
                 continue;
             }
             match std::fs::read(path) {
                 Ok(bytes) => self.add(File { kind: compose::kind_of(&name).into(), name, id: String::new(), bytes }, true),
-                Err(trouble) => self.tell("A file could not be attached", &format!("\"{name}\" cannot be read. {trouble}")),
+                Err(trouble) => self.tell("A file could not be attached", &format!("\u{201c}{name}\u{201d} cannot be read. {trouble}")),
             }
         }
     }
@@ -1705,7 +1704,7 @@ impl Sheet {
     fn add(&self, file: File, touched: bool) {
         let all: usize = self.files.borrow().iter().map(|file| file.bytes.len()).sum();
         if touched && all + file.bytes.len() > MOST {
-            return self.tell("This is too large for a mail", &format!("With \"{}\" the files would be {} together. Mail services take up to 25 MB.", file.name, compose::size(all + file.bytes.len())));
+            return self.tell("These files are too large to send", &format!("With \u{201c}{}\u{201d} the files would be {} together. Mail services take up to 25 MB.", file.name, compose::size(all + file.bytes.len())));
         }
         self.files.borrow_mut().push(file);
         if touched {
@@ -1773,6 +1772,11 @@ impl Sheet {
         let menu = NSMenu::new(self.mtm);
         self.fill(&menu, kind, names);
         let button = under(b);
+        let words = button.words().replace('\n', "  ");
+        // SAFETY: a menu tells its entries at any time.
+        for item in menu.itemArray().to_vec().iter().filter(|item| item.title().to_string() == words) {
+            item.setState(NSControlStateValueOn);
+        }
         menu.popUpMenuPositioningItem_atLocation_inView(None, button.foot(), Some(button));
     }
 
@@ -1832,6 +1836,9 @@ impl Sheet {
     }
 
     fn picked(&self, tag: isize) {
+        if tag >= ACCOUNT {
+            return self.send_from((tag - ACCOUNT) as usize);
+        }
         let n = (tag % 100) as usize;
         match tag / 100 * 100 {
             FONT => self.text.dress(&|look| look.family = if n == 0 { String::new() } else { FONTS[n].into() }),
@@ -1863,8 +1870,7 @@ impl Sheet {
         self.show_look();
     }
 
-    fn from_changed(&self) {
-        let new = self.from.selectedTag().max(0) as usize;
+    fn send_from(&self, new: usize) {
         let old = self.account.replace(new);
         if old == new {
             return;
@@ -1876,6 +1882,7 @@ impl Sheet {
             self.old.set(false);
             self.written_here.set(false);
         }
+        self.show_from();
         // Its number of the conversation means something only in the account that has it.
         self.thread.set(None);
         self.sign(settings::with(|settings| settings.signature_of(&self.account().2)));
@@ -1937,6 +1944,18 @@ pub fn in_front() -> (String, bool) {
 }
 
 /// For the tour: how high the text in front is. A quote that is one letter wide would make it very high.
+/// For the album: the people in To are chosen, or the text has the keyboard again.
+pub fn choose_people(on: bool) {
+    let Some(sheet) = OPEN.with_borrow(|all| all.iter().find(|sheet| sheet.window.isKeyWindow()).cloned()) else { return };
+    if on {
+        sheet.window.makeFirstResponder(Some(&sheet.fields[TO]));
+        // SAFETY: the method takes any sender.
+        sheet.fields[TO].currentEditor().inspect(|editor| unsafe { editor.selectAll(None) });
+    } else {
+        sheet.window.makeFirstResponder(Some(&sheet.text));
+    }
+}
+
 pub fn text_height() -> f64 {
     OPEN.with_borrow(|all| all.iter().find(|sheet| sheet.window.isKeyWindow()).map_or(0.0, |sheet| sheet.text.frame().size.height))
 }

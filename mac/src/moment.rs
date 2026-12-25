@@ -6,10 +6,11 @@ use engine::when;
 use objc2::rc::Retained;
 use objc2::{DefinedClass, MainThreadOnly, Message, define_class, msg_send};
 use objc2_app_kit::{NSAccessibility, NSBackingStoreType, NSDatePicker, NSDatePickerElementFlags, NSDatePickerStyle, NSEvent, NSView, NSWindow, NSWindowStyleMask};
-use objc2_foundation::{NSDate, NSRect, NSString};
+use objc2_foundation::{NSArray, NSDate, NSRect, NSString};
 
 use crate::button::{Button, Style};
 use crate::draw::{Pen, rect, themed};
+use crate::marks::{self, About, Is};
 use crate::touch::Touch;
 
 const WIDE: f64 = 480.0;
@@ -84,6 +85,11 @@ define_class!(
             self.ivars().touch.down(self, self.at(event));
         }
 
+        #[unsafe(method(mouseDragged:))]
+        fn dragged(&self, event: &NSEvent) {
+            self.ivars().touch.drag(self, self.at(event));
+        }
+
         #[unsafe(method(mouseUp:))]
         fn up(&self, event: &NSEvent) {
             if let Some(n) = self.ivars().touch.up(self, self.at(event)) {
@@ -117,6 +123,16 @@ define_class!(
             let state = self.ivars();
             let now = state.choices.get(state.chosen.get()).map_or("Pick date & time".into(), |(name, time, _)| format!("{name} {time}"));
             Some(NSString::from_str(&format!("{}: {now}", state.title)))
+        }
+
+        #[unsafe(method_id(accessibilityChildren))]
+        fn children(&self) -> Option<Retained<NSArray>> {
+            let (state, this) = (self.ivars(), self.retain());
+            let names = state.choices.iter().map(|(name, time, _)| format!("{name}, {time}")).chain(["Pick date & time".into()]);
+            Some(marks::all(self, names.enumerate().map(|(n, words)| {
+                let this = this.clone();
+                About { words, area: rect(12.0, FIRST + STEP * n as f64, WIDE - 24.0, STEP), is: Is::Pick(state.chosen.get() == n, Rc::new(move || this.choose(n))) }
+            }).collect()))
         }
     }
 );

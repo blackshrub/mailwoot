@@ -102,7 +102,7 @@ icons! {
     higher "decrease-indent" "decrease.indent"  left "format-align-left" "text.alignleft"  center "format-align-center" "text.aligncenter"
     right "format-align-right" "text.alignright"  quote "quote" "text.quote"  code "code-block" "curlybraces"
     numbers "num-list" "list.number"  bullets "bull-list" "list.bullet"  link "link" "link"
-    emoji "emoji" "face.smiling"  signature "signature" "signature"  below "arrow-dropdown" "chevron.down"
+    emoji "emoji" "face.smiling"  signature "signature" "signature"  below "arrow-dropdown" "chevron.down"  next "arrow-dropdown" "chevron.right"
     inline "inline-image" "photo"  reply_all "reply-all" "arrowshape.turn.up.left.2"  folder "folder" "folder"
     label "label" "tag"  print "print" "printer"  download "download" "square.and.arrow.down"
     block "block" "hand.raised"  check "check-alone" "checkmark"  leave "block" "bell.slash"

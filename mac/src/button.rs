@@ -3,7 +3,7 @@ use std::cell::{Cell, RefCell};
 
 use objc2::rc::Retained;
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
-use objc2_app_kit::{NSEvent, NSView};
+use objc2_app_kit::{NSApplication, NSBezierPath, NSEvent, NSEventType, NSView};
 use objc2_core_foundation::CFRetained;
 use objc2_core_graphics::CGImage;
 use objc2_foundation::{NSPoint, NSRect, NSString};
@@ -28,6 +28,8 @@ pub enum Style {
     Bar,
     /// A file: its picture, its name, and in a second line how large it is.
     Card,
+    /// One of the person's own accounts: its picture, the name and the address. Where it opens a menu, it is a capsule with a small arrow right behind the words.
+    Person,
 }
 
 pub type Pick = fn(&Icons) -> &Icon;
@@ -82,6 +84,51 @@ define_class!(
             self.ivars().touch.over(self, None);
         }
 
+        /// It may have come to life under the pointer.
+        #[unsafe(method(mouseMoved:))]
+        fn moved(&self, _event: &NSEvent) {
+            if !self.ivars().off.get() {
+                self.ivars().touch.over(self, Some(0));
+            }
+        }
+
+        #[unsafe(method(mouseDragged:))]
+        fn dragged(&self, event: &NSEvent) {
+            self.ivars().touch.drag(self, self.is_on_it(event).then_some(0));
+        }
+
+        /// With keyboard navigation turned on in macOS, Tab goes to each button. A click leaves the keyboard where it is.
+        #[unsafe(method(acceptsFirstResponder))]
+        fn takes_keys(&self) -> bool {
+            self.by_keys()
+        }
+
+        #[unsafe(method(canBecomeKeyView))]
+        fn in_line(&self) -> bool {
+            self.by_keys() && !self.isHiddenOrHasHiddenAncestor()
+        }
+
+        #[unsafe(method(keyDown:))]
+        fn key_down(&self, event: &NSEvent) {
+            if matches!(event.keyCode(), 36 | 49 | 76) && !self.ivars().off.get() {
+                return (self.ivars().act)();
+            }
+            // SAFETY: hands a key we do not use to the class above.
+            unsafe { msg_send![super(self), keyDown: event] }
+        }
+
+        #[unsafe(method(focusRingMaskBounds))]
+        fn ring_area(&self) -> NSRect {
+            self.bounds()
+        }
+
+        #[unsafe(method(drawFocusRingMask))]
+        fn draw_ring(&self) {
+            let area = self.bounds();
+            let round = if self.ivars().style == Style::Card { 8.0 } else { area.size.height / 2.0 };
+            NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(area, round, round).fill();
+        }
+
         /// In a title bar the window would take the press for a drag.
         #[unsafe(method(mouseDownCanMoveWindow))]
         fn moves_window(&self) -> bool {
@@ -103,10 +150,7 @@ define_class!(
 
         #[unsafe(method(mouseUp:))]
         fn mouse_up(&self, event: &NSEvent) {
-            let at = self.convertPoint_fromView(event.locationInWindow(), None);
-            let size = self.bounds().size;
-            let inside = (0.0..size.width).contains(&at.x) && (0.0..size.height).contains(&at.y);
-            if self.ivars().touch.up(self, inside.then_some(0)).is_some() && !self.ivars().menu {
+            if self.ivars().touch.up(self, self.is_on_it(event).then_some(0)).is_some() && !self.ivars().menu {
                 (self.ivars().act)();
             }
         }
@@ -124,7 +168,13 @@ define_class!(
         #[unsafe(method_id(accessibilityLabel))]
         fn label(&self) -> Option<Retained<NSString>> {
             let text = self.ivars().text.borrow();
-            if text.is_empty() { self.toolTip() } else { Some(NSString::from_str(&text)) }
+            if self.ivars().style == Style::Person {
+                Some(NSString::from_str(&format!("From {}", text.replace('\n', " "))))
+            } else if text.is_empty() {
+                self.toolTip()
+            } else {
+                Some(NSString::from_str(&text))
+            }
         }
 
         #[unsafe(method(isAccessibilityEnabled))]
@@ -161,6 +211,16 @@ impl Button {
         Self::new(mtm, rect(x - 15.0, y - 15.0, 30.0, 30.0), Some((icon, size)), "", hint, Style::Quiet, false, act)
     }
 
+    fn is_on_it(&self, event: &NSEvent) -> bool {
+        let (at, size) = (self.convertPoint_fromView(event.locationInWindow(), None), self.bounds().size);
+        (0.0..size.width).contains(&at.x) && (0.0..size.height).contains(&at.y)
+    }
+
+    fn by_keys(&self) -> bool {
+        let app = NSApplication::sharedApplication(self.mtm());
+        !self.ivars().off.get() && app.isFullKeyboardAccessEnabled() && app.currentEvent().is_none_or(|event| event.r#type() != NSEventType::LeftMouseDown)
+    }
+
     pub fn is_on(&self, on: bool) {
         if self.ivars().on.replace(on) != on {
             fade(self);
@@ -169,6 +229,9 @@ impl Button {
 
     pub fn is_off(&self, off: bool) {
         if self.ivars().off.replace(off) != off {
+            if off {
+                self.ivars().touch.rest();
+            }
             fade(self);
         }
     }
@@ -213,6 +276,12 @@ impl Button {
 
     /// So much room its icon and words take, with the usual air beside them.
     pub fn room(&self) -> f64 {
+        if self.ivars().style == Style::Person {
+            let text = self.words();
+            let (name, address) = text.split_once('\n').unwrap_or((&text, ""));
+            let words = themed(|t| t.side.width(name) + if address.is_empty() { 0.0 } else { t.side.width(address) + 6.0 });
+            return (30.0 + words + if self.ivars().menu { 26.0 } else { 0.0 }).ceil();
+        }
         let words = themed(|t| self.font(t).width(&self.words()));
         (words + 28.0 + self.ivars().icon.get().map_or(0.0, |(_, size)| size + 8.0)).ceil()
     }
@@ -223,6 +292,8 @@ impl Button {
             self.setHidden(!there);
             if there {
                 come(self);
+            } else {
+                self.ivars().touch.rest();
             }
         }
     }
@@ -234,9 +305,12 @@ impl Button {
             if state.style == Style::Card {
                 return self.card(pen, t, area);
             }
+            if state.style == Style::Person {
+                return self.person(pen, t, area);
+            }
             let full = state.style == Style::Full;
             if full {
-                pen.round(area, high / 2.0, if state.off.get() { &t.grey } else { &t.accent });
+                pen.round(area, high / 2.0, if state.off.get() { &t.pill } else { &t.accent });
                 state.touch.draw(pen, t, 0, area, high / 2.0);
             } else {
                 if state.on.get() {
@@ -249,14 +323,13 @@ impl Button {
                 state.touch.draw(pen, t, 0, rect(inset, inset, wide - 2.0 * inset, high - 2.0 * inset), high / 2.0 - inset);
             }
             let color = match state.style {
-                Style::Bar if state.off.get() => &t.faint,
-                _ if state.off.get() && !full => &t.grey,
+                _ if state.off.get() => &t.faint,
                 Style::Full => &t.on_accent,
                 Style::Main => &t.accent,
                 Style::Alarm => &t.draft,
                 _ if state.on.get() => &t.accent,
                 Style::Framed | Style::Bar => &t.text,
-                Style::Quiet | Style::Card => &t.grey,
+                Style::Quiet | Style::Card | Style::Person => &t.grey,
             };
             let text = state.text.borrow();
             let font = self.font(t);
@@ -299,6 +372,33 @@ impl Button {
         let room = area.size.width - 58.0 - 32.0;
         pen.middle(&t.preview, &t.text, name, 58.0, area.size.height / 2.0 - 18.0, 18.0, room);
         pen.text(&t.time, &t.grey, size, 58.0, area.size.height / 2.0 + 1.0, 16.0, room);
+    }
+
+    fn person(&self, pen: &Pen, t: &Theme, area: NSRect) {
+        let state = self.ivars();
+        let (wide, high) = (area.size.width, area.size.height);
+        let text = state.text.borrow();
+        let (name, address) = text.split_once('\n').unwrap_or((&text, ""));
+        if state.menu {
+            pen.round(area, high / 2.0, &t.pill);
+            state.touch.draw(pen, t, 0, area, high / 2.0);
+        }
+        // The picture is as far from the end of the capsule as from its edges.
+        let (size, left) = (high - 8.0, if state.menu { 4.0 } else { 0.0 });
+        match crate::faces::face(if address.is_empty() { name } else { address }, true) {
+            Some(face) => pen.face(&face, rect(left, 4.0, size, size), &t.line),
+            None => pen.icon(&t.icons.person, left + 1.0, 5.0, size - 2.0, &t.accent),
+        }
+        let (mut x, end) = (left + size + 6.0, wide - if state.menu { 26.0 } else { 0.0 });
+        pen.text(&t.side, &t.text, name, x, 0.0, high, end - x);
+        x += t.side.width(name);
+        if !address.is_empty() && end - x > 30.0 {
+            pen.text(&t.side, &t.grey, address, x + 6.0, 0.0, high, end - x - 6.0);
+            x += 6.0 + t.side.width(address);
+        }
+        if state.menu {
+            pen.icon(&t.icons.below, x.min(end) + 6.0, (high - 10.0) / 2.0 + 0.5, 10.0, &t.grey);
+        }
     }
 
     /// Where a menu under it starts.
