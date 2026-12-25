@@ -50,6 +50,12 @@ impl Microsoft {
         Door::open("Microsoft", "localhost", &format!("{}/authorize", self.page), &asked, random, sha256)
     }
 
+    /// The page where the administrator of a company or a school approves this app for everybody there.
+    pub fn approval(&self) -> String {
+        let asked = form(&[("client_id", &*self.client_id), ("scope", &format!("{READ} {SEND} offline_access openid email profile")), ("redirect_uri", "http://localhost")]);
+        format!("{}/adminconsent?{asked}", self.page.replace("/common/oauth2/", "/organizations/"))
+    }
+
     pub fn exchange(&self, code: &Code) -> Request {
         self.token(&[("grant_type", "authorization_code"), ("code", code.code()), ("code_verifier", code.verifier()), ("redirect_uri", code.door())])
     }
@@ -62,6 +68,12 @@ impl Microsoft {
         let body = form(&[asked, &[("client_id", &self.client_id)]].concat());
         Request { method: Method::Post, url: format!("{}/token", self.page), token: String::new(), kind: "application/x-www-form-urlencoded", body: Some(body.into_bytes()) }
     }
+}
+
+/// Whether the page of a company or a school said no, by the reason that came back. Such a reason has a number. The page for the account of a person,
+/// who can press Cancel there, gives none.
+pub fn is_company(reason: &str) -> bool {
+    reason.contains("AADSTS")
 }
 
 /// Whether it opens the mail, also to send, and stays good.
@@ -89,6 +101,9 @@ mod tests {
         assert!(microsoft.door(Some("me@x.example"), &[7; 48], |_| [0; 32]).unwrap().page.contains("&login_hint=me%40x.example"));
         let body = String::from_utf8(microsoft.refresh("a+b").body.unwrap()).unwrap();
         assert_eq!(body, "grant_type=refresh_token&refresh_token=a%2Bb&client_id=ours");
+        let page = microsoft.approval();
+        assert!(page.starts_with("https://login.microsoftonline.com/organizations/v2.0/adminconsent?client_id=ours&scope=https%3A%2F%2Foutlook.office.com%2FIMAP") && page.ends_with("&redirect_uri=http%3A%2F%2Flocalhost"), "{page}");
+        assert!(is_company("AADSTS65004: User declined to consent to access the app.") && !is_company("The user has denied access to the scope requested by the client application."));
         let who = BASE64_URL_SAFE_NO_PAD.encode(r#"{"preferred_username":"me@studio.example"}"#);
         let token = |scope: &str| serde_json::from_str::<Token>(&format!(r#"{{"access_token":"a","expires_in":1,"refresh_token":"b","scope":"{scope}","id_token":"x.{who}.y"}}"#)).unwrap();
         assert_eq!(address(&token("")).as_deref(), Some("me@studio.example"));

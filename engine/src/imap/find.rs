@@ -17,6 +17,8 @@ pub enum Why {
     /// This address signs in on the page of Google or of Microsoft.
     Google,
     Microsoft,
+    /// Microsoft asks the administrator of this company or school first.
+    Company,
     /// There is no internet, or this service does not answer.
     Away,
     /// Nobody knows the servers of this address, so the person has to name them.
@@ -43,6 +45,10 @@ impl Why {
             Self::Unknown => (format!("The servers of {domain} were not found"), "Type them below. The help pages of your mail service name them, often under IMAP.".into()),
             Self::Unproven(host) => ("This connection is not safe".into(), format!("{host} did not prove that it is this server, so Mailwoot did not send your password. Look whether its name is right, or ask your mail service.")),
             // No password went there. The person was let in on Microsoft's page, and the mail stays shut until IMAP is on.
+            Self::Company => (
+                "Microsoft did not give access".into(),
+                "If its page asked for the approval of an administrator, your company or school decides which mail apps may open its mail. Send your administrator the request. Once it is approved, sign in again.".into(),
+            ),
             Self::Refused(name, why) if name == MICROSOFT => (
                 "Outlook does not open this mailbox yet".into(),
                 if at_home(&domain).is_some() {

@@ -153,8 +153,8 @@ impl Door {
         Ok(Self { listener, state, verifier, who, page: format!("{page}?{asked}"), door })
     }
 
-    /// Waits for the browser. `None` when the person said no.
-    pub fn wait(self) -> io::Result<Option<Code>> {
+    /// Waits for the browser. Without a code, what the page gave as the reason, which is empty when it gave none.
+    pub fn wait(self) -> io::Result<Result<Code, String>> {
         loop {
             let (mut browser, _) = self.listener.accept()?;
             browser.set_read_timeout(Some(Duration::from_secs(5)))?;
@@ -181,7 +181,7 @@ impl Door {
                 if ours { "200 OK" } else { "404 Not Found" }, text.len(),
             );
             if ours {
-                return Ok(code.map(|code| Code { code, verifier: self.verifier, door: self.door }));
+                return Ok(code.map(|code| Code { code, verifier: self.verifier, door: self.door }).ok_or_else(|| of("error_description").unwrap_or_default()));
             }
         }
     }

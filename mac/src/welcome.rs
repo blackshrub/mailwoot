@@ -51,6 +51,8 @@ enum Step {
     Looking,
     /// Nobody knows the servers of this address.
     Servers(Option<(String, String)>),
+    /// The administrator of a company has to approve this app first.
+    Approval(String, String),
     /// What happened, what helps, and where it goes on. Without that the person starts over.
     Trouble(String, String, Option<Who>),
 }
@@ -160,6 +162,15 @@ pub fn ended(why: &str) {
     with(|welcome| welcome.show(&if why.is_empty() { Step::Start } else { Step::Trouble("The Account Was Not Added".into(), why.into(), Some(welcome.who.get())) }));
 }
 
+/// Puts what the administrator has to read into the clipboard.
+pub fn copy_request() {
+    let mut request = None;
+    with_mails(|mails| request = mails.request());
+    if let Some(request) = request {
+        crate::paper::keep(&request);
+    }
+}
+
 /// The servers of this address did not let the person in, or were not found.
 pub fn refused(address: &str, why: &Why) {
     let (title, text) = why.words(address);
@@ -169,6 +180,7 @@ pub fn refused(address: &str, why: &Why) {
         let by_hand = welcome.typed.borrow().by_hand;
         welcome.show(&match why {
             Why::Google => Step::Trouble(title, text, Some(Who::Google)),
+            Why::Company => Step::Approval(title, text),
             Why::Microsoft if known => Step::Trouble(title, text, Some(Who::Microsoft)),
             Why::Microsoft => Step::Trouble(title, "Mailwoot cannot sign in to Microsoft yet. That comes with a later version.".into(), None),
             Why::Here(_) => Step::Trouble(title, text, None),
@@ -366,6 +378,19 @@ impl Welcome {
                 let end = head("Signing In", &format!("Mailwoot looks for the servers of {service} and signs in as {}.", typed.address.trim()));
                 wheel(end + 20.0);
                 button("Cancel", middle(200.0, end + 58.0), false, Box::new(stop));
+            }
+            Step::Approval(name, why) => {
+                let end = head(name, why) + 26.0;
+                let known = std::rc::Rc::new(std::cell::RefCell::new(objc2::rc::Weak::<NSButton>::default()));
+                let pressed = known.clone();
+                let copy = button("Copy Request for Administrator", middle(280.0, end), true, Box::new(move || {
+                    copy_request();
+                    if let Some(button) = pressed.borrow().load() {
+                        button.setTitle(&NSString::from_str("Copied. Paste It Into a Message"));
+                    }
+                }));
+                *known.borrow_mut() = objc2::rc::Weak::from_retained(&copy);
+                button("Back", middle(280.0, end + 44.0), false, Box::new(|| go(Step::Start)));
             }
             Step::Trouble(name, why, next) => {
                 let end = head(name, why) + 26.0;

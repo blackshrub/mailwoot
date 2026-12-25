@@ -72,7 +72,7 @@ use std::time::Duration;
 
 use block2::{Block, RcBlock};
 use dispatch2::{DispatchQueue, DispatchTime, MainThreadBound};
-use engine::imap::find::MICROSOFT;
+use engine::imap::find::{MICROSOFT, Why};
 use engine::changes::Action;
 use engine::place::Folder;
 use engine::worker::{Doing, Event};
@@ -872,7 +872,10 @@ fn take_answer(wait: Duration) -> bool {
                 welcome::refused(&address, &why);
             } else {
                 let (title, text) = why.words(&address);
-                say(&title, &text, None);
+                say(&title, &text, (why == Why::Company).then_some(("Copy Request", || {
+                    welcome::copy_request();
+                    toast::show("Request copied. Paste it into a message to your administrator.", None, 5.0);
+                })));
             }
         }
         Some(Answer::NotSignedIn(why)) => {

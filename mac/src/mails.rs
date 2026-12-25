@@ -17,7 +17,7 @@ use engine::doubt::{Doubt, Known, Names};
 use engine::first;
 use engine::google::{Code, Door, Google};
 use engine::imap::find::{MICROSOFT, Why as WhyNot};
-use engine::microsoft::Microsoft;
+use engine::microsoft::{Microsoft, is_company};
 use engine::heights::{Heights, LINED, PLAIN, Sizes};
 use engine::index::{BACK, DRAFT, GONE, INBOX, Mail, PINNED, Row, SENT, SPAM, TRASH, UNREAD, place_of};
 use engine::leave::{self, Leave, Stage};
@@ -353,6 +353,17 @@ impl Mails {
         microsoft(&self.dir).is_some()
     }
 
+    /// What to send to the administrator of a company or a school, so that everybody there may use this app.
+    pub fn request(&self) -> Option<String> {
+        Some(format!(
+            "Please approve Mailwoot for our organization. It is a mail app for the Mac (https://mailwoot.com), and Microsoft lets only an administrator approve it.\n\n\
+             Sign in here with an administrator account and accept:\n{}\n\n\
+             Mailwoot asks to read and send mail over IMAP and SMTP. Each person still signs in and opens only the mail that this person may open anyway. \
+             After you accept, the browser goes to \"localhost\" and may say that it cannot open the page. The approval is saved by then.\n",
+            microsoft(&self.dir)?.approval()
+        ))
+    }
+
     /// How the service of this address is called: "Gmail", "Outlook", "iCloud" and so on.
     pub fn service(&self, address: &str) -> String {
         self.accounts.borrow().iter().find(|own| own.address.eq_ignore_ascii_case(address)).map_or("Gmail", |own| own.service()).into()
@@ -386,8 +397,9 @@ impl Mails {
         let (events, ask) = (self.events.clone(), self.ask.clone());
         std::thread::spawn(move || {
             match door.wait() {
-                Ok(Some(code)) => drop(events.send(then(code))),
-                Ok(None) => drop(ask.send(Ask::Tell(Tell::NotSignedIn(String::new())))),
+                Ok(Ok(code)) => drop(events.send(then(code))),
+                Ok(Err(reason)) if is_company(&reason) => drop(ask.send(Ask::Tell(Tell::NotJoined(String::new(), WhyNot::Company)))),
+                Ok(Err(_)) => drop(ask.send(Ask::Tell(Tell::NotSignedIn(String::new())))),
                 Err(_) => {}
             }
         });
