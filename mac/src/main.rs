@@ -874,10 +874,14 @@ fn take_answer(wait: Duration) -> bool {
                 welcome::refused(&address, &why);
             } else {
                 let (title, text) = why.words(&address);
-                say(&title, &text, (why == Why::Company).then_some(("Copy Request", || {
-                    welcome::copy_request();
-                    toast::show("Request copied. Paste it into a message to your administrator.", None, 5.0);
-                })));
+                say(&title, &text, match why {
+                    Why::Company => Some(("Copy Request", || {
+                        welcome::copy_request();
+                        toast::show("Request copied. Paste it into a message to your administrator.", None, 5.0);
+                    })),
+                    Why::Closed(_) => Some(("Open Outlook Settings", welcome::open_outlook)),
+                    _ => None,
+                });
             }
         }
         Some(Answer::NotSignedIn(why)) => {

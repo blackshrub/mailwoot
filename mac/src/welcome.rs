@@ -55,6 +55,8 @@ enum Step {
     Servers(Option<(String, String)>),
     /// The administrator of a company has to approve this app first.
     Approval(String, String),
+    /// The person has to let mail apps in at Outlook.com first.
+    Shut(String, String),
     /// What happened, what helps, and where it goes on. Without that the person starts over.
     Trouble(String, String, Option<Who>),
 }
@@ -166,7 +168,7 @@ pub fn arrived() {
 
 /// Signing in in the browser came to nothing. Without a reason the person changed their mind.
 pub fn ended(why: &str) {
-    with(|welcome| welcome.show(&if why.is_empty() { Step::Start } else { Step::Trouble("The Account Was Not Added".into(), why.into(), Some(welcome.who.get())) }));
+    with(|welcome| welcome.show(&if why.is_empty() { Step::Start } else { Step::Trouble("The account was not added".into(), why.into(), Some(welcome.who.get())) }));
 }
 
 /// Puts what the administrator has to read into the clipboard.
@@ -176,6 +178,24 @@ pub fn copy_request() {
     if let Some(request) = request {
         crate::paper::keep(&request);
     }
+}
+
+/// The page of Outlook.com with the switch for mail apps.
+pub fn open_outlook() {
+    crate::paper::open_page("https://outlook.live.com/mail/0/options/mail/forwarding");
+}
+
+/// Whether every text and button of the window has its own place in it, for the tour.
+pub fn is_tidy() -> bool {
+    let mut tidy = false;
+    with(|welcome| {
+        let all: Vec<_> = welcome.page.subviews().to_vec().iter().map(|view| view.frame()).collect();
+        let over = |a: &objc2_foundation::NSRect, b: &objc2_foundation::NSRect| {
+            a.origin.y + 1.0 < b.origin.y + b.size.height && b.origin.y + 1.0 < a.origin.y + a.size.height && a.origin.x + 1.0 < b.origin.x + b.size.width && b.origin.x + 1.0 < a.origin.x + a.size.width
+        };
+        tidy = all.iter().enumerate().all(|(n, one)| one.origin.y + one.size.height <= HIGH && !all[n + 1..].iter().any(|other| over(one, other)));
+    });
+    tidy
 }
 
 /// The servers of this address did not let the person in, or were not found.
@@ -188,6 +208,7 @@ pub fn refused(address: &str, why: &Why) {
         welcome.show(&match why {
             Why::Google => Step::Trouble(title, text, Some(Who::Google)),
             Why::Company => Step::Approval(title, text),
+            Why::Closed(_) => Step::Shut(title, text),
             Why::Microsoft if known => Step::Trouble(title, text, Some(Who::Microsoft)),
             Why::Microsoft => Step::Trouble(title, "Mailwoot cannot sign in to Microsoft yet. That comes with a later version.".into(), None),
             Why::Here(_) => Step::Trouble(title, text, None),
@@ -223,7 +244,7 @@ fn begin(who: Who) {
         });
         welcome.show(&match answer {
             Ok(()) => Step::Away(who),
-            Err(why) => Step::Trouble("The Account Was Not Added".into(), why, Some(who)),
+            Err(why) => Step::Trouble("The account was not added".into(), why, Some(who)),
         });
     });
 }
@@ -348,8 +369,14 @@ impl Welcome {
         // The page with one thing to say.
         let head = |name: &str, about: &str| {
             icon(112.0, 44.0);
-            words(name, &large, &ink, 170.0, 420.0);
-            words(about, &text, &grey, 210.0, 360.0)
+            let end = words(name, &large, &ink, 170.0, 420.0);
+            words(about, &text, &grey, (end + 6.0).max(210.0), 360.0)
+        };
+        // The page with a trouble, which has more to say. It looks like the one for an address, which can have a trouble too.
+        let trouble = |name: &str, about: &str| {
+            icon(64.0, 30.0);
+            let end = words(name, &title, &ink, 102.0, 420.0);
+            words(about, &plain, &grey, end + 6.0, 380.0) + 24.0
         };
         let mut starts: Option<Retained<NSTextField>> = None;
         let whole = |button: &Retained<NSButton>| {
@@ -395,7 +422,7 @@ impl Welcome {
                 button("Cancel", middle(200.0, end + 58.0), false, Box::new(stop));
             }
             Step::Approval(name, why) => {
-                let end = head(name, why) + 26.0;
+                let end = trouble(name, why);
                 let known = std::rc::Rc::new(std::cell::RefCell::new(objc2::rc::Weak::<NSButton>::default()));
                 let pressed = known.clone();
                 let copy = button("Copy Request for Administrator", middle(280.0, end), true, Box::new(move || {
@@ -407,8 +434,14 @@ impl Welcome {
                 *known.borrow_mut() = objc2::rc::Weak::from_retained(&copy);
                 button("Back", middle(280.0, end + 44.0), false, Box::new(|| go(Step::Start)));
             }
+            Step::Shut(name, why) => {
+                let end = trouble(name, why);
+                button("Open Outlook Settings", middle(260.0, end), true, Box::new(open_outlook));
+                button("Continue with Microsoft", middle(260.0, end + 44.0), false, Box::new(|| begin(Who::Microsoft)));
+                button("Back", middle(260.0, end + 88.0), false, Box::new(|| go(Step::Start)));
+            }
             Step::Trouble(name, why, next) => {
-                let end = head(name, why) + 26.0;
+                let end = trouble(name, why);
                 match *next {
                     Some(who) => {
                         button(&format!("Continue with {}", who.name()), middle(260.0, end), true, Box::new(move || begin(who)));

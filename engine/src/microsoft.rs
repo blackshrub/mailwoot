@@ -34,7 +34,11 @@ fn page() -> String {
 struct Who {
     email: String,
     preferred_username: String,
+    tid: String,
 }
+
+/// Where Microsoft keeps the accounts of persons, as its guide to the id token names it. A company has another number.
+const PERSONS: &str = "9188040d-6c67-4c5b-b112-36a304b66dad";
 
 impl Microsoft {
     pub fn read(path: &Path) -> Option<Self> {
@@ -81,11 +85,21 @@ pub fn is_enough(token: &Token) -> bool {
     token.allows(READ) && token.allows(SEND) && !token.refresh_token.is_empty()
 }
 
-/// Whose it is. It came straight from Microsoft over a private connection, so its signature proves nothing more.
-pub fn address(token: &Token) -> Option<String> {
+/// It came straight from Microsoft over a private connection, so its signature proves nothing more.
+fn who(token: &Token) -> Option<Who> {
     let who = BASE64_URL_SAFE_NO_PAD.decode(token.id_token.split('.').nth(1)?.trim_end_matches('=')).ok()?;
-    let who: Who = serde_json::from_slice(&who).ok()?;
+    serde_json::from_slice(&who).ok()
+}
+
+/// Whose it is.
+pub fn address(token: &Token) -> Option<String> {
+    let who = who(token)?;
     [who.email, who.preferred_username].into_iter().find(|address| address.contains('@'))
+}
+
+/// Whether it is the account of a person, who has no administrator. Its address can be at any mail service.
+pub fn is_personal(token: &Token) -> bool {
+    who(token).is_some_and(|who| who.tid == PERSONS)
 }
 
 #[cfg(test)]
@@ -104,6 +118,11 @@ mod tests {
         let page = microsoft.approval();
         assert!(page.starts_with("https://login.microsoftonline.com/organizations/v2.0/adminconsent?client_id=ours&scope=https%3A%2F%2Foutlook.office.com%2FIMAP") && page.ends_with("&redirect_uri=http%3A%2F%2Flocalhost"), "{page}");
         assert!(is_company("AADSTS65004: User declined to consent to access the app.") && !is_company("The user has denied access to the scope requested by the client application."));
+        let personal = |tid: &str| {
+            let who = BASE64_URL_SAFE_NO_PAD.encode(format!(r#"{{"email":"me@mail.example","tid":"{tid}"}}"#));
+            is_personal(&serde_json::from_str(&format!(r#"{{"access_token":"a","expires_in":1,"id_token":"x.{who}.x"}}"#)).unwrap())
+        };
+        assert!(personal(PERSONS) && !personal("72f988bf-0000-0000-0000-000000000000"));
         let who = BASE64_URL_SAFE_NO_PAD.encode(r#"{"preferred_username":"me@studio.example"}"#);
         let token = |scope: &str| serde_json::from_str::<Token>(&format!(r#"{{"access_token":"a","expires_in":1,"refresh_token":"b","scope":"{scope}","id_token":"x.{who}.y"}}"#)).unwrap();
         assert_eq!(address(&token("")).as_deref(), Some("me@studio.example"));

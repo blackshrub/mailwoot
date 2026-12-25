@@ -460,7 +460,7 @@ fn swiping() -> (bool, bool) {
     now
 }
 
-const STEPS: [Step; 192] = [
+const STEPS: [Step; 194] = [
     ("start", || (), Here(|| { let mut any = false; with_window(|w| any = w.list.len() > 10); any }), Main),
     ("logos beside those who have one", logos, Here(|| crate::faces::face("harbor.goods@post.example", true).is_some() && crate::faces::face("harbor.goods@post.example", false).is_none()), Main),
     ("each row says how its mail begins", || (), Here(|| { let mut all = false; with_window(|w| { let rows = w.list.beginnings(); all = rows.len() > 3 && rows.iter().all(|row| !row.is_empty()); }); all }), Main),
@@ -641,14 +641,16 @@ const STEPS: [Step; 192] = [
     ("it is imported", || _ = front().and_then(|sheet| sheet.defaultButtonCell()).inspect(|button| unsafe { button.performClick(None) }), Gmail(|before, now| all(now) >= all(before) + 3), Main),
     ("mark all as read", || with_window(|w| crate::read_all(w.place())), Here(|| sheet().is_some()), Front),
     ("not all as read", shut, Here(|| sheet().is_none()), Nothing),
-    ("the first window", crate::welcome::open, Here(crate::welcome::is_open), Front),
+    ("the first window", crate::welcome::open, Here(crate::welcome::is_tidy), Front),
     ("an address with a password", || crate::welcome::again("ana@icloud.com", "iCloud"), Here(crate::welcome::is_open), Front),
     ("the password is refused", || crate::welcome::refused("ana@icloud.com", &Why::Refused("iCloud".into(), "Authentication failed".into())), Here(crate::welcome::is_open), Front),
     ("no servers are found", || crate::welcome::refused("ana@studionorte.example", &Why::Unknown), Here(crate::welcome::is_open), Front),
-    ("the browser is done", crate::welcome::arrived, Here(crate::welcome::is_open), Front),
-    ("a company has to approve", || crate::welcome::refused("", &Why::Company), Here(crate::welcome::is_open), Front),
-    ("an address at Google", || crate::welcome::refused("ana@gmail.com", &Why::Google), Here(crate::welcome::is_open), Front),
-    ("another address at Microsoft", || crate::welcome::refused("ana@outlook.com", &Why::Microsoft), Here(crate::welcome::is_open), Front),
+    ("the browser is done", crate::welcome::arrived, Here(crate::welcome::is_tidy), Front),
+    ("a company has to approve", || crate::welcome::refused("", &Why::Company), Here(crate::welcome::is_tidy), Front),
+    ("outlook keeps mail apps out", || crate::welcome::refused("ana@outlook.com", &Why::Closed("User is authenticated but not connected.".into())), Here(crate::welcome::is_tidy), Front),
+    ("a mailbox that is not at outlook", || crate::welcome::refused("ana@studionorte.example", &Why::Closed("User is authenticated but not connected.".into())), Here(crate::welcome::is_tidy), Front),
+    ("an address at Google", || crate::welcome::refused("ana@gmail.com", &Why::Google), Here(crate::welcome::is_tidy), Front),
+    ("another address at Microsoft", || crate::welcome::refused("ana@outlook.com", &Why::Microsoft), Here(crate::welcome::is_tidy), Front),
     ("the look of paper", || { crate::welcome::done(); prefs::choose(|settings| settings.look = "paper".into()); click(2, Held::empty()); }, Here(|| is_open(2) && crate::draw::themed(|t| t.paper) && laid()), Main),
     ("the look from before", || prefs::choose(|settings| settings.look = "classic".into()), Here(|| is_open(2) && crate::draw::themed(|t| !t.paper) && !laid()), Main),
     ("the mail under the list", || { crate::welcome::done(); pane("bottom"); click(2, Held::empty()); }, Here(|| is_open(2) && stand(|list, mail, away| !away && list.size.width > 700.0 && mail.origin.y + mail.size.height <= list.origin.y + 2.0)), Main),

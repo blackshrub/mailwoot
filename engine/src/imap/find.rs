@@ -27,6 +27,8 @@ pub enum Why {
     Unproven(String),
     /// The name of the service, and what it said.
     Refused(String, String),
+    /// The mailbox of a person at Outlook.com, which keeps IMAP off until the person turns it on, and what the server said.
+    Closed(String),
     /// Reading works. Sending does not, for this reason.
     Mute(String, String),
     /// This address is here already, with another service.
@@ -51,11 +53,15 @@ impl Why {
             ),
             Self::Refused(name, why) if name == MICROSOFT => (
                 "Outlook does not open this mailbox yet".into(),
-                if at_home(&domain).is_some() {
-                    format!("Outlook.com keeps IMAP off until you turn it on. On outlook.com open Settings, Mail, Forwarding and IMAP, and turn on \u{201c}Let devices and apps use IMAP\u{201d}. Then try again.{}", said(why))
-                } else {
-                    format!("The administrator of {domain} can turn on IMAP for your mailbox. Then try again.{}", said(why))
-                },
+                format!("The administrator of {domain} can turn on IMAP for your mailbox. Then try again.{}", said(why)),
+            ),
+            Self::Closed(why) => (
+                "Outlook does not open this mailbox yet".into(),
+                format!(
+                    "Outlook.com keeps mail apps out until you let them in. In its settings, under Mail, Forwarding and IMAP, turn on \u{201c}Let devices and apps use IMAP\u{201d} and save. Then sign in again.{}{}",
+                    if at_home(&domain).is_some_and(|known| known.name == MICROSOFT) { String::new() } else { format!(" If your mail is not at Outlook.com, add {address} at its own mail service.") },
+                    said(why)
+                ),
             ),
             Self::Refused(name, why) if page(address, name).is_empty() => (format!("{name} did not take this password"), format!("Look at the address and the password. Some services want IMAP switched on in their settings first, or a password made only for mail apps.{}", said(why))),
             Self::Refused(name, why) => (format!("{name} did not take this password"), format!("{name} wants an app password here, and not the one that you use on its website.{}", said(why))),
@@ -187,12 +193,17 @@ pub fn join(address: &str, word: &str, by_hand: Option<Service>, config: &Arc<Cl
 }
 
 /// The same for somebody who signed in on the page of Microsoft.
-pub fn join_microsoft(address: &str, token: &str, config: &Arc<ClientConfig>) -> Result<Service, Why> {
+pub fn join_microsoft(address: &str, token: &str, personal: bool, config: &Arc<ClientConfig>) -> Result<Service, Why> {
     // A person's own address goes out through another server than one of a company.
-    let own = at_home(&domain(address)).is_some_and(|known| known.name == MICROSOFT);
+    let own = personal || at_home(&domain(address)).is_some_and(|known| known.name == MICROSOFT);
     let outgoing = host((if own { "smtp-mail.outlook.com" } else { "smtp.office365.com" }, 587, Guard::Start));
     let maybe = Maybe { name: MICROSOFT.into(), incoming: vec![host(("outlook.office365.com", 993, Guard::Tls))], outgoing: vec![outgoing], short: false };
-    Ok(Service { keeps: true, ..enter(&maybe, &[address], &Secret::Token(token.into()), config)? })
+    match enter(&maybe, &[address], &Secret::Token(token.into()), config) {
+        Ok(service) => Ok(Service { keeps: true, ..service }),
+        // Microsoft has just let the person in, so only the mailbox can be shut.
+        Err(Why::Refused(_, said)) if own => Err(Why::Closed(said)),
+        Err(why) => Err(why),
+    }
 }
 
 fn enter(maybe: &Maybe, users: &[&str], secret: &Secret, config: &Arc<ClientConfig>) -> Result<Service, Why> {
@@ -415,8 +426,10 @@ mod tests {
 
     #[test]
     fn what_microsoft_refuses_is_not_called_a_password() {
-        let refused = Why::Refused(MICROSOFT.into(), "User is authenticated but not connected.".into());
-        let (title, own) = refused.words("me@outlook.com");
+        let said = String::from("User is authenticated but not connected.");
+        let (refused, closed) = (Why::Refused(MICROSOFT.into(), said.clone()), Why::Closed(said));
+        let (title, own) = closed.words("me@outlook.com");
+        assert!(!own.contains("its own mail service") && closed.words("me@mail.example").1.contains("add me@mail.example at its own mail service"));
         assert!(title == "Outlook does not open this mailbox yet" && own.contains("Let devices and apps use IMAP") && own.ends_with("not connected."), "{own}");
         let company = refused.words("me@studio.example").1;
         assert!(company.contains("administrator of studio.example") && !company.contains("password"), "{company}");

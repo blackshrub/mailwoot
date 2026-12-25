@@ -882,8 +882,9 @@ impl Worker {
             }
             Event::Admitted(reply) => match &reply {
                 Reply::Answer(200, body) if let Some(token) = serde_json::from_slice::<Token>(body).ok().filter(microsoft::is_enough) && let Some(address) = microsoft::address(&token) => {
-                    let (whose, access, key, ends) = (address.clone(), token.access_token.clone(), token.refresh_token, now + token.expires_in * 1000);
-                    self.join(address, move |config, _| find::join_microsoft(&whose, &access, config).map(|service| Pass { service, word: String::new(), key }), Some((token.access_token, ends)));
+                    let (whose, access, personal) = (address.clone(), token.access_token.clone(), microsoft::is_personal(&token));
+                    let (key, ends) = (token.refresh_token, now + token.expires_in * 1000);
+                    self.join(address, move |config, _| find::join_microsoft(&whose, &access, personal, config).map(|service| Pass { service, word: String::new(), key }), Some((token.access_token, ends)));
                 }
                 Reply::Answer(200, _) => self.not_signed_in("Microsoft did not let Mailwoot read and send the mail of this account. Please try again and accept what its page asks."),
                 Reply::Unsent | Reply::Lost => self.not_signed_in("Microsoft could not be reached. Look at the internet connection of this Mac and try again."),
