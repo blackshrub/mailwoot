@@ -124,7 +124,7 @@ The same 230,000 mails in 21 accounts. SQLite had an index that covers the whole
 
 ## On a Mac
 
-MacBook Pro with M4 Pro, macOS 27.2, 120 Hz, a window of 1728 x 1084 points, 60,000 invented mails in 21 accounts, version 0.1.2 on 24 December 2026, with the look of macOS 27. The version to download is 0.1.7, and [every run since](#versions-013-to-017) stands below. Version 0.1.1 ran the same trial on the same Mac that morning, and its figures stand in the last column. The app opens, types and scrolls by itself, and takes the time until everything is drawn and the new picture is handed to macOS. Memory is what the `footprint` tool of macOS says. The invented accounts have no connection to Gmail, so what 21 open connections add is not in these figures.
+MacBook Pro with M4 Pro, macOS 27.2, 120 Hz, a window of 1728 x 1084 points, 60,000 invented mails in 21 accounts, version 0.1.2 on 24 December 2026, with the look of macOS 27. The version to download is 0.1.8, and [every run since](#versions-013-to-018) stands below. Version 0.1.1 ran the same trial on the same Mac that morning, and its figures stand in the last column. The app opens, types and scrolls by itself, and takes the time until everything is drawn and the new picture is handed to macOS. Memory is what the `footprint` tool of macOS says. The invented accounts have no connection to Gmail, so what 21 open connections add is not in these figures.
 
 <picture>
   <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="images/frames-narrow-dark.svg">
@@ -189,7 +189,7 @@ The build after that is the one in the tables.
 
 **What went up.** Beside version 0.1.1, memory is 1 MB higher right after the last of 60 mails, and the same five seconds later. A key takes 12.4 ms in the middle, after 11.8. The slowest 5 % are slower for the next mail (20.7 ms, after 18.8), for a folder (20.2, after 17.5) and for a key (15.9, after 14.2). The first picture comes in 247 ms, and the build of 23 December needed 239. With the old clock, another folder went from 5.5 to 9.8 ms between 23 December and version 0.1.0, and a key from 2.9 to 3.9 ms.
 
-### Versions 0.1.3 to 0.1.7
+### Versions 0.1.3 to 0.1.8
 
 Version 0.1.3 changed how updates arrive and not how mail is drawn. It ran the same trial three times on 24 December 2026, each time as a new build. Version 0.1.4 ran it once that day. It draws a part of the sidebar again when a symbol of macOS was not there yet, and that step took 0.0 ms in the middle and in the slowest 5 %. Even so its run was the slowest of them all for the next mail and for a folder, also in parts that had not changed. Version 0.1.5 puts a draft into the list when it is written and lines up many small things. It ran three times, each time as a new build. The first of them was the fastest, and the last one, which went out, was the slowest of the first eight runs for a mail far away. The runs show how far one is from the next, so we drew no new charts.
 
@@ -204,21 +204,21 @@ Version 0.1.6 waits up to 6 ms for a new list, so that the window is drawn once 
 
 For a folder, each of the four runs without early waking was faster than each run of 0.1.5. In the other three rows the ranges overlap, so there we claim nothing. The early waking is gone from the build to download. The table below has the full run of both builds.
 
-Version 0.1.7 has a second style and many repairs. Its full run on 25 December 2026 took more memory than the run of 0.1.6 the day before: 3 MB more after 60 mails, and 5 MB more with the window covered. So we let both versions take turns on the same Mac, three times each. After 60 mails 0.1.6 took 60.7 MB on average (60 to 61) and 0.1.7 took 60.3 MB (60 to 61). Five seconds later it was 59.7 and 59.3 MB, and with the window covered 46.7 and 46.0 MB. Version 0.1.6 itself took about 3 MB more than the day before, so the difference in the table comes from the Mac and not from the version.
+Version 0.1.7 has a second style and many repairs. Its full run on 25 December 2026 took more memory than the run of 0.1.6 the day before: 3 MB more after 60 mails, and 5 MB more with the window covered. So we let both versions take turns on the same Mac, three times each. After 60 mails 0.1.6 took 60.7 MB on average (60 to 61) and 0.1.7 took 60.3 MB (60 to 61). Five seconds later it was 59.7 and 59.3 MB, and with the window covered 46.7 and 46.0 MB. Version 0.1.6 itself took about 3 MB more than the day before, so the difference in the table comes from the Mac and not from the version. Version 0.1.8 makes the engine safer and changes nothing that is measured here.
 
-| | 0.1.2 | 0.1.3, first | 0.1.3, second | 0.1.3, third | 0.1.4 | 0.1.5, first | 0.1.5, second | 0.1.5, third | 0.1.6, not released | 0.1.6, to download | 0.1.7 |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Click to the next mail: middle, slowest 5 %, worst | 14.3, 20.7, 21.0 ms | 16.1, 19.0, 21.0 ms | 13.9, 17.5, 17.8 ms | 15.4, 19.1, 19.4 ms | 17.1, 20.0, 22.3 ms | 12.4, 15.4, 16.5 ms | 14.9, 19.9, 21.0 ms | 14.7, 18.2, 19.5 ms | 13.1, 16.9, 17.6 ms | 14.4, 17.2, 17.8 ms | 13.7, 16.9, 20.2 ms |
-| Click to a mail far away | 15.6, 20.2, 23.7 ms | 15.9, 20.6, 25.7 ms | 15.4, 21.4, 27.9 ms | 16.2, 19.7, 29.8 ms | 16.9, 19.9, 29.9 ms | 13.4, 16.0, 16.9 ms | 15.3, 20.0, 20.4 ms | 17.0, 21.7, 28.2 ms | 14.7, 23.4, 24.2 ms | 15.1, 17.2, 24.0 ms | 14.1, 17.2, 22.5 ms |
-| A key in the search field to the new list | 12.4, 15.9, 24.6 ms | 12.6, 15.5, 26.5 ms | 11.0, 14.6, 25.5 ms | 12.3, 15.4, 25.2 ms | 12.9, 15.8, 27.5 ms | 11.7, 13.4, 18.8 ms | 12.4, 16.2, 24.9 ms | 11.8, 14.8, 26.7 ms | 11.7, 15.2, 19.8 ms | 11.1, 13.7, 21.7 ms | 11.7, 13.7, 19.8 ms |
-| Another folder or account | 11.9, 20.2, 20.9 ms | 12.7, 21.6, 22.0 ms | 11.8, 17.5, 19.3 ms | 12.2, 17.4, 17.5 ms | 13.5, 20.4, 23.4 ms | 11.4, 17.8, 22.3 ms | 11.8, 19.8, 21.6 ms | 12.0, 16.3, 18.2 ms | 14.0, 17.1, 17.4 ms | 10.4, 15.9, 16.9 ms | 11.1, 14.6, 17.6 ms |
-| Start to the first picture: middle, worst of 12 | 247, 257 ms | 240, 273 ms | 250, 260 ms | 252, 344 ms | 246, 265 ms | 242, 266 ms | 250, 292 ms | 249, 267 ms | 247, 256 ms | 250, 267 ms | 249, 261 ms |
-| Memory after the start | 39 MB | 38 MB | 38 MB | 39 MB | 40 MB | 41 MB | 40 MB | 40 MB | 40 MB | 40 MB | 42 MB |
-| After 60 mails, and 5 seconds later | 61, 59 MB | 57, 56 MB | 58, 57 MB | 61, 60 MB | 60, 59 MB | 61, 60 MB | 60, 59 MB | 60, 59 MB | 58, 57 MB | 58, 57 MB | 61, 60 MB |
-| The window covered | 46 MB | 42 MB | 42 MB | 46 MB | 46 MB | 46 MB | 46 MB | 46 MB | 43 MB | 42 MB | 47 MB |
-| The window closed, and open again | 21, 38 MB | 21, 37 MB | 21, 38 MB | 21, 39 MB | 21, 39 MB | 21, 40 MB | 22, 40 MB | 22, 40 MB | 21, 40 MB | 21, 40 MB | 22, 40 MB |
-| The most at any moment | 89 MB | 84 MB | 86 MB | 88 MB | 92 MB | 87 MB | 90 MB | 85 MB | 94 MB | 86 MB | 93 MB |
-| Pictures missed of 1,800 | 0 | 4 | 1 | 0 | 4 | 6 | 0 | 1 | 0 | 0 | 2 |
+| | 0.1.2 | 0.1.3, first | 0.1.3, second | 0.1.3, third | 0.1.4 | 0.1.5, first | 0.1.5, second | 0.1.5, third | 0.1.6, not released | 0.1.6, to download | 0.1.7 | 0.1.8 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Click to the next mail: middle, slowest 5 %, worst | 14.3, 20.7, 21.0 ms | 16.1, 19.0, 21.0 ms | 13.9, 17.5, 17.8 ms | 15.4, 19.1, 19.4 ms | 17.1, 20.0, 22.3 ms | 12.4, 15.4, 16.5 ms | 14.9, 19.9, 21.0 ms | 14.7, 18.2, 19.5 ms | 13.1, 16.9, 17.6 ms | 14.4, 17.2, 17.8 ms | 13.7, 16.9, 20.2 ms | 14.5, 19.6, 19.9 ms |
+| Click to a mail far away | 15.6, 20.2, 23.7 ms | 15.9, 20.6, 25.7 ms | 15.4, 21.4, 27.9 ms | 16.2, 19.7, 29.8 ms | 16.9, 19.9, 29.9 ms | 13.4, 16.0, 16.9 ms | 15.3, 20.0, 20.4 ms | 17.0, 21.7, 28.2 ms | 14.7, 23.4, 24.2 ms | 15.1, 17.2, 24.0 ms | 14.1, 17.2, 22.5 ms | 14.9, 18.0, 23.5 ms |
+| A key in the search field to the new list | 12.4, 15.9, 24.6 ms | 12.6, 15.5, 26.5 ms | 11.0, 14.6, 25.5 ms | 12.3, 15.4, 25.2 ms | 12.9, 15.8, 27.5 ms | 11.7, 13.4, 18.8 ms | 12.4, 16.2, 24.9 ms | 11.8, 14.8, 26.7 ms | 11.7, 15.2, 19.8 ms | 11.1, 13.7, 21.7 ms | 11.7, 13.7, 19.8 ms | 11.1, 13.4, 22.6 ms |
+| Another folder or account | 11.9, 20.2, 20.9 ms | 12.7, 21.6, 22.0 ms | 11.8, 17.5, 19.3 ms | 12.2, 17.4, 17.5 ms | 13.5, 20.4, 23.4 ms | 11.4, 17.8, 22.3 ms | 11.8, 19.8, 21.6 ms | 12.0, 16.3, 18.2 ms | 14.0, 17.1, 17.4 ms | 10.4, 15.9, 16.9 ms | 11.1, 14.6, 17.6 ms | 11.3, 14.7, 20.2 ms |
+| Start to the first picture: middle, worst of 12 | 247, 257 ms | 240, 273 ms | 250, 260 ms | 252, 344 ms | 246, 265 ms | 242, 266 ms | 250, 292 ms | 249, 267 ms | 247, 256 ms | 250, 267 ms | 249, 261 ms | 256, 277 ms |
+| Memory after the start | 39 MB | 38 MB | 38 MB | 39 MB | 40 MB | 41 MB | 40 MB | 40 MB | 40 MB | 40 MB | 42 MB | 42 MB |
+| After 60 mails, and 5 seconds later | 61, 59 MB | 57, 56 MB | 58, 57 MB | 61, 60 MB | 60, 59 MB | 61, 60 MB | 60, 59 MB | 60, 59 MB | 58, 57 MB | 58, 57 MB | 61, 60 MB | 61, 60 MB |
+| The window covered | 46 MB | 42 MB | 42 MB | 46 MB | 46 MB | 46 MB | 46 MB | 46 MB | 43 MB | 42 MB | 47 MB | 47 MB |
+| The window closed, and open again | 21, 38 MB | 21, 37 MB | 21, 38 MB | 21, 39 MB | 21, 39 MB | 21, 40 MB | 22, 40 MB | 22, 40 MB | 21, 40 MB | 21, 40 MB | 22, 40 MB | 22, 41 MB |
+| The most at any moment | 89 MB | 84 MB | 86 MB | 88 MB | 92 MB | 87 MB | 90 MB | 85 MB | 94 MB | 86 MB | 93 MB | 89 MB |
+| Pictures missed of 1,800 | 0 | 4 | 1 | 0 | 4 | 6 | 0 | 1 | 0 | 0 | 2 | 1 |
 
 A signed copy also updated itself on this Mac, from a file on its own disk. The window was there again as the new version after 0.6 seconds. A real update has to come over the net first, which adds the time for 6.6 MB.
 
@@ -280,7 +280,7 @@ Nobody else has been timed at these beside us yet. They come from our own runs.
 | 11.9, 12.4 and 14.3 ms | The middle values of the run above. The next picture of a 120 Hz screen is due after 8.3 ms |
 | The blink of an eye | 0.1 to 0.4 s, from the [BioNumbers database](https://bionumbers.hms.harvard.edu/bionumber.aspx?id=100706) of Harvard. We compare with the shortest |
 | 76 of 76 searches before the next picture | Every input of the [search race](#searching). The slowest took 1.873 ms |
-| 6 MB to download | 6,186,019 bytes, `Mailwoot.dmg` of version 0.1.7. On the disk the app takes 14.2 MB, and 11.8 MB of that is the program. On 23 December 2026 the program was 4.7 MB. It uses SQLite, Core Text and WebKit from macOS |
+| 6 MB to download | 6,214,320 bytes, `Mailwoot.dmg` of version 0.1.8. On the disk the app takes 14.2 MB, and 11.8 MB of that is the program. On 23 December 2026 the program was 4.7 MB. It uses SQLite, Core Text and WebKit from macOS |
 
 ## Reliability and safety
 
