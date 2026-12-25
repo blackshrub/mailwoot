@@ -108,6 +108,16 @@ fn open(words: &str) {
     });
 }
 
+/// The numbers that we draw on the icon in the Dock ourselves, each in a file.
+fn numbers() {
+    let (Some(folder), Some(mtm)) = (crate::option("--tour"), MainThreadMarker::new()) else { return };
+    for text in ["4", "27", "99+"] {
+        if let Some(tiff) = crate::tile::picture(mtm, text).and_then(|picture| picture.TIFFRepresentation()) {
+            _ = std::fs::write(format!("{folder}/icon-{text}.tiff"), tiff.to_vec());
+        }
+    }
+}
+
 /// Pictures one after the other while something moves, as fast as macOS gives them.
 fn burst(name: &'static str) {
     let Some(folder) = crate::option("--tour") else { return };
@@ -243,6 +253,7 @@ fn all() -> Vec<Step> {
         ("shortcuts", || page(Tab::Shortcuts), Here(other), Front),
         ("muted", || { settings::change(|settings| settings.muted = vec!["club@cinemaclub.example".into()]); page(Tab::Notifications); }, Here(other), Front),
         ("accounts", || page(Tab::Accounts), Here(other), Front),
+        ("number on the icon", numbers, Here(|| true), Nothing),
         ("appearance", || page(Tab::Appearance), Here(other), Front),
         ("settings closed", shut, Here(|| !other()), Nothing),
         ("add an account", crate::welcome::open, Here(crate::welcome::is_open), Front),
@@ -313,8 +324,12 @@ fn all() -> Vec<Step> {
         ("sign in one of two ways", || crate::welcome::refused("ana@outlook.com", &Why::Microsoft), Here(crate::welcome::is_tidy), Front),
         ("sign in with no mailbox", || crate::welcome::refused("ana@studionorte.example", &Why::Homeless("The mailbox is either inactive, soft-deleted, or is hosted on-premise.".into())), Here(crate::welcome::is_tidy), Front),
         ("sign in at Google", || crate::welcome::refused("ana@gmail.com", &Why::Google), Here(crate::welcome::is_tidy), Front),
+        ("notifications offered", || crate::welcome::offer(true), Here(crate::welcome::is_tidy), Both),
+        ("notifications asked", crate::welcome::show_asked, Here(crate::welcome::is_tidy), Both),
+        ("notifications off", || crate::welcome::offer(false), Here(crate::welcome::is_tidy), Both),
         ("sign in dark", || { crate::welcome::done(); theme("dark"); crate::welcome::open(); }, Here(crate::welcome::is_tidy), Front),
         ("sign in dark one of two ways", || crate::welcome::refused("ana@outlook.com", &Why::Microsoft), Here(crate::welcome::is_tidy), Front),
+        ("notifications offered in the dark", || crate::welcome::offer(true), Here(crate::welcome::is_tidy), Both),
         ("sign in done", || { crate::welcome::done(); theme("light"); }, Here(|| !crate::welcome::is_open()), Nothing),
 
         ("not sent", || { open("Notes from Monday"); answer("The last page goes to refused.example on Wednesday."); press("Send"); }, Late(|| sheet().is_some()), Both),

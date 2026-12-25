@@ -342,7 +342,7 @@ pub struct Font {
 
 impl Font {
     /// Edison ships an older cut of the system font. `kern` is what makes a line as wide here as it is there.
-    fn system(size: f64, weight: f64, kern: f64) -> Self {
+    pub fn system(size: f64, weight: f64, kern: f64) -> Self {
         Self::of(&NSFont::systemFontOfSize_weight(size, weight), kern)
     }
 

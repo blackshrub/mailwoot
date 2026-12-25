@@ -1602,6 +1602,14 @@ impl Paper {
         self.ivars().press.borrow().iter().position(|(area, _)| inside(area))
     }
 
+    /// Where the buttons in sight stand on the screen.
+    pub fn buttons(&self) -> Vec<NSRect> {
+        let (Some(window), seen) = (self.window(), self.visibleRect()) else { return Vec::new() };
+        let press = self.ivars().press.borrow();
+        press.iter().map(|(area, _)| *area).filter(|area| area.origin.y < seen.origin.y + seen.size.height && area.origin.y + area.size.height > seen.origin.y)
+            .map(|area| window.convertRectToScreen(self.convertRect_toView(area, None))).collect()
+    }
+
     /// The part under a point, with the point as its page counts.
     fn under(&self, at: NSPoint) -> Option<(usize, Arc<Page>, f64, f64)> {
         let parts = self.ivars().parts.borrow();

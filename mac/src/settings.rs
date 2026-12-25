@@ -166,6 +166,8 @@ pub struct Settings {
     pub menu_bar_count: bool,
     /// macOS keeps the notifications of this app back, because the person said so.
     pub knows_silence: bool,
+    /// The person wants no notifications, so Mailwoot does not offer them again.
+    pub keeps_silent: bool,
     /// New versions come by themselves.
     pub auto_update: bool,
 
@@ -249,6 +251,7 @@ impl Default for Settings {
             menu_bar_icon: true,
             menu_bar_count: false,
             knows_silence: false,
+            keeps_silent: false,
             auto_update: true,
             theme: "light".into(),
             adaptive_color: true,

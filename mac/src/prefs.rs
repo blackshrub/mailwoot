@@ -545,8 +545,14 @@ impl Prefs {
         if now.knows_silence {
             form.head("Notifications Are Off");
             form.row();
-            form.before("macOS holds back notifications from Mailwoot, and the unread number on its Dock icon");
+            form.before("macOS holds back notifications from Mailwoot");
             press(form, WIDE - LEFT, form.y - 3.0, true, "Open System Settings", crate::notify::open_settings);
+            form.y += STEP;
+        } else if crate::notify::may() == Some(crate::notify::May::Unasked) {
+            form.head("Notifications Are Off");
+            form.row();
+            form.before("New mail comes in without a banner and without a sound");
+            press(form, WIDE - LEFT, form.y - 3.0, true, "Turn On Notifications", crate::notify::turn_on);
             form.y += STEP;
         }
         form.head("New Mail");
@@ -578,6 +584,12 @@ impl Prefs {
         form.head("Sound and Dock");
         form.check("Play a sound for new mail", now.notification_sound, |on| set(|settings| settings.notification_sound = on));
         form.choice("Number on the Dock icon:", &names(&["Unread mail", "None"]), usize::from(now.count_badge == "hide"), |n| set(|settings| settings.count_badge = ["unread", "hide"][n].into()));
+        if crate::notify::may() == Some(crate::notify::May::NoNumber) && now.count_badge != "hide" {
+            form.row();
+            form.before("This number is off for Mailwoot in the settings of macOS");
+            press(form, WIDE - LEFT, form.y - 3.0, true, "Open System Settings", crate::notify::open_settings);
+            form.y += STEP;
+        }
         form.row();
         form.before("Banners, and what they show while the screen is locked");
         press(form, WIDE - LEFT, form.y - 3.0, true, "Open System Settings", crate::notify::open_settings);

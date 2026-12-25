@@ -460,7 +460,7 @@ fn swiping() -> (bool, bool) {
     now
 }
 
-const STEPS: [Step; 194] = [
+const STEPS: [Step; 195] = [
     ("start", || (), Here(|| { let mut any = false; with_window(|w| any = w.list.len() > 10); any }), Main),
     ("logos beside those who have one", logos, Here(|| crate::faces::face("harbor.goods@post.example", true).is_some() && crate::faces::face("harbor.goods@post.example", false).is_none()), Main),
     ("each row says how its mail begins", || (), Here(|| { let mut all = false; with_window(|w| { let rows = w.list.beginnings(); all = rows.len() > 3 && rows.iter().all(|row| !row.is_empty()); }); all }), Main),
@@ -651,6 +651,7 @@ const STEPS: [Step; 194] = [
     ("no mailbox at Microsoft", || crate::welcome::refused("ana@studionorte.example", &Why::Homeless("The mailbox is either inactive, soft-deleted, or is hosted on-premise.".into())), Here(crate::welcome::is_tidy), Front),
     ("an address at Google", || crate::welcome::refused("ana@gmail.com", &Why::Google), Here(crate::welcome::is_tidy), Front),
     ("another address at Microsoft", || crate::welcome::refused("ana@outlook.com", &Why::Microsoft), Here(crate::welcome::is_tidy), Front),
+    ("notifications are offered", || crate::welcome::offer(true), Here(|| crate::welcome::is_tidy() && crate::welcome::offers()), Front),
     ("the look of paper", || { crate::welcome::done(); prefs::choose(|settings| settings.look = "paper".into()); click(2, Held::empty()); }, Here(|| is_open(2) && crate::draw::themed(|t| t.paper) && laid()), Main),
     ("the look from before", || prefs::choose(|settings| settings.look = "classic".into()), Here(|| is_open(2) && crate::draw::themed(|t| !t.paper) && !laid()), Main),
     ("the mail under the list", || { crate::welcome::done(); pane("bottom"); click(2, Held::empty()); }, Here(|| is_open(2) && stand(|list, mail, away| !away && list.size.width > 700.0 && mail.origin.y + mail.size.height <= list.origin.y + 2.0)), Main),

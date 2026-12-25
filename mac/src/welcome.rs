@@ -20,6 +20,7 @@ use crate::button::{self, Button, Style};
 use crate::draw::{Font, rect};
 use crate::forms::{Form, Page, STEP};
 use crate::touch::fade;
+use crate::notify;
 use crate::with_mails;
 
 const WIDE: f64 = 480.0;
@@ -65,6 +66,12 @@ enum Step {
     Ways(String, String),
     /// The person chose IMAP, and it is off at Outlook.com.
     Shut(String, String),
+    /// The mail is here, and Mailwoot may not tell about the next one yet.
+    Offer,
+    /// macOS asks the person now.
+    Asked,
+    /// Only System Settings can turn notifications on now.
+    Off,
     /// What happened, what helps, and where it goes on. Without that the person starts over.
     Trouble(String, String, Option<Who>),
 }
@@ -127,28 +134,33 @@ pub fn is_first() -> bool {
     OPEN.with_borrow(|open| open.as_ref().is_some_and(|open| open.first))
 }
 
+fn make(mtm: MainThreadMarker, title: &str, high: f64) -> Welcome {
+    let how = NSWindowStyleMask::Titled | NSWindowStyleMask::Closable | NSWindowStyleMask::Miniaturizable | NSWindowStyleMask::FullSizeContentView;
+    // SAFETY: the usual way to make a window. `OPEN` holds it, so AppKit may not release it as well.
+    let window = unsafe {
+        let window = NSWindow::initWithContentRect_styleMask_backing_defer(NSWindow::alloc(mtm), rect(0.0, 0.0, WIDE, high), how, NSBackingStoreType::Buffered, false);
+        window.setReleasedWhenClosed(false);
+        window
+    };
+    window.setTitle(&NSString::from_str(title));
+    window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
+    window.setTitlebarAppearsTransparent(true);
+    window.setMovableByWindowBackground(true);
+    window.setAutorecalculatesKeyViewLoop(true);
+    let page = Page::new(mtm, WIDE);
+    page.setWantsLayer(true);
+    window.setContentView(Some(&page));
+    Welcome { window, page, first: false, who: Cell::new(None), typed: RefCell::new(Typed::new("")) }
+}
+
 /// Shows the window, in front of everything else.
 pub fn open() {
     let Some(mtm) = MainThreadMarker::new() else { return };
     if !is_open() {
-        let how = NSWindowStyleMask::Titled | NSWindowStyleMask::Closable | NSWindowStyleMask::Miniaturizable | NSWindowStyleMask::FullSizeContentView;
-        // SAFETY: the usual way to make a window. `OPEN` holds it, so AppKit may not release it as well.
-        let window = unsafe {
-            let window = NSWindow::initWithContentRect_styleMask_backing_defer(NSWindow::alloc(mtm), rect(0.0, 0.0, WIDE, HIGH), how, NSBackingStoreType::Buffered, false);
-            window.setReleasedWhenClosed(false);
-            window
-        };
         let first = !crate::has_accounts();
-        window.setTitle(&NSString::from_str(if first { "Welcome to Mailwoot" } else { "Add Account" }));
-        window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
-        window.setTitlebarAppearsTransparent(true);
-        window.setMovableByWindowBackground(true);
-        window.setAutorecalculatesKeyViewLoop(true);
-        let page = Page::new(mtm, WIDE);
-        page.setWantsLayer(true);
-        window.setContentView(Some(&page));
-        window.center();
-        OPEN.set(Some(Rc::new(Welcome { window, page, first, who: Cell::new(None), typed: RefCell::new(Typed::new("")) })));
+        let welcome = make(mtm, if first { "Welcome to Mailwoot" } else { "Add Account" }, HIGH);
+        welcome.window.center();
+        OPEN.set(Some(Rc::new(Welcome { first, ..welcome })));
         with(|welcome| welcome.show(&Step::Start));
     }
     with(|welcome| welcome.window.makeKeyAndOrderFront(None));
@@ -202,7 +214,8 @@ pub fn is_tidy() -> bool {
         let over = |a: &objc2_foundation::NSRect, b: &objc2_foundation::NSRect| {
             a.origin.y + 1.0 < b.origin.y + b.size.height && b.origin.y + 1.0 < a.origin.y + a.size.height && a.origin.x + 1.0 < b.origin.x + b.size.width && b.origin.x + 1.0 < a.origin.x + a.size.width
         };
-        tidy = all.iter().enumerate().all(|(n, one)| one.origin.y + one.size.height <= HIGH && !all[n + 1..].iter().any(|other| over(one, other)));
+        let high = welcome.window.contentView().map_or(HIGH, |view| view.frame().size.height);
+        tidy = all.iter().enumerate().all(|(n, one)| one.origin.y + one.size.height <= high && !all[n + 1..].iter().any(|other| over(one, other)));
     });
     tidy
 }
@@ -234,9 +247,44 @@ pub fn refused(address: &str, why: &Why) {
     });
 }
 
+/// Offers to turn notifications on. It hangs on the window with the mail, so that nobody can miss it.
+pub fn offer(asks: bool) {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    if !offers() {
+        done();
+        crate::with_window(|w| {
+            let welcome = make(mtm, "Notifications", 400.0);
+            // While a sheet hangs on a window, macOS does not end the program and does not say so.
+            welcome.window.setPreventsApplicationTerminationWhenModal(false);
+            w.window.beginSheet_completionHandler(&welcome.window, None);
+            OPEN.set(Some(Rc::new(welcome)));
+        });
+    }
+    with(|welcome| welcome.show(&if asks { Step::Offer } else { Step::Off }));
+}
+
+/// Whether the offer hangs on the window with the mail.
+pub fn offers() -> bool {
+    OPEN.with_borrow(|open| open.as_ref().is_some_and(|open| open.window.sheetParent().is_some()))
+}
+
+/// macOS puts its question. The page says where to look for it.
+pub fn go_on() {
+    if offers() {
+        go(Step::Asked);
+        notify::turn_on();
+    }
+}
+
+/// The page while macOS asks, for the tour.
+pub fn show_asked() {
+    go(Step::Asked);
+}
+
 /// There is an account now.
 pub fn done() {
     if let Some(welcome) = OPEN.take() {
+        welcome.window.sheetParent().inspect(|over| over.endSheet(&welcome.window));
         welcome.window.orderOut(None);
     }
 }
@@ -433,6 +481,28 @@ impl Welcome {
                     with_mails(|mails| mails.tell(Event::Unjoin));
                     go(Step::Start);
                 }));
+            }
+            Step::Offer => {
+                if let Some(picture) = crate::tile::picture(mtm, "3") {
+                    let picture = NSImageView::imageViewWithImage(&picture, mtm);
+                    picture.setFrame(rect((WIDE - 112.0) / 2.0, 44.0, 112.0, 112.0));
+                    page.addSubview(&picture);
+                }
+                let end = words("Know When Mail Comes", &large, &ink, 170.0, 420.0);
+                let end = words("With notifications on, Mailwoot shows each new mail as it comes in and plays a sound.", &text, &grey, (end + 6.0).max(210.0), 360.0);
+                // Apple wants a single button where its own question comes next, so that the answer is given there.
+                button("Continue", middle(260.0, end + 26.0), true, Box::new(go_on));
+                words("macOS asks for your answer next.", &small, &grey, end + 76.0, 380.0);
+            }
+            Step::Asked => {
+                let end = head("macOS Asks You Now", "Look at the top right of your screen and choose Allow. If you see no question there, open System Settings.");
+                wheel(end + 20.0);
+                button("Open System Settings", middle(260.0, end + 54.0), false, Box::new(notify::open_settings));
+            }
+            Step::Off => {
+                let end = head("Notifications Are Off", "Without them it is easy to miss new mail. To turn them on, switch on \u{201c}Allow notifications\u{201d} for Mailwoot in System Settings.");
+                button("Open System Settings", middle(260.0, end + 26.0), true, Box::new(notify::open_settings));
+                button("Keep Them Off", middle(260.0, end + 66.0), false, Box::new(notify::keep_off));
             }
             Step::Looking => {
                 let typed = self.typed.borrow();

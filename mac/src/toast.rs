@@ -10,7 +10,7 @@ use objc2_app_kit::{
     NSAnimatablePropertyContainer, NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication, NSBackingStoreType, NSColor, NSControlSize, NSEvent,
     NSPanel, NSProgressIndicator, NSProgressIndicatorStyle, NSView, NSWindowOrderingMode, NSWindowStyleMask,
 };
-use objc2_foundation::{NSPointInRect, NSRect, NSString};
+use objc2_foundation::{NSIntersectsRect, NSPointInRect, NSRect, NSString};
 
 use crate::button::{Button, Style};
 use crate::draw::{Pen, rect, themed};
@@ -102,6 +102,22 @@ pub fn wait(text: &str, seconds: f64) {
     put(Sign::Wait, text, None, seconds, 0);
 }
 
+/// So far over the foot of the window it stands when nothing is in the way.
+const FOOT: f64 = 28.0;
+
+/// How far up it has to stand to cover no button of the open mail. With buttons everywhere it stays at the foot.
+fn clear(place: impl Fn(f64) -> NSRect, foot: f64) -> f64 {
+    let mut buttons = Vec::new();
+    crate::reader::with_front(|reader| buttons = reader.paper.buttons());
+    let mut up = foot;
+    for _ in 0..4 {
+        let area = place(up);
+        let Some(top) = buttons.iter().filter(|button| NSIntersectsRect(**button, area)).map(|button| button.origin.y + button.size.height).reduce(f64::max) else { return up };
+        up += top - area.origin.y + 10.0;
+    }
+    foot
+}
+
 /// A new one takes the place of the one before, as Edison does.
 fn put(sign: Sign, text: &str, back: Option<Back>, seconds: f64, holds: u32) {
     let Some(mtm) = MainThreadMarker::new() else { return };
@@ -118,8 +134,9 @@ fn put(sign: Sign, text: &str, back: Option<Back>, seconds: f64, holds: u32) {
         let room = wide - LEFT - beside;
         let high = if words > room { HIGH + LINE } else { HIGH };
         let place = |up: f64| rect(around.origin.x + ((around.size.width - wide) / 2.0).round(), around.origin.y + up, wide, high);
+        let foot = clear(place, FOOT);
         let panel = NSPanel::initWithContentRect_styleMask_backing_defer(
-            NSPanel::alloc(mtm), place(if fresh { 8.0 } else { 28.0 }), NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel, NSBackingStoreType::Buffered, false,
+            NSPanel::alloc(mtm), place(if fresh { foot - 20.0 } else { foot }), NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel, NSBackingStoreType::Buffered, false,
         );
         // SAFETY: this program keeps it for as long as it needs it, so AppKit may not release it.
         unsafe { panel.setReleasedWhenClosed(false) };
@@ -154,7 +171,7 @@ fn put(sign: Sign, text: &str, back: Option<Back>, seconds: f64, holds: u32) {
         panel.setAlphaValue(0.0);
         // SAFETY: the panel is in no other window.
         unsafe { window.addChildWindow_ordered(&panel, NSWindowOrderingMode::Above) };
-        let (moved, end) = (panel.clone(), place(28.0));
+        let (moved, end) = (panel.clone(), place(foot));
         glide(0.2, move || {
             moved.animator().setAlphaValue(1.0);
             moved.animator().setFrame_display(end, true);

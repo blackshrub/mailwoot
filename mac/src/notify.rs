@@ -12,13 +12,29 @@ use objc2_app_kit::NSWorkspace;
 use engine::changes::Action;
 use objc2_foundation::{NSArray, NSError, NSObject, NSString, NSURL};
 
-use crate::settings;
+use crate::{measure, settings, welcome};
 
 thread_local! {
     static WAITING: RefCell<Vec<u32>> = const { RefCell::new(vec![]) };
     static PAUSED: Cell<bool> = const { Cell::new(false) };
-    /// macOS was asked in this run whether we may.
-    static ASKED: Cell<bool> = const { Cell::new(false) };
+    /// What macOS lets us do, as far as it has told us.
+    static MAY: Cell<Option<May>> = const { Cell::new(None) };
+    /// The person is in System Settings.
+    static FOLLOWING: Cell<bool> = const { Cell::new(false) };
+    /// The offer waits until nothing else hangs on the window.
+    static OFFERS: Cell<bool> = const { Cell::new(false) };
+}
+
+/// What macOS lets us do.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum May {
+    /// Nobody has asked the person yet.
+    Unasked,
+    /// The person said no, or has not answered. macOS puts its question once, as a notification that is easy to miss, and says no from then on.
+    Nothing,
+    /// Everything but the number on the icon, which the person has turned off there.
+    NoNumber,
+    All,
 }
 
 fn center() -> Retained<NSObject> {
@@ -34,20 +50,145 @@ pub fn listen(delegate: &AnyObject) {
     offer_actions();
 }
 
-/// macOS asks the person once and remembers what they say.
-pub fn allow() {
-    const BADGE_SOUND_ALERT: usize = 1 | 2 | 4;
-    // The number on the icon needs this permission too, and macOS does not show one that was set before.
-    let answered = RcBlock::new(|yes: Bool, _: *mut NSError| {
-        let yes = yes.as_bool();
-        DispatchQueue::main().exec_async(move || {
-            crate::may_notify(yes);
-            ASKED.set(true);
-            if yes { next() } else { WAITING.with_borrow_mut(Vec::clear) }
-        });
+/// Asks macOS what we may do. It tells nobody when that changes.
+pub fn check() {
+    let answered = RcBlock::new(|now: *mut NSObject| {
+        // SAFETY: macOS gives its settings, which have both numbers since macOS 10.14.
+        let (may, number): (isize, isize) = unsafe { (msg_send![now, authorizationStatus], msg_send![now, badgeSetting]) };
+        DispatchQueue::main().exec_async(move || heard(may, number));
     });
     // SAFETY: the types are the ones in Apple's documentation.
-    unsafe { msg_send![&center(), requestAuthorizationWithOptions: BADGE_SOUND_ALERT, completionHandler: &*answered] }
+    unsafe { msg_send![&center(), getNotificationSettingsWithCompletionHandler: &*answered] }
+}
+
+/// The same, as long as there is more that macOS could let us do.
+pub fn check_again() {
+    if MAY.get() != Some(May::All) {
+        check();
+    }
+}
+
+/// The numbers are the ones of Apple's `UNAuthorizationStatus` and `UNNotificationSetting`.
+fn heard(may: isize, number: isize) {
+    let now = match (may, number) {
+        (0, _) => May::Unasked,
+        (1, _) => May::Nothing,
+        (_, 2) => May::All,
+        _ => May::NoNumber,
+    };
+    let was = MAY.replace(Some(now));
+    if was != Some(now) {
+        measure::log(&format!("macOS lets us notify: {now:?}"));
+        crate::may_notify(now != May::Nothing);
+        crate::number();
+        // The Dock may hear of it a moment later than we do, and shows no number that was there before.
+        if was.is_some() && now == May::All {
+            crate::later(3_000, crate::number_again);
+        }
+        // Whoever turns them off while Mailwoot runs means it.
+        if is_on(was) && now == May::Nothing {
+            settings::change(|settings| settings.keeps_silent = true);
+        }
+        crate::prefs::renew();
+    }
+    if !is_on(Some(now)) {
+        WAITING.with_borrow_mut(Vec::clear);
+    } else if was.is_none() {
+        next();
+    }
+    if is_on(Some(now)) && welcome::offers() {
+        welcome::done();
+        crate::toast::show("Notifications are on", None, 5.0);
+    }
+    offer();
+}
+
+fn is_on(may: Option<May>) -> bool {
+    matches!(may, Some(May::NoNumber | May::All))
+}
+
+/// Without notifications a mail app only works while somebody looks at it. So whoever has not turned them on is offered that as soon as the window
+/// with the mail is there, at every start, until they are on or the person says to keep them off.
+pub fn offer() {
+    let due = MAY.get().is_some_and(|may| !is_on(Some(may))) && !settings::with(|settings| settings.keeps_silent) && crate::has_accounts() && !welcome::offers();
+    // A trial with invented mail has nothing to tell, unless it is about this.
+    if !due || OFFERS.get() || crate::net::is_trial() && crate::option("--offer").is_none() {
+        return;
+    }
+    let (mut seen, mut busy) = (false, welcome::is_open() || crate::update::is_deciding());
+    crate::with_window(|w| {
+        seen = w.window.isVisible();
+        busy |= w.window.attachedSheet().is_some();
+    });
+    if !seen {
+        return;
+    }
+    if busy {
+        OFFERS.set(true);
+        return crate::later(500, || {
+            OFFERS.set(false);
+            offer();
+        });
+    }
+    measure::log("offers notifications");
+    welcome::offer(MAY.get() == Some(May::Unasked));
+    follow();
+    // A trial that wants to see the question of macOS.
+    if crate::option("--offer").is_some_and(|how| how == "press") {
+        crate::later(2_000, welcome::go_on);
+    }
+}
+
+pub fn may() -> Option<May> {
+    MAY.get()
+}
+
+/// Another app came to the front, or the offer is there. While that or System Settings is open the person may turn something on or off, and sees it
+/// here at once.
+pub fn follow() {
+    if !FOLLOWING.replace(true) {
+        look();
+    }
+}
+
+fn look() {
+    let front = NSWorkspace::sharedWorkspace().frontmostApplication().and_then(|app| app.bundleIdentifier());
+    let there = welcome::offers() || front.is_some_and(|id| id.to_string() == "com.apple.systempreferences");
+    // Once more after the person has left.
+    check();
+    FOLLOWING.set(there);
+    if there {
+        crate::later(1_000, look);
+    }
+}
+
+/// The person wants to hear about new mail. macOS puts its own question then, but only the first time.
+pub fn turn_on() {
+    let answered = RcBlock::new(|yes: Bool, trouble: *mut NSError| {
+        // SAFETY: macOS gives an error or nothing.
+        let trouble = unsafe { trouble.as_ref() }.map(NSError::code);
+        measure::log(&format!("macOS answers about notifications: {}, error {trouble:?}", yes.as_bool()));
+        let yes = yes.as_bool();
+        DispatchQueue::main().exec_async(move || {
+            check();
+            if yes {
+            } else if welcome::offers() {
+                welcome::offer(false);
+            } else {
+                open_settings();
+            }
+        });
+    });
+    // The number, the sound and the banner.
+    let options: usize = 1 | 2 | 4;
+    // SAFETY: the types are the ones in Apple's documentation.
+    unsafe { msg_send![&center(), requestAuthorizationWithOptions: options, completionHandler: &*answered] }
+}
+
+/// The person wants none.
+pub fn keep_off() {
+    settings::change(|settings| settings.keeps_silent = true);
+    welcome::done();
 }
 
 /// The page of System Settings about this app.
@@ -58,18 +199,16 @@ pub fn open_settings() {
     }
 }
 
-/// These mails just came into an Inbox. macOS asks the person about notifications when the first one comes, because then they see what it is for.
-/// On later days it knows the answer.
+/// These mails just came into an Inbox.
 pub fn came(mut mails: Vec<u32>) {
     crate::with_mails(|all| mails.retain(|mail| all.is_told(*mail)));
     if mails.is_empty() {
         return;
     }
     WAITING.with_borrow_mut(|waiting| waiting.extend(mails));
-    if !ASKED.replace(true) {
-        PAUSED.set(true);
-        // The question comes once and only here. What waits is told as soon as it is answered.
-        return allow();
+    // What waits is told as soon as macOS has said what we may.
+    if MAY.get().is_none() {
+        return check();
     }
     if !PAUSED.get() {
         next();

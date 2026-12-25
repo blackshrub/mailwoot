@@ -1609,7 +1609,8 @@ impl Sheet {
             self.save();
             self.forget();
             // It belongs to the window that is in front after this one.
-            return crate::toast::show("Draft saved", None, 4.0);
+            // A moment later the mail in the window shows the draft with its buttons, which this may not cover.
+            return crate::later(300, || crate::toast::show("Draft saved", None, 4.0));
         }
         self.forget();
     }

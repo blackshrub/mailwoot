@@ -56,6 +56,7 @@ mod source;
 mod stack;
 mod strip;
 mod subs;
+mod tile;
 mod tiles;
 mod toast;
 mod touch;
@@ -83,7 +84,7 @@ use objc2::{MainThreadMarker, MainThreadOnly, Message, class, define_class, msg_
 use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSApplicationTerminateReply, NSApplicationDidHideNotification, NSApplicationDidUnhideNotification, NSAutoresizingMaskOptions as Fit, NSBackingStoreType, NSEvent, NSEventModifierFlags as Held, NSLayoutConstraint, NSMenu,
     NSMenuItem, NSModalResponse, NSRunningApplication, NSScreen, NSSystemColorsDidChangeNotification, NSText, NSTextField, NSView, NSViewController, NSWindow, NSWindowDidBecomeKeyNotification, NSWindowDidResignKeyNotification, NSWindowDidChangeOcclusionStateNotification, NSWindowDidDeminiaturizeNotification,
-    NSWindowDidMiniaturizeNotification, NSWindowOcclusionState, NSWindowStyleMask, NSWindowWillCloseNotification, NSWorkspace, NSWorkspaceDidWakeNotification,
+    NSWindowDidMiniaturizeNotification, NSWindowOcclusionState, NSWindowStyleMask, NSWindowWillCloseNotification, NSWorkspace, NSWorkspaceDidActivateApplicationNotification, NSWorkspaceDidWakeNotification,
 };
 use objc2_foundation::{NSArray, NSNotification, NSNotificationCenter, NSObject, NSObjectProtocol, NSRunLoop, NSString, NSURL, NSUserDefaults, ns_string};
 
@@ -617,7 +618,7 @@ fn ask_to_sign_in() {
     }
     let mut there = false;
     with_window(|w| there = w.window.isVisible());
-    if !there || measure::on() || ASKED.replace(true) {
+    if !there || measure::on() || option("--offer").is_some() || ASKED.replace(true) {
         return;
     }
     let more = match LOST.with_borrow(Vec::len) - 1 {
@@ -820,6 +821,8 @@ fn take_answer(wait: Duration) -> bool {
                 bring();
                 // After that, so that one window takes the place of the other.
                 welcome::done();
+                // The offer comes over the mail, not before it.
+                later(400, notify::offer);
             }
             menu();
             prefs::renew();
@@ -910,28 +913,43 @@ fn take_answer(wait: Duration) -> bool {
     true
 }
 
-/// The unread mail of all Inboxes on the icon in the Dock. From Edison's `badge-store.es6`.
+/// There is so much unread mail in all Inboxes now.
 fn badge(unread: u32) {
     tray::count(unread);
-    let Some(mtm) = MainThreadMarker::new() else { return };
-    let text = match unread {
-        0 => None,
-        _ if settings::with(|settings| settings.count_badge == "hide") => None,
-        1..100 => Some(unread.to_string()),
-        _ => Some("99+".into()),
-    };
-    NSApplication::sharedApplication(mtm).dockTile().setBadgeLabel(text.as_deref().map(NSString::from_str).as_deref());
+    UNREAD.set(unread);
+    number();
+    notify::check_again();
 }
 
-/// What the person said about notifications, or macOS for them. The number on the icon hangs on it too.
-fn may_notify(yes: bool) {
+/// The unread mail of all Inboxes on the icon in the Dock. From Edison's `badge-store.es6`. macOS shows its own number only to who may notify, and
+/// only one that was put there after that. Until then we draw it, so that it is there from the first day.
+fn number() {
     let Some(mtm) = MainThreadMarker::new() else { return };
-    if yes {
-        let tile = NSApplication::sharedApplication(mtm).dockTile();
-        let label = tile.badgeLabel();
-        tile.setBadgeLabel(None);
-        tile.setBadgeLabel(label.as_deref());
+    let text = match UNREAD.get() {
+        0 => None,
+        _ if settings::with(|settings| settings.count_badge == "hide") => None,
+        unread @ 1..100 => Some(unread.to_string()),
+        _ => Some("99+".into()),
+    };
+    let (theirs, ours) = match notify::may() {
+        None | Some(notify::May::All) => (text, None),
+        Some(notify::May::NoNumber) => (None, None),
+        Some(notify::May::Unasked | notify::May::Nothing) => (None, text),
+    };
+    tile::draw(mtm, ours);
+    NSApplication::sharedApplication(mtm).dockTile().setBadgeLabel(theirs.as_deref().map(NSString::from_str).as_deref());
+}
+
+/// Takes the number of macOS away for a moment, because the Dock shows only one that is new.
+fn number_again() {
+    if let Some(mtm) = MainThreadMarker::new() {
+        NSApplication::sharedApplication(mtm).dockTile().setBadgeLabel(None);
     }
+    later(200, number);
+}
+
+/// What the person said about notifications, or macOS for them.
+fn may_notify(yes: bool) {
     // Whoever said no a moment ago needs no word about it. The page for notifications in the settings says how to change it.
     if settings::with(|settings| settings.knows_silence) == yes {
         settings::change(|settings| settings.knows_silence = !yes);
@@ -940,6 +958,8 @@ fn may_notify(yes: bool) {
 
 thread_local! {
     static MAILS: OnceCell<Mails> = const { OnceCell::new() };
+    /// The unread mail of all Inboxes, as last counted.
+    static UNREAD: Cell<u32> = const { Cell::new(0) };
     static WINDOW: OnceCell<Window> = const { OnceCell::new() };
     /// The engine has saved everything that it was told before the end.
     static SAVED: Cell<bool> = const { Cell::new(false) };
@@ -1045,6 +1065,8 @@ define_class!(
                 mails.tell(Event::Dear(dear));
             }));
             notify::listen(self);
+            // The first picture of the window does not wait for it.
+            later(1_000, notify::check);
             notify::stay_awake();
             deed::tell_rules();
             with_mails(Mails::go_online);
@@ -1155,10 +1177,17 @@ define_class!(
             });
         }
 
+        /// Another app is in front.
+        #[unsafe(method(another:))]
+        fn another(&self, _note: &NSNotification) {
+            notify::follow();
+        }
+
         /// The Mac wakes up. What was due while it slept is due now.
         #[unsafe(method(woke:))]
         fn woke(&self, _note: &NSNotification) {
             measure::log("the Mac woke up");
+            notify::check_again();
             with_mails(|mails| mails.tell(Event::Woke));
         }
 
@@ -1407,6 +1436,7 @@ fn front() {
     with_mails(|mails| mails.tell(Event::Front(NSApplication::sharedApplication(mtm).isActive() && seen)));
     look(seen);
     quiet::look();
+    notify::offer();
 }
 
 /// Comes to the front when the browser is done. macOS does not let a program take the place of another one by itself, and `open` may do it.
@@ -1517,6 +1547,7 @@ pub fn dress() {
 /// A setting was changed: everything that hangs on one looks at it again.
 pub fn settle() {
     dress();
+    number();
     with_mails(Mails::dress);
     menu();
     with_window(|w| {
@@ -2118,7 +2149,7 @@ fn main() {
     }
     // Nobody opens a menu before there is a window, so the window comes first, with its first picture on the screen.
     if WINDOW.with(|w| w.get().is_some()) { later(100, menu) } else { menu() }
-    // SAFETY: `covered:`, `keyed:`, `recoloured:` and `woke:` exist above and take a notification. The delegate lives as long as the program.
+    // SAFETY: `covered:`, `keyed:`, `recoloured:`, `woke:` and `another:` exist above and take a notification. The delegate lives as long as the program.
     unsafe {
         for change in [
             NSWindowDidChangeOcclusionStateNotification, NSWindowWillCloseNotification, NSWindowDidMiniaturizeNotification, NSWindowDidDeminiaturizeNotification,
@@ -2131,6 +2162,7 @@ fn main() {
         }
         NSNotificationCenter::defaultCenter().addObserver_selector_name_object(&delegate, sel!(recoloured:), Some(NSSystemColorsDidChangeNotification), None);
         NSWorkspace::sharedWorkspace().notificationCenter().addObserver_selector_name_object(&delegate, sel!(woke:), Some(NSWorkspaceDidWakeNotification), None);
+        NSWorkspace::sharedWorkspace().notificationCenter().addObserver_selector_name_object(&delegate, sel!(another:), Some(NSWorkspaceDidActivateApplicationNotification), None);
     }
     app.run();
 }

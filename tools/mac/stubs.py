@@ -19,7 +19,7 @@ SYMBOLS = {
         _NSApplicationDidUnhideNotification _NSAttachmentAttributeName _NSDocFormatTextDocumentType _NSDocumentTypeDocumentOption _NSFontAttributeName _NSFontDescriptorSystemDesignSerif _NSFontWeightBold _NSFontWeightMedium _NSFontWeightRegular
         _NSFontWeightSemibold _NSForegroundColorAttributeName _NSLinkAttributeName _NSParagraphStyleAttributeName _NSPasteboardTypeFileURL
         _NSPasteboardTypePNG _NSPasteboardTypeString _NSPasteboardTypeTIFF _NSPrintJobSavingURL _NSPrintSaveJob
-        _NSSplitViewDidResizeSubviewsNotification _NSStrikethroughStyleAttributeName _NSSystemColorsDidChangeNotification _NSWorkspaceDidWakeNotification
+        _NSSplitViewDidResizeSubviewsNotification _NSStrikethroughStyleAttributeName _NSSystemColorsDidChangeNotification _NSWorkspaceDidActivateApplicationNotification _NSWorkspaceDidWakeNotification
         _NSTextContentTypePassword _NSTextContentTypeUsername _NSToolbarFlexibleSpaceItemIdentifier _NSToolbarSidebarTrackingSeparatorItemIdentifier _NSToolbarSpaceItemIdentifier
         _NSToolbarToggleSidebarItemIdentifier _NSUnderlineStyleAttributeName _NSViewBoundsDidChangeNotification
         _NSViewFrameDidChangeNotification _NSWindowDidBecomeKeyNotification _NSWindowDidBecomeMainNotification
@@ -48,7 +48,7 @@ SYMBOLS = {
         _CTTypesetterCreateLine _CTTypesetterCreateWithAttributedString _CTTypesetterSuggestLineBreak _kCTFontAttributeName
         _kCTForegroundColorFromContextAttributeName _kCTKernAttributeName''',
     'Foundation': '''
-        _NSPointInRect _NSRunLoopCommonModes''',
+        _NSIntersectsRect _NSPointInRect _NSRunLoopCommonModes''',
     'IOSurface': '''
         _IOSurfaceCreate _IOSurfaceGetBaseAddress _IOSurfaceGetBytesPerRow _IOSurfaceLock _IOSurfaceSetPurgeable _IOSurfaceSetValue _IOSurfaceUnlock
         _kIOSurfaceBytesPerElement _kIOSurfaceColorSpace _kIOSurfaceHeight _kIOSurfacePixelFormat _kIOSurfaceWidth''',
