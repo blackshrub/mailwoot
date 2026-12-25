@@ -64,9 +64,11 @@ fn look(number: u64) {
     });
     let Some((web, script, late)) = asked else { return };
     // SAFETY: plain questions to a view that is there.
-    let nothing = unsafe { !web.isLoading() && web.URL().is_none() };
+    let (busy, place) = unsafe { (web.isLoading(), web.URL()) };
+    // It may have sent us on to a place at home, where nobody has a list.
+    let home = place.as_ref().and_then(|url| url.host()).is_some_and(|host| !is_outside(&host.to_string())) && !crate::net::is_trial();
     // Nobody answers there, or it takes too long.
-    if late || nothing {
+    if late || home || !busy && place.is_none() {
         return end(number, false);
     }
     let heard = RcBlock::new(move |said: *mut AnyObject, _trouble: *mut NSError| {

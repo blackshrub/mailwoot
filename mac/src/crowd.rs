@@ -37,6 +37,8 @@ pub struct Placed {
 pub const ROUND: f64 = 12.0;
 const LABEL: f64 = 74.0;
 const TOKEN: f64 = 24.0;
+/// How far under a name its address stands where both do not fit beside each other.
+const UNDER: f64 = 18.0;
 const INSET: f64 = 14.0;
 
 impl Crowd {
@@ -84,17 +86,20 @@ impl Crowd {
         let (mut people, mut labels, mut top) = (vec![], vec![], y + 10.0);
         for (_, row) in &self.rows {
             labels.push(top);
-            let mut x = left;
+            let (mut x, mut high) = (left, TOKEN);
             for (name, address) in row {
-                let name = if name.is_empty() { 0.0 } else { t.note.width(name) + 6.0 };
-                let room = (name + t.note.width(address) + 14.0).min(right - left);
-                if x > left && x + room > right {
-                    (x, top) = (left, top + TOKEN);
+                let (name, address) = (if name.is_empty() { 0.0 } else { t.note.width(name) + 6.0 }, t.note.width(address));
+                // Half a name beside half an address says nothing, so then the address goes under the name.
+                let apart = name > 0.0 && name + address + 14.0 > right - left;
+                let room = (if apart { name.max(address) } else { name + address } + 14.0).min(right - left);
+                if x > left && (apart || x + room > right) {
+                    (x, top) = (left, top + high);
                 }
-                people.push(rect(x - 7.0, top, room, TOKEN));
-                x += room + 4.0;
+                high = if apart { TOKEN + UNDER } else { TOKEN };
+                people.push(rect(x - 7.0, top, room, high));
+                x += if apart { right } else { room + 4.0 };
             }
-            top += TOKEN + 4.0;
+            top += high + 4.0;
         }
         labels.push(top);
         Placed { area: rect(side, y, wide - 2.0 * side, top + TOKEN + 8.0 - y), people, labels }
@@ -102,7 +107,7 @@ impl Crowd {
 
     /// `first` is the number that the first of the people has among everything that can be pressed.
     pub fn draw(&self, pen: &Pen, t: &Theme, placed: &Placed, touch: &Touch, first: usize, dirty: CGRect) {
-        let (area, seen) = (placed.area, |y: f64| y < dirty.origin.y + dirty.size.height && y + TOKEN > dirty.origin.y);
+        let (area, seen) = (placed.area, |y: f64| y < dirty.origin.y + dirty.size.height && y + TOKEN + UNDER > dirty.origin.y);
         pen.round(area, ROUND, &t.band);
         let words = self.rows.iter().map(|row| row.0).chain(["Date"]);
         for (label, y) in words.zip(&placed.labels) {
@@ -114,6 +119,11 @@ impl Crowd {
         for (n, ((name, address), at)) in self.people().zip(&placed.people).enumerate().filter(|(_, (_, at))| seen(at.origin.y)) {
             touch.draw(pen, t, first + n, *at, 6.0);
             let (mut x, end) = (at.origin.x + 7.0, at.origin.x + at.size.width - 6.0);
+            if at.size.height > TOKEN {
+                pen.text(&t.note, &t.text, name, x, at.origin.y, TOKEN, end - x);
+                pen.middle(&t.note, &t.grey, address, x, at.origin.y + UNDER, TOKEN, end - x);
+                continue;
+            }
             if !name.is_empty() {
                 // The address says who it really is, so a long name leaves at least half of the room to it.
                 let room = (end - x - t.note.width(address) - 6.0).max((end - x) / 2.0 - 6.0);

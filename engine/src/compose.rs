@@ -127,9 +127,11 @@ pub fn address_of(typed: &str) -> String {
 /// How large a file is, as the Finder says it.
 pub fn size(bytes: usize) -> String {
     match bytes {
+        1 => "1 byte".into(),
         0..1_000 => format!("{bytes} bytes"),
-        1_000..1_000_000 => format!("{} KB", (bytes as f64 / 1e3).round()),
-        1_000_000..1_000_000_000 => format!("{:.1} MB", bytes as f64 / 1e6),
+        // The bounds lie where the rounded figure would be 1000.
+        1_000..999_500 => format!("{} KB", (bytes as f64 / 1e3).round()),
+        999_500..999_950_000 => format!("{:.1} MB", bytes as f64 / 1e6),
         _ => format!("{:.1} GB", bytes as f64 / 1e9),
     }
 }
@@ -458,6 +460,7 @@ mod tests {
             assert_eq!(address_of(typed), want, "{typed}");
         }
         assert_eq!((size(12), size(2_400), size(3_250_000)), ("12 bytes".into(), "2 KB".into(), "3.2 MB".into()));
+        assert_eq!((size(0), size(1), size(999_499), size(999_500), size(999_950_000)), ("0 bytes".into(), "1 byte".into(), "999 KB".into(), "1.0 MB".into(), "1.0 GB".into()));
         assert_eq!((kind_of("A.PDF"), kind_of("a"), kind_of("a.jpeg")), ("application/pdf", "application/octet-stream", "image/jpeg"));
     }
 

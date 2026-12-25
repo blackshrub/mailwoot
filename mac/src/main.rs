@@ -85,7 +85,7 @@ use objc2_app_kit::{
     NSMenuItem, NSModalResponse, NSRunningApplication, NSScreen, NSSystemColorsDidChangeNotification, NSText, NSTextField, NSView, NSViewController, NSWindow, NSWindowDidBecomeKeyNotification, NSWindowDidResignKeyNotification, NSWindowDidChangeOcclusionStateNotification, NSWindowDidDeminiaturizeNotification,
     NSWindowDidMiniaturizeNotification, NSWindowOcclusionState, NSWindowStyleMask, NSWindowWillCloseNotification, NSWorkspace, NSWorkspaceDidWakeNotification,
 };
-use objc2_foundation::{NSArray, NSNotification, NSNotificationCenter, NSObject, NSObjectProtocol, NSRunLoop, NSSize, NSString, NSURL, NSUserDefaults, ns_string};
+use objc2_foundation::{NSArray, NSNotification, NSNotificationCenter, NSObject, NSObjectProtocol, NSRunLoop, NSString, NSURL, NSUserDefaults, ns_string};
 
 use crate::draw::rect;
 use crate::header::Header;
@@ -342,6 +342,7 @@ impl Window {
             self.list.clear();
             self.reader.stop_seeking();
         }
+        panes::hold(&self.window);
         if let Some(by) = self.list.enclosingScrollView().map(|scroll| panes::zoom() / scroll.magnification()).filter(|by| (by - 1.0).abs() > 0.001) {
             self.panes.stretch(by);
         }
@@ -353,6 +354,10 @@ impl Window {
         reader::all().iter().for_each(|reader| panes::enlarge(&reader.scroll));
         composer::enlarge();
         subs::enlarge();
+        if moved {
+            // Whoever looks now what is in sight sees the panes as they are, and not as they were.
+            self.window.layoutIfNeeded();
+        }
         moved
     }
 
@@ -1742,7 +1747,6 @@ fn build(mtm: MainThreadMarker) -> Window {
     };
     measure::mark("empty window");
     window.setBackgroundColor(Some(&draw::themed(|t| t.table())));
-    window.setMinSize(NSSize::new(900.0, 500.0));
 
     let (high, rest) = (area.size.height, (area.size.width - sidebar::WIDTH - list::WIDTH).max(300.0));
     let ((side, at_side), (middle, at_list), (right, at_mail)) = (pane(mtm, sidebar::WIDTH, high), pane(mtm, list::WIDTH, high), pane(mtm, rest, high));
@@ -1784,6 +1788,7 @@ fn build(mtm: MainThreadMarker) -> Window {
     if !trial {
         window.setFrameAutosaveName(ns_string!("mail"));
     }
+    panes::hold(&window);
     let foot = foot::Foot::new(places.enclosingScrollView().expect("the places scroll"));
     Window { window, header, places, list, reader, panes, place: Cell::new(START), wanted: RefCell::default(), back: RefCell::default(), before: Cell::new(None), searches: Cell::new(0), acting: Cell::new(false), asking: Cell::new(false), foot, known: Cell::new(false) }
 }

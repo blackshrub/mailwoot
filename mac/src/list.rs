@@ -711,8 +711,11 @@ define_class!(
             } else if !self.is_picked(n) {
                 // One of several picked ones may be the start of a drag, so that waits for the button to come up.
                 self.clear();
+                // The first click of two may have brought a row in sight that was cut off, and then another one is under the pointer now.
+                let twice = event.clickCount() == 2;
+                let n = self.chosen().filter(|chosen| twice && chosen.abs_diff(n) == 1).unwrap_or(n);
                 self.choose(n);
-                if event.clickCount() == 2 && let Some(mail) = self.mail(n) {
+                if twice && let Some(mail) = self.mail(n) {
                     deed::run(Deed::Popout, &[mail]);
                 }
             }
@@ -742,7 +745,10 @@ define_class!(
                 REST if plain && self.is_picked(n) => {
                     self.clear();
                     self.choose(n);
+                    self.reveal(n);
                 }
+                // The edge of the list may cut the row that was pressed. The rest of it comes in sight once the button is up.
+                REST if plain => self.reveal(n),
                 REST => {}
                 card @ FILE.. => {
                     if let Some(card) = self.card(n, card) {

@@ -6,12 +6,15 @@ use std::sync::{Mutex, PoisonError};
 
 use block2::{Block, RcBlock};
 use dispatch2::DispatchQueue;
+use engine::face::is_outside;
 use engine::sync::{Method, Reply};
 use engine::worker::{Done, Keys, Request};
 use objc2::rc::Retained;
-use objc2::runtime::AnyObject;
+use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
+use objc2::{AnyThread, class, define_class, msg_send};
 use objc2_foundation::{
-    NSArray, NSData, NSDictionary, NSError, NSHTTPURLResponse, NSMutableURLRequest, NSNumber, NSString, NSURL, NSURLResponse, NSURLSession, NSURLSessionConfiguration, NSURLSessionTask,
+    NSArray, NSData, NSDictionary, NSError, NSHTTPURLResponse, NSMutableURLRequest, NSNumber, NSString, NSURL, NSURLRequest, NSURLResponse, NSURLSession, NSURLSessionConfiguration, NSURLSessionDelegate, NSURLSessionTask,
+    NSURLSessionTaskDelegate,
 };
 
 #[link(name = "Network", kind = "framework")]
@@ -74,6 +77,38 @@ pub fn received(at: &str) -> Option<(i64, Option<i64>)> {
     let files = FILES.lock().unwrap_or_else(PoisonError::into_inner);
     let (_, task) = files.iter().find(|(url, _)| url.ends_with(at))?;
     Some((task.countOfBytesReceived(), Some(task.countOfBytesExpectedToReceive()).filter(|all| *all > 0)))
+}
+
+define_class!(
+    // SAFETY: NSObject asks nothing of the classes under it.
+    #[unsafe(super(NSObject))]
+    #[name = "EmailOutside"]
+    /// Goes along when a server on the internet sends a request on, but not into the network at home or to this Mac.
+    struct Outside;
+
+    // SAFETY: nothing in it needs more.
+    unsafe impl NSObjectProtocol for Outside {}
+
+    // SAFETY: the same.
+    unsafe impl NSURLSessionDelegate for Outside {}
+
+    // SAFETY: the method takes what the system hands over, and answers once.
+    unsafe impl NSURLSessionTaskDelegate for Outside {
+        #[unsafe(method(URLSession:task:willPerformHTTPRedirection:newRequest:completionHandler:))]
+        fn goes_on(&self, _session: &NSURLSession, _task: &NSURLSessionTask, _answer: &NSHTTPURLResponse, next: &NSURLRequest, then: &Block<dyn Fn(*mut NSURLRequest)>) {
+            let host = next.URL().and_then(|url| url.host()).map(|host| host.to_string()).unwrap_or_default();
+            then.call((if is_outside(&host) { std::ptr::from_ref(next).cast_mut() } else { null_mut() },));
+        }
+    }
+);
+
+/// For addresses that a mail or a stranger's page names, which may only lead out to the internet.
+pub fn outside(how: &NSURLSessionConfiguration) -> Retained<NSURLSession> {
+    // SAFETY: the usual way to make an object, and the session keeps it.
+    let guard: Retained<Outside> = unsafe { msg_send![super(Outside::alloc().set_ivars(())), init] };
+    let (guard, queue): (&ProtocolObject<dyn NSURLSessionDelegate>, Option<&AnyObject>) = (ProtocolObject::from_ref(&*guard), None);
+    // SAFETY: the method takes these three, and makes a queue of its own where it gets none.
+    unsafe { msg_send![class!(NSURLSession), sessionWithConfiguration: how, delegate: guard, delegateQueue: queue] }
 }
 
 /// Carries the requests of all accounts. Nothing is kept on disk: no cookies, no cache.

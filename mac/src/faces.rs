@@ -299,7 +299,7 @@ thread_local! {
         how.setURLCache(None);
         how.setTimeoutIntervalForRequest(8.0);
         how.setTimeoutIntervalForResource(15.0);
-        NSURLSession::sessionWithConfiguration(&how)
+        crate::net::outside(&how)
     };
 }
 

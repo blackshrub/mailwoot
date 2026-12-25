@@ -100,6 +100,7 @@ fn open(words: &str) {
             w.list.lay_out();
             if let Some(row) = w.list.holding(words) {
                 w.list.show_from(if row < 4 { 0 } else { row - 2 });
+                w.list.reveal(row);
                 w.list.lay_out();
                 return click(row, Held::empty());
             }
@@ -299,6 +300,12 @@ fn all() -> Vec<Step> {
         ("look paper smallest window", || as_one("paper", "light", "right", 100, true), Here(|| is_open("winter menu")), Main),
         ("look paper smallest and largest", || as_one("paper", "dark", "right", 150, true), Here(|| is_open("winter menu")), Main),
         ("look classic list alone", || { as_one("classic", "light", "off", 100, false); crate::later(300, || with_window(|w| _ = w.back_to_list())); }, Here(|| true), Main),
+        ("look smallest with everybody", || { as_one("classic", "light", "right", 100, true); open("front door"); crate::later(1_200, || tap_all(spot(|press| matches!(press, Press::To(_))))); }, Here(|| people().1), Main),
+        ("look smallest with a code", || open("Harbor Bank"), Here(|| code().is_some()), Main),
+        ("look smallest with an invitation", || open("Invitation"), Here(|| coming().is_some()), Main),
+        ("look smallest with an answer", || open("olive oil"), Here(|| is_open("olive oil")), Main),
+        ("look smallest with a warning", || first_of("limited"), Here(|| is_open("limited")), Main),
+        ("look smallest with a letter", || first_of("sow in January"), Here(|| is_open("January")), Main),
         ("look as before", || { as_one("classic", "light", "right", 100, false); open("olive oil"); }, Here(|| is_open("olive oil")), Nothing),
 
         ("sign in", crate::welcome::open, Here(crate::welcome::is_tidy), Front),

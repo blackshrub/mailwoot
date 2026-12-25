@@ -68,6 +68,7 @@ const CARD_WIDE: f64 = 230.0;
 /// The card of a photo shows it over its name.
 const PHOTO: f64 = 146.0;
 const PHOTO_WIDE: f64 = 160.0;
+const PHOTO_LEAST: f64 = 136.0;
 const GAP: f64 = 12.0;
 /// The words over several cards.
 const FILES: f64 = 34.0;
@@ -385,10 +386,13 @@ fn booked(t: &Theme, meeting: &Meeting, wide: f64, y: f64) -> (CGRect, usize, Ve
     let mut high = 32.0 + text.max(LEAF.1);
     let mut buttons = vec![];
     if meeting.asks {
-        let mut x = side(wide) + LEAF.0 + 32.0;
-        for (said, ask, done) in ANSWERS {
-            let w = t.label.width(ask).max(t.label.width(done) + CHECK) + 28.0;
-            buttons.push((rect(x, y + 16.0 + text + 12.0, w, 30.0), said));
+        let needs = ANSWERS.map(|(_, ask, done)| t.label.width(ask).max(t.label.width(done) + CHECK) + 28.0);
+        let (all, room) = (needs.iter().sum::<f64>() + 16.0, across - 32.0);
+        // They stand under the words. Where the card is too narrow for that they begin at its edge, and give some of their air if they have to.
+        let mut x = side(wide) + if LEAF.0 + 16.0 + all <= room { LEAF.0 + 32.0 } else { 16.0 };
+        for ((said, ..), needed) in ANSWERS.iter().zip(needs) {
+            let w = needed - ((all - room) / 3.0).clamp(0.0, 20.0);
+            buttons.push((rect(x, y + 16.0 + text + 12.0, w, 30.0), *said));
             x += w + 8.0;
         }
         high = 16.0 + text + 12.0 + 30.0 + 16.0;
@@ -414,7 +418,7 @@ fn room_for_names(t: &Theme, part: &Part, wide: f64) -> (f64, f64, bool) {
     let beside = whole - t.note.width(&part.letter.time) - 16.0;
     // With the buttons in the line below, the time stays in its place for longer.
     let least = if corner.low.is_some() { TIGHT / 2.0 } else { TIGHT };
-    if beside - clip >= least { (beside - clip, below.min(beside - clip), true) } else { ((whole - clip).max(40.0), below.max(40.0), false) }
+    if beside - clip >= least { (beside - clip, below.min(beside - clip), true) } else { (whole.max(40.0), below.max(40.0), false) }
 }
 
 /// The files of a mail, which stand over its text: the words and buttons above several of them, and the cards that are shown.
@@ -427,10 +431,35 @@ struct Filed {
     high: f64,
 }
 
-fn count_of(letter: &Letter) -> String {
-    let count = letter.files.len();
+/// How many files there are and how large they are together. Without room for that and the buttons beside it, the size goes first and then the word.
+fn count_of(t: &Theme, part: &Part, wide: f64) -> String {
+    let (letter, count) = (&part.letter, part.letter.files.len());
     let size = files::together(letter.id, count).map(|size| format!(" \u{b7} {}", engine::compose::size(size)));
-    format!("{count} attachments{}", size.unwrap_or_default())
+    let room = wide - 2.0 * side(wide) - t.label.width(SAVE_ALL) - t.label.width(every(part.every)) - 36.0;
+    [format!("{count} attachments{}", size.unwrap_or_default()), format!("{count} attachments")].into_iter().find(|words| t.label.width(words) <= room).unwrap_or_else(|| format!("{count} files"))
+}
+
+/// The part of an address that says where a mail comes from, for a line without room for all of it: from the @ on, or the end of that. Half a name
+/// says nothing or something else, so without room for that there is none.
+fn from_where(address: &str, fits: impl Fn(&str) -> bool) -> Option<String> {
+    let domain = &address[address.find('@')?..];
+    if fits(domain) {
+        return Some(domain.into());
+    }
+    let mut rest = &domain[1..];
+    while let Some((_, after)) = rest.split_once('.') {
+        rest = after;
+        // "co.uk" and the like belong to nobody.
+        let (own, end) = rest.split_once('.')?;
+        if end.len() == 2 && own.len() <= 3 {
+            return None;
+        }
+        let words = format!("\u{2026}{rest}");
+        if fits(&words) {
+            return Some(words);
+        }
+    }
+    None
 }
 
 fn every(all: bool) -> &'static str {
@@ -444,13 +473,15 @@ fn filed(t: &Theme, part: &Part, wide: f64, y: f64) -> Filed {
     // One line of photos and one of other files, or two of those, so that the text stays in sight.
     let (mut cards, mut at) = (vec![], y + top);
     for (files, least, most, tall, rows) in [(&photos, PHOTO_WIDE, 220.0, PHOTO, 1), (&others, CARD_WIDE, 320.0, CARD, if photos.is_empty() { ROWS } else { 1 })] {
-        let across = (((room + GAP) / (least + GAP)) as usize).max(1);
+        // Two photos stand side by side even where they have to be a little smaller. One alone leaves half of the line empty.
+        let fit = |least: f64| ((room + GAP) / (least + GAP)) as usize;
+        let across = fit(least).max(if tall == PHOTO { fit(PHOTO_LEAST).min(2) } else { 1 }).max(1);
         let one = ((room + GAP) / across as f64 - GAP).min(most);
         let shown = if part.every { files.len() } else { files.len().min(across * rows) };
         cards.extend(files[..shown].iter().enumerate().map(|(n, file)| (*file, rect(side(wide) + (n % across) as f64 * (one + GAP), at + (n / across) as f64 * (tall + GAP), one, tall))));
         at += shown.div_ceil(across) as f64 * (tall + GAP);
     }
-    let mut x = side(wide) + t.label.width(&count_of(&part.letter)) + 8.0;
+    let mut x = side(wide) + t.label.width(&count_of(t, part, wide)) + 8.0;
     let mut button = |words: &str| {
         let w = t.label.width(words) + 16.0;
         x += w + 4.0;
@@ -2124,21 +2155,21 @@ impl Paper {
                 let time = if beside {
                     pen.text_right(&t.note, &t.grey, &letter.time, corner.left() - 12.0, y + 1.0, 20.0)
                 } else {
-                    pen.text(&t.note, &t.grey, &letter.time, left, y + 40.0, 20.0, wide - side(wide) - left);
-                    0.0
+                    pen.text(&t.note, &t.grey, &letter.time, left, y + 40.0, 20.0, wide - side(wide) - left)
                 };
                 if !letter.files.is_empty() {
-                    pen.icon(&t.icons.clip, corner.left() - 12.0 - time - CLIP, y + 3.0, 16.0, &t.grey);
+                    // It stays beside the time, wherever that is.
+                    let (x, y) = if beside { (corner.left() - 12.0 - time - CLIP, y + 3.0) } else { (left + time + 6.0, y + 42.0) };
+                    pen.icon(&t.icons.clip, x, y, 16.0, &t.grey);
                 }
                 let (who, color) = signed(t, letter, &t.text);
                 let name = pen.text(&t.strong, color, &who, left, y + 1.0, 20.0, room);
                 // A name says what its writer wants. Only the address tells where a mail comes from, and its end most of all. So where there is no room for
-                // all of it, the part from the @ stands there, and not half of each. The line below has the rest behind its arrow.
-                let end = letter.address.find('@').map_or("", |at| &letter.address[at..]);
-                if let Some(address) = [&*letter.address, end].into_iter().find(|part| !part.is_empty() && t.note.width(part) <= room - name - 8.0) {
-                    pen.text(&t.note, &t.grey, address, left + name + 8.0, y + 1.0, 20.0, room - name - 8.0);
-                } else if room - name > 80.0 {
-                    pen.middle(&t.note, &t.grey, if end.is_empty() { &letter.address } else { end }, left + name + 8.0, y + 1.0, 20.0, room - name - 8.0);
+                // all of it, its end stands there. The line below has the rest behind its arrow.
+                let fits = |words: &str| t.note.width(words) <= room - name - 8.0;
+                let address = if fits(&letter.address) { Some(letter.address.to_string()) } else { from_where(&letter.address, fits) };
+                if let Some(address) = address.filter(|address| !address.is_empty()) {
+                    pen.text(&t.note, &t.grey, &address, left + name + 8.0, y + 1.0, 20.0, room - name - 8.0);
                 }
                 if let Some(n) = place(Press::To(at)) {
                     state.touch.draw(pen, t, n, press[n].0, 6.0);
@@ -2153,7 +2184,7 @@ impl Paper {
                     let Some(n) = place(wanted) else { continue };
                     let area = press[n].0;
                     if wanted == Press::SaveAll(letter.id) {
-                        pen.text(&t.label, &t.grey, &count_of(letter), side(wide), area.origin.y, area.size.height, 260.0);
+                        pen.text(&t.label, &t.grey, &count_of(t, part, wide), side(wide), area.origin.y, area.size.height, area.origin.x - side(wide));
                     }
                     state.touch.draw(pen, t, n, area, 13.0);
                     pen.text(&t.label, &t.accent, words, area.origin.x + 8.0, area.origin.y, area.size.height, area.size.width);
@@ -2184,7 +2215,11 @@ impl Paper {
                     pen.middle(&t.preview, &t.text, name, from, line, 18.0, room);
                     // A file that a search found says where, instead of its size.
                     let found = files::found_in(letter.id, file).filter(|(words, _)| !words.is_empty() && !matches!(stage, Stage::Coming(_) | Stage::Failed));
-                    let (words, marks) = found.unwrap_or_else(|| (files::words(stage, size, &kind), vec![]));
+                    let (mut words, marks) = found.unwrap_or_else(|| (files::words(stage, size, &kind), vec![]));
+                    // That it is a picture can be seen. How large it is cannot.
+                    if let Some(size) = size.filter(|_| is_photo && matches!(stage, Stage::Away | Stage::Here) && marks.is_empty() && t.time.width(&words) > room) {
+                        words = engine::compose::size(size as usize);
+                    }
                     pen.text_with(&marks, &t.time, if stage == Stage::Failed { &t.draft } else { &t.grey }, &words, from, line + 19.0, 16.0, room);
                     if !is_photo && matches!(stage, Stage::Here | Stage::Saved) {
                         // Like the mark on a file that iCloud has brought, at the corner of its picture.

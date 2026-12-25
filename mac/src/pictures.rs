@@ -92,7 +92,7 @@ impl Pictures {
         Self {
             all: RefCell::default(),
             clock: Cell::new(0),
-            session: NSURLSession::sessionWithConfiguration(&how),
+            session: crate::net::outside(&how),
             quick: Arc::new(Mutex::new((file, known))),
             due: Cell::new(false),
         }

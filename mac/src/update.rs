@@ -434,14 +434,15 @@ fn fetch(dir: &Path) -> Result<Option<String>, &'static str> {
     });
     let zip = get(&offer.url)?.filter(|zip| is_it(&offer, zip.len(), net::sha256(zip))).ok_or("The new version did not arrive whole. Mailwoot tries again later.")?;
     let (new, file) = (dir.join("new"), dir.join("new.zip"));
-    std::fs::create_dir_all(&new).and_then(|()| std::fs::write(&file, zip)).map_err(|_| DISK)?;
-    let unpacked = Command::new("/usr/bin/ditto").args(["-x", "-k"]).args([&file, &new]).status().is_ok_and(|how| how.success());
+    let unpack = || Command::new("/usr/bin/ditto").args(["-x", "-k"]).args([&file, &new]).status().is_ok_and(|how| how.success());
+    let unpacked = std::fs::create_dir_all(&new).and_then(|()| std::fs::write(&file, zip)).is_ok() && unpack();
     let _ = std::fs::remove_file(&file);
     if let Some(version) = successor(&app_in(dir)).filter(|_| unpacked) {
         return Ok(Some(version));
     }
+    // Half of it is of no use, and on a full disk it takes the last room.
     let _ = std::fs::remove_dir_all(dir);
-    Err("The new version does not carry the signature of Mailwoot, so it was thrown away.")
+    Err(if unpacked { "The new version does not carry the signature of Mailwoot, so it was thrown away." } else { DISK })
 }
 
 /// Lets the two apps change places in one step, so that there is a whole one at any moment. Says whether that happened.

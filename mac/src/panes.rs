@@ -8,10 +8,10 @@ use objc2::runtime::AnyObject;
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
     NSAutoresizingMaskOptions as Fit, NSClipView, NSColor, NSLayoutAttribute, NSLayoutConstraint, NSScrollView, NSScrollerStyle, NSSplitView, NSSplitViewController, NSSplitViewDividerStyle, NSSplitViewItem, NSTitlebarSeparatorStyle,
-    NSView, NSViewController, NSViewFrameDidChangeNotification, NSWindowOrderingMode,
+    NSScreen, NSView, NSViewController, NSViewFrameDidChangeNotification, NSWindow, NSWindowOrderingMode, NSWindowStyleMask,
 };
 use objc2_core_graphics::{CGColor, CGPath};
-use objc2_foundation::{NSArray, NSNotification, NSNotificationCenter, NSPoint, NSSize, NSString, NSUserDefaults};
+use objc2_foundation::{NSArray, NSNotification, NSNotificationCenter, NSPoint, NSRect, NSSize, NSString, NSUserDefaults};
 
 use crate::draw::themed;
 use crate::{Root, list, settings, sidebar};
@@ -93,13 +93,41 @@ pub fn zoom() -> f64 {
     f64::from(settings::with(|settings| settings.zoom.clamp(80, 140))) / 100.0
 }
 
-/// The most that a pane may take. In a larger interface the same words need more room.
-fn most(usual: f64) -> f64 {
-    usual * zoom().max(1.0)
+/// The least and the most that a pane may take. In a larger interface the same words need more room, as far as the screen has it.
+fn grown(usual: f64) -> f64 {
+    let most = MainThreadMarker::new().and_then(NSScreen::mainScreen).map_or(f64::INFINITY, |screen| screen.visibleFrame().size.width / SMALLEST.0);
+    usual * zoom().min(most).max(1.0)
 }
 
 const SIDE: (f64, f64) = (200.0, 340.0);
 const LIST: (f64, f64) = (320.0, 640.0);
+/// The mail beside the list, and what stands beside the sidebar otherwise. The panes and the lines between them fill the smallest window.
+const MAIL: f64 = 376.0;
+const REST: f64 = 560.0;
+/// The smallest window in the usual size of the interface.
+const SMALLEST: (f64, f64) = (900.0, 500.0);
+
+/// Keeps the window large enough for everything in it. In a larger interface that is more, and a smaller window grows inside its screen.
+pub fn hold(window: &NSWindow) {
+    let screen = window.screen().or_else(|| NSScreen::mainScreen(window.mtm())).map(|screen| screen.visibleFrame());
+    let room = screen.map_or(NSSize::new(f64::INFINITY, f64::INFINITY), |area| area.size);
+    let least = NSSize::new(grown(SMALLEST.0).min(room.width.max(SMALLEST.0)).round(), grown(SMALLEST.1).min(room.height.max(SMALLEST.1)).round());
+    if window.minSize() != least {
+        window.setMinSize(least);
+    }
+    let mut area = window.frame();
+    if window.styleMask().contains(NSWindowStyleMask::FullScreen) || area.size.width >= least.width && area.size.height >= least.height {
+        return;
+    }
+    let top = area.origin.y + area.size.height;
+    area.size = NSSize::new(area.size.width.max(least.width), area.size.height.max(least.height));
+    area.origin.y = top - area.size.height;
+    if let Some(screen) = screen {
+        area.origin.x = area.origin.x.min(screen.origin.x + screen.size.width - area.size.width).max(screen.origin.x);
+        area.origin.y = area.origin.y.max(screen.origin.y);
+    }
+    window.setFrame_display(area, true);
+}
 
 /// The list has the whole width, so everything in a row stands side by side.
 pub fn is_wide() -> bool {
@@ -145,7 +173,7 @@ impl Panes {
         mtm: MainThreadMarker, side: &NSViewController, list: (Retained<NSViewController>, Retained<Root>), mail: (Retained<NSViewController>, Retained<Root>), trial: bool,
     ) -> Self {
         let outer = split(mtm, true);
-        let first = item(|view| NSSplitViewItem::sidebarWithViewController(view), side, SIDE.0, Some(most(SIDE.1)));
+        let first = item(|view| NSSplitViewItem::sidebarWithViewController(view), side, grown(SIDE.0), Some(grown(SIDE.1)));
         first.setTitlebarSeparatorStyle(NSTitlebarSeparatorStyle::None);
         outer.addSplitViewItem(&first);
         let this = Self { outer, inner: OnceCell::new(), list, mail, now: Cell::new(Kind::Right), leaf: OnceCell::new(), lined: Cell::new(!settings::is_paper()), trial };
@@ -178,16 +206,16 @@ impl Panes {
         let (list, mail) = (&self.list.0, &self.mail.0);
         match kind {
             Kind::Right => {
-                outer.addSplitViewItem(&item(listing, list, LIST.0, Some(most(LIST.1))));
-                outer.addSplitViewItem(&item(content, mail, 340.0, None));
+                outer.addSplitViewItem(&item(listing, list, grown(LIST.0), Some(grown(LIST.1))));
+                outer.addSplitViewItem(&item(content, mail, grown(MAIL), None));
             }
             Kind::Bottom => {
                 let inner = self.inner.get_or_init(|| split(outer.mtm(), false));
                 inner.addSplitViewItem(&item(content, list, 150.0, None));
                 inner.addSplitViewItem(&item(content, mail, 200.0, None));
-                outer.addSplitViewItem(&item(content, inner, 560.0, None));
+                outer.addSplitViewItem(&item(content, inner, grown(REST), None));
             }
-            Kind::Off => outer.addSplitViewItem(&item(content, list, 560.0, None)),
+            Kind::Off => outer.addSplitViewItem(&item(content, list, grown(REST), None)),
         }
         self.now.set(kind);
     }
@@ -261,7 +289,7 @@ impl Panes {
     pub fn measure(&self) {
         let kept = |name: &str| !self.trial && NSUserDefaults::standardUserDefaults().objectForKey(&NSString::from_str(&format!("NSSplitView Subview Frames {name}"))).is_some();
         let wide = self.split().arrangedSubviews().firstObject().map_or(sidebar::WIDTH, |side| side.frame().size.width);
-        let wide = if (SIDE.0..=most(SIDE.1)).contains(&wide) { wide } else { sidebar::WIDTH };
+        let wide = if (grown(SIDE.0)..=grown(SIDE.1)).contains(&wide) { wide } else { sidebar::WIDTH };
         let names = match self.now.get() { Kind::Right => ["mail", ""], Kind::Bottom => ["mail wide", "mail under"], Kind::Off => ["mail wide", ""] };
         let inner = self.inner.get().filter(|_| self.now.get() == Kind::Bottom).map(|inner| inner.splitView());
         for (split, name) in [(Some(self.split()), names[0]), (inner, names[1])] {
@@ -290,12 +318,18 @@ impl Panes {
     pub fn stretch(&self, by: f64) {
         let (split, items) = (self.split(), self.outer.splitViewItems().to_vec());
         let panes = split.arrangedSubviews().to_vec();
+        if let Some(rest) = items.last() {
+            rest.setMinimumThickness(grown(if self.now.get() == Kind::Right { MAIL } else { REST }));
+        }
         let mut end = 0.0;
         for (n, (least, usual)) in [SIDE, LIST].into_iter().enumerate().take(if self.now.get() == Kind::Right { 2 } else { 1 }) {
             let (Some(item), Some(pane)) = (items.get(n), panes.get(n)) else { return };
-            item.setMaximumThickness(most(usual));
+            // The least may never be more than the most, not for a moment either.
+            item.setMinimumThickness(0.0);
+            item.setMaximumThickness(grown(usual));
+            item.setMinimumThickness(grown(least));
             if !item.isCollapsed() {
-                end += (pane.frame().size.width * by).round().clamp(least, most(usual));
+                end += (pane.frame().size.width * by).round().clamp(grown(least).round(), grown(usual).round());
                 split.setPosition_ofDividerAtIndex(end, n as isize);
                 end += split.dividerThickness();
             }
@@ -337,6 +371,8 @@ pub fn enlarge(scroll: &NSScrollView) {
     scroll.setMinMagnification(0.8);
     scroll.setMaxMagnification(1.4);
     let clip = scroll.contentView();
+    let was = clip.bounds().origin.y;
+    let began = was - highest(&clip) < 1.0;
     // macOS makes what is inside wider by as much as the pane shows more, and while the size changes that is wrong for a moment and stays wrong. So
     // from the first other size on only we say how wide it is.
     if let Some(inside) = clip.documentView().filter(|inside| inside.autoresizingMask().contains(Fit::ViewWidthSizable)) {
@@ -357,6 +393,15 @@ pub fn enlarge(scroll: &NSScrollView) {
     }
     scroll.setMagnification(to);
     fill(&clip);
+    // macOS keeps the middle where it was. People read from the top, so that stays.
+    clip.scrollToPoint(NSPoint::new(0.0, if began { highest(&clip) } else { was }));
+    scroll.reflectScrolledClipView(&clip);
+}
+
+/// Where a scroll view stands when it shows its beginning, which lies under the toolbar.
+fn highest(clip: &NSClipView) -> f64 {
+    let area = clip.bounds();
+    clip.constrainBoundsRect(NSRect::new(NSPoint::new(area.origin.x, -1e6), area.size)).origin.y
 }
 
 /// What is inside is as wide as its pane shows. macOS alone leaves it as wide as it was.

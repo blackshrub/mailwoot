@@ -401,7 +401,8 @@ impl Reader {
     /// The pane has another width.
     pub fn resized(&self) {
         if self.room.replace(self.paper.room()) == self.paper.room() {
-            return;
+            // On paper the text keeps its width, but its column stands in the middle, so everything beside and under it moves.
+            return self.paper.place(false);
         }
         let opened = self.paper.opened();
         for (mail, _) in &opened {
