@@ -213,7 +213,7 @@ Not every line goes down each time. The first build of version 0.1.2 took 66 MB 
 
 In its last step the index lost 9 MB and is built in 2.3 seconds instead of 13.3, because eight threads now share the work. Its middle search went from 0.04 to 0.05 ms, which is within what one run differs from the next. The first four come from the Mac, the others from the index on our server.
 
-These are the figures of version 0.1.2, which measured itself on 24 December 2026. The one to download is 0.1.9. In a race of four turns each, version 0.1.6 opened a folder in 10.4 ms, where 0.1.5 took 12.4. The report has [that race and every run since](docs/benchmarks.md#versions-013-to-019), with the figures of 0.1.1. Both ran with the look of macOS 27, in a window of 1728 x 1084 points, without a connection to Gmail. [How they were taken](docs/benchmarks.md#on-a-mac)
+These are the figures of version 0.1.2, which measured itself on 24 December 2026. The one to download is 0.1.10. In a race of four turns each, version 0.1.6 opened a folder in 10.4 ms, where 0.1.5 took 12.4. The report has [that race and every run since](docs/benchmarks.md#versions-013-to-0110), with the figures of 0.1.1. Both ran with the look of macOS 27, in a window of 1728 x 1084 points, without a connection to Gmail. [How they were taken](docs/benchmarks.md#on-a-mac)
 
 ## The engine in your mail app
 
@@ -367,7 +367,7 @@ New versions come by themselves. Mailwoot looks for one when you open it, and a 
 - Search inside attachments of the last 90 days: PDFs, scanned pages and photos with text. The result names the file, and your Mac reads all of them itself
 - Old mail from other apps, brought in as mbox, eml or emlx files
 - New versions that come by themselves. Open Mailwoot and it is up to date a moment later. While you use it, a button in the sidebar offers the restart, and you are back at the same mail
-- Keyboard shortcuts that you can change, with ⌘K for the search, notifications of macOS, a dark theme and a Settings window
+- Keyboard shortcuts that you can change, with ⌘K for the search, notifications of macOS, the unread number on the Dock icon with or without them, a dark theme and a Settings window
 - The look of macOS 27: its toolbar, sidebar, glass and accent colour
 
 ## What comes next
