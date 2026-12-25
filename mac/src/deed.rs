@@ -1,6 +1,6 @@
 //! Everything that can be done with conversations. The menu bar, the menu under the right button, the keys, the buttons on a row and the ones
 //! over the reader all come here, so each of them says the same words and does the same thing.
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
@@ -361,10 +361,22 @@ pub fn act(mails: &[u32], action: Action) {
         }
         _ => None,
     };
+    let Some(said) = said else {
+        with_window(|w| w.act(mails, action));
+        return if action != Action::Read { toast::pass() };
+    };
+    let back = back();
     with_window(|w| w.act(mails, action));
-    if let Some(said) = said {
-        toast::show(&said, Some(("Undo", Box::new(|| with_mails(|mails| mails.tell(Event::Undo))))), 5.0);
-    }
+    toast::show(&said, Some(back), 5.0);
+}
+
+/// An Undo for what the person does next with some mails. It takes back that and nothing that is done after it.
+pub fn back() -> toast::Back {
+    thread_local! { static LAST: Cell<u32> = const { Cell::new(0) } }
+    let name = LAST.get() + 1;
+    LAST.set(name);
+    with_mails(|mails| mails.tell(Event::Name(name)));
+    ("Undo", Box::new(move || with_mails(|mails| mails.tell(Event::TakeBack(name)))))
 }
 
 /// Deletes a draft in a conversation. The conversation stays open if there is anything else in it.
@@ -374,8 +386,9 @@ pub fn discard(draft: u32) {
     let Some(rest) = rest else { return act(&[draft], Action::Trash) };
     // Whoever came from the drafts has the draft itself open, and that is no longer there.
     reader::all().iter().for_each(|reader| reader.stand_for(draft, rest));
+    let back = back();
     with_mails(|mails| mails.discard(draft));
-    toast::show("Draft deleted", Some(("Undo", Box::new(|| with_mails(|mails| mails.tell(Event::Undo))))), 5.0);
+    toast::show("Draft deleted", Some(back), 5.0);
 }
 
 fn talk_of(mail: u32) -> Vec<u32> {
@@ -538,8 +551,9 @@ pub fn tell_own_rules() {
 /// Does what a rule says with mails that are here already.
 pub fn rule_now(rule: &settings::Rule, mails: Vec<u32>) {
     let count = many(mails.len());
+    let back = back();
     with_mails(|all| all.tell(Event::Rule(mails, rule.does())));
-    toast::show(&format!("Did it with {count}"), Some(("Undo", Box::new(|| with_mails(|mails| mails.tell(Event::Undo))))), 8.0);
+    toast::show(&format!("Did it with {count}"), Some(back), 8.0);
 }
 
 /// Begins a rule for mail like this one. It does nothing until the person turns it on.
@@ -633,7 +647,7 @@ fn take_answer_back(mail: u32) {
 /// A sender that seems to be a false one must not learn that somebody reads its mail, so blocking comes first.
 pub fn ask_fake(name: &str, mail: u32, mails: Vec<u32>) {
     let text = "Unsubscribing would tell them that somebody reads this address. Blocking tells them nothing.";
-    crate::ask(&format!("{name} may be a fake sender"), text, &["Block\u{2026}".into(), "Unsubscribe Anyway".into()], move |n| {
+    crate::ask(&format!("{name} may be a fake sender"), text, &["Block".into(), "Unsubscribe Anyway".into()], move |n| {
         let mails = mails.clone();
         // The first question has to be gone before the next one can come.
         dispatch2::DispatchQueue::main().exec_async(move || if n == 0 { block(mail) } else { leaving::start(&mails) });
@@ -657,7 +671,7 @@ fn leave_senders(mails: &[u32]) {
         // One is not asked about, unless it seems to be a false one.
         ([mail], 0) => leave(*mail),
         ([], 0) => {}
-        ([], _) => crate::ask("These senders look fake", "Unsubscribing would tell them that somebody reads this address. Blocking tells them nothing.", &["Block\u{2026}".into()], move |_| {
+        ([], _) => crate::ask("These senders look fake", "Unsubscribing would tell them that somebody reads this address. Blocking tells them nothing.", &["Block".into()], move |_| {
             let fakes = fakes.clone();
             // The first question has to be gone before the next one can come.
             dispatch2::DispatchQueue::main().exec_async(move || block_all(fakes));

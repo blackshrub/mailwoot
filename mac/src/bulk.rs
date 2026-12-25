@@ -111,7 +111,7 @@ impl Bulk {
         let all = Button::new(mtm, rect(0.0, 0.0, 10.0, HIGH), Some((|i| &i.ring, 18.0)), "Select All", "\u{2318}A", Style::Quiet, false, on(Subs::pick_all));
         let deeds = [
             make("Unsubscribe", "Ask each of them to stop", Style::Full, Box::new(on(Subs::leave_picked))),
-            make("Block\u{2026}", "Their new mail goes to Trash", Style::Framed, Box::new(on(Subs::block_picked))),
+            make("Block", "Their new mail goes to Trash", Style::Framed, Box::new(on(Subs::block_picked))),
             make("Unblock", "", Style::Framed, Box::new(on(Subs::unblock_picked))),
             make("Archive", "Take what is here out of the Inbox", Style::Framed, Box::new(on(Subs::clean_picked))),
             make("Auto-Read", "Their mail stays in the Inbox and is marked as read", Style::Framed, Box::new(on(Subs::quiet_picked))),

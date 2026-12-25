@@ -82,6 +82,8 @@ main() {
     "$dir/Mailwoot.app/Contents/MacOS/email" --data "$dir/data" --measure "$dir/results/sampled-speed.json" --short 2>/dev/null &
     sleep 2; sample $! 40 1 -mayDie -file "$dir/results/sampled-speed.txt" >/dev/null 2>&1
     until_there "$dir/results/sampled-speed.json" 20
+    # A program that still runs with this mail would answer in place of the new one.
+    pkill -f "$dir/Mailwoot.app/Contents/MacOS/email"; sleep 1
     pass stacks "$dir/data" --unseen 3
     pkill -f "$dir/Mailwoot.app/Contents/MacOS/email"
   fi

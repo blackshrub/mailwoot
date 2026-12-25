@@ -2,7 +2,7 @@
 //! so that nothing is lost when it does not.
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -18,7 +18,7 @@ use engine::page::scene::Scene;
 use engine::people::{People, addresses};
 use engine::rich::{self, Line, List, Look, Piece, Side};
 use engine::when;
-use engine::worker::{Event, Paper};
+use engine::worker::{Event, NO_ACCOUNT, Paper};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, sel};
@@ -136,8 +136,10 @@ pub struct Sheet {
     leaves: Cell<i64>,
     /// When it leaves, for one that was scheduled.
     later: Cell<Option<i64>>,
-    /// When the person wants to hear that nobody answered, in seconds since 1970. 0 for not.
+    /// When the person wants to hear that nobody answered, in seconds since 1970, if it leaves now. 0 for not.
     remind: Cell<u32>,
+    /// The sender that the person has chosen while files were still coming.
+    turns: Cell<Option<usize>>,
     /// Whom an answer goes to and its subject, as this window filled them in.
     first: RefCell<String>,
     /// Why the draft could not be saved, as the person has heard already.
@@ -169,10 +171,13 @@ struct Buttons {
 
 thread_local! {
     static OPEN: RefCell<Vec<Rc<Sheet>>> = const { RefCell::new(vec![]) };
+    /// The program is about to end.
+    static ENDS: Cell<bool> = const { Cell::new(false) };
 }
 
 /// The program is about to end. Keeps what is being written, and lets go now what waits only so that it can be taken back.
 pub fn finish() {
+    ENDS.set(true);
     let now = milliseconds();
     for sheet in OPEN.with_borrow(Clone::clone) {
         if !sheet.away.get() {
@@ -183,10 +188,20 @@ pub fn finish() {
     }
 }
 
-/// Some mail is on its way out right now.
+/// The program ends in a moment, and some files are still not here. The text at least stays, as a draft. One that was a draft before stays as it was, with
+/// its files.
+pub fn rescue() {
+    for sheet in OPEN.with_borrow(Clone::clone) {
+        if sheet.waiting.get() > 0 && !sheet.old.get() && !sheet.away.get() && !sheet.is_blank() && sheet.version.get() != sheet.saved.get() {
+            sheet.write(None);
+        }
+    }
+}
+
+/// Some mail is on its way out right now, or leaves as soon as its files are here.
 pub fn leaving() -> bool {
     let soon = milliseconds() + 120_000;
-    OPEN.with_borrow(|all| all.iter().any(|sheet| sheet.away.get() && sheet.leaves.get() < soon))
+    OPEN.with_borrow(|all| all.iter().any(|sheet| sheet.away.get() && sheet.leaves.get() < soon || sheet.due.get().is_some()))
 }
 
 /// Something is being written, or is on its way out and may come back.
@@ -633,6 +648,7 @@ pub fn reason(draft: bool, why: &str) -> (&'static str, String) {
     (title, match why {
         "" if draft => "Your mail service did not accept it. It is still on this Mac.".into(),
         "" => "Nobody knows whether it went out. Look in Sent before you send it again.".into(),
+        NO_ACCOUNT => "Its account is no longer in Mailwoot. Choose another sender in From, and try again.".into(),
         why => format!("Your mail service answered: \u{201c}{}\u{201d}", why.trim_end_matches('.')),
     })
 }
@@ -643,6 +659,12 @@ pub fn unkept(marker: &str, why: &str) {
         let (title, why) = reason(true, why);
         sheet.tell(title, &why);
     }
+}
+
+/// A time to answer that begins when the mail leaves: moved on by what is left until then, or with -1 back again.
+fn moved(remind: u32, leaves: Option<i64>, way: i64) -> u32 {
+    let by = leaves.map_or(0, |when| (when - milliseconds()).max(0) / 1000);
+    if remind == 0 { 0 } else { u32::try_from((i64::from(remind) + way * by).max(1)).unwrap_or(u32::MAX) }
 }
 
 /// Whether a window to write in is on the screen.
@@ -751,7 +773,7 @@ impl Sheet {
             mtm, window, fields, subject, scroll, desk, text, buttons: OnceCell::new(), bar: OnceCell::new(), shown: Cell::new([true, true, false]), accounts, account: Cell::new(0),
             marker: RefCell::default(), thread: Cell::new(None), origin: RefCell::default(), old: Cell::new(false), files: RefCell::default(), quote: RefCell::default(),
             folded: Cell::new(false), lifted: RefCell::default(), pages: RefCell::default(), original: OnceCell::new(), quoted: Cell::new(0), people: OnceCell::new(), version: Cell::new(0), saved: Cell::new(0), written: Cell::new(false), written_here: Cell::new(false),
-            waiting: Cell::new(0), due: Cell::new(None), away: Cell::new(false), signed: RefCell::default(), typed: RefCell::default(), heads, leaves: Cell::new(0), later: Cell::new(None), remind: Cell::new(0), drafting: RefCell::default(), first: RefCell::default(), refused: RefCell::default(),
+            waiting: Cell::new(0), due: Cell::new(None), away: Cell::new(false), signed: RefCell::default(), typed: RefCell::default(), heads, leaves: Cell::new(0), later: Cell::new(None), remind: Cell::new(0), turns: Cell::new(None), drafting: RefCell::default(), first: RefCell::default(), refused: RefCell::default(),
         });
         *ground.ivars().borrow_mut() = Rc::downgrade(&this);
         *this.desk.ivars().borrow_mut() = Rc::downgrade(&this);
@@ -1032,7 +1054,8 @@ impl Sheet {
                 with_mails(|mails| {
                     self.thread.set(mails.about(mail).map(|(_, thread, ..)| thread));
                     self.later.set(mails.scheduled(&self.marker.borrow()));
-                    self.remind.set(mails.reminds(&self.marker.borrow()));
+                    // The days to answer began at that time, and they begin now when it leaves now.
+                    self.remind.set(moved(mails.reminds(&self.marker.borrow()), self.later.get(), -1));
                 });
                 self.written.set(true);
                 self.tell_remind();
@@ -1090,8 +1113,14 @@ impl Sheet {
             self.text.setEditable(true);
             self.fit();
         }
+        if let Some(new) = self.turns.take() {
+            self.send_from(new);
+        }
         if let Some(after) = self.due.take() {
             self.send(after);
+        } else if self.version.get() != self.saved.get() {
+            // It was not saved while files were coming.
+            self.touched();
         }
     }
 
@@ -1444,7 +1473,8 @@ impl Sheet {
     }
 
     fn write(&self, after: Option<i64>) {
-        let paper = self.paper();
+        let mut paper = self.paper();
+        paper.remind = moved(paper.remind, after, 1);
         with_mails(|mails| mails.tell(Event::Write(paper, after)));
         self.written.set(true);
         self.written_here.set(true);
@@ -1680,11 +1710,8 @@ impl Sheet {
     }
 
     fn leave(&self, after: Option<i64>) {
-        let wait = settings::with(|settings| settings.undo_send_delay).clamp(0, 60);
-        if let Some(when) = after && self.remind.get() > 0 {
-            // The days to answer begin when it goes out.
-            self.remind.set(self.remind.get().saturating_add(u32::try_from((when - milliseconds()) / 1000).unwrap_or(0)));
-        }
+        // Nobody can take it back any more when the program ends.
+        let wait = if ENDS.get() { 0 } else { settings::with(|settings| settings.undo_send_delay).clamp(0, 60) };
         self.leaves.set(after.unwrap_or_else(|| milliseconds() + wait * 1000));
         self.write(Some(self.leaves.get()));
         self.away.set(true);
@@ -1722,12 +1749,7 @@ impl Sheet {
                 let beside = settings::with(|settings| settings.drop_as_attachment);
                 let (inside, files): (Vec<_>, Vec<_>) = paths.into_iter().partition(|path| !beside && compose::kind_of(&path.to_string_lossy()).starts_with("image/"));
                 self.attach(&files);
-                for path in inside {
-                    match std::fs::read(&path) {
-                        Ok(bytes) => self.picture(&path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default(), bytes),
-                        Err(_) => self.attach(&[path]),
-                    }
-                }
+                self.pictures(&inside);
             }
             Given::Picture(bytes) => self.picture("picture.png", bytes),
         }
@@ -1735,22 +1757,52 @@ impl Sheet {
 
     fn attach(&self, paths: &[PathBuf]) {
         for path in paths {
-            let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-            if path.is_dir() {
-                self.tell("A folder cannot be attached", &format!("Compress \u{201c}{name}\u{201d} in the Finder first, and attach the archive."));
-                continue;
-            }
-            match std::fs::read(path) {
-                Ok(bytes) => self.add(File { kind: compose::kind_of(&name).into(), name, id: String::new(), bytes }, true),
-                Err(trouble) => self.tell("A file could not be attached", &format!("\u{201c}{name}\u{201d} cannot be read. {trouble}")),
+            if let Some((name, bytes)) = self.read(path) {
+                self.add(File { kind: compose::kind_of(&name).into(), name, id: String::new(), bytes }, true);
             }
         }
     }
 
+    /// Puts these into the text. Anything that is no picture still goes along.
+    fn pictures(&self, paths: &[PathBuf]) {
+        for path in paths {
+            if !compose::kind_of(&path.to_string_lossy()).starts_with("image/") {
+                self.attach(std::slice::from_ref(path));
+            } else if let Some((name, bytes)) = self.read(path) {
+                self.picture(&name, bytes);
+            }
+        }
+    }
+
+    /// A file that goes along. Its size is asked first, because a film of some gigabytes would hold everything up and then be refused.
+    fn read(&self, path: &Path) -> Option<(String, Vec<u8>)> {
+        let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+        let about = std::fs::metadata(path);
+        if about.as_ref().is_ok_and(std::fs::Metadata::is_dir) {
+            self.tell("A folder cannot be attached", &format!("Compress \u{201c}{name}\u{201d} in the Finder first, and attach the archive."));
+            return None;
+        }
+        if !about.is_ok_and(|about| self.is_too_large(&name, about.len() as usize)) {
+            match std::fs::read(path) {
+                Ok(bytes) => return Some((name, bytes)),
+                Err(trouble) => self.tell("A file could not be attached", &format!("\u{201c}{name}\u{201d} cannot be read. {trouble}")),
+            }
+        }
+        None
+    }
+
+    /// Whether the files get too large for a mail with this one. Says so then.
+    fn is_too_large(&self, name: &str, size: usize) -> bool {
+        let all = self.files.borrow().iter().map(|file| file.bytes.len()).sum::<usize>() + size;
+        if all > MOST {
+            self.tell("These files are too large to send", &format!("With \u{201c}{name}\u{201d} the files would be {} together. Mail services take up to 25 MB.", compose::size(all)));
+        }
+        all > MOST
+    }
+
     fn add(&self, file: File, touched: bool) {
-        let all: usize = self.files.borrow().iter().map(|file| file.bytes.len()).sum();
-        if touched && all + file.bytes.len() > MOST {
-            return self.tell("These files are too large to send", &format!("With \u{201c}{}\u{201d} the files would be {} together. Mail services take up to 25 MB.", file.name, compose::size(all + file.bytes.len())));
+        if touched && self.is_too_large(&file.name, file.bytes.len()) {
+            return;
         }
         self.files.borrow_mut().push(file);
         if touched {
@@ -1778,17 +1830,7 @@ impl Sheet {
         let done = RcBlock::new(move |button: NSModalResponse| {
             let Some(sheet) = find(&marker).filter(|_| button == NSModalResponseOK) else { return };
             let paths: Vec<PathBuf> = chosen.URLs().to_vec().iter().filter_map(|url| Some(url.path()?.to_string().into())).collect();
-            if !inline {
-                return sheet.attach(&paths);
-            }
-            for path in paths {
-                let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-                match std::fs::read(&path) {
-                    Ok(bytes) if compose::kind_of(&name).starts_with("image/") => sheet.picture(&name, bytes),
-                    // Anything else still goes along.
-                    _ => sheet.attach(&[path]),
-                }
-            }
+            if inline { sheet.pictures(&paths) } else { sheet.attach(&paths) }
         });
         panel.beginSheetModalForWindow_completionHandler(&self.window, &done);
     }
@@ -1876,7 +1918,7 @@ impl Sheet {
     }
 
     fn tell_remind(&self) {
-        let until = self.remind.get();
+        let until = moved(self.remind.get(), self.later.get(), 1);
         let text = if until == 0 { String::new() } else { format!("Reminder {} if nobody answers", when::in_mail(until, when::now())) };
         self.window.setSubtitle(&NSString::from_str(&text));
     }
@@ -1917,13 +1959,18 @@ impl Sheet {
     }
 
     fn send_from(&self, new: usize) {
+        if self.waiting.get() > 0 && (self.old.get() || self.written.get()) {
+            // The files that are on their way look for the draft as it is now.
+            self.turns.set(Some(new));
+            return crate::toast::wait("The sender changes as soon as the files are here", 60.0);
+        }
         let old = self.account.replace(new);
         if old == new {
             return;
         }
-        if self.written.replace(false) {
-            // Another account cannot take a draft over, so the one of the old account goes.
-            self.throw_away(self.accounts[old].0);
+        // Another account cannot take a draft over, so the one of the old account goes.
+        let gone = self.written.replace(false).then(|| Event::Away(self.accounts[old].0, self.marker.borrow().clone(), self.old.get().then(|| self.quoted.get())));
+        if gone.is_some() {
             *self.marker.borrow_mut() = self::marker(&self.account().2);
             self.old.set(false);
             self.written_here.set(false);
@@ -1936,6 +1983,13 @@ impl Sheet {
         self.fit();
         self.touched();
         self.cards();
+        if let Some(gone) = gone {
+            // The new one is saved before the old one goes, so that there is one at any moment.
+            if self.drafting.borrow().is_none() {
+                self.save();
+            }
+            with_mails(|mails| mails.tell(gone));
+        }
     }
 
     fn go_to(&self, n: usize) {
@@ -1990,6 +2044,15 @@ pub fn in_front() -> (String, bool) {
 }
 
 /// For the tour: how high the text in front is. A quote that is one letter wide would make it very high.
+/// For the tour: a file is dropped on the text in front. Gives how many files go along then.
+pub fn drop_file(path: &Path) -> usize {
+    let sheet = OPEN.with_borrow(|all| all.iter().find(|sheet| sheet.window.isKeyWindow()).cloned());
+    sheet.map_or(0, |sheet| {
+        sheet.given(Given::Files(vec![path.into()]));
+        sheet.files.borrow().len()
+    })
+}
+
 /// For the album: the people in To are chosen, or the text has the keyboard again.
 pub fn choose_people(on: bool) {
     let Some(sheet) = OPEN.with_borrow(|all| all.iter().find(|sheet| sheet.window.isKeyWindow()).cloned()) else { return };
@@ -1999,6 +2062,21 @@ pub fn choose_people(on: bool) {
         sheet.fields[TO].currentEditor().inspect(|editor| unsafe { editor.selectAll(None) });
     } else {
         sheet.window.makeFirstResponder(Some(&sheet.text));
+    }
+}
+
+/// For the album: puts the cursor behind the recipients, or leaves only the first of them.
+pub fn write_person(on: bool) {
+    let Some(sheet) = OPEN.with_borrow(|all| all.iter().find(|sheet| sheet.window.isKeyWindow()).cloned()) else { return };
+    let field = &sheet.fields[TO];
+    if on {
+        sheet.window.makeFirstResponder(Some(field));
+        // SAFETY: the method takes any sender.
+        field.currentEditor().inspect(|editor| unsafe { let () = msg_send![&**editor, moveToEndOfDocument: None::<&AnyObject>]; });
+    } else {
+        sheet.window.makeFirstResponder(Some(&sheet.text));
+        let first = addresses(&line(field)).into_iter().take(1).map(|(name, address)| person(&name, &address)).collect::<String>();
+        fill(field, &first);
     }
 }
 

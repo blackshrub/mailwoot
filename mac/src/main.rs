@@ -1313,6 +1313,9 @@ define_class!(
 
 /// Ends the program as soon as everything is saved and sent, or after ten seconds. What did not go out by then leaves after the next start.
 fn end_soon(app: MainThreadBound<Retained<NSApplication>>, turn: u32) {
+    if turn == 80 {
+        composer::rescue();
+    }
     if turn >= 100 || SAVED.get() && !composer::leaving() {
         let mtm = MainThreadMarker::new().expect("the main queue runs on the main thread");
         return app.get(mtm).replyToApplicationShouldTerminate(true);

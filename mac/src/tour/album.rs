@@ -134,6 +134,12 @@ fn answer(notes: &str) {
 }
 
 /// A finished draft that speaks to this person.
+/// The window in front as wide as a phone shows it well, or as wide as it was.
+fn small(on: bool) {
+    let size = if on { NSSize::new(480.0, 460.0) } else { NSSize::new(1100.0, 672.0) };
+    front().inspect(|window| window.setContentSize(size));
+}
+
 fn drafted(name: &str) -> bool {
     let (text, writes) = composer::in_front();
     !writes && text.contains(name)
@@ -176,10 +182,17 @@ fn all() -> Vec<Step> {
         ("find ends", || reader::with_front(|reader| reader.stop_seeking()), Here(|| true), Nothing),
 
         ("draft notes", || { open("Thursday"); answer(NOTES); }, Here(other), Front),
+        ("draft notes in a small window", || small(true), Here(|| true), Front),
+        ("draft in a large window", || small(false), Here(|| true), Nothing),
         ("draft to a chosen person", || composer::choose_people(true), Here(|| true), Front),
+        ("draft to a second person", || { composer::write_person(true); typed("mi"); }, Here(|| true), Front),
+        ("draft to two people", || typed(","), Here(|| true), Front),
+        ("draft to one person again", || composer::write_person(false), Here(|| true), Nothing),
         ("draft to nobody chosen", || { println!("recipients: {}", crate::capsule::known()); composer::choose_people(false); }, Here(|| true), Nothing),
         ("draft writes", || press("Draft Reply"), Late(|| { let (text, writes) = composer::in_front(); !writes || !text.contains(NOTES) }), Front),
         ("draft done", || (), Late(|| drafted("Laura")), Front),
+        ("draft done in a small window", || small(true), Here(|| true), Front),
+        ("draft in a large window again", || small(false), Here(|| true), Nothing),
         ("draft kept", shut, Here(|| spot(|press| matches!(press, Press::Discard(_))).is_some()), Main),
         ("draft deleted", || tap_all(spot(|press| matches!(press, Press::Discard(_)))), Here(|| spot(|press| matches!(press, Press::Discard(_))).is_none()), Nothing),
         ("german mail", || open("Messestand"), Here(|| is_open("Messestand")), Nothing),

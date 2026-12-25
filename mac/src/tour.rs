@@ -1,6 +1,7 @@
 //! `--tour <folder>`: the program presses its own controls, looks whether each did what it should, also at the invented Gmail, and takes pictures
 //! of its own windows. It never touches real mail: without `--data` and `--keys` it does not start. What only a hand can do, such as dragging,
 //! is not in it.
+use std::cell::Cell;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -373,6 +374,42 @@ fn all(gmail: &Value) -> usize {
     gmail.as_array().into_iter().flatten().filter_map(|one| Some(one["mails"].as_array()?.len())).sum()
 }
 
+thread_local! {
+    static TWO: Cell<(u32, u32)> = const { Cell::new((0, 0)) };
+    static FILM: Cell<Option<(usize, u128)>> = const { Cell::new(None) };
+}
+
+/// Puts one mail away, and flags another one a moment later.
+fn away_and_flag() {
+    let mut mails = vec![];
+    with_window(|w| mails = (3..12).filter_map(|n| w.list.mail(n)).collect());
+    let flags = |mail: u32| { let mut flags = 0; crate::with_mails(|all| flags = all.flags(&[mail]).0); flags };
+    let mut two = mails.into_iter().filter(|mail| flags(*mail) & (engine::index::INBOX | engine::index::FLAGGED) == engine::index::INBOX);
+    let (Some(first), Some(second)) = (two.next(), two.next()) else { return };
+    TWO.set((first, second));
+    crate::deed::act(&[first], engine::changes::Action::Archive);
+    crate::later(500, || crate::deed::act(&[TWO.get().1], engine::changes::Action::Flag));
+}
+
+/// Whether the first one is in the Inbox, and whether the second one has its flag.
+fn marks() -> (bool, bool) {
+    let ((first, second), mut marks) = (TWO.get(), (false, false));
+    crate::with_mails(|all| marks = (all.flags(&[first]).0 & engine::index::INBOX != 0, all.flags(&[second]).0 & engine::index::FLAGGED != 0));
+    marks
+}
+
+/// Drops a file on the answer that no mail service takes. Nothing of it is on the disk but its size.
+fn film() {
+    let path = std::env::temp_dir().join("Film.mov");
+    if std::fs::File::create(&path).and_then(|file| file.set_len(3 << 30)).is_err() {
+        return;
+    }
+    let began = Instant::now();
+    let files = composer::drop_file(&path);
+    FILM.set(Some((files, began.elapsed().as_millis())));
+    let _ = std::fs::remove_file(&path);
+}
+
 /// Whether nobody has read the open conversation, as the list shows it.
 fn unread() -> Option<bool> {
     let mut is = None;
@@ -408,13 +445,16 @@ fn logos() {
     crate::faced(&|_| true);
 }
 
-const STEPS: [Step; 183] = [
+const STEPS: [Step; 187] = [
     ("start", || (), Here(|| { let mut any = false; with_window(|w| any = w.list.len() > 10); any }), Main),
     ("logos beside those who have one", logos, Here(|| crate::faces::face("harbor.goods@post.example", true).is_some() && crate::faces::face("harbor.goods@post.example", false).is_none()), Main),
     ("each row says how its mail begins", || (), Here(|| { let mut all = false; with_window(|w| { let rows = w.list.beginnings(); all = rows.len() > 3 && rows.iter().all(|row| !row.is_empty()); }); all }), Main),
     ("a click opens a mail in a window behind", || { _ = std::process::Command::new("open").args(["-a", "Finder"]).status(); once(|| !app().isActive(), 1); }, Late(|| !app().isActive() && { let mut open = false; with_window(|w| open = reader::open_in(&w.window).is_some() && w.list.mail(1).is_some_and(|mail| mails() == [mail])); open }), Main),
     ("a click opens a mail", || click(1, Held::empty()), Here(|| { let mut open = false; with_window(|w| open = reader::open_in(&w.window).is_some()); open }), Main),
     ("a flag with its key", || command("s"), Gmail(|before, now| have(now, "STARRED") != have(before, "STARRED")), Nothing),
+    ("one away and another with a flag", away_and_flag, Here(|| marks() == (false, true) && undo().is_some()), Main),
+    ("its own Undo brings the first one back", || _ = undo().inspect(|button| _ = button.accessibilityPerformPress()), Here(|| marks() == (true, true)), Main),
+    ("the key for Undo takes the flag", || keys::run(What::Undo), Here(|| marks() == (true, false)), Nothing),
     ("three picked", || { click(2, Held::Command); click(3, Held::Command); }, Here(|| chosen() == 3), Main),
     ("trash in the toolbar", || press("Trash"), Gmail(|before, now| have(now, "TRASH") >= have(before, "TRASH") + 3), Main),
     // SAFETY: `undo:` takes any sender or none.
@@ -501,7 +541,8 @@ const STEPS: [Step; 183] = [
     ("it becomes text", || older("Edit"), Here(|| composer::in_front().0.contains("wrote:") && !older_says("Hide Original Message") && (100.0..300.0).contains(&composer::text_height())), Front),
     // SAFETY: `undo:` takes any sender or none.
     ("it is as before", || _ = unsafe { app().sendAction_to_from(sel!(undo:), None, None) }, Here(|| !composer::in_front().0.contains("wrote:") && older_says("Edit")), Front),
-    ("the answer closed", shut, Here(|| !other()), Nothing),
+    ("a film of three gigabytes is refused at once", film, Here(|| FILM.get().is_some_and(|(files, took)| files == 0 && took < 60) && sheet().is_some()), Front),
+    ("the answer closed", || { shut(); crate::later(500, shut); }, Here(|| !other()), Nothing),
     ("an answer that is not finished", || { press("Reply All"); typed("I would take numbers four to seven."); }, Here(|| composer::in_front().0.contains("four to seven")), Nothing),
     ("the draft is in the list at once", shut, Here(|| { let mut row = false; with_window(|w| row = w.list.has_draft()); row && spot(|press| matches!(press, Press::Discard(_))).is_some() }), Main),
     ("it is a draft at Gmail", || (), Gmail(|before, now| have(now, "DRAFT") > have(before, "DRAFT")), Nothing),
@@ -568,7 +609,7 @@ const STEPS: [Step; 183] = [
     ("a rule for this sender", || { click(6, Held::empty()); crate::deed::run(Deed::Rule, &mails()); }, Here(|| other() && rule(|rule| !rule.from.is_empty() && !rule.on)), Front),
     ("what the rule does", || { prefs::press_on_page("Mark it as read"); prefs::press_on_page("Flag it"); }, Here(|| rule(|rule| rule.read && rule.flag)), Nothing),
     ("the rule works", || prefs::press_on_page("Use this rule"), Here(|| rule(|rule| rule.on)), Front),
-    ("the rule and older mail", || prefs::press_on_page("Do It with These Now\u{2026}"), Here(|| front().is_some_and(|window| window.sheetParent().is_some())), Front),
+    ("the rule and older mail", || prefs::press_on_page("Do It with These Now"), Here(|| front().is_some_and(|window| window.sheetParent().is_some())), Front),
     // SAFETY: a click by hand comes with nobody too.
     ("the rule did it", || _ = front().and_then(|sheet| sheet.defaultButtonCell()).inspect(|button| unsafe { button.performClick(None) }), Gmail(|before, now| have(now, "STARRED") > have(before, "STARRED")), Main),
     ("the rule taken back", || { shut(); keys::run(What::Undo); settings::change(|settings| settings.rules.clear()); crate::deed::tell_own_rules(); }, Gmail(|before, now| have(now, "STARRED") < have(before, "STARRED")), Nothing),

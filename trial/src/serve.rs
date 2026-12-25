@@ -1221,6 +1221,17 @@ mod tests {
         back.send(Event::Undo).unwrap();
         world.pass(20_000);
         assert_eq!(labels(&world, single), ["INBOX", "UNREAD"]);
+        // What a toast tells about is taken back by its button, also when something else was done since. The key for Undo takes back the newer one, once.
+        for event in [Event::Name(1), Event::Act(vec![older], Action::Archive), Event::Act(vec![older], Action::Flag), Event::TakeBack(1)] {
+            back.send(event).unwrap();
+        }
+        world.pass(20_000);
+        assert_eq!(labels(&world, single), ["INBOX", "STARRED", "UNREAD"]);
+        for event in [Event::TakeBack(1), Event::Undo, Event::Undo] {
+            back.send(event).unwrap();
+        }
+        world.pass(20_000);
+        assert_eq!(labels(&world, single), ["INBOX", "UNREAD"]);
         back.send(Event::Rules(vec![])).unwrap();
         world.told();
 
@@ -1252,6 +1263,13 @@ mod tests {
         let paper = |marker: &str, text: &str| Paper { account: nine, marker: marker.into(), raw: format!("{marker}#{text}").into(), thread: None, old: false, from: None, remind: 0 };
         let ours = |marker: &str| (nine, marker.to_string());
         let drafts = |world: &World, marker: &str| world.server.accounts[9].gmail.drafts_of(marker).join(" ");
+        // The window of an account that is gone is told, and nothing waits here for good.
+        for after in [None, Some(world.now)] {
+            back.send(Event::Write(Paper { account: 999, ..paper("lost", "a") }, after)).unwrap();
+        }
+        world.pass(1_000);
+        assert_eq!(world.told().1, ["not kept lost: no account", "unsent lost: no account"]);
+        assert!(store.is_settled().unwrap());
         back.send(Event::Write(paper("one", "a"), None)).unwrap();
         world.pass(1_000);
         assert_eq!(drafts(&world, "one"), "one#a");

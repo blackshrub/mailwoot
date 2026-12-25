@@ -87,10 +87,15 @@ fn tokens(text: &str) -> Vec<Token> {
     tokens
 }
 
+/// Whoever pastes a whole mail into the field looks for its beginning, and brackets count this deep. More of either would only take time and memory.
+const LONGEST: usize = 2000;
+const DEEPEST: u8 = 16;
+
 /// `None` when there is nothing to look for yet.
 pub fn parse(text: &str, context: &Context) -> Option<Query> {
-    let tokens = tokens(text);
-    let mut parser = Parser { tokens: &tokens, context };
+    let end = text.char_indices().nth(LONGEST).map_or(text.len(), |(at, _)| at);
+    let tokens = tokens(&text[..end]);
+    let mut parser = Parser { tokens: &tokens, context, deep: 0 };
     let mut all = vec![];
     while !parser.tokens.is_empty() {
         all.extend(parser.all());
@@ -107,6 +112,8 @@ fn join(mut parts: Vec<Query>, with: fn(Vec<Query>) -> Query) -> Option<Query> {
 struct Parser<'a> {
     tokens: &'a [Token],
     context: &'a Context<'a>,
+    /// How many brackets are open here.
+    deep: u8,
 }
 
 impl Parser<'_> {
@@ -147,7 +154,12 @@ impl Parser<'_> {
             }
             Token::Open => {
                 self.tokens = rest;
+                if self.deep == DEEPEST {
+                    return None;
+                }
+                self.deep += 1;
                 let inside = self.all();
+                self.deep -= 1;
                 self.tokens = self.tokens.get(1..).unwrap_or_default();
                 inside
             }
@@ -537,6 +549,20 @@ mod tests {
             }
         }
         parse(text, &context).as_ref().map_or_else(|| "nothing".into(), show)
+    }
+
+    /// Somebody can paste anything into the search field.
+    #[test]
+    fn a_text_full_of_brackets_is_read_to_its_end() {
+        let context = Context { now: 1_798_170_000, offset: &|_| 0, account: None, place: &|_| None };
+        let deep = std::thread::Builder::new().stack_size(512 << 10).spawn(move || {
+            let context = Context { now: 1_798_170_000, offset: &|_| 0, account: None, place: &|_| None };
+            assert_eq!(parse(&"(".repeat(200_000), &context), None);
+            assert!(parse(&format!("{}invoice", "(a b ".repeat(50_000)), &context).is_some());
+        });
+        deep.unwrap().join().unwrap();
+        assert_eq!(parse("((invoice))", &context), parse("invoice", &context));
+        assert_eq!(parse("(a or b) (c or d)", &context), parse("(a or b) and (c or d)", &context));
     }
 
     #[test]

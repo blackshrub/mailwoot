@@ -164,6 +164,23 @@ pub fn kind_of(name: &str) -> &'static str {
 }
 
 /// Nothing that a person types may start another header.
+/// The name of a file from a mail, as a name that macOS takes. It may try to lead out of the folder, to turn its letters around, or be too long.
+pub fn file_name(name: &str) -> String {
+    /// macOS takes 255 bytes, and a number may still come behind the name.
+    const MOST: usize = 240;
+    let turns = |c: char| matches!(c, '\u{200e}' | '\u{200f}' | '\u{61c}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+    let name: String = name.chars().filter(|c| !turns(*c)).map(|c| if c == '/' || c == ':' || c.is_control() { '-' } else { c }).collect();
+    let name = name.trim_start_matches(|c: char| c == '.' || c.is_whitespace()).trim_end();
+    if name.is_empty() {
+        return "File".into();
+    }
+    // What says the kind of the file stays.
+    let end = name.rfind('.').map_or("", |at| &name[at..]);
+    let end = if end.len() < 20 { end } else { "" };
+    let stem = &name[..name.len() - end.len()];
+    format!("{}{end}", &stem[..stem.floor_char_boundary(MOST - end.len())])
+}
+
 fn one_line(text: &str) -> String {
     text.split(|c: char| c.is_control()).filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" ")
 }
@@ -388,6 +405,16 @@ pub fn mailto(link: &str) -> (Letter, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_keeps_a_name_that_macos_takes() {
+        assert_eq!(file_name("../../a/b:c.pdf"), "-..-a-b-c.pdf");
+        assert_eq!(file_name("invoice\u{202e}fdp.app"), "invoicefdp.app");
+        assert_eq!([file_name(""), file_name(" .. "), file_name(".hidden")], ["File", "File", "hidden"]);
+        let long = file_name(&format!("{}.pdf", "\u{8acb}".repeat(200)));
+        assert!(long.len() <= 240 && long.ends_with("\u{8acb}.pdf"), "{}", long.len());
+        assert_eq!(file_name(&format!("a.{}", "b".repeat(300))).len(), 240);
+    }
 
     #[test]
     fn pictures_in_a_signature_go_beside_the_text() {

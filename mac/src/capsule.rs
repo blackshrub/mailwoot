@@ -14,6 +14,8 @@ use objc2_foundation::{NSPoint, NSRect, NSSize};
 /// with the words, so a capsule ends there too and has its air above them, where the capital letters leave less of it.
 const MORE: f64 = 2.0;
 const ABOVE: f64 = MORE - 1.0;
+/// What is typed next, and the next capsule, stand this far from this one.
+const GAP: f64 = 6.0;
 
 thread_local! {
     /// For the album: how AppKit asked, once for each way.
@@ -24,7 +26,7 @@ thread_local! {
 extern "C-unwind" fn draw(this: &AnyObject, _: Sel, area: NSRect, _over: *mut NSView) {
     // SAFETY: both methods were asked for before this one took the place of another, and both give a colour.
     let (ground, words): (Option<Retained<NSColor>>, Option<Retained<NSColor>>) = unsafe { (msg_send![this, tokenBackgroundColor], msg_send![this, tokenForegroundColor]) };
-    let area = NSRect::new(NSPoint::new(area.origin.x, area.origin.y - ABOVE), NSSize::new(area.size.width, area.size.height + ABOVE));
+    let area = NSRect::new(NSPoint::new(area.origin.x, area.origin.y - ABOVE), NSSize::new(area.size.width - GAP, area.size.height + ABOVE));
     let round = area.size.height / 2.0;
     // SAFETY: both methods were asked for as well, take nothing and give a yes or a no.
     let (lit, picked): (bool, bool) = unsafe { (msg_send![this, isHighlighted], msg_send![this, isSelected]) };
@@ -41,15 +43,29 @@ extern "C-unwind" fn draw(this: &AnyObject, _: Sel, area: NSRect, _over: *mut NS
     NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(area, round, round).fill();
 }
 
+/// The words stand this much higher in their capsule than AppKit puts them, so that a capital letter has the same air above and below it. The capsule itself cannot
+/// go further down, for the reason at `MORE`.
+const LIFT: f64 = 1.0;
+static WORDS: OnceLock<Imp> = OnceLock::new();
+
+/// Called by AppKit for the name in each capsule.
+extern "C-unwind" fn words(this: &AnyObject, name: Sel, area: NSRect, over: *mut NSView) {
+    // SAFETY: AppKit gives the view that is drawn in, or none.
+    let down = unsafe { over.as_ref() }.is_none_or(|over| over.isFlipped());
+    let area = NSRect::new(NSPoint::new(area.origin.x, area.origin.y + if down { -LIFT } else { LIFT }), NSSize::new(area.size.width - GAP, area.size.height));
+    // SAFETY: this is the method that stood here before, with its own types.
+    WORDS.get().inspect(|was| unsafe { std::mem::transmute::<Imp, extern "C-unwind" fn(&AnyObject, Sel, NSRect, *mut NSView)>(**was)(this, name, area, over) });
+}
+
 /// What gave the size and the line of the words before.
 static SIZE: OnceLock<Imp> = OnceLock::new();
 static LINE: OnceLock<Imp> = OnceLock::new();
 
-/// The capsule is higher than its words, and the line of the field grows with it, so that nothing of it is cut off.
+/// The capsule is higher than its words, and the line of the field grows with it, so that nothing of it is cut off. The gap behind it is part of its width.
 extern "C-unwind" fn size(this: &AnyObject, name: Sel) -> NSSize {
     // SAFETY: this is the method that stood here before, with its own types.
     let was = SIZE.get().map_or(NSSize::ZERO, |was| unsafe { std::mem::transmute::<Imp, extern "C-unwind" fn(&AnyObject, Sel) -> NSSize>(*was)(this, name) });
-    NSSize::new(was.width, was.height + 2.0 * MORE)
+    NSSize::new(was.width + GAP, was.height + 2.0 * MORE)
 }
 
 /// The words stay on the line of what is typed beside them.
@@ -74,13 +90,15 @@ fn change() -> Option<()> {
     class.instance_method(sel!(isHighlighted))?;
     class.instance_method(sel!(isSelected))?;
     let (high, base) = (class.instance_method(sel!(cellSize))?, class.instance_method(sel!(cellBaselineOffset))?);
+    let inside = class.instance_method(sel!(drawInteriorWithFrame:inView:))?;
     // SAFETY: the new function takes what the old one takes, whose types stay as they are.
     unsafe {
         let new: Imp = std::mem::transmute(draw as extern "C-unwind" fn(&AnyObject, Sel, NSRect, *mut NSView));
         let of = std::ptr::from_ref(class).cast_mut();
         class_replaceMethod(of, sel!(drawTokenWithFrame:inView:), new, objc2::ffi::method_getTypeEncoding(method));
         // The old ones are kept first, because the new ones ask them.
-        _ = (SIZE.set(high.implementation()), LINE.set(base.implementation()));
+        _ = (SIZE.set(high.implementation()), LINE.set(base.implementation()), WORDS.set(inside.implementation()));
+        class_replaceMethod(of, sel!(drawInteriorWithFrame:inView:), std::mem::transmute::<extern "C-unwind" fn(&AnyObject, Sel, NSRect, *mut NSView), Imp>(words), objc2::ffi::method_getTypeEncoding(inside));
         class_replaceMethod(of, sel!(cellSize), std::mem::transmute::<extern "C-unwind" fn(&AnyObject, Sel) -> NSSize, Imp>(size), objc2::ffi::method_getTypeEncoding(high));
         class_replaceMethod(of, sel!(cellBaselineOffset), std::mem::transmute::<extern "C-unwind" fn(&AnyObject, Sel) -> NSPoint, Imp>(line), objc2::ffi::method_getTypeEncoding(base));
     }

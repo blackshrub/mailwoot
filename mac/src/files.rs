@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use block2::RcBlock;
 use dispatch2::{DispatchQoS, DispatchQueue, GlobalQueueIdentifier};
 use engine::cited::Cited;
+use engine::compose::file_name;
 use engine::message::Attached;
 use engine::worker::Event;
 use objc2::rc::Retained;
@@ -245,7 +246,7 @@ pub fn shrink(bytes: Vec<u8>, then: impl FnOnce(CFRetained<CGImage>) + Send + 's
 /// Opens a file that is attached to a mail being written. The app gets a copy, so what is sent stays as it was attached.
 pub fn open_copy(name: &str, bytes: &[u8]) {
     let folder = std::env::temp_dir().join("mailwoot/writing");
-    let path = folder.join(plain(name));
+    let path = folder.join(file_name(name));
     match std::fs::create_dir_all(&folder).and_then(|()| write(&path, bytes)) {
         Ok(()) => _ = NSWorkspace::sharedWorkspace().openURL(&url(&path)),
         Err(trouble) => crate::say("The file could not be opened", &trouble.to_string(), None),
@@ -482,16 +483,10 @@ fn bytes(mail: u32, n: usize, file: Attached, want: Want) {
     })))));
 }
 
-/// A name from a mail may try to lead out of the folder.
-fn plain(name: &str) -> String {
-    let name: String = name.chars().map(|c| if c == '/' || c == ':' || c.is_control() { '-' } else { c }).collect();
-    let name = name.trim_start_matches('.').trim();
-    if name.is_empty() { "File".into() } else { name.into() }
-}
-
 /// Writes a file as one that came from outside, so that macOS asks before it runs anything in it.
 fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    std::fs::write(path, bytes)?;
+    // A full disk takes only a part of it, and half a file would look like the whole one.
+    std::fs::write(path, bytes).inspect_err(|_| _ = std::fs::remove_file(path))?;
     let mark = format!("0083;{:x};Mailwoot;", engine::when::now());
     if let Ok(path) = CString::new(path.as_os_str().as_bytes()) {
         // SAFETY: the strings end with a zero and live for the call, and the length is the one of the mark.
@@ -524,7 +519,7 @@ fn free(folder: &Path, name: &str) -> PathBuf {
 }
 
 fn here(mail: u32, n: usize, name: &str, bytes: &[u8], want: Want) {
-    let (name, want) = (plain(name), now(mail, n, want));
+    let (name, want) = (file_name(name), now(mail, n, want));
     let not_saved = |trouble: std::io::Error| {
         tell(mail, n, |told| told.stage = Stage::Failed);
         gone_wrong("The file could not be saved", trouble.to_string(), want);

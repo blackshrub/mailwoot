@@ -169,6 +169,8 @@ pub(crate) fn words(value: &str) -> String {
         after_word = true;
     }
     out.push_str(rest);
+    // Signs that turn the order of the letters around make "invoice, reversed fdp.app" look like a PDF, and one sender like another.
+    out.retain(|c| !matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'));
     out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 

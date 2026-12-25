@@ -349,7 +349,7 @@ impl Welcome {
                     button("Continue with Microsoft", middle(260.0, y), false, Box::new(|| begin(Who::Microsoft)));
                 }
                 y += 44.0;
-                button("Another Email Address\u{2026}", middle(260.0, y), false, Box::new(|| go(Step::Address(None))));
+                button("Another Email Address", middle(260.0, y), false, Box::new(|| go(Step::Address(None))));
                 let own = if known { "Google and Microsoft ask for your password on their own pages" } else { "Google asks for your password on its own page" };
                 words(&format!("{own} in your browser, so Mailwoot never sees it. Your mail is kept on this Mac."), &small, &grey, y + 52.0, 360.0);
             }
@@ -402,7 +402,7 @@ impl Welcome {
                 let renew = Rc::new(move |address: &str| {
                     let is_known = !page_of(address).is_empty();
                     help.setHidden(!is_known);
-                    help.setTitle(&NSString::from_str(&format!("{} wants an app password. Get one\u{2026}", find::called(address.trim()).unwrap_or("This service"))));
+                    help.setTitle(&NSString::from_str(&format!("{} wants an app password. Get one", find::called(address.trim()).unwrap_or("This service"))));
                     tell();
                 });
                 let on_address = renew.clone();

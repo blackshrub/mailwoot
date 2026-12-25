@@ -606,7 +606,7 @@ impl Prefs {
         let addresses: Vec<String> = all.iter().map(|own| own.address.clone()).collect();
         let at = among(&addresses, &own.address);
         let account = own.id;
-        press(form, end, 16.0, true, "New Label\u{2026}", move || make_label(account));
+        press(form, end, 16.0, true, "New Label", move || make_label(account));
         form.part();
         form.choice("Account:", &all.iter().map(|own| own.name.clone()).collect::<Vec<_>>(), at, move |n| {
             with(|prefs| prefs.account.borrow_mut().clone_from(&addresses[n]));
@@ -646,7 +646,7 @@ impl Prefs {
         form.y += 4.0;
         let top = form.y;
         self.list(form);
-        press(form, LEFT, form.y + 10.0, false, "Add Account\u{2026}", crate::add_account);
+        press(form, LEFT, form.y + 10.0, false, "Add Account", crate::add_account);
         let end = form.y + 60.0;
         let Some(own) = self.chosen() else { return };
         let mine = now.accounts.get(&own.address).cloned().unwrap_or_default();
@@ -733,7 +733,7 @@ impl Prefs {
             x += 114.0;
         }
         let (id, address) = (own.id, own.address.clone());
-        form.add(&Button::new(mtm, rect(x, form.y, 150.0, 34.0), None, "Remove Account\u{2026}", "", Style::Framed, false, move || {
+        form.add(&Button::new(mtm, rect(x, form.y, 150.0, 34.0), None, "Remove Account", "", Style::Framed, false, move || {
             let gone = address.clone();
             let text = format!("Its mail is taken off this Mac, with its color, names and other settings here. At {} everything stays as it is, and you can add the account again.", crate::service(&address));
             crate::ask(&format!("Remove {address}?"), &text, &["Remove Account".into()], move |_| {
@@ -1266,7 +1266,7 @@ impl Prefs {
                 crate::seek(&if rule.on && rule.place == "trash" { format!("{} in:trash", rule.text()) } else { rule.text() });
             }
         });
-        press(form, till, form.y, true, "Do It with These Now\u{2026}", move || {
+        press(form, till, form.y, true, "Do It with These Now", move || {
             let Some(rule) = settings::with(|settings| settings.rules.get(open).cloned()) else { return };
             let fit = OPEN.with_borrow(|prefs| prefs.as_ref().map(|prefs| prefs.fit.borrow().clone())).unwrap_or_default();
             if let Some(lacks) = rule.lacks() {
@@ -1516,7 +1516,7 @@ fn general(form: &mut Form, now: &Settings) {
     with_mails(|mails| room = place::room(mails.dir()));
     form.say(&format!("Mailwoot uses {} on this Mac and tidies up by itself once a day. The text of mail older than 90 days stays at your mail service until you open it.", engine::compose::size(room)), form.wide());
     form.y += 6.0;
-    for (words, button, all) in [("Get a fresh copy of all mail", "Get All Mail Again\u{2026}", false), ("Start as on the first day", "Remove Accounts and Settings\u{2026}", true)] {
+    for (words, button, all) in [("Get a fresh copy of all mail", "Get All Mail Again", false), ("Start as on the first day", "Remove Accounts and Settings", true)] {
         form.row();
         form.before(words);
         press(form, WIDE - LEFT, form.y - 3.0, true, button, move || crate::clean(all));

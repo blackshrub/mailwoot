@@ -11,7 +11,7 @@ use objc2_app_kit::{
     NSView, NSViewController, NSViewFrameDidChangeNotification, NSWindowOrderingMode,
 };
 use objc2_core_graphics::{CGColor, CGPath};
-use objc2_foundation::{NSArray, NSNotification, NSNotificationCenter, NSPoint, NSRect, NSSize, NSString, NSUserDefaults};
+use objc2_foundation::{NSArray, NSNotification, NSNotificationCenter, NSPoint, NSSize, NSString, NSUserDefaults};
 
 use crate::draw::themed;
 use crate::{Root, list, settings, sidebar};
@@ -28,25 +28,12 @@ define_class!(
     struct Split;
 
     impl Split {
-        /// The sheet has an edge of its own, so in the look of paper no line stands beside it.
-        #[unsafe(method_id(dividerColor))]
-        fn divider(&self) -> Retained<NSColor> {
-            // SAFETY: the method of the class above takes nothing and gives a color.
-            if settings::is_paper() { NSColor::clearColor() } else { unsafe { msg_send![super(self), dividerColor] } }
-        }
-
+        /// The sheet has an edge of its own, so in the look of paper no line stands beside it. A class that draws the line itself gets a picture as large as a pane from macOS,
+        /// 2 MB of it, so this one only says how thick the line is.
         #[unsafe(method(dividerThickness))]
         fn thickness(&self) -> f64 {
             // SAFETY: the method of the class above takes nothing and gives a number.
             if settings::is_paper() { 0.0 } else { unsafe { msg_send![super(self), dividerThickness] } }
-        }
-
-        #[unsafe(method(drawDividerInRect:))]
-        fn draw_divider(&self, area: NSRect) {
-            if !settings::is_paper() {
-                // SAFETY: the method of the class above, with what it takes.
-                let () = unsafe { msg_send![super(self), drawDividerInRect: area] };
-            }
         }
     }
 );

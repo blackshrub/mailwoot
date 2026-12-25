@@ -509,7 +509,7 @@ pub struct State {
 /// The words of the button for a sender who only looks like a false one.
 const SAVE_ALL: &str = "Save All";
 const TRUST: &str = "Trust Sender";
-const BLOCK: &str = "Block\u{2026}";
+const BLOCK: &str = "Block";
 
 /// So much of a window is kept ready above and below it.
 const AHEAD: f64 = 0.5;

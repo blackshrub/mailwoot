@@ -77,6 +77,8 @@ thread_local! {
     /// What the button in it does.
     static BACK: RefCell<Option<Back>> = const { RefCell::new(None) };
     static TURN: Cell<u32> = const { Cell::new(0) };
+    /// Something else was done after what it tells about.
+    static PASSED: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Tells what was done. It stays for at least so many seconds, and longer while the pointer is on it or the person is in another app.
@@ -145,6 +147,7 @@ fn put(sign: Sign, text: &str, back: Option<Back>, seconds: f64, holds: u32) {
             toast.addSubview(&wheel);
         }
         BACK.set(back);
+        PASSED.set(false);
         panel.setContentView(Some(&toast));
         // VoiceOver says it, because it is gone before anybody could look for it.
         speak(&toast, text);
@@ -210,9 +213,14 @@ pub fn press() {
     }
 }
 
+/// Something was done that no toast tells about. The button here still takes back its own, and the key for Undo the newer one.
+pub fn pass() {
+    PASSED.set(true);
+}
+
 /// Takes back what it tells about, as its button does. False when there is nothing to take back.
 pub fn undo() -> bool {
-    let can = BACK.with_borrow(|back| back.as_ref().is_some_and(|(name, _)| *name == "Undo"));
+    let can = BACK.with_borrow(|back| back.as_ref().is_some_and(|(name, _)| *name == "Undo")) && !PASSED.get();
     if can {
         press();
     }

@@ -84,6 +84,10 @@ pub enum Event {
     Act(Vec<u32>, Action),
     /// Takes the last of these back.
     Undo,
+    /// What the person does next with some mails has this number.
+    Name(u32),
+    /// Takes back what has this number, whatever was done after it.
+    TakeBack(u32),
     /// Is called when everything that was told before is done.
     Reached(Box<dyn FnOnce() + Send>),
     /// The mail as the person has written it so far. It leaves at this time, in milliseconds since 1970, or stays a draft without one.
@@ -156,6 +160,9 @@ pub struct Paper {
 /// Takes the mail, or nothing if it cannot be had now.
 pub type GiveMail = Box<dyn FnOnce(Option<&Message>) + Send>;
 pub type GiveBytes = Box<dyn FnOnce(Option<Vec<u8>>) + Send>;
+
+/// Why a mail stays here whose account was taken off this Mac.
+pub const NO_ACCOUNT: &str = "no account";
 
 pub enum Tell {
     /// `new` has only what the person wants to hear about: unread mail from others that came into an Inbox after the start.
@@ -271,7 +278,12 @@ pub struct Worker {
     every: i64,
     /// The last trouble that the person was told about.
     told: String,
-    undo: Option<Undo>,
+    /// What was done last, with its number or 0. The latest one is at the end.
+    undo: Vec<(u32, Undo)>,
+    /// Whether the latest one can still be taken back without its number. That goes once, as it does in the Finder.
+    fresh: bool,
+    /// The number of what is done next.
+    name: u32,
     /// Who waits for a whole mail, so that it is fetched once for all of them.
     waiting: BTreeMap<(u16, u64), Vec<GiveMail>>,
     /// Mails that were sent or thrown away since the start. The outbox forgets them, and a late word from their window must not bring one back:
@@ -386,7 +398,7 @@ fn now() -> i64 {
 impl Worker {
     /// `back` leads to the receiver that `run` gets. Without `google` nothing goes out.
     pub fn new(store: Store, words: Arc<Words>, google: Option<Google>, keys: Keys, around: Around, back: Sender<Event>) -> Result<Self> {
-        let mut this = Self { store, words, fed: 0, late: vec![], google, config: None, joining: 0, keys, each: vec![], around, back, online: true, every: FRONT, told: String::new(), undo: None, waiting: BTreeMap::new(), gone: HashSet::new(), inviting: HashSet::new(), rules: vec![], search: 0, looking: 0, wondered: 0, doing: Doing::default(), untold: true, counted: (0, u64::MAX), blocked: vec![], quiet: vec![], last: 0, old: Old::default(), files: files::Files::default(), further: None, sought: String::new() };
+        let mut this = Self { store, words, fed: 0, late: vec![], google, config: None, joining: 0, keys, each: vec![], around, back, online: true, every: FRONT, told: String::new(), undo: vec![], fresh: false, name: 0, waiting: BTreeMap::new(), gone: HashSet::new(), inviting: HashSet::new(), rules: vec![], search: 0, looking: 0, wondered: 0, doing: Doing::default(), untold: true, counted: (0, u64::MAX), blocked: vec![], quiet: vec![], last: 0, old: Old::default(), files: files::Files::default(), further: None, sought: String::new() };
         if this.words.is_new() {
             this.store.feed_all()?;
         }
@@ -909,20 +921,27 @@ impl Worker {
                 }
                 self.poke();
             }
+            Event::Name(name) => self.name = name,
             Event::Act(mails, action) => {
                 let (changed, undo) = self.store.act(&mails, action, now)?;
                 // Opening a mail must not stand in the way of taking back what was done before it.
                 let read = action == Action::Read;
-                if !read && !changed.is_empty() {
-                    self.undo = Some(undo);
+                if !read {
+                    self.did(&changed, undo);
                 }
                 if !read || !changed.is_empty() {
                     self.acted(changed, read);
                 }
             }
             Event::Reached(then) => then(),
-            Event::Undo => {
-                if let Some(undo) = self.undo.take() {
+            Event::Undo | Event::TakeBack(_) => {
+                let which = match event {
+                    Event::TakeBack(name) => self.undo.iter().position(|one| one.0 == name),
+                    _ => self.undo.len().checked_sub(1).filter(|_| self.fresh),
+                };
+                if let Some(n) = which {
+                    let (_, undo) = self.undo.remove(n);
+                    self.fresh &= n < self.undo.len();
                     let (changed, late) = self.store.undo(&undo, now)?;
                     self.acted(changed, false);
                     if late {
@@ -932,6 +951,11 @@ impl Worker {
             }
             Event::Write(paper, after) => {
                 let Paper { account, marker, raw, thread, old, from, remind } = paper;
+                if !self.each.iter().any(|own| own.account.id == account) {
+                    let why = NO_ACCOUNT.to_string();
+                    (self.around.tell)(if after.is_some() { Tell::Unsent(marker, why) } else { Tell::Unkept(marker, why) });
+                    return Ok(());
+                }
                 let late = self.gone.contains(&(account, marker.clone()));
                 match if late { None } else { self.store.write(&Written { account, raw: &raw, marker: &marker, thread, old, remind }, after)? } {
                     Some(id) => {
@@ -1077,8 +1101,8 @@ impl Worker {
             Event::Rules(all) => self.rules = all,
             Event::Rule(mails, rule) => {
                 let (changed, undo) = self.carry_out(&mails, &rule, now)?;
+                self.did(&changed, undo);
                 if !changed.is_empty() {
-                    self.undo = Some(undo);
                     self.acted(changed, false);
                 }
             }
@@ -1094,7 +1118,7 @@ impl Worker {
                         self.drop_books(id);
                         // An answer to the old account that is still on its way must not reach a new one.
                         self.last = self.last.max(id);
-                        self.undo = None;
+                        self.undo.clear();
                         // Only a key that is named can be taken out, because `keep` leaves alone what it does not hear of.
                         self.keys.insert(address.clone(), String::new());
                         if !(self.around.keep)(&self.keys) {
@@ -1323,6 +1347,20 @@ impl Worker {
         let from = self.store.head(mail.id).map(|head| head.from).unwrap_or_default();
         let Some((_, address)) = addresses(&from).into_iter().next() else { return false };
         whose.iter().any(|(who, since)| mail.date >= *since && fits(who, &address))
+    }
+
+    /// Notes how to take back what was just done. What changed nothing cannot be taken back, and its number is used up.
+    fn did(&mut self, changed: &[Mail], undo: Undo) {
+        const KEPT: usize = 20;
+        let name = std::mem::take(&mut self.name);
+        if changed.is_empty() {
+            return;
+        }
+        if self.undo.len() == KEPT {
+            self.undo.remove(0);
+        }
+        self.undo.push((name, undo));
+        self.fresh = true;
     }
 
     /// Does with these mails what a rule says. The last state of each stands last.

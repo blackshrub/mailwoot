@@ -462,11 +462,11 @@ type Words = Vec<(Press, String)>;
 fn buttons(one: &Sender, how: How, chosen: bool) -> (Words, Words) {
     let put = |press: Press, words: &str| Some((press, words.to_string()));
     let clean = (!one.inbox.is_empty()).then(|| (Press::Clean, format!("Archive {}", count(one.inbox.len()))));
-    let (quiet, block) = (put(Press::Quiet, "Auto-Read"), put(Press::Block, "Block\u{2026}"));
+    let (quiet, block) = (put(Press::Quiet, "Auto-Read"), put(Press::Block, "Block"));
     let (first, more) = match how {
         How::Waits | How::Asks | How::Reads => (vec![], vec![]),
         How::Open => (vec![quiet, put(Press::Leave, "Unsubscribe")], vec![clean, block]),
-        How::Fake => (vec![block], vec![clean, put(Press::Leave, "Unsubscribe\u{2026}")]),
+        How::Fake => (vec![block], vec![clean, put(Press::Leave, "Unsubscribe")]),
         How::Left(_) => (vec![clean], vec![block]),
         How::Page(false) => (vec![block, put(Press::Open, "Open Page")], vec![clean]),
         How::Page(true) => (vec![put(Press::Open, "Open Page"), put(Press::Finish, "Mark as Unsubscribed")], vec![clean, block]),
@@ -939,9 +939,10 @@ fn unblock(senders: &[&Sender]) {
 /// Takes these mails out of the Inbox, and no other mail of the same conversations.
 pub fn clean(name: &str, mails: &[u32]) {
     let all = mails.to_vec();
+    let back = deed::back();
     with_mails(|mails| mails.tell(Event::Act(all, Action::Archive)));
     let what = if mails.len() == 1 { "1 message".into() } else { format!("{} messages", count(mails.len())) };
-    toast::show(&format!("Archived {what} from {name}"), Some(("Undo", Box::new(|| with_mails(|mails| mails.tell(Event::Undo))))), 5.0);
+    toast::show(&format!("Archived {what} from {name}"), Some(back), 5.0);
 }
 
 pub fn with_page(act: impl FnOnce(&Subs)) {
