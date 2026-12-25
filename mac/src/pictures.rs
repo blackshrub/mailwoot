@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use block2::RcBlock;
 use dispatch2::{DispatchQoS, DispatchQueue, DispatchTime, GlobalQueueIdentifier};
+use engine::face::is_outside;
 use engine::logo::{self, Print};
 use engine::message::{Message, Picture as Sent};
 use engine::page::{inside, layout::Sizes};
@@ -172,6 +173,9 @@ impl Pictures {
         let url = NSURL::URLWithString(&NSString::from_str(&address)).or_else(|| NSURL::URLWithString(&NSString::from_str(&address.replace(' ', "%20"))));
         let Some(url) = url else { return come(name, None) };
         let host = url.host().map(|host| host.to_string()).unwrap_or_default();
+        if !is_outside(&host) {
+            return come(name, None);
+        }
         let ask = NSMutableURLRequest::requestWithURL(&url);
         ask.setValue_forHTTPHeaderField(Some(&NSString::from_str("image/avif,image/webp,image/png,image/*;q=0.8,*/*;q=0.5")), &NSString::from_str("Accept"));
         // What every Mac says, so that the sender learns nothing about this one.

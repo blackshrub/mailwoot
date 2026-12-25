@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
+use std::net::IpAddr;
 use std::os::unix::fs::FileExt;
 use std::path::Path;
 use std::time::Duration;
@@ -31,6 +32,27 @@ pub fn place(address: &str) -> Option<String> {
 /// Whether the internet knows this place, and not only a network at home or a book of examples.
 pub fn is_public(place: &str) -> bool {
     !matches!(place.rsplit('.').next().unwrap_or_default(), "local" | "lan" | "home" | "internal" | "localhost" | "test" | "example" | "invalid" | "arpa" | "onion")
+}
+
+/// Whether a server is out on the internet. A mail that names one at home or on this Mac gets nothing from it: a router obeys such a call, and
+/// macOS would ask the person whether Mailwoot may look around in their network.
+pub fn is_outside(host: &str) -> bool {
+    let host = host.trim_matches(['[', ']']).trim_end_matches('.').to_ascii_lowercase();
+    // A name in a network of version 6 can carry the way out behind it.
+    match host.split('%').next().unwrap_or_default().parse::<IpAddr>().map(|at| at.to_canonical()) {
+        Ok(IpAddr::V4(at)) => !(at.is_private() || at.is_loopback() || at.is_link_local() || at.is_multicast() || at.is_broadcast() || at.octets()[0] == 0 || at.octets()[0] == 100 && at.octets()[1] & 0xc0 == 64),
+        Ok(IpAddr::V6(at)) => !(at.is_loopback() || at.is_unspecified() || at.is_multicast() || at.is_unique_local() || at.is_unicast_link_local()),
+        // The other ways to write a number, such as 0x7f.1, all end in one.
+        Err(_) => host.rsplit_once('.').is_some_and(|(_, end)| !matches!(end, "local" | "lan" | "home" | "internal" | "localhost" | "arpa") && !end.starts_with(|c: char| c.is_ascii_digit())),
+    }
+}
+
+/// The server in an address of the web.
+pub fn host(url: &str) -> &str {
+    let rest = url.split_once("//").map_or(url, |(_, rest)| rest);
+    let whole = rest.split(['/', '?', '#', '\\']).next().unwrap_or_default();
+    let whole = whole.rsplit_once('@').map_or(whole, |(_, host)| host);
+    if whole.starts_with('[') { whole.split_inclusive(']').next().unwrap_or_default() } else { whole.split(':').next().unwrap_or_default() }
 }
 
 /// Where the logo is that a place publishes for its mail, from the text in its DNS.
@@ -347,6 +369,15 @@ mod tests {
             assert_eq!(place(address).as_deref(), its, "{address}");
         }
         assert!(is_public("shop.co.uk") && !is_public("printer.local") && !is_public("harbor.example"));
+        for url in ["https://shop.co.uk/a.png?at=10.0.0.1", "http://93.184.215.14/a", "https://a@cdn.shop.com:8443/b", "http://[2606:4700::1111]/x", "https://10.shop.com"] {
+            assert!(is_outside(host(url)), "{url}");
+        }
+        for url in [
+            "http://192.168.1.1/reboot", "https://10.0.0.5:8080/logo.png", "http://127.0.0.1/", "http://localhost:631/", "http://router/", "http://nas.local/a", "http://[::1]/", "http://[fe80::1%25en0]/",
+            "http://[::ffff:192.168.0.1]/", "http://2130706433/", "http://0x7f.1/", "http://169.254.169.254/latest", "http://100.100.1.1/", "https://shop.com@192.168.1.1/", "http://shop.com.@10.0.0.1", "http://[fd00::1]:80/",
+        ] {
+            assert!(!is_outside(host(url)), "{url}");
+        }
     }
 
     #[test]

@@ -187,7 +187,7 @@ pub fn keys(asks: bool) -> Option<Keys> {
 
 /// A copy with a folder of its own for the mail never touches the Keychain: the entry there is the one of the person's own Mailwoot. macOS would ask
 /// about each start of such a copy, and whoever says yes hands it their accounts.
-fn is_trial() -> bool {
+pub fn is_trial() -> bool {
     crate::option("--data").is_some()
 }
 

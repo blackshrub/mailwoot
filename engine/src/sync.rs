@@ -358,6 +358,10 @@ impl Sync {
 
     /// The next call to make now, or none. Call it until there is none, and again after each answer, after a click, and at `until`.
     pub fn next(&mut self, store: &mut Store, now: i64) -> Result<Option<Call>> {
+        if now + MINUTE < self.now {
+            // The clock was ahead and is set right. What waits for its old time would wait until that comes again.
+            self.poke();
+        }
         self.now = now;
         while let Some((_, units)) = self.spent.pop_front_if(|(at, _)| *at <= now - MINUTE || *at > now) {
             self.units += units;

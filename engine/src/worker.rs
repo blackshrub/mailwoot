@@ -311,6 +311,10 @@ pub struct Worker {
     blocked: Vec<(String, u32)>,
     quiet: Vec<(String, u32)>,
     old: Old,
+    /// When the last round was.
+    seen: i64,
+    /// Mails of the person that the disk refused.
+    unwritten: Vec<(Paper, Option<i64>)>,
     files: files::Files,
 }
 
@@ -398,7 +402,7 @@ fn now() -> i64 {
 impl Worker {
     /// `back` leads to the receiver that `run` gets. Without `google` nothing goes out.
     pub fn new(store: Store, words: Arc<Words>, google: Option<Google>, keys: Keys, around: Around, back: Sender<Event>) -> Result<Self> {
-        let mut this = Self { store, words, fed: 0, late: vec![], google, config: None, joining: 0, keys, each: vec![], around, back, online: true, every: FRONT, told: String::new(), undo: vec![], fresh: false, name: 0, waiting: BTreeMap::new(), gone: HashSet::new(), inviting: HashSet::new(), rules: vec![], search: 0, looking: 0, wondered: 0, doing: Doing::default(), untold: true, counted: (0, u64::MAX), blocked: vec![], quiet: vec![], last: 0, old: Old::default(), files: files::Files::default(), further: None, sought: String::new() };
+        let mut this = Self { store, words, fed: 0, late: vec![], google, config: None, joining: 0, keys, each: vec![], around, back, online: true, every: FRONT, told: String::new(), undo: vec![], fresh: false, name: 0, waiting: BTreeMap::new(), gone: HashSet::new(), inviting: HashSet::new(), rules: vec![], search: 0, looking: 0, wondered: 0, doing: Doing::default(), untold: true, counted: (0, u64::MAX), blocked: vec![], quiet: vec![], last: 0, seen: 0, unwritten: vec![], old: Old::default(), files: files::Files::default(), further: None, sought: String::new() };
         if this.words.is_new() {
             this.store.feed_all()?;
         }
@@ -548,7 +552,21 @@ impl Worker {
         }
     }
 
+    /// Writes what the disk refused. What the person did after that comes next, before anything is sent.
+    pub fn again(&mut self, events: &Receiver<Event>, now: i64) -> Result<()> {
+        if !self.unwritten.is_empty() {
+            while let Some((paper, after)) = self.unwritten.pop() {
+                self.take(Event::Write(paper, after), now)?;
+            }
+            for event in events.try_iter() {
+                self.take(event, now)?;
+            }
+        }
+        Ok(())
+    }
+
     fn work(&mut self, events: &Receiver<Event>) -> Result<()> {
+        self.again(events, now())?;
         let mut wake = self.round(now())?;
         self.feed()?;
         let (mut tidied, mut speed) = ((Instant::now(), 0), Haste::Soon);
@@ -643,6 +661,11 @@ impl Worker {
 
     /// Sends what is due and says when to come back.
     pub fn round(&mut self, now: i64) -> Result<i64> {
+        if now + 60_000 < std::mem::replace(&mut self.seen, now) {
+            // The clock was ahead and is set right. No turn waits for the time that it showed.
+            self.poke();
+            self.old.next = 0;
+        }
         self.tell_doing(now)?;
         let mut wake = now + HOUR;
         let (back, next) = self.store.back((now / 1000) as u32, |account| self.each.iter().find(|own| own.account.id == account).map_or(0, |own| own.sync.checked / 1000))?;
@@ -957,7 +980,17 @@ impl Worker {
                     return Ok(());
                 }
                 let late = self.gone.contains(&(account, marker.clone()));
-                match if late { None } else { self.store.write(&Written { account, raw: &raw, marker: &marker, thread, old, remind }, after)? } {
+                let written = if late { Ok(None) } else { self.store.write(&Written { account, raw: &raw, marker: &marker, thread, old, remind }, after) };
+                let written = match written {
+                    Ok(id) => id,
+                    Err(trouble) => {
+                        // Its window may be closed by now, so this is the only place that still has it.
+                        self.unwritten.retain(|(paper, _)| (paper.account, &paper.marker) != (account, &marker));
+                        self.unwritten.push((Paper { account, marker, raw, thread, old, from, remind }, after));
+                        return Err(trouble.into());
+                    }
+                };
+                match written {
                     Some(id) => {
                         let changed = self.store.show(id, from, now)?;
                         if !changed.is_empty() {
@@ -1132,7 +1165,7 @@ impl Worker {
                     }
                 }
             }
-            Event::Settled(give) => give(self.store.is_settled()?),
+            Event::Settled(give) => give(self.unwritten.is_empty() && self.store.is_settled()?),
             Event::Leave(url, give) => {
                 if !self.online || !url.starts_with("https://") {
                     give(Reply::Unsent);

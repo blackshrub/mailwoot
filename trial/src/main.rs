@@ -883,4 +883,36 @@ mod tests {
         drop(store);
         clean();
     }
+
+    /// The clock of the Mac was a day ahead and is set right. New mail does not wait until that day is over.
+    #[test]
+    fn a_clock_that_is_set_back_stops_nothing() {
+        let path = std::env::temp_dir().join(format!("clock-back-{}.db", std::process::id()));
+        let clean = || ["", "-wal", "-shm"].iter().for_each(|end| _ = std::fs::remove_file(format!("{}{end}", path.display())));
+        clean();
+        let right = 1_800_000_000_000;
+        let mut gmail = Gmail::honest(Random(7), right - 3_600_000, "a@mail.example");
+        (0..5).for_each(|_| _ = gmail.arrive(&["INBOX"], "", None));
+        let mut store = Store::open(&path).unwrap();
+        store.add_account(&Account { id: 1, name: "a".into(), address: "a@mail.example".into(), color: 0, service: String::new() }).unwrap();
+        let mut sync = Sync::new(1);
+        let mut run = |gmail: &mut Gmail, store: &mut Store, from: i64, until: &dyn Fn(&Store) -> bool| {
+            (0..1_200).map(|n| from + n * 100).find(|now| {
+                while let Some(call) = sync.next(store, *now).unwrap() {
+                    gmail.now = *now;
+                    // Gmail is down in the last moment before the clock is set, so a pause is running too.
+                    let reply = if gmail.now >= right + 86_400_000 + 60_000 { Reply::Lost } else { gmail.metered(&call) };
+                    sync.answer(store, call.number, &reply, *now).unwrap();
+                }
+                until(store)
+            })
+        };
+        assert!(run(&mut gmail, &mut store, right + 86_400_000, &|_| false).is_none());
+        gmail.now = right;
+        let new = gmail.arrive(&["INBOX", "UNREAD"], "", None);
+        let came = run(&mut gmail, &mut store, right, &|store| store.gmails(1).unwrap().contains_key(&new));
+        assert!(came.is_some_and(|at| at - right < 10_000), "came after {:?} ms", came.map(|at| at - right));
+        drop(store);
+        clean();
+    }
 }

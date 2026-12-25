@@ -4,6 +4,7 @@ use std::cell::RefCell;
 use std::time::{Duration, Instant};
 
 use block2::RcBlock;
+use engine::face::{host, is_outside};
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{MainThreadMarker, MainThreadOnly};
@@ -34,7 +35,8 @@ thread_local! {
 
 /// Goes there for this address. `then` hears whether the page said that it is done.
 pub fn start(url: &str, address: String, then: impl FnOnce(bool) + 'static) {
-    let (Some(mtm), Some(url)) = (MainThreadMarker::new(), NSURL::URLWithString(&NSString::from_str(url))) else { return then(false) };
+    let there = NSURL::URLWithString(&NSString::from_str(url)).filter(|_| is_outside(host(url)) || crate::net::is_trial());
+    let (Some(mtm), Some(url)) = (MainThreadMarker::new(), there) else { return then(false) };
     crate::library("WebKit");
     // SAFETY: called on the main thread, with values that the methods are documented to take.
     let web = unsafe {

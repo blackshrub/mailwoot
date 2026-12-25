@@ -1189,6 +1189,10 @@ impl List {
             return false;
         }
         if phase.intersects(NSEventPhase::Ended | NSEventPhase::Cancelled) {
+            if phase.contains(NSEventPhase::Cancelled) {
+                // macOS took the fingers for something else. Nobody let go here.
+                state.swipe.set(state.swipe.get().map(|swipe| Swipe { does: None, ..swipe }));
+            }
             self.let_go();
         } else if !phase.is_empty() && let Some(mut swipe) = state.swipe.get() {
             let speed = event.scrollingDeltaX() / if event.isDirectionInvertedFromDevice() { 3.0 } else { -3.0 };
@@ -1267,11 +1271,14 @@ impl List {
     pub fn show(&self, found: Found) -> Shown {
         let state = self.ivars();
         let (mut top, chosen, seen) = (0.0, state.selected.get(), self.visibleRect().origin.y);
+        let mut swipe = state.swipe.take();
         let same = {
             let old = state.found.borrow();
             let same = !old.rows.is_empty() && old.number == found.number;
             let now = |n: usize| old.rows.get(n).and_then(|was| place_of(*was, &found.rows));
             state.selected.set(state.selected.get().filter(|_| same).and_then(now));
+            // New mail does not take the row out of the fingers.
+            swipe = swipe.filter(|_| same).and_then(|swipe| now(swipe.n).map(|n| Swipe { n, ..swipe }));
             if same && seen > 0.0 {
                 let first = old.heights.at(seen);
                 top = now(first).map_or(seen, |n| found.heights.top(n) + seen - old.heights.top(first));
@@ -1284,7 +1291,6 @@ impl List {
         for row in state.rows.borrow().iter() {
             row.ivars().n.set(usize::MAX);
         }
-        state.swipe.set(None);
         state.held.set(None);
         if let Some(under) = state.under.get().filter(|_| !state.returning.get()) {
             under.setHidden(true);
@@ -1296,6 +1302,9 @@ impl List {
         self.scroll_to(top);
         self.head();
         self.lay_out();
+        if let Some(swipe) = swipe {
+            self.pull(swipe, 0.0);
+        }
         self.show_picked();
         self.look();
         if same {
@@ -1322,7 +1331,8 @@ impl List {
         let here = self.visibleRect();
         for row in state.rows.borrow().iter() {
             let n = row.ivars().n.get();
-            let Some(is) = found.rows.get(n) else { continue };
+            // One under the fingers is where they are.
+            let Some(is) = found.rows.get(n).filter(|_| state.swipe.get().is_none_or(|swipe| swipe.n != n)) else { continue };
             let from = n.saturating_sub(NEAR);
             let Some(was) = old.rows.iter().skip(from).take(2 * NEAR).position(|was| was.thread == is.thread) else { continue };
             let by = (old.heights.top(from + was) - seen) - (found.heights.top(n) - here.origin.y);
@@ -1424,6 +1434,13 @@ impl List {
         if by < 0.0 {
             state.swipe.set(None);
         }
+    }
+
+    /// Whether the fingers still have a row, and whether the first mail in the list is flagged, for the tour.
+    pub fn swiping(&self) -> (bool, bool) {
+        let state = self.ivars();
+        let moved = state.swipe.get().and_then(|swipe| self.row(swipe.n)).is_some_and(|row| row.frame().origin.x > 0.0);
+        (moved, state.found.borrow().rows.first().is_some_and(|row| meant_by(row) & FLAGGED != 0))
     }
 
     /// Whether a row on the screen says that there is a draft, for the tour.

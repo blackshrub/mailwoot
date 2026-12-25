@@ -1,5 +1,6 @@
 //! How a mail says that its reader can leave the list it was sent to: the headers of RFC 2369 and RFC 8058.
 use crate::compose::{Letter, mailto};
+use crate::face::{host, is_outside};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Leave {
@@ -24,7 +25,7 @@ pub fn ways(kept: &str) -> Vec<Leave> {
     let web = |starts: &[&str]| named.iter().find(|way| starts.iter().any(|start| way.get(..start.len()).is_some_and(|own| own.eq_ignore_ascii_case(start)))).copied();
     let mut ways = vec![];
     if one == "1" {
-        ways.extend(web(&["https://"]).map(|url| Leave::Call(url.into())));
+        ways.extend(web(&["https://"]).filter(|url| is_outside(host(url))).map(|url| Leave::Call(url.into())));
     }
     if let Some(url) = web(&["mailto:"]) {
         let (Letter { to, subject, .. }, text) = mailto(url);

@@ -625,6 +625,32 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// The disk is full when the person presses Send, and closes another window with a draft. Both are written once there is room, and what the person did in the
+    /// meantime comes after them.
+    #[test]
+    fn what_a_full_disk_refuses_is_written_later() {
+        let (mut world, store, back, dir) = world("full", Server::shown(1, 20, START), 1);
+        world.pass(60_000);
+        world.told();
+        let account = store.accounts().unwrap()[0].id;
+        let paper = |marker: &str| Paper { account, marker: marker.into(), raw: format!("{marker}#text").into(), thread: None, old: false, from: None, remind: 0 };
+        let db = rusqlite::Connection::open(dir.join("mail.db")).unwrap();
+        db.execute_batch("CREATE TRIGGER full BEFORE INSERT ON outbox BEGIN SELECT RAISE(FAIL, 'database or disk is full'); END").unwrap();
+        for (marker, after) in [("send@mail.example", Some(world.now)), ("draft@mail.example", None), ("undone@mail.example", Some(world.now))] {
+            assert!(world.worker.take(Event::Write(paper(marker), after), world.now).is_err());
+        }
+        back.send(Event::Hold(account, "undone@mail.example".into())).unwrap();
+        assert!(world.worker.again(&world.events, world.now).is_err(), "it is still full");
+        db.execute_batch("DROP TRIGGER full").unwrap();
+        world.now += 10_000;
+        world.worker.again(&world.events, world.now).unwrap();
+        world.pass(30_000);
+        let gmail = &world.server.accounts[0].gmail;
+        assert_eq!(gmail.sent.iter().map(|(marker, times)| (marker.as_str(), *times)).collect::<Vec<_>>(), [("send@mail.example", 1)]);
+        assert_eq!((gmail.drafts_of("draft@mail.example").len(), gmail.drafts_of("undone@mail.example").len()), (1, 1));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// A draft is in the lists as soon as it is written, also without a network. Gmail gives it a number later, and nobody sees that. What was sent takes its
     /// place with the answer of Gmail.
     #[test]

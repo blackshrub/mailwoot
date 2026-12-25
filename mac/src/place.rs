@@ -135,7 +135,7 @@ pub fn mend(mtm: MainThreadMarker, dir: &Path, newer: bool) {
         }
         std::process::exit(0);
     }
-    let text = "The copy of your mail on this Mac is damaged. Your mail at Gmail is safe, and Mailwoot can fetch it again. The damaged copy is set aside, \
+    let text = "The copy of your mail on this Mac is damaged. Your mail service still has your mail, and Mailwoot can fetch it again. The damaged copy is set aside, \
                 because a mail that you wrote in the last moments may only be in there.";
     if ask(mtm, "Mailwoot cannot read the mail on this Mac", text, &["Fetch Mail Again", "Quit"]) != 0 {
         std::process::exit(0);

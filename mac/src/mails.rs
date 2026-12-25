@@ -1007,6 +1007,7 @@ fn work(dir: &Path, asked: &Receiver<Ask>, answer: &Sender<Answer>, gmail: Gmail
     let store = Store::open(&dir.join("mail.db"))?;
     let mut apart = settings::is_apart();
     let mut index = store.load(apart)?;
+    let mut warned = None;
     let mut words = None;
     let mut gmail = Some(gmail);
     let (mut number, mut place, mut text) = (0, START, String::new());
@@ -1136,7 +1137,12 @@ fn work(dir: &Path, asked: &Receiver<Ask>, answer: &Sender<Answer>, gmail: Gmail
                     // What came just before may not have been saved.
                     index = store.load(apart)?;
                     stale = true;
-                    answer.send(Answer::Trouble(format!("Mail cannot be saved on this Mac right now. Look whether its disk is full. Mailwoot tries again every ten seconds. ({trouble})")))?;
+                    eprintln!("Mail cannot be saved: {trouble}");
+                    // The engine says so every ten seconds. The person hears it once.
+                    if warned.is_none_or(|at: Instant| at.elapsed() > Duration::from_secs(600)) {
+                        warned = Some(Instant::now());
+                        answer.send(Answer::Trouble("Mail cannot be saved on this Mac right now. Look whether its disk is full. Mailwoot tries again every ten seconds.".into()))?;
+                    }
                 }
             }
         }
