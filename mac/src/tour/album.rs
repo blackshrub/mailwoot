@@ -110,9 +110,9 @@ fn open(words: &str) {
 
 /// The numbers that we draw on the icon in the Dock ourselves, each in a file.
 fn numbers() {
-    let (Some(folder), Some(mtm)) = (crate::option("--tour"), MainThreadMarker::new()) else { return };
+    let Some(folder) = crate::option("--tour") else { return };
     for text in ["4", "27", "99+"] {
-        if let Some(tiff) = crate::tile::picture(mtm, text).and_then(|picture| picture.TIFFRepresentation()) {
+        if let Some(tiff) = crate::tile::picture(text).and_then(|picture| picture.TIFFRepresentation()) {
             _ = std::fs::write(format!("{folder}/icon-{text}.tiff"), tiff.to_vec());
         }
     }

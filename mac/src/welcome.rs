@@ -483,7 +483,7 @@ impl Welcome {
                 }));
             }
             Step::Offer => {
-                if let Some(picture) = crate::tile::picture(mtm, "3") {
+                if let Some(picture) = crate::tile::picture("3") {
                     let picture = NSImageView::imageViewWithImage(&picture, mtm);
                     picture.setFrame(rect((WIDE - 112.0) / 2.0, 44.0, 112.0, 112.0));
                     page.addSubview(&picture);
