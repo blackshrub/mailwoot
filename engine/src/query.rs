@@ -95,7 +95,7 @@ const DEEPEST: u8 = 16;
 pub fn parse(text: &str, context: &Context) -> Option<Query> {
     let end = text.char_indices().nth(LONGEST).map_or(text.len(), |(at, _)| at);
     let tokens = tokens(&text[..end]);
-    let mut parser = Parser { tokens: &tokens, context, deep: 0 };
+    let mut parser = Parser { tokens: &tokens, context, deep: 0, inside: "" };
     let mut all = vec![];
     while !parser.tokens.is_empty() {
         all.extend(parser.all());
@@ -114,6 +114,8 @@ struct Parser<'a> {
     context: &'a Context<'a>,
     /// How many brackets are open here.
     deep: u8,
+    /// The name before the bracket that is open, as in from:(ana or budi).
+    inside: &'static str,
 }
 
 impl Parser<'_> {
@@ -168,6 +170,13 @@ impl Parser<'_> {
                 if let ([Token::Colon, after @ ..], false) = (rest, quoted) {
                     let known = ["from", "to", "subject", "in", "is", "has", "before", "since", "after"];
                     if let Some(key) = known.iter().find(|k| text.eq_ignore_ascii_case(k)) {
+                        if let Some(Token::Open) = after.first() {
+                            self.tokens = after;
+                            let before = std::mem::replace(&mut self.inside, key);
+                            let all = self.one();
+                            self.inside = before;
+                            return all;
+                        }
                         let Some((Token::Text { text, .. }, after)) = after.split_first() else {
                             self.tokens = after;
                             return None;
@@ -176,7 +185,7 @@ impl Parser<'_> {
                         return self.key(key, text);
                     }
                 }
-                words(text, words::ANYWHERE, false)
+                if self.inside.is_empty() { words(text, words::ANYWHERE, false) } else { self.key(self.inside, text) }
             }
         }
     }
@@ -226,7 +235,12 @@ impl Parser<'_> {
                 if !(1..=12).contains(&month) || !(1..=31).contains(&day) || !(1970..2106).contains(&year) {
                     return None;
                 }
-                days(year, month, day)
+                let first = days(year, month, day);
+                // The 31st of a month with 30 days is no day, and not the first of the next month.
+                if day > 28 && first >= days(year + month / 12, month % 12 + 1, 1) {
+                    return None;
+                }
+                first
             }
         };
         self.context.second(days)
@@ -582,7 +596,18 @@ mod tests {
             ("after:12/26", ">=1796058000"),
             ("since:today", ">=1797872400"),
             ("since:yesterday", ">=1797786000"),
+            // brackets after a name count for everything in them
+            ("from:(ana or budi)", "(ana*@1 | budi*@1)"),
+            ("from:(ana or budi) invoice", "((ana*@1 | budi*@1) & invoice*)"),
+            ("subject:(stock list)", "(stock@4 & list@4)"),
+            ("from:(ana to:budi)", "(ana*@1 & budi*@2)"),
+            // no such day
+            ("since:31/02/2026", "nothing"),
+            ("before:29/02/2027", "nothing"),
+            ("since:31/04/2026", "nothing"),
             // half typed, or not meant as a command
+            ("from:(", "nothing"),
+            ("from:(ana", "ana*@1"),
             ("", "nothing"),
             ("from:", "nothing"),
             ("from: ", "nothing"),

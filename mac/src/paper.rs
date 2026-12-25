@@ -58,6 +58,8 @@ const HEAD: f64 = 64.0;
 /// From there to the card with everybody, which belongs to the line that opens it.
 const CROWD: f64 = 50.0;
 const BUTTON: (f64, f64) = (116.0, 36.0);
+/// The air on both sides of what stands in such a button.
+const BUTTON_AIR: f64 = 20.0;
 /// How high an open mail is thought to be until it is laid out.
 const GUESS: f64 = 200.0;
 /// A card for a file, and the least width of one.
@@ -510,6 +512,17 @@ pub struct State {
 const SAVE_ALL: &str = "Save All";
 const TRUST: &str = "Trust Sender";
 const BLOCK: &str = "Block";
+
+/// What a button under the last mail says.
+fn under(press: &Press) -> &'static str {
+    match press {
+        Press::Edit(_) => "Edit Draft",
+        Press::Discard(_) => "Delete Draft",
+        Press::Reply(_) => "Reply",
+        Press::ReplyAll(_) => "Reply All",
+        _ => "Forward",
+    }
+}
 
 /// So much of a window is kept ready above and below it.
 const AHEAD: f64 = 0.5;
@@ -1438,14 +1451,22 @@ impl Paper {
             }
             state.foot.set(press.len());
             if let Some(last) = if state.down.get() { parts.first() } else { parts.last() } {
-                let (id, area) = (last.letter.id, rect(side(wide), y, BUTTON.0, BUTTON.1));
-                if last.letter.draft {
-                    press.push((area, Press::Edit(id)));
-                    press.push((rect(side(wide) + BUTTON.0 + 10.0, y, BUTTON.0, BUTTON.1), Press::Discard(id)));
-                } else {
+                let id = last.letter.id;
+                let deeds = if last.letter.draft {
+                    vec![Press::Edit(id), Press::Discard(id)]
+                } else if last.letter.several {
                     // With several people both answers have their own button, and what each does is plain.
-                    let deeds = if last.letter.several { vec![Press::Reply(id), Press::ReplyAll(id), Press::Forward(id)] } else { vec![Press::Reply(id), Press::Forward(id)] };
-                    press.extend(deeds.into_iter().enumerate().map(|(n, deed)| (rect(side(wide) + n as f64 * (BUTTON.0 + 10.0), y, BUTTON.0, BUTTON.1), deed)));
+                    vec![Press::Reply(id), Press::ReplyAll(id), Press::Forward(id)]
+                } else {
+                    vec![Press::Reply(id), Press::Forward(id)]
+                };
+                let mut x = side(wide);
+                for deed in deeds {
+                    // As wide as its words ask for, and the short ones are alike.
+                    let room = themed(|t| t.answer.width(under(&deed))).ceil() + 26.0 + 2.0 * BUTTON_AIR;
+                    let area = rect(x, y, room.max(BUTTON.0), BUTTON.1);
+                    x += area.size.width + 10.0;
+                    press.push((area, deed));
                 }
                 y += BUTTON.1 + 30.0;
             }
@@ -2220,13 +2241,13 @@ impl Paper {
             }
             for (n, (area, one)) in press.iter().enumerate().skip(state.foot.get()) {
                 let area = *area;
-                let (name, icon) = match one {
-                    Press::Edit(_) => ("Edit Draft", &t.icons.pencil),
-                    Press::Discard(_) => ("Delete Draft", &t.icons.trash),
-                    Press::Reply(_) => ("Reply", &t.icons.reply),
-                    Press::ReplyAll(_) => ("Reply All", &t.icons.reply_all),
-                    _ => ("Forward", &t.icons.forward),
-                };
+                let (name, icon) = (under(one), match one {
+                    Press::Edit(_) => &t.icons.pencil,
+                    Press::Discard(_) => &t.icons.trash,
+                    Press::Reply(_) => &t.icons.reply,
+                    Press::ReplyAll(_) => &t.icons.reply_all,
+                    _ => &t.icons.forward,
+                });
                 state.touch.draw(pen, t, n, area, area.size.height / 2.0);
                 // On paper the first one is what most people want, and the others stand back.
                 let main = t.paper && n == state.foot.get();

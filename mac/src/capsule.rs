@@ -14,8 +14,10 @@ use objc2_foundation::{NSPoint, NSRect, NSSize};
 /// with the words, so a capsule ends there too and has its air above them, where the capital letters leave less of it.
 const MORE: f64 = 2.0;
 const ABOVE: f64 = MORE - 1.0;
-/// What is typed next, and the next capsule, stand this far from this one.
+/// What is typed next, and the next capsule, stand this far from this one. AppKit keeps the width that it worked out for the name, so the capsule gives the room, and
+/// the name moves with it, to have the same air at both ends.
 const GAP: f64 = 6.0;
+const LEFT: f64 = 4.0;
 
 thread_local! {
     /// For the album: how AppKit asked, once for each way.
@@ -52,7 +54,7 @@ static WORDS: OnceLock<Imp> = OnceLock::new();
 extern "C-unwind" fn words(this: &AnyObject, name: Sel, area: NSRect, over: *mut NSView) {
     // SAFETY: AppKit gives the view that is drawn in, or none.
     let down = unsafe { over.as_ref() }.is_none_or(|over| over.isFlipped());
-    let area = NSRect::new(NSPoint::new(area.origin.x, area.origin.y + if down { -LIFT } else { LIFT }), NSSize::new(area.size.width - GAP, area.size.height));
+    let area = NSRect::new(NSPoint::new(area.origin.x - LEFT, area.origin.y + if down { -LIFT } else { LIFT }), area.size);
     // SAFETY: this is the method that stood here before, with its own types.
     WORDS.get().inspect(|was| unsafe { std::mem::transmute::<Imp, extern "C-unwind" fn(&AnyObject, Sel, NSRect, *mut NSView)>(**was)(this, name, area, over) });
 }
@@ -61,11 +63,11 @@ extern "C-unwind" fn words(this: &AnyObject, name: Sel, area: NSRect, over: *mut
 static SIZE: OnceLock<Imp> = OnceLock::new();
 static LINE: OnceLock<Imp> = OnceLock::new();
 
-/// The capsule is higher than its words, and the line of the field grows with it, so that nothing of it is cut off. The gap behind it is part of its width.
+/// The capsule is higher than its words, and the line of the field grows with it, so that nothing of it is cut off.
 extern "C-unwind" fn size(this: &AnyObject, name: Sel) -> NSSize {
     // SAFETY: this is the method that stood here before, with its own types.
     let was = SIZE.get().map_or(NSSize::ZERO, |was| unsafe { std::mem::transmute::<Imp, extern "C-unwind" fn(&AnyObject, Sel) -> NSSize>(*was)(this, name) });
-    NSSize::new(was.width + GAP, was.height + 2.0 * MORE)
+    NSSize::new(was.width, was.height + 2.0 * MORE)
 }
 
 /// The words stay on the line of what is typed beside them.

@@ -35,8 +35,10 @@ enum Good {
     Late(fn() -> bool),
     /// What Gmail has now, beside what it had before.
     Gmail(fn(&Value, &Value) -> bool),
+    /// What Gmail has now, beside what it had before the step ahead of this one. It can be there before this one begins.
+    Since(fn(&Value, &Value) -> bool),
 }
-use Good::{Gmail, Here, Late};
+use Good::{Gmail, Here, Late, Since};
 
 /// The window that is photographed.
 #[derive(Clone, Copy)]
@@ -406,7 +408,9 @@ fn film() {
     }
     let began = Instant::now();
     let files = composer::drop_file(&path);
+    // With the question that comes up, and that takes a tenth of a second by itself. To read the film takes many times longer.
     FILM.set(Some((files, began.elapsed().as_millis())));
+    println!("film: {files} files, {} ms", began.elapsed().as_millis());
     let _ = std::fs::remove_file(&path);
 }
 
@@ -445,7 +449,7 @@ fn logos() {
     crate::faced(&|_| true);
 }
 
-const STEPS: [Step; 187] = [
+const STEPS: [Step; 188] = [
     ("start", || (), Here(|| { let mut any = false; with_window(|w| any = w.list.len() > 10); any }), Main),
     ("logos beside those who have one", logos, Here(|| crate::faces::face("harbor.goods@post.example", true).is_some() && crate::faces::face("harbor.goods@post.example", false).is_none()), Main),
     ("each row says how its mail begins", || (), Here(|| { let mut all = false; with_window(|w| { let rows = w.list.beginnings(); all = rows.len() > 3 && rows.iter().all(|row| !row.is_empty()); }); all }), Main),
@@ -541,16 +545,16 @@ const STEPS: [Step; 187] = [
     ("it becomes text", || older("Edit"), Here(|| composer::in_front().0.contains("wrote:") && !older_says("Hide Original Message") && (100.0..300.0).contains(&composer::text_height())), Front),
     // SAFETY: `undo:` takes any sender or none.
     ("it is as before", || _ = unsafe { app().sendAction_to_from(sel!(undo:), None, None) }, Here(|| !composer::in_front().0.contains("wrote:") && older_says("Edit")), Front),
-    ("a film of three gigabytes is refused at once", film, Here(|| FILM.get().is_some_and(|(files, took)| files == 0 && took < 60) && sheet().is_some()), Front),
+    ("a film of three gigabytes is refused at once", film, Here(|| FILM.get().is_some_and(|(files, took)| files == 0 && took < 300) && sheet().is_some()), Front),
     ("the answer closed", || { shut(); crate::later(500, shut); }, Here(|| !other()), Nothing),
     ("an answer that is not finished", || { press("Reply All"); typed("I would take numbers four to seven."); }, Here(|| composer::in_front().0.contains("four to seven")), Nothing),
     ("the draft is in the list at once", shut, Here(|| { let mut row = false; with_window(|w| row = w.list.has_draft()); row && spot(|press| matches!(press, Press::Discard(_))).is_some() }), Main),
-    ("it is a draft at Gmail", || (), Gmail(|before, now| have(now, "DRAFT") > have(before, "DRAFT")), Nothing),
+    ("it is a draft at Gmail", || (), Since(|before, now| have(now, "DRAFT") > have(before, "DRAFT")), Nothing),
     ("a draft in its conversation", || (), Late(|| spot(|press| matches!(press, Press::Discard(_))).is_some()), Main),
     ("all drafts", || with_window(|w| { w.header.search(""); w.places.choose(DRAFTS); }), Here(|| { let mut any = false; with_window(|w| any = w.place() == DRAFTS && w.list.len() > 0); any }), Main),
     ("the draft once more", || { with_window(|w| w.places.choose(START)); first_of("winter menu"); }, Late(|| spot(|press| matches!(press, Press::Discard(_))).is_some()), Nothing),
     ("the draft is deleted", || tap_all(spot(|press| matches!(press, Press::Discard(_)))), Here(|| spot(|press| matches!(press, Press::Discard(_))).is_none() && undo().is_some()), Main),
-    ("it is gone at Gmail too", || (), Gmail(|before, now| have(now, "DRAFT") < have(before, "DRAFT")), Nothing),
+    ("it is gone at Gmail too", || (), Since(|before, now| have(now, "DRAFT") < have(before, "DRAFT")), Nothing),
     ("an answer that Gmail refuses", || { press("Reply"); typed("Everything stands on refused.example."); }, Here(|| composer::in_front().0.contains("refused.example")), Nothing),
     ("it was not sent", || press("Send"), Late(|| sheet().is_some()), Front),
     ("the word about it is gone", shut, Here(|| sheet().is_none() && composer::in_front().0.contains("refused.example")), Front),
@@ -656,6 +660,7 @@ const STEPS: [Step; 187] = [
     ("the new version is here", || crate::update::say_here("0.2.0"), Here(|| crate::toast::window().is_some()), Main),
     ("a new version is ready", || { crate::offer("0.2.0"); crate::update::say_ready("0.2.0"); }, Here(|| crate::toast::window().is_some()), Main),
     ("a new version is ready in the dark", || { theme("dark"); crate::update::say_ready("0.2.0"); }, Here(|| crate::draw::themed(|t| t.dark)), Main),
+    ("every button has air beside its words", || crate::button::tight().iter().for_each(|one| println!("tight: {one}")), Here(|| crate::button::tight().is_empty()), Nothing),
 ];
 
 /// Whether the first row says that a file has the words of the search.
@@ -896,6 +901,7 @@ pub fn start(folder: String) {
             let () = unsafe { msg_send![&app(), activateIgnoringOtherApps: true] };
         });
         let album = crate::option("--album").is_some();
+        let mut before = Value::Null;
         for (n, (name, act, good, of)) in if album { album::steps() } else { STEPS.to_vec() }.into_iter().enumerate() {
             // Another app can come to the front in the middle of a tour. Then keys and new windows do not come here, and the notes say so.
             let behind = there(|| !app().isActive());
@@ -906,7 +912,7 @@ pub fn start(folder: String) {
                 });
                 std::thread::sleep(Duration::from_millis(400));
             }
-            let before = told(&at).unwrap_or_default();
+            let ahead = std::mem::replace(&mut before, told(&at).unwrap_or_default());
             // If the program stops here, this says where.
             out.push(json!({ "step": name, "good": "stopped here" }));
             save(&out);
@@ -918,10 +924,11 @@ pub fn start(folder: String) {
                 fine = match good {
                     Here(good) | Late(good) => there(good),
                     Gmail(good) => told(&at).is_some_and(|now| good(&before, &now)),
+                    Since(good) => told(&at).is_some_and(|now| good(&ahead, &now)),
                 };
             }
             // What the store knew then says why Gmail did not get it.
-            if !fine && matches!(good, Gmail(_)) && let Some(data) = crate::option("--data") {
+            if !fine && matches!(good, Gmail(_) | Since(_)) && let Some(data) = crate::option("--data") {
                 for end in ["", "-wal"] {
                     _ = std::fs::read(format!("{data}/mail.db{end}")).and_then(|all| std::fs::write(format!("{folder}/{n:02}.db{end}"), all));
                 }

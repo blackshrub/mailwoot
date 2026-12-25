@@ -58,6 +58,15 @@ pub struct State {
     photo: RefCell<Option<CFRetained<CGImage>>>,
 }
 
+thread_local! {
+    /// For the tour: buttons that were drawn with too little air beside their words.
+    static TIGHT: RefCell<Vec<String>> = const { RefCell::new(vec![]) };
+}
+
+pub fn tight() -> Vec<String> {
+    TIGHT.with_borrow(Clone::clone)
+}
+
 define_class!(
     // SAFETY: NSView may be subclassed, and only methods meant for it are overridden.
     #[unsafe(super(NSView))]
@@ -314,6 +323,9 @@ impl Button {
 
     fn paint(&self, pen: &Pen) {
         let (state, area) = (self.ivars(), self.bounds());
+        if matches!(state.style, Style::Framed | Style::Main | Style::Full | Style::Alarm) && !state.text.borrow().is_empty() && area.size.width + 1.0 < self.room() && crate::option("--tour").is_some() {
+            TIGHT.with_borrow_mut(|all| all.push(format!("{} has {} of {}", state.text.borrow(), area.size.width, self.room())));
+        }
         let (wide, high) = (area.size.width, area.size.height);
         themed(|t| {
             if state.style == Style::Card {

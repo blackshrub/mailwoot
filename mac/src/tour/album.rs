@@ -186,7 +186,7 @@ fn all() -> Vec<Step> {
         ("draft in a large window", || small(false), Here(|| true), Nothing),
         ("draft to a chosen person", || composer::choose_people(true), Here(|| true), Front),
         ("draft to a second person", || { composer::write_person(true); typed("mi"); }, Here(|| true), Front),
-        ("draft to two people", || typed(","), Here(|| true), Front),
+        ("draft to two people", || { composer::write_person(false); composer::write_person(true); typed("mark@harborgoods.example"); typed(","); }, Here(|| true), Front),
         ("draft to one person again", || composer::write_person(false), Here(|| true), Nothing),
         ("draft to nobody chosen", || { println!("recipients: {}", crate::capsule::known()); composer::choose_people(false); }, Here(|| true), Nothing),
         ("draft writes", || press("Draft Reply"), Late(|| { let (text, writes) = composer::in_front(); !writes || !text.contains(NOTES) }), Front),
