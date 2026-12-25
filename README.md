@@ -33,7 +33,7 @@
   <img src="docs/images/numbers-light.webp" width="896" alt="Mailwoot is first in 10 of 10 metrics raced, 9 times as fast as Chromium at laying out a mail, 500 times as fast as SQLite full-text search for each key, and takes 21 MB of memory with its window closed.">
 </picture>
 
-**Mailwoot is a native mail app for the Mac, for Gmail, iCloud, Yahoo, Fastmail and other IMAP mail, and every part of it lives by a number.** We time it, rebuild it and time it again. Then it races what other mail apps use for the same job, on the same mails and the same machine. So far that makes ten metrics and ten first places.
+**Mailwoot is a native mail app for the Mac, for Gmail, Outlook, iCloud, Yahoo, Fastmail and other IMAP mail, and every part of it lives by a number.** We time it, rebuild it and time it again. Then it races what other mail apps use for the same job, on the same mails and the same machine. So far that makes ten metrics and ten first places.
 
 Eight of the ten mail apps [below](#what-other-mail-apps-are-built-on) show your mail in a web browser engine. Mailwoot is written in Rust on AppKit, and it draws your mail, finds it and lists it with engines we wrote for mail and nothing else. It also [warns you](#it-tells-you-when-a-sender-pretends) when a sender is not who they say they are.
 
@@ -78,7 +78,7 @@ If you could press that fast, a blink would be long enough for eight folders, ei
 
 - **250,000 senders** checked in one second, on one core. Each takes 0.004 ms
 - **0.25 s** from the start to the first picture, with 60,000 mails in 21 accounts
-- **6 MB** to download, with three engines inside. On your Mac it takes 13.7 MB
+- **6 MB** to download, with three engines inside. On your Mac it takes 14.5 MB
 - **0 servers** of ours between you and your mail service
 
 ### What it had to survive
@@ -213,7 +213,7 @@ Not every line goes down each time. The first build of version 0.1.2 took 66 MB 
 
 In its last step the index lost 9 MB and is built in 2.3 seconds instead of 13.3, because eight threads now share the work. Its middle search went from 0.04 to 0.05 ms, which is within what one run differs from the next. The first four come from the Mac, the others from the index on our server.
 
-These are the figures of version 0.1.2, which measured itself on 24 December 2026. The one to download is 0.1.8. In a race of four turns each, version 0.1.6 opened a folder in 10.4 ms, where 0.1.5 took 12.4. The report has [that race and every run since](docs/benchmarks.md#versions-013-to-018), with the figures of 0.1.1. Both ran with the look of macOS 27, in a window of 1728 x 1084 points, without a connection to Gmail. [How they were taken](docs/benchmarks.md#on-a-mac)
+These are the figures of version 0.1.2, which measured itself on 24 December 2026. The one to download is 0.1.9. In a race of four turns each, version 0.1.6 opened a folder in 10.4 ms, where 0.1.5 took 12.4. The report has [that race and every run since](docs/benchmarks.md#versions-013-to-019), with the figures of 0.1.1. Both ran with the look of macOS 27, in a window of 1728 x 1084 points, without a connection to Gmail. [How they were taken](docs/benchmarks.md#on-a-mac)
 
 ## The engine in your mail app
 
@@ -324,11 +324,11 @@ One race is still ahead: **whole apps on one Mac, memory included**, against App
 ## Install it
 
 1. Open [Mailwoot.dmg](https://github.com/blackshrub/mailwoot/releases/latest/download/Mailwoot.dmg) and drag Mailwoot to Applications. Apple has checked it, so macOS opens it without a warning.
-2. Open Mailwoot and add your account. For Gmail you sign in on Google's own page. For iCloud, Yahoo and Fastmail you use an app password from your mail service.
+2. Open Mailwoot and add your account. For Gmail, Outlook.com and Microsoft 365 you sign in on the page of Google or Microsoft. For iCloud, Yahoo and Fastmail you use an app password from your mail service.
 
 New versions come by themselves. Mailwoot looks for one when you open it, and a moment later the window is back as the new version. While you use it, a button in the sidebar offers the restart. You never need to download it again.
 
-**Google is still reviewing Mailwoot.** Until that is done, Google shows a warning when you add a Gmail account, and only the first 100 accounts can be added. Mail from other services is not affected.
+**Google is still reviewing Mailwoot.** Until that is done, Google shows a warning when you add a Gmail account, and only the first 100 accounts can be added. Microsoft writes "unverified" under our name for now. Mail from other services is not affected.
 
 ## What works today
 
@@ -340,7 +340,8 @@ New versions come by themselves. Mailwoot looks for one when you open it, and a 
 <tr><td width="33%" valign="top"><img src="docs/images/feature-templates.webp" alt="Three templates, one of them open: Quote for menu cards."><br>Keep a template for what you write often</td><td width="33%" valign="top"><img src="docs/images/feature-labels.webp" alt="Apply Labels: Clients, Family and Invoices, with a field to search or type a new name."><br>Give it a label</td><td width="33%" valign="top"><img src="docs/images/feature-find.webp" alt="The open mail with a field for a word, and the places where it stands marked."><br>Find a word in the open mail</td></tr>
 </table>
 
-- Gmail, iCloud, Yahoo, Fastmail, GMX and other mail over IMAP and SMTP. You type the address and the password, and Mailwoot finds the servers. IMAP is new here: it was tested against a mail server that we made up to fail in every way, so [tell us](https://github.com/blackshrub/mailwoot/issues) when yours does something else
+- Gmail, and Outlook.com and Microsoft 365 through Microsoft Graph. You sign in on the page of Google or Microsoft, and your mail is there without a setting to change first. Some companies let only their administrator approve a mail app, and then Mailwoot writes that request for you
+- iCloud, Yahoo, Fastmail, GMX and other mail over IMAP and SMTP. You type the address and the password, and Mailwoot finds the servers. IMAP is new here: it was tested against a mail server that we made up to fail in every way, so [tell us](https://github.com/blackshrub/mailwoot/issues) when yours does something else
 - All your accounts in one list, with Unread, Spam, Trash and Sent across all of them
 - Whole conversations, with the pictures of the mail. Older mail under an answer is folded away until you ask for it
 - Everybody a mail went to: one click on the line under the sender shows all names and addresses in To, Cc and Bcc
@@ -371,9 +372,29 @@ New versions come by themselves. Mailwoot looks for one when you open it, and a 
 
 ## What comes next
 
-Outlook and Microsoft 365, the race against whole apps on one Mac, and a smaller start.
+The race against whole apps on one Mac, and a smaller start.
 
 Copy Code on a notification is in the app already. We have not tried it on a Mac yet, so it is not in the list above. Copying the code from the open mail works.
+
+## Questions people ask
+
+**Which Macs does it run on?** Macs with Apple silicon and macOS 14 or newer. We test on macOS 27. If you have macOS 14, 15 or 26, [tell us what looks wrong](https://github.com/blackshrub/mailwoot/issues/10).
+
+**What does it cost?** Nothing. There is no paid version, no advertising and no account to make with us.
+
+**Does it open Outlook and Microsoft 365?** Yes, since version 0.1.9. Press Continue with Microsoft and sign in on Microsoft's page. IMAP does not have to be on. At some companies an administrator has to approve every mail app first. Mailwoot then says so and gives you the request to send.
+
+**Can I keep using Apple Mail or the app on my phone?** Yes. They all open the same mailbox at your mail service, so a mail that you read, answer or trash here is read, answered or trashed there too.
+
+**Who can read my mail?** You, your mail service, and nobody at Mailwoot. Your Mac talks to the mail service directly, and there is no server of ours in between. The [privacy policy](https://mailwoot.com/privacy/) names everything that goes over the net.
+
+**Does Draft Reply send my mail to an AI company?** No. The model runs on your Mac and never sends the answer for you.
+
+**Is it Electron?** No. It is a Mac app written in Rust with the parts of macOS itself. WebKit shows the few mails that our own engine does not draw yet.
+
+**Is there an app for Windows, Linux or the iPhone?** No, only for the Mac. The engine and its tests also run on Linux, which helps if you want to work on it.
+
+**How do I remove it?** Put Mailwoot in the Trash, and the folder `Library/Application Support/com.mailwoot.app` in your home folder too. Your mail stays at your mail service.
 
 ## Take a number and make it smaller
 
