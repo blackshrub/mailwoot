@@ -213,7 +213,7 @@ Not every line goes down each time. The first build of version 0.1.2 took 66 MB 
 
 In its last step the index lost 9 MB and is built in 2.3 seconds instead of 13.3, because eight threads now share the work. Its middle search went from 0.04 to 0.05 ms, which is within what one run differs from the next. The first four come from the Mac, the others from the index on our server.
 
-These are the figures of version 0.1.2, which measured itself on 24 December 2026. The one to download is 0.1.11. In a race of four turns each, version 0.1.6 opened a folder in 10.4 ms, where 0.1.5 took 12.4. The report has [that race and every run since](docs/benchmarks.md#versions-013-to-0111), with the figures of 0.1.1. Both ran with the look of macOS 27, in a window of 1728 x 1084 points, without a connection to Gmail. [How they were taken](docs/benchmarks.md#on-a-mac)
+These are the figures of version 0.1.2, which measured itself on 24 December 2026. The one to download is 0.1.12. In a race of four turns each, version 0.1.6 opened a folder in 10.4 ms, where 0.1.5 took 12.4. The report has [that race and every run since](docs/benchmarks.md#versions-013-to-0112), with the figures of 0.1.1. Both ran with the look of macOS 27, in a window of 1728 x 1084 points, without a connection to Gmail. [How they were taken](docs/benchmarks.md#on-a-mac)
 
 ## The engine in your mail app
 
@@ -341,7 +341,7 @@ New versions come by themselves. Mailwoot looks for one when you open it, and a 
 </table>
 
 - Gmail, and Outlook.com and Microsoft 365 through Microsoft Graph. You sign in on the page of Google or Microsoft, and your mail is there without a setting to change first. Some companies let only their administrator approve a mail app, and then Mailwoot writes that request for you
-- iCloud, Yahoo, Fastmail, GMX and other mail over IMAP and SMTP. You type the address and the password, and Mailwoot finds the servers. IMAP is new here: it was tested against a mail server that we made up to fail in every way, so [tell us](https://github.com/blackshrub/mailwoot/issues) when yours does something else
+- iCloud, Yahoo, Fastmail, GMX and other mail over IMAP and SMTP. You type the address and the password, and Mailwoot finds the servers. You can also enter the server settings yourself. IMAP is new here: it was tested against a mail server that we made up to fail in every way, so [tell us](https://github.com/blackshrub/mailwoot/issues) when yours does something else
 - All your accounts in one list, with Unread, Spam, Trash and Sent across all of them
 - Whole conversations, with the pictures of the mail. Older mail under an answer is folded away until you ask for it
 - Everybody a mail went to: one click on the line under the sender shows all names and addresses in To, Cc and Bcc
@@ -383,6 +383,8 @@ Copy Code on a notification is in the app already. We have not tried it on a Mac
 **What does it cost?** Nothing. There is no paid version, no advertising and no account to make with us.
 
 **Does it open Outlook and Microsoft 365?** Yes, since version 0.1.9. Press Continue with Microsoft and sign in on Microsoft's page. IMAP does not have to be on. At some companies an administrator has to approve every mail app first. Mailwoot then says so and gives you the request to send.
+
+**My Apple Account ends in @gmail.com. How do I add my iCloud mail?** Choose Another Email Address and type your iCloud address, which ends in @icloud.com, @me.com or @mac.com. The password is an [app-specific password](https://support.apple.com/102654) from Apple. Paste it as you copied it.
 
 **Can I keep using Apple Mail or the app on my phone?** Yes. They all open the same mailbox at your mail service, so a mail that you read, answer or trash here is read, answered or trashed there too.
 
