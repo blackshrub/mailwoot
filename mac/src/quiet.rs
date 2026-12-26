@@ -4,6 +4,7 @@
 use std::cell::Cell;
 use std::ffi::{CString, c_char, c_int};
 use std::os::unix::ffi::OsStringExt;
+use std::process::Command;
 use std::ptr::null;
 use std::time::Duration;
 
@@ -30,6 +31,22 @@ thread_local! {
 /// Whether this program was started without a window.
 pub fn on() -> bool {
     std::env::args().any(|a| a == "--quiet")
+}
+
+/// Up to version 0.1.10 the program started itself again under its old number, also to put this version in its place, and then macOS refuses the icon
+/// in the menu bar. Such a process is much older than the program in it, and makes room for a new one.
+pub fn leave_old_number() {
+    // SAFETY: the call fills in at most as many bytes as there are, and says how many.
+    let started = unsafe {
+        let mut about: libc::proc_bsdinfo = std::mem::zeroed();
+        let size = size_of_val(&about) as c_int;
+        (libc::proc_pidinfo(libc::getpid(), libc::PROC_PIDTBSDINFO, 0, (&raw mut about).cast(), size) == size).then_some(about.pbi_start_tvsec)
+    };
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_secs());
+    if on() && started.is_some_and(|started| started + 5 < now) {
+        measure::log("leaves its old number");
+        open_and_end(true);
+    }
 }
 
 /// Something changed about the windows, or about which app is in front.
@@ -82,15 +99,34 @@ fn words(quiet: bool) -> Vec<String> {
 /// Opens the app the way the Finder does it, so that its window comes to the front. This program ends now, and the new one waits for that. Says
 /// whether it could.
 pub fn open_again() -> bool {
-    let Some(app) = crate::update::bundle() else { return false };
+    let Some(mut open) = opening(false) else { return false };
     measure::log("starts again");
-    std::process::Command::new("/usr/bin/open").arg("-n").arg(app).arg("--args").args(words(false)).spawn().is_ok()
+    open.spawn().is_ok()
+}
+
+/// Has macOS start another copy of the app. Without a window it stays behind the app that the person works in.
+fn opening(quiet: bool) -> Option<Command> {
+    let app = crate::update::bundle()?;
+    let mut open = Command::new("/usr/bin/open");
+    open.arg("-n").args(quiet.then_some("-g")).arg(app).arg("--args").args(words(quiet));
+    Some(open)
+}
+
+/// Comes back only when macOS did not start the new one.
+fn open_and_end(quiet: bool) {
+    if opening(quiet).is_some_and(|mut open| open.status().is_ok_and(|status| status.success())) {
+        // SAFETY: nothing of this program is needed any more, and the new one waits until it is gone.
+        unsafe { libc::_exit(0) };
+    }
 }
 
 /// Puts a fresh copy of the program in the place of this one, with or without a window. The mail is safe at any moment, so nothing has to be
-/// finished first.
+/// finished first. It is a new process, because the menu bar of macOS remembers a process by its number: one that starts again under the same
+/// number counts as one that is about to end, and its icon is refused for as long as it runs.
 pub fn start_over(quiet: bool) {
     measure::log(if quiet { "starts again without a window" } else { "starts again" });
+    open_and_end(quiet);
+    // Outside of a bundle, or when macOS would not: better without the icon than without the mail.
     let Ok(path) = std::env::current_exe().map(|path| path.into_os_string().into_vec()) else { return };
     let words: Vec<_> = std::iter::once(path).chain(words(quiet).into_iter().map(String::into_bytes)).filter_map(|word| CString::new(word).ok()).collect();
     let mut list: Vec<_> = words.iter().map(|word| word.as_ptr().cast_mut()).collect();

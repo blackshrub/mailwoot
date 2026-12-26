@@ -253,7 +253,7 @@ struct Own {
     asking: bool,
     /// Not before this time, in milliseconds.
     next: i64,
-    /// When this account began to run. Older mail is no news.
+    /// Shortly before this account began to run. Older mail is no news.
     since: i64,
     troubles: u32,
     /// Google was asked for the photo of the person since the start.
@@ -347,6 +347,9 @@ const FOLDERS_BACK: i64 = 300_000;
 /// A key that was refused so often, with this pause between, is no good any more.
 const REFUSALS: u32 = 3;
 const REFUSED: i64 = 20_000;
+/// Mail that came so long before the start is news as well. The program starts itself again now and then, and what comes between its last look and the
+/// first one after that would be told by nobody. The clock of a Mac may also be ahead.
+const JUST_NOW: i64 = 120_000;
 const HOUR: i64 = 3_600_000;
 /// How often memory goes back to the system while mail comes in.
 const TIDY: Duration = Duration::from_secs(30);
@@ -693,7 +696,7 @@ impl Worker {
         let (mut questions, mut shut) = (vec![], vec![]);
         for own in self.each.iter_mut().filter(|own| !own.asking && !own.key.is_empty()) {
             if own.since == 0 {
-                own.since = now;
+                own.since = now - JUST_NOW;
             }
             if own.next <= now && own.office.is_none() && let Some(pass) = own.pass.as_ref().filter(|pass| !pass.word.is_empty()) {
                 shut.push((own.account.id, Secret::Word(pass.word.clone())));
@@ -1354,7 +1357,8 @@ impl Worker {
         let mut news = std::mem::take(&mut own.sync.news);
         self.late.extend(&news.filled);
         let since = own.since;
-        let is_news = |mail: &Mail| mail.flags & (INBOX | UNREAD | SENT) == INBOX | UNREAD && i64::from(mail.date) * 1000 >= since;
+        // What an account sends to itself, as a server or a printer does with the address of its owner, counts too: Gmail has it in the Inbox and in Sent.
+        let is_news = |mail: &Mail| mail.flags & (INBOX | UNREAD) == INBOX | UNREAD && i64::from(mail.date) * 1000 >= since;
         for (whose, action, need) in [(&self.blocked, Action::Trash, INBOX), (&self.quiet, Action::Read, LIST | UNREAD)] {
             let theirs: Vec<u32> = news.changed.iter().filter(|mail| mail.flags & need == need && news.new.contains(&mail.id) && self.is_from(whose, mail)).map(|mail| mail.id).collect();
             if !theirs.is_empty() {

@@ -2103,6 +2103,7 @@ fn main() {
     if !quiet::on() {
         std::thread::spawn(load);
     }
+    quiet::leave_old_number();
     let dir = trial.map_or_else(home, PathBuf::from);
     place::hold(&dir);
     place::clean(mtm, &dir);

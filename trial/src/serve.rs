@@ -520,18 +520,23 @@ mod tests {
         back.send(Event::Act(vec![mail], Action::Read)).unwrap();
         assert_eq!(world.pass(60_000), 0, "without a key nothing goes out");
 
-        back.send(Event::Unlocked((0..3).map(|n| (format!("user{n}@mail.example"), format!("key-{n}"))).collect())).unwrap();
+        world.server.accounts[0].gmail.now = world.now;
         world.server.accounts[0].gmail.arrive(&["INBOX", "UNREAD"], "terkunci", None);
+        assert_eq!(world.pass(300_000), 0);
+        world.server.accounts[0].gmail.now = world.now;
+        world.server.accounts[0].gmail.arrive(&["INBOX", "UNREAD"], "baru saja", None);
+        world.pass(30_000);
+        back.send(Event::Unlocked((0..3).map(|n| (format!("user{n}@mail.example"), format!("key-{n}"))).collect())).unwrap();
         assert!(world.pass(60_000) > 0);
         let rest = world.told().1;
         assert!(rest.contains(&"3 accounts".into()) && !rest.iter().any(|word| word.starts_with("sign in")), "{rest:?}");
-        // What was there already is no news, as after any start. What comes from now on is.
-        assert_eq!(world.new.get(), 0);
+        // What came long before is no news, as after any start. What came a moment ago is, because the program starts itself again now and then.
+        assert_eq!(world.new.get(), 1);
         world.server.accounts[2].gmail.arrive(&["INBOX", "UNREAD"], "terbuka", None);
         world.pass(20_000);
         world.told();
         assert_eq!(world.new.get(), 1);
-        assert_eq!(count(), before + 2);
+        assert_eq!(count(), before + 3);
         assert!(!world.server.accounts[1].gmail.labels(number).unwrap().iter().any(|label| **label == *"UNREAD"));
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -1133,6 +1138,13 @@ mod tests {
         words.find("mail", false, ANYWHERE, &mut found);
         assert_eq!(found.count(), 21 * 30 + 1);
 
+        // What an account sends to itself, as a server or a printer does with the address of its owner, is new mail in the Inbox like any other. What
+        // it sends to others is not.
+        world.server.accounts[7].gmail.arrive(&["INBOX", "UNREAD", "SENT"], "", None);
+        world.server.accounts[7].gmail.arrive(&["SENT"], "", None);
+        world.pass(6_000);
+        assert_eq!((world.told().1, world.new.get()), (vec![], 1));
+
         // Reading a mail, putting it away and taking that back all reach Gmail. A picture that the mail does not have is none.
         let gmail = world.server.accounts[7].gmail.arrive(&["INBOX", "UNREAD"], "klik", None);
         world.pass(6_000);
@@ -1207,6 +1219,7 @@ mod tests {
         back.send(Event::Blocked(vec![("@example".into(), u32::MAX), ("@mail.example".into(), (world.now / 1000) as u32)])).unwrap();
         world.pass(1_000);
         world.told();
+        world.server.accounts[7].gmail.now = world.now;
         let blocked = world.server.accounts[7].gmail.arrive(&["INBOX", "UNREAD"], "", None);
         world.pass(20_000);
         assert!(world.server.accounts[7].gmail.labels(blocked).unwrap().contains("TRASH"));

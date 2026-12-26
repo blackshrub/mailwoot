@@ -80,8 +80,18 @@ main() {
 
   begin closed --later wait --leave 5
   hear "$log" 'update: Ready' 30; open -a Finder
-  hear "$log" 'starts again without a window' 30; stop
+  hear "$log" 'starts again without a window' 30; hear "$log" 'runs without a window' 30; sleep 3; stop
   judge "updated while the window was closed" "$next"
+  # The agent of macOS for the menu bar knows a process by its number, and refuses the icon of one that started again under the same number.
+  refused=$(log show --last 1m --style compact --predicate "process == \"MenuBarAgent\" AND eventMessage CONTAINS \"$trial\" AND eventMessage CONTAINS \"does not match provided vpid\"" 2>/dev/null | grep -c vpid)
+  if [ "$refused" = 0 ] && [ "$(awk '/ (starts again|runs) without a window$/ { print $2 }' "$log" | sort -u | grep -c .)" = 2 ]; then say "good: the icon in the menu bar stays after the window was closed"
+  else say "FAILED: the icon in the menu bar is gone after the window was closed ($refused times refused)"; bad=1; fi
+
+  # Up to 0.1.10 the version before starts this one under its own number. This one takes a new number then.
+  log="$dir/results/number.log"; sh -c 'sleep 7; exec "$@"' sh "$app/Contents/MacOS/email" --quiet --data "$dir/$name/data" --keys "$dir/keys" --log "$log" &
+  hear "$log" 'runs without a window' 30; stop
+  if [ "$(awk '/ leaves its old number$/ { old = $2 } / runs without a window$/ { new = $2; n++ } END { print (old && n == 1 && new != old) }' "$log")" = 1 ]; then say "good: a program that got an old number takes a new one"
+  else say "FAILED: a program that got an old number keeps it"; bad=1; fi
 
   # The Keychain goes by the signature too. A new version must read what the one before has kept, and an entry of a build with another signature,
   # which brings up a question, must be free of it once it was made anew. Nothing here asks: where macOS would, the app says so.
