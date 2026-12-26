@@ -1168,9 +1168,11 @@ pub mod tests {
         let why = app.until("a no", 1, |tell| if let Tell::NotJoined(address, why) = tell { Some((address.clone(), why.clone())) } else { None });
         assert_eq!(why, ("a@mail.example".into(), Why::Refused("mail.example".into(), "wrong key".into())));
         assert!(kept.borrow().is_empty());
-        app.send(join(WORD));
+        // As it comes from a page where it was copied. What the service took is what is kept.
+        app.send(join(&format!("\u{200b}{WORD}\u{a0}\n")));
         app.until("the account", 1, |tell| matches!(tell, Tell::SignedIn(address) if address == "a@mail.example").then_some(()));
         assert_eq!(app.store.accounts().unwrap()[0].service(), "mail.example");
+        assert_eq!(Pass::read(&kept.borrow()["a@mail.example"]).unwrap().word, WORD);
         let mut came = 0;
         app.until("the old mail", 1, |tell| {
             came += news(tell)?.changed.len();

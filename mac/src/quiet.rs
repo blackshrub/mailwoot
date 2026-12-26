@@ -4,7 +4,8 @@
 use std::cell::Cell;
 use std::ffi::{CString, c_char, c_int};
 use std::os::unix::ffi::OsStringExt;
-use std::process::Command;
+use std::os::unix::process::CommandExt;
+use std::process::{Command, Stdio};
 use std::ptr::null;
 use std::time::Duration;
 
@@ -96,26 +97,33 @@ fn words(quiet: bool) -> Vec<String> {
     words
 }
 
-/// Opens the app the way the Finder does it, so that its window comes to the front. This program ends now, and the new one waits for that. Says
-/// whether it could.
+/// Opens the app the way the Finder does it, once this program is gone, so that its window comes to the front. Says whether it could.
 pub fn open_again() -> bool {
-    let Some(mut open) = opening(false) else { return false };
     measure::log("starts again");
-    open.spawn().is_ok()
+    open_after(false)
 }
 
-/// Has macOS start another copy of the app. Without a window it stays behind the app that the person works in.
-fn opening(quiet: bool) -> Option<Command> {
-    let app = crate::update::bundle()?;
-    let mut open = Command::new("/usr/bin/open");
-    open.arg("-n").args(quiet.then_some("-g")).arg(app).arg("--args").args(words(quiet));
-    Some(open)
+/// What waits for the end of this program: nothing comes through this pipe, and it closes when the program is gone. macOS hears of that a moment
+/// later. Without macOS better the program itself than no mail.
+const AFTER: &str = r#"program=$1; shift; read -r _; sleep 0.1
+/usr/bin/open "$@" && exit; while [ "$1" != --args ]; do shift; done; shift; exec "$program" "$@""#;
+
+/// Has macOS start the app as soon as this program is gone. With both there at the same time the Dock gives the new one an icon of its own, and the
+/// icon that the person keeps there loses its number. Without a window it stays behind the app that the person works in.
+fn open_after(quiet: bool) -> bool {
+    let (Some(app), Ok(program)) = (crate::update::bundle(), std::env::current_exe()) else { return false };
+    let mut open = Command::new("/bin/sh");
+    open.args(["-c", AFTER, "sh"]).arg(program).arg("-n").args(quiet.then_some("-g")).arg(app).arg("--args").args(words(quiet));
+    let Ok(waits) = open.stdin(Stdio::piped()).process_group(0).spawn() else { return false };
+    // Our end of the pipe stays open for as long as this program runs.
+    std::mem::forget(waits);
+    true
 }
 
-/// Comes back only when macOS did not start the new one.
+/// Comes back only when nothing could be started.
 fn open_and_end(quiet: bool) {
-    if opening(quiet).is_some_and(|mut open| open.status().is_ok_and(|status| status.success())) {
-        // SAFETY: nothing of this program is needed any more, and the new one waits until it is gone.
+    if open_after(quiet) {
+        // SAFETY: nothing of this program is needed any more, and the new one starts when it is gone.
         unsafe { libc::_exit(0) };
     }
 }

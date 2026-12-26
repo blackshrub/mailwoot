@@ -878,7 +878,7 @@ impl Worker {
                 let known = self.each.iter().find(|own| own.account.address.eq_ignore_ascii_case(&address)).and_then(|own| own.pass.as_ref()).map(|pass| pass.service.clone());
                 self.join(address, move |config, fetch| {
                     let again = known.filter(|service| by_hand.is_none() && !service.keeps).map(|service| find::join(&whose, &word, Some(service), config, fetch));
-                    let service = match again {
+                    let (service, word) = match again {
                         None | Some(Err(WhyNot::Away | WhyNot::Unproven(_))) => find::join(&whose, &word, by_hand, config, fetch),
                         Some(found) => found,
                     }?;

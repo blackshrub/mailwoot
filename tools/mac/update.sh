@@ -80,8 +80,14 @@ main() {
 
   begin closed --later wait --leave 5
   hear "$log" 'update: Ready' 30; open -a Finder
+  # Its helpers have the same name and a word of their own behind it, so only the program itself is counted.
+  (while :; do pgrep -f "$dir/closed/Mailwoot.app/Contents/MacOS/email (--quiet )?--data" | grep -c .; sleep 0.02; done >"$dir/results/together.txt") & counts=$!
   hear "$log" 'starts again without a window' 30; hear "$log" 'runs without a window' 30; sleep 3; stop
   judge "updated while the window was closed" "$next"
+  # With two of them at once the Dock makes a second icon, and the one that the person keeps there loses the number of unread mail.
+  kill "$counts" 2>/dev/null; most=$(sort -n "$dir/results/together.txt" | tail -1)
+  if [ "$most" = 1 ] && grep -q '^0' "$dir/results/together.txt"; then say "good: the new one starts when the old one is gone"
+  else say "FAILED: $most programs ran at once"; bad=1; fi
   # The agent of macOS for the menu bar knows a process by its number, and refuses the icon of one that started again under the same number.
   refused=$(log show --last 1m --style compact --predicate "process == \"MenuBarAgent\" AND eventMessage CONTAINS \"$trial\" AND eventMessage CONTAINS \"does not match provided vpid\"" 2>/dev/null | grep -c vpid)
   if [ "$refused" = 0 ] && [ "$(awk '/ (starts again|runs) without a window$/ { print $2 }' "$log" | sort -u | grep -c .)" = 2 ]; then say "good: the icon in the menu bar stays after the window was closed"

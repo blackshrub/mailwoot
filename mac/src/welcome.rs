@@ -62,8 +62,8 @@ enum Step {
     Servers(Option<(String, String)>),
     /// The administrator of a company has to approve this app first.
     Approval(String, String),
-    /// This address is at Microsoft, which has two ways in.
-    Ways(String, String),
+    /// This address is at Google or at Microsoft, and there is a second way in.
+    Ways(String, String, Who),
     /// The person chose IMAP, and it is off at Outlook.com.
     Shut(String, String),
     /// The mail is here, and Mailwoot may not tell about the next one yet.
@@ -83,6 +83,8 @@ struct Typed {
     user: String,
     incoming: Host,
     outgoing: Host,
+    /// The servers that Mailwoot wrote there.
+    guess: (Host, Host),
     /// The person named the servers.
     by_hand: bool,
     /// This account is here already and only needs its password.
@@ -91,8 +93,8 @@ struct Typed {
 
 impl Typed {
     fn new(address: &str) -> Self {
-        let host = |port| Host { name: String::new(), port, guard: Guard::Tls };
-        Self { address: address.into(), word: String::new(), user: String::new(), incoming: host(993), outgoing: host(465), by_hand: false, again: !address.is_empty() }
+        let (incoming, outgoing) = blank();
+        Self { address: address.into(), word: String::new(), user: String::new(), guess: blank(), incoming, outgoing, by_hand: false, again: !address.is_empty() }
     }
 
     fn has_address(&self) -> bool {
@@ -103,6 +105,11 @@ impl Typed {
         let is_host = |host: &Host| !host.name.trim().is_empty() && host.port != 0;
         self.has_address() && !self.word.is_empty() && (!self.by_hand || is_host(&self.incoming) && is_host(&self.outgoing))
     }
+}
+
+fn blank() -> (Host, Host) {
+    let host = |port| Host { name: String::new(), port, guard: Guard::Tls };
+    (host(993), host(465))
 }
 
 struct Welcome {
@@ -220,6 +227,41 @@ pub fn is_tidy() -> bool {
     tidy
 }
 
+/// Shows the page with this address and a password on it, for the tour.
+pub fn typed(address: &str) {
+    with(|welcome| {
+        welcome.typed.replace(Typed { word: "a word".into(), ..Typed::new("") });
+        welcome.change(|typed| typed.address = address.into());
+        welcome.show(&Step::Address(None));
+    });
+}
+
+fn button_of(name: &str) -> Option<Retained<NSButton>> {
+    let mut found = None;
+    with(|welcome| found = welcome.page.subviews().to_vec().into_iter().filter_map(|view| view.downcast::<NSButton>().ok()).find(|button| button.title().to_string() == name && !button.isHidden()));
+    found
+}
+
+/// Presses a button of the window, for the tour.
+pub fn press(name: &str) {
+    if let Some(button) = button_of(name) {
+        // SAFETY: the method takes any sender.
+        unsafe { button.performClick(None) };
+    }
+}
+
+/// Whether the window has this button and it can be pressed, for the tour.
+pub fn can(name: &str) -> bool {
+    button_of(name).is_some_and(|button| button.isEnabled())
+}
+
+/// Whether the person names the servers now, and how the one for incoming mail is called, for the tour.
+pub fn server() -> Option<String> {
+    let mut found = None;
+    with(|welcome| found = Some(welcome.typed.borrow()).filter(|typed| typed.by_hand).map(|typed| typed.incoming.name.clone()));
+    found
+}
+
 /// The servers of this address did not let the person in, or were not found.
 pub fn refused(address: &str, why: &Why) {
     let (title, text) = why.words(address);
@@ -228,15 +270,15 @@ pub fn refused(address: &str, why: &Why) {
     with(|welcome| {
         let by_hand = welcome.typed.borrow().by_hand;
         welcome.show(&match why {
-            Why::Google => Step::Trouble(title, text, Some(Who::Google)),
+            Why::Google => Step::Ways(title, text, Who::Google),
             Why::Company => Step::Approval(title, text),
             Why::Closed(_) => Step::Shut(title, text),
-            Why::Microsoft if known => Step::Ways(title, text),
+            Why::Microsoft if known => Step::Ways(title, text, Who::Microsoft),
             Why::Microsoft => Step::Trouble(title, "Mailwoot cannot sign in to Microsoft yet. That comes with a later version.".into(), None),
             Why::Here(_) | Why::Homeless(_) => Step::Trouble(title, text, None),
             Why::Unknown => {
                 welcome.change(|typed| typed.address = address.into());
-                welcome.guess();
+                welcome.guess(find::servers(address));
                 Step::Servers(Some((title, text)))
             }
             // Whoever came from Microsoft's page typed no password here. What always works there is the first thing to try.
@@ -338,6 +380,15 @@ fn go(step: Step) {
     });
 }
 
+/// The person names the servers, with these to begin with.
+fn by_hand(guess: impl FnOnce(&str) -> (Host, Host)) {
+    with(|welcome| {
+        let guess = guess(&welcome.typed.borrow().address);
+        welcome.guess(guess);
+    });
+    go(Step::Servers(None));
+}
+
 fn stop() {
     with_mails(|mails| mails.tell(Event::Unjoin));
     with(|welcome| {
@@ -358,14 +409,13 @@ fn browse(page: &str) {
 }
 
 impl Welcome {
-    /// What the servers are called most often.
-    fn guess(&self) {
+    /// Writes these servers in the form. What the person typed there stays.
+    fn guess(&self, guess: (Host, Host)) {
         let mut typed = self.typed.borrow_mut();
         typed.by_hand = true;
-        let domain = typed.address.trim().rsplit_once('@').map_or_else(String::new, |(_, domain)| domain.to_lowercase());
-        if typed.incoming.name.is_empty() {
-            typed.incoming.name = format!("imap.{domain}");
-            typed.outgoing.name = format!("smtp.{domain}");
+        if typed.incoming.name.trim().is_empty() || (&typed.incoming, &typed.outgoing) == (&typed.guess.0, &typed.guess.1) {
+            (typed.incoming, typed.outgoing) = guess.clone();
+            typed.guess = guess;
         }
     }
 
@@ -378,16 +428,24 @@ impl Welcome {
         page.clear();
         let mut form = Form::new(page);
         // Words of the system, so that VoiceOver, the dark theme and more contrast come with them. Gives where they end.
-        let words = |text: &str, font: &NSFont, color: &NSColor, y: f64, wide: f64| {
+        let label = |text: &str, font: &NSFont| {
             let label = NSTextField::wrappingLabelWithString(&NSString::from_str(text), mtm);
             label.setFont(Some(font));
+            label.setMaximumNumberOfLines(8);
+            label
+        };
+        let words = |text: &str, font: &NSFont, color: &NSColor, y: f64, wide: f64| {
+            let label = label(text, font);
             label.setTextColor(Some(color));
             label.setAlignment(NSTextAlignment::Center);
             label.setSelectable(false);
-            label.setMaximumNumberOfLines(8);
             let high = |wide: f64| label.sizeThatFits(NSSize::new(wide, 1000.0)).height.ceil();
-            // Lines of about the same length, so that no word stands alone in the last one.
-            let (wide, high) = (crate::draw::narrowest(wide, |less| high(less) <= high(wide)), high(wide));
+            // Lines of about the same length, so that no word stands alone in the last one. A text that ends after so many lines would count as one
+            // that fits, however narrow it is.
+            label.setMaximumNumberOfLines(0);
+            let wide = crate::draw::narrowest(wide, |less| high(less) <= high(wide));
+            label.setMaximumNumberOfLines(8);
+            let high = high(wide);
             label.setFrame(rect((WIDE - wide) / 2.0, y, wide, high));
             page.addSubview(&label);
             y + high
@@ -403,6 +461,15 @@ impl Welcome {
             Form::new(page).listen_to(&button, move |_| then());
             page.addSubview(&button);
             button
+        };
+        // A smaller way out, which looks like a link.
+        let link = |name: &str, area: (f64, f64, f64), then: Box<dyn Fn()>| {
+            let link = button(name, area, false, then);
+            link.setBordered(false);
+            link.setControlSize(NSControlSize::Regular);
+            link.setFrameSize(NSSize::new(area.2, 22.0));
+            link.setContentTintColor(Some(&NSColor::linkColor()));
+            link
         };
         let middle = |wide: f64, y: f64| ((WIDE - wide) / 2.0, y, wide);
         // Signs in at Google or Microsoft, with their marks. Return goes to the first one, and none is in the accent colour, because both ask to be shown alike.
@@ -507,7 +574,8 @@ impl Welcome {
             Step::Looking => {
                 let typed = self.typed.borrow();
                 let service = find::called(typed.address.trim()).map_or_else(|| "your mail service".to_string(), String::from);
-                let end = head("Signing In", &format!("Mailwoot looks for the servers of {service} and signs in as {}.", typed.address.trim()));
+                let address = typed.address.trim();
+                let end = head("Signing In", &if typed.by_hand { format!("Mailwoot signs in to {} as {address}.", typed.incoming.name.trim()) } else { format!("Mailwoot looks for the servers of {service} and signs in as {address}.") });
                 wheel(end + 20.0);
                 button("Cancel", middle(200.0, end + 58.0), false, Box::new(stop));
             }
@@ -531,11 +599,15 @@ impl Welcome {
                 button("Try IMAP Again", middle(260.0, y + 38.0), false, Box::new(|| begin(Who::Imap)));
                 button("Back", middle(260.0, y + 76.0), false, Box::new(|| go(Step::Start)));
             }
-            Step::Ways(name, why) => {
+            Step::Ways(name, why, who) => {
                 let end = trouble(name, why);
-                let y = sign_in(&[Who::Microsoft], end);
-                button("Use IMAP Instead", middle(260.0, y), false, Box::new(|| begin(Who::Imap)));
-                button("Back", middle(260.0, y + 38.0), false, Box::new(|| go(Step::Start)));
+                let y = sign_in(&[*who], end);
+                match who {
+                    // The mail can be somewhere else, so nothing is written there.
+                    Who::Google => button("Enter Server Settings", middle(260.0, y), false, Box::new(|| by_hand(|_| blank()))),
+                    _ => button("Use IMAP Instead", middle(260.0, y), false, Box::new(|| begin(Who::Imap))),
+                };
+                button("Back", middle(260.0, y + 38.0), false, Box::new(|| go(Step::Address(None))));
             }
             Step::Trouble(name, why, next) => {
                 let end = trouble(name, why);
@@ -549,9 +621,12 @@ impl Welcome {
             }
             Step::Address(trouble) => {
                 let typed = self.typed.borrow();
-                icon(64.0, 30.0);
                 let (name, about) = trouble.clone().unwrap_or_else(|| ("Add Your Email Address".into(), "Mailwoot finds the servers of your mail service by itself.".into()));
-                let top = words(&name, &title, &ink, 102.0, 420.0);
+                // What a service says can be long. The icon makes room for it, so that every button stays in the window.
+                let high = |text: &str, font: &NSFont, wide: f64| label(text, font).sizeThatFits(NSSize::new(wide, 1000.0)).height.ceil();
+                let below = 26.0 + 2.0 * STEP + 44.0 + 44.0 + 22.0 + 16.0;
+                let top = if 102.0 + high(&name, &title, 420.0) + high(&about, &plain, 380.0) + below <= HIGH { icon(64.0, 30.0); 102.0 } else { 44.0 };
+                let top = words(&name, &title, &ink, top, 420.0);
                 form.y = words(&about, &plain, &grey, top + 6.0, 380.0) + 20.0;
                 (form.x, form.column) = (FROM, 104.0);
                 let y = form.y + 2.0 * STEP + 44.0;
@@ -562,17 +637,17 @@ impl Welcome {
                     if again { with(|welcome| welcome.window.performClose(None)) } else { go(Step::Start) }
                 }));
                 // Some services want a password that is made only for mail apps, and that is said before somebody tries the other one.
-                let help = button("", (FROM + 104.0, form.y + 2.0 * STEP, TILL - FROM - 104.0), false, Box::new(|| with(|welcome| browse(page_of(&welcome.typed.borrow().address)))));
-                help.setBordered(false);
-                help.setControlSize(NSControlSize::Regular);
-                help.setFrameSize(NSSize::new(TILL - FROM - 104.0, 22.0));
+                let help = link("", (FROM + 104.0, form.y + 2.0 * STEP, TILL - FROM - 104.0), Box::new(|| with(|welcome| browse(page_of(&welcome.typed.borrow().address)))));
                 help.setAlignment(NSTextAlignment::Left);
-                help.setContentTintColor(Some(&NSColor::linkColor()));
+                // For an address whose mail is not where Mailwoot would look for it.
+                let servers = link("Enter Server Settings", middle(180.0, y + 44.0), Box::new(|| by_hand(find::servers)));
+                servers.setHidden(typed.again);
                 let tell = whole(&main);
                 let renew = Rc::new(move |address: &str| {
                     let is_known = !page_of(address).is_empty();
                     help.setHidden(!is_known);
                     help.setTitle(&NSString::from_str(&format!("{} wants an app password. Get one", find::called(address.trim()).unwrap_or("This service"))));
+                    with(|welcome| servers.setEnabled(welcome.typed.borrow().has_address()));
                     tell();
                 });
                 let on_address = renew.clone();

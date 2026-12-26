@@ -460,7 +460,7 @@ fn swiping() -> (bool, bool) {
     now
 }
 
-const STEPS: [Step; 195] = [
+const STEPS: [Step; 200] = [
     ("start", || (), Here(|| { let mut any = false; with_window(|w| any = w.list.len() > 10); any }), Main),
     ("logos beside those who have one", logos, Here(|| crate::faces::face("harbor.goods@post.example", true).is_some() && crate::faces::face("harbor.goods@post.example", false).is_none()), Main),
     ("each row says how its mail begins", || (), Here(|| { let mut all = false; with_window(|w| { let rows = w.list.beginnings(); all = rows.len() > 3 && rows.iter().all(|row| !row.is_empty()); }); all }), Main),
@@ -649,7 +649,12 @@ const STEPS: [Step; 195] = [
     ("a company has to approve", || crate::welcome::refused("", &Why::Company), Here(crate::welcome::is_tidy), Front),
     ("IMAP is off at Outlook", || crate::welcome::refused("ana@outlook.com", &Why::Closed("User is authenticated but not connected.".into())), Here(crate::welcome::is_tidy), Front),
     ("no mailbox at Microsoft", || crate::welcome::refused("ana@studionorte.example", &Why::Homeless("The mailbox is either inactive, soft-deleted, or is hosted on-premise.".into())), Here(crate::welcome::is_tidy), Front),
+    ("a long no", || crate::welcome::refused("ana@studionorte.example", &Why::Refused("studionorte.example".into(), "Please log in via your web browser: https://support.studionorte.example/mail/accounts/answer/78754 (Failure). Your account may be locked after too many attempts.".into())), Here(crate::welcome::is_tidy), Front),
+    ("an address is typed", || { crate::welcome::done(); crate::welcome::open(); crate::welcome::typed("ana@icloud.com"); }, Here(|| crate::welcome::is_tidy() && crate::welcome::can("Add Account")), Front),
+    ("the servers of an address", || crate::welcome::press("Enter Server Settings"), Here(|| crate::welcome::is_tidy() && crate::welcome::server().as_deref() == Some("imap.mail.me.com")), Front),
+    ("back to the address", || crate::welcome::press("Back"), Here(|| crate::welcome::server().is_none() && crate::welcome::can("Enter Server Settings")), Nothing),
     ("an address at Google", || crate::welcome::refused("ana@gmail.com", &Why::Google), Here(crate::welcome::is_tidy), Front),
+    ("the servers by hand", || crate::welcome::press("Enter Server Settings"), Here(|| crate::welcome::is_tidy() && crate::welcome::server().as_deref() == Some("") && !crate::welcome::can("Add Account")), Front),
     ("another address at Microsoft", || crate::welcome::refused("ana@outlook.com", &Why::Microsoft), Here(crate::welcome::is_tidy), Front),
     ("notifications are offered", || crate::welcome::offer(true), Here(|| crate::welcome::is_tidy() && crate::welcome::offers()), Front),
     ("the look of paper", || { crate::welcome::done(); prefs::choose(|settings| settings.look = "paper".into()); click(2, Held::empty()); }, Here(|| is_open(2) && crate::draw::themed(|t| t.paper) && laid()), Main),

@@ -43,7 +43,7 @@ impl Why {
         let domain = domain(address);
         let said = |said: &str| if said.is_empty() { String::new() } else { format!("\n\nIt said: {said}") };
         match self {
-            Self::Google => ("This address is at Google".into(), "Choose \u{201c}Continue with Google\u{201d} to sign in to it on Google's page.".into()),
+            Self::Google => ("This address is at Google".into(), "Choose \u{201c}Continue with Google\u{201d} to sign in to it on Google's page.\n\nIs it your Apple Account, and do you want your iCloud mail? Go back and type your iCloud address, which ends in @icloud.com, @me.com or @mac.com.".into()),
             Self::Microsoft => ("This address is at Microsoft".into(), "Choose \u{201c}Continue with Microsoft\u{201d} to sign in to it on Microsoft's page. It works without any setting. IMAP works too, if it is turned on for this mailbox.".into()),
             Self::Away => ("No answer".into(), "Look at the internet connection of this Mac, and try again.".into()),
             Self::Unknown => (format!("The servers of {domain} were not found"), "Type them below. The help pages of your mail service name them, often under IMAP.".into()),
@@ -155,7 +155,17 @@ fn exchanged(host: &str) -> Option<&'static Known> {
 
 /// Where a person makes a password for this app, if their service wants one. Nothing when it takes the usual one.
 pub fn page(address: &str, service: &str) -> &'static str {
-    at_home(&domain(address)).or_else(|| KNOWN.iter().find(|known| known.name == service)).map_or("", |known| known.page)
+    KNOWN.iter().find(|known| known.name == service).or_else(|| at_home(&domain(address))).map_or("", |known| known.page)
+}
+
+/// The servers that this address may have, for somebody who types them. They have no name where a person signs in on a page.
+pub fn servers(address: &str) -> (Host, Host) {
+    let domain = domain(address);
+    match at_home(&domain) {
+        Some(known) if !known.incoming.0.is_empty() => (host(known.incoming), host(known.outgoing)),
+        Some(_) => (host(("", 993, Guard::Tls)), host(("", 465, Guard::Tls))),
+        None => (host((&format!("imap.{domain}"), 993, Guard::Tls)), host((&format!("smtp.{domain}"), 465, Guard::Tls))),
+    }
 }
 
 /// How this service is called, before anybody was asked. Nothing for an address that is not known here.
@@ -183,27 +193,59 @@ impl Maybe {
     }
 }
 
-/// Tries to get in, and gives the servers that let this person read and send. `fetch` gets pages from the internet, all at the same time.
-pub fn join(address: &str, word: &str, by_hand: Option<Service>, config: &Arc<ClientConfig>, fetch: &dyn Fn(&[String]) -> Vec<Reply>) -> Result<Service, Why> {
-    let secret = Secret::Word(word.into());
+/// What somebody can mean by this password. One that was copied from a page can bring along what nobody sees, or a dash that only looks like the one
+/// on the keyboard. So it is tried without them first, and then as it is.
+fn meant(word: &str) -> Vec<String> {
+    let seen: String = word.chars().filter_map(|one| match one {
+        '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}' => None,
+        '\u{2010}'..='\u{2015}' | '\u{2212}' => Some('-'),
+        _ if one.is_control() => None,
+        _ if one.is_whitespace() => Some(' '),
+        _ => Some(one),
+    }).collect();
+    let seen = seen.trim();
+    if seen.is_empty() || seen == word { vec![word.into()] } else { vec![seen.into(), word.into()] }
+}
+
+/// Tries to get in, and gives the servers that let this person read and send, with the password that they took. `fetch` gets pages from the internet,
+/// all at the same time.
+pub fn join(address: &str, word: &str, by_hand: Option<Service>, config: &Arc<ClientConfig>, fetch: &dyn Fn(&[String]) -> Vec<Reply>) -> Result<(Service, String), Why> {
+    let enter = |maybe: &Maybe, users: &[&str]| {
+        let mut found = Err(Why::Away);
+        for word in meant(word) {
+            found = enter(maybe, users, &Secret::Word(word.clone()), config).map(|service| (service, word));
+            if !matches!(found, Err(Why::Refused(..))) {
+                break;
+            }
+        }
+        found
+    };
     let maybe = match by_hand {
         Some(service) if is_microsoft(&service.incoming.name) => return Err(Why::Microsoft),
         Some(service) => {
             let user = if service.user.is_empty() { address } else { &service.user };
-            let name = if service.name.is_empty() { domain(address) } else { service.name.clone() };
+            // Somebody can have their mail at iCloud under an address of another service.
+            let known = || KNOWN.iter().find(|known| service.incoming.port == known.incoming.1 && service.incoming.name.eq_ignore_ascii_case(known.incoming.0)).map_or_else(|| domain(address), |known| known.name.into());
+            let name = if service.name.is_empty() { known() } else { service.name.clone() };
             let maybe = Maybe { name, incoming: vec![service.incoming.clone()], outgoing: vec![service.outgoing.clone()], short: false };
-            return enter(&maybe, &if service.sender.is_empty() { vec![user] } else { vec![user, &service.sender] }, &secret, config);
+            return enter(&maybe, &if service.sender.is_empty() { vec![user] } else { vec![user, &service.sender] });
         }
         None => look_up(&domain(address), config, fetch)?,
     };
     let short = address.rsplit_once('@').map_or(address, |(short, _)| short);
-    enter(&maybe, &if maybe.short { [short, address] } else { [address, short] }, &secret, config)
+    enter(&maybe, &if maybe.short { [short, address] } else { [address, short] })
 }
 
 /// Whether a server of this name is one of Microsoft's, which takes no password.
 fn is_microsoft(host: &str) -> bool {
     let host = host.trim().trim_end_matches('.').to_ascii_lowercase();
     ["office365.com", "outlook.com"].iter().any(|own| host == *own || host.strip_suffix(own).is_some_and(|rest| rest.ends_with('.')))
+}
+
+/// On whose page a person signs in to a server of this name, because it is not the place for a password.
+fn on_a_page(host: &str) -> Option<Why> {
+    let is_google = ["gmail.com", "googlemail.com"].iter().any(|own| host.strip_suffix(own).is_some_and(|rest| rest.ends_with('.')));
+    if is_google { Some(Why::Google) } else { is_microsoft(host).then_some(Why::Microsoft) }
 }
 
 /// The same for somebody who signed in on the page of Microsoft and wants IMAP.
@@ -278,12 +320,8 @@ fn look_up(domain: &str, config: &Arc<ClientConfig>, fetch: &dyn Fn(&[String]) -
     pages.extend(exchangers.first().map(|(_, host)| guard::owned(host)).filter(|theirs| *theirs != ours).map(|theirs| format!("https://autoconfig.thunderbird.net/v1.1/{theirs}")));
     let replies = fetch(&pages);
     for reply in &replies {
-        if let Reply::Answer(200, page) = reply && let Some(maybe) = read(&String::from_utf8_lossy(page), domain) {
-            return match maybe.incoming[0].name.as_str() {
-                name if name.ends_with(".gmail.com") || name.ends_with(".googlemail.com") => Err(Why::Google),
-                name if is_microsoft(name) => Err(Why::Microsoft),
-                _ => Ok(maybe),
-            };
+        if let Reply::Answer(200, page) = reply && let Some(found) = read(&String::from_utf8_lossy(page), domain) {
+            return found;
         }
     }
     // Anybody on the way can change an answer about names. So what comes from there has to lie in the same domain, where a certificate proves it.
@@ -338,14 +376,14 @@ fn answers(host: &Host, config: &Arc<ClientConfig>) -> Result<bool, ()> {
     }
 }
 
-/// The file that Thunderbird began with and that most services have.
-fn read(page: &str, domain: &str) -> Option<Maybe> {
+/// The file that Thunderbird began with and that most services have. An error when it says that the mail is at Google or at Microsoft.
+fn read(page: &str, domain: &str) -> Option<Result<Maybe, Why>> {
     let tag = |text: &str, name: &str| {
         let (_, rest) = text.split_once(&format!("<{name}>"))?;
         rest.split_once(&format!("</{name}>")).map(|(value, _)| value.trim().to_string())
     };
     let hosts = |kind: &str, is: &str| {
-        let mut found: Vec<(Host, bool)> = page.split(&format!("<{kind} ")).skip(1).filter_map(|block| {
+        let found: Vec<(Host, bool)> = page.split(&format!("<{kind} ")).skip(1).filter_map(|block| {
             let block = block.split(&format!("</{kind}>")).next()?;
             if !block.split('>').next()?.replace('\'', "\"").contains(&format!("type=\"{is}\"")) {
                 return None;
@@ -354,18 +392,26 @@ fn read(page: &str, domain: &str) -> Option<Maybe> {
             let guard = match &*tag(block, "socketType")?.to_ascii_uppercase() { "SSL" | "TLS" => Guard::Tls, "STARTTLS" => Guard::Start, _ => return None };
             let name = tag(block, "hostname")?.replace("%EMAILDOMAIN%", domain).to_ascii_lowercase();
             let is_name = !name.is_empty() && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || b".-".contains(&byte));
-            (is_name && (ways.is_empty() || ways.iter().any(|way| *way != "OAuth2"))).then_some(())?;
+            let takes_word = ways.is_empty() || ways.iter().any(|way| *way != "OAuth2");
+            (is_name && (takes_word || kind == "incomingServer" && on_a_page(&name).is_some())).then_some(())?;
             Some((Host { name, port: tag(block, "port")?.parse().ok()?, guard }, tag(block, "username").is_some_and(|user| user == "%EMAILLOCALPART%")))
         }).collect();
-        // The lock from the first word on comes before the one that is asked for.
-        found.sort_by_key(|(host, _)| host.guard == Guard::Start);
         found
     };
-    let (incoming, outgoing) = (hosts("incomingServer", "imap"), hosts("outgoingServer", "smtp"));
+    let (mut incoming, mut outgoing) = (hosts("incomingServer", "imap"), hosts("outgoingServer", "smtp"));
+    // A domain names the server that it likes best first.
+    if let Some(why) = on_a_page(&incoming.first()?.0.name) {
+        return Some(Err(why));
+    }
+    incoming.retain(|(host, _)| on_a_page(&host.name).is_none());
+    for hosts in [&mut incoming, &mut outgoing] {
+        // The lock from the first word on comes before the one that is asked for.
+        hosts.sort_by_key(|(host, _)| host.guard == Guard::Start);
+    }
     let short = incoming.first()?.1;
     let name = ["displayShortName", "displayName"].iter().filter_map(|name| tag(page, name)).find(|name| !name.is_empty() && name.len() <= 40 && !name.contains(['<', '%', '&'])).unwrap_or_else(|| domain.into());
     let maybe = Maybe { name, incoming: incoming.into_iter().map(|(host, _)| host).collect(), outgoing: outgoing.into_iter().map(|(host, _)| host).collect(), short };
-    maybe.is_whole().then_some(maybe)
+    maybe.is_whole().then_some(Ok(maybe))
 }
 
 const MX: u16 = 15;
@@ -472,9 +518,52 @@ mod tests {
             <outgoingServer type="smtp"><hostname>mail.studio.example</hostname><port>465</port><socketType>SSL</socketType></outgoingServer></emailProvider></clientConfig>"#;
         let host = |port, guard| Host { name: "mail.studio.example".into(), port, guard };
         let maybe = Maybe { name: "Studio Mail".into(), incoming: vec![host(993, Guard::Tls), host(143, Guard::Start)], outgoing: vec![host(465, Guard::Tls)], short: false };
-        assert_eq!(read(page, "studio.example"), Some(maybe));
+        assert_eq!(read(page, "studio.example"), Some(Ok(maybe)));
         assert_eq!(read(&page.replace("mail.studio.example", "bad host/"), "studio.example"), None);
         assert_eq!(read("<html>Not found</html>", "studio.example"), None);
+    }
+
+    /// As a university writes it whose mail comes in over other servers than those of Microsoft.
+    #[test]
+    fn a_domain_can_say_that_its_mail_is_at_microsoft_or_google() {
+        let one = |kind: &str, is: &str, host: &str, guard: &str, way: &str| format!("<{kind} type=\"{is}\">\n<hostname>{host}</hostname><port>993</port><socketType>{guard}</socketType><authentication>{way}</authentication></{kind}>");
+        let page = |hosts: &[(&str, &str, &str)], out: &str| {
+            let incoming: String = hosts.iter().map(|(host, guard, way)| one("incomingServer", "imap", host, guard, way)).collect();
+            format!("<?php ?>\n<clientConfig version=\"1.1\"><displayShortName>Studio</displayShortName>{incoming}{}</clientConfig>", one("outgoingServer", "smtp", out, "STARTTLS", if out == "smtp.studio.example" { "password-cleartext" } else { "OAuth2" }))
+        };
+        let read = |hosts: &[(&str, &str, &str)], out: &str| read(&page(hosts, out), "studio.example");
+        let (office, own) = (("outlook.office365.com", "SSL", "OAuth2"), ("mail.studio.example", "STARTTLS", "password-cleartext"));
+        assert_eq!(read(&[office], "smtp.office365.com"), Some(Err(Why::Microsoft)));
+        assert_eq!(read(&[("imap.gmail.com", "SSL", "OAuth2")], "smtp.gmail.com"), Some(Err(Why::Google)));
+        assert_eq!(read(&[("outlook.office365.com", "SSL", "password-cleartext")], "smtp.office365.com"), Some(Err(Why::Microsoft)));
+        // Where the mail goes out does not change where it is.
+        assert_eq!(read(&[office, own], "smtp.studio.example"), Some(Err(Why::Microsoft)));
+        let found = read(&[own, office], "smtp.studio.example").unwrap().unwrap();
+        assert_eq!(found.incoming.iter().map(|host| &*host.name).collect::<Vec<_>>(), ["mail.studio.example"]);
+        // Nobody gets into another service that takes no password.
+        assert_eq!(read(&[("mail.studio.example", "SSL", "OAuth2")], "smtp.studio.example"), None);
+        assert_eq!(read(&[("imap.notgmail.com", "SSL", "OAuth2")], "smtp.studio.example"), None);
+    }
+
+    #[test]
+    fn a_password_from_a_page_loses_what_nobody_sees() {
+        assert_eq!(meant("abcd-efgh-ijkl-mnop"), ["abcd-efgh-ijkl-mnop"]);
+        for copied in ["abcd-efgh-ijkl-mnop\n", "\u{a0}abcd-efgh-ijkl-mnop ", "\u{200b}abcd-efgh-\u{ad}ijkl-mnop\u{feff}", "abcd\u{2011}efgh\u{2011}ijkl\u{2011}mnop\r\n"] {
+            assert_eq!(meant(copied), ["abcd-efgh-ijkl-mnop", copied]);
+        }
+        // A space can be meant, so it is tried as well.
+        assert_eq!(meant(" two words"), ["two words", " two words"]);
+        assert_eq!(meant("  "), ["  "]);
+    }
+
+    #[test]
+    fn the_servers_to_begin_with() {
+        let names = |address: &str| { let (incoming, outgoing) = servers(address); (incoming.name, incoming.port, outgoing.name, outgoing.port) };
+        assert_eq!(names("ana@studio.example"), ("imap.studio.example".into(), 993, "smtp.studio.example".into(), 465));
+        assert_eq!(names("ana@icloud.com"), ("imap.mail.me.com".into(), 993, "smtp.mail.me.com".into(), 587));
+        assert_eq!(names("ana@gmail.com"), (String::new(), 993, String::new(), 465));
+        // Where the mail is counts, and not the address that somebody signs in with.
+        assert!(page("ana@gmail.com", "iCloud").starts_with("https://account.apple.com/"));
     }
 
     #[test]
