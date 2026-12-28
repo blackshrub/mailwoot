@@ -460,7 +460,7 @@ fn swiping() -> (bool, bool) {
     now
 }
 
-const STEPS: [Step; 202] = [
+const STEPS: [Step; 214] = [
     ("start", || (), Here(|| { let mut any = false; with_window(|w| any = w.list.len() > 10); any }), Main),
     ("logos beside those who have one", logos, Here(|| crate::faces::face("harbor.goods@post.example", true).is_some() && crate::faces::face("harbor.goods@post.example", false).is_none()), Main),
     ("each row says how its mail begins", || (), Here(|| { let mut all = false; with_window(|w| { let rows = w.list.beginnings(); all = rows.len() > 3 && rows.iter().all(|row| !row.is_empty()); }); all }), Main),
@@ -678,6 +678,25 @@ const STEPS: [Step; 202] = [
     ("words on a photo", || with_window(|w| w.header.search("lighthouse")), Late(|| says("In Trips.png: ")), Main),
     ("the mail with the photo", || click(0, Held::empty()), Here(|| { let mut open = false; reader::with_front(|reader| open = reader.paper.title() == "Papers for the marina"); open }), Main),
     ("no search any more", || with_window(|w| w.header.search("")), Here(|| { let mut any = false; with_window(|w| any = w.list.len() > 10); any }), Nothing),
+    ("new mail while the first row is in sight", || arrive(3.0), Late(|| arrived() == (true, 0.0, None)), Main),
+    ("new mail over what is in sight", || arrive(700.0), Late(|| { let (is, down, says) = arrived(); is && down > 700.0 && says.as_deref() == Some("1 New Message") }), Main),
+    ("its button goes there", || with_window(|w| w.list.press_fresh()), Here(|| { let (_, down, says) = arrived(); down == 0.0 && says.is_none() }), Main),
+    ("a mail to somebody new", || composer::open(Start::New), Here(other), Nothing),
+    ("the first letter of a name", || strike("w"), Late(stays), Front),
+    ("letters out of the middle of a name", || strike("hit"), Here(|| suggested() == ("whit".into(), true)), Front),
+    ("Return takes the suggestion", || strike("\r"), Here(|| composer::recipients().contains("Hannah Whitlock <")), Front),
+    ("a comma takes none", || strike("whit,"), Here(|| suggested().0.ends_with("whit, ") && composer::recipients().ends_with(">, whit")), Front),
+    ("an address that is like a known one", || strike("hannah@new.example\r"), Here(|| composer::recipients().ends_with(">, whit, hannah@new.example")), Front),
+    ("somebody with a suggestion", || strike("tomas"), Here(|| { let (says, list) = suggested(); list && says.ends_with("tomas") }), Nothing),
+    ("a click takes it", || if let Some(list) = suggestions() {
+        for kind in [NSEventType::LeftMouseDown, NSEventType::LeftMouseUp] {
+            let event = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+                kind, NSPoint::new(60.0, list.frame().size.height - 12.0), Held::empty(), 0.0, list.windowNumber(), None, 0, 1, 1.0,
+            );
+            event.inspect(|event| app().postEvent_atStart(event, false));
+        }
+    }, Here(|| !suggested().1 && composer::recipients().contains("Lindqvist <")), Front),
+    ("nobody gets that mail", || press("Delete"), Here(|| !other()), Nothing),
     ("dark", || { theme("dark"); click(5, Held::empty()); }, Here(|| crate::draw::themed(|t| t.dark)), Main),
     ("a new version comes while it opens", || { theme("light"); crate::update::say_comes("0.2.0", 60.0); }, Here(|| crate::toast::window().is_some()), Main),
     ("the new version is here", || crate::update::say_here("0.2.0"), Here(|| crate::toast::window().is_some()), Main),
@@ -863,12 +882,70 @@ fn stand(good: fn(NSRect, NSRect, bool) -> bool) -> bool {
     is
 }
 
+/// Where the invented Gmail is.
+fn gmail() -> Option<String> {
+    let google: Value = std::fs::read(format!("{}/google.json", crate::option("--data")?)).ok().and_then(|file| serde_json::from_slice(&file).ok())?;
+    Some(google["installed"]["api_uri"].as_str()?.to_string())
+}
+
 /// What the invented Gmail has now.
 fn told(from: &str) -> Option<Value> {
+    ask(from, "told")
+}
+
+/// A mail comes in while somebody looks at the list, which is so far down.
+fn arrive(down: f64) {
+    with_window(|w| w.list.scroll_to(down));
+    ROWS.set(rows());
+    std::thread::spawn(|| gmail().and_then(|from| ask(&from, "arrive/0/A-moment-ago")));
+}
+
+/// Whether that mail is in the list, how far down the list is now, and what the button over it says.
+fn arrived() -> (bool, f64, Option<String>) {
+    let mut now = (false, 0.0, None);
+    with_window(|w| now = (w.list.len() == ROWS.get() + 1, w.list.visibleRect().origin.y, w.list.fresh()));
+    now
+}
+
+/// Keys that a hand strikes in the window in front, one after the other, for what only answers to those.
+fn strike(keys: &'static str) {
+    std::thread::spawn(move || for letter in keys.chars() {
+        there(move || {
+            let (text, code) = (NSString::from_str(&letter.to_string()), if letter == '\r' { 36 } else { 0 });
+            for kind in [NSEventType::KeyDown, NSEventType::KeyUp] {
+                let event = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+                    kind, NSPoint::new(0.0, 0.0), Held::empty(), 0.0, front().map_or(0, |window| window.windowNumber()), None, &text, &text, false, code,
+                );
+                event.inspect(|event| app().postEvent_atStart(event, false));
+            }
+        });
+        std::thread::sleep(Duration::from_millis(130));
+    });
+}
+
+/// AppKit's list of suggestions, when it is on the screen.
+fn suggestions() -> Option<Retained<NSWindow>> {
+    app().windows().to_vec().into_iter().find(|window| window.isVisible() && window.class().name() == c"NSTextViewCompletionWindow")
+}
+
+/// Whether that list is still there after a second.
+fn stays() -> bool {
+    thread_local!(static SEEN: Cell<Option<Instant>> = const { Cell::new(None) });
+    SEEN.set(suggestions().and(SEEN.get().or_else(|| Some(Instant::now()))));
+    SEEN.get().is_some_and(|seen| seen.elapsed() > Duration::from_secs(1))
+}
+
+/// What stands in the field that is typed in, and whether suggestions are under it.
+fn suggested() -> (String, bool) {
+    let field = front().and_then(|window| window.firstResponder()).and_then(|there| there.downcast::<objc2_app_kit::NSTextView>().ok());
+    (field.map_or_else(String::new, |field| field.string().to_string()), suggestions().is_some())
+}
+
+fn ask(from: &str, what: &str) -> Option<Value> {
     let place = from.strip_prefix("http://")?.trim_end_matches('/');
     let mut line = std::net::TcpStream::connect(place).ok()?;
     line.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
-    write!(line, "GET /told HTTP/1.1\r\nHost: {place}\r\nConnection: close\r\n\r\n").ok()?;
+    write!(line, "GET /{what} HTTP/1.1\r\nHost: {place}\r\nConnection: close\r\n\r\n").ok()?;
     let (mut line, mut long, mut head) = (BufReader::new(line), 0, String::new());
     // It keeps the line open after the answer, so the length says where that ends.
     while line.read_line(&mut head).ok()? > 2 {
@@ -923,9 +1000,8 @@ fn menus(menu: &NSMenu) -> Vec<Value> {
 }
 
 pub fn start(folder: String) {
-    let (Some(data), Some(_)) = (crate::option("--data"), crate::option("--keys")) else { return eprintln!("the tour needs --data and --keys of invented accounts") };
-    let google: Option<Value> = std::fs::read(format!("{data}/google.json")).ok().and_then(|file| serde_json::from_slice(&file).ok());
-    let Some(at) = google.and_then(|file| Some(file["installed"]["api_uri"].as_str()?.to_string())) else { return eprintln!("the tour needs an invented Gmail") };
+    let (Some(_), Some(_)) = (crate::option("--data"), crate::option("--keys")) else { return eprintln!("the tour needs --data and --keys of invented accounts") };
+    let Some(at) = gmail() else { return eprintln!("the tour needs an invented Gmail") };
     std::thread::spawn(move || {
         let mut out = vec![];
         let save = |out: &Vec<Value>| _ = std::fs::write(format!("{folder}/tour.json"), format!("{:#}\n", json!(out)));

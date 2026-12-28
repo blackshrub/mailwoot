@@ -866,7 +866,10 @@ fn take_answer(wait: Duration) -> bool {
             picker::arrived();
             prefs::renew();
         }
-        Some(Answer::New(mails)) => notify::came(mails),
+        Some(Answer::New(mails)) => {
+            with_window(|w| w.list.came(&mails));
+            notify::came(mails);
+        }
         Some(Answer::Sent(marker)) => {
             composer::sent(&marker);
             recall();

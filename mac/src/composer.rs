@@ -24,7 +24,7 @@ use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSAccessibility, NSAlert, NSAlertFirstButtonReturn, NSAlertSecondButtonReturn, NSApplication, NSBackingStoreType, NSControlStateValueOn, NSColorPanel, NSControl, NSControlTextEditingDelegate,
-    NSEvent, NSFocusRingType, NSFont, NSFontWeightSemibold, NSImage, NSMenu, NSMenuItem, NSModalResponse, NSModalResponseOK, NSOpenPanel, NSScrollView, NSScrollerStyle, NSSound, NSTextField, NSTextFieldDelegate, NSTextView, NSTokenField,
+    NSEvent, NSEventType, NSFocusRingType, NSFont, NSFontWeightSemibold, NSImage, NSMenu, NSMenuItem, NSModalResponse, NSModalResponseOK, NSOpenPanel, NSScrollView, NSScrollerStyle, NSSound, NSTextField, NSTextFieldDelegate, NSTextView, NSTokenField,
     NSTokenFieldDelegate, NSTokenStyle, NSView, NSWindow, NSWindowDelegate, NSWindowStyleMask,
 };
 use objc2_foundation::{NSArray, NSData, NSInteger, NSNotification, NSObjectProtocol, NSPoint, NSRange, NSRect, NSSize, NSString, ns_string};
@@ -396,6 +396,16 @@ define_class!(
 
     // SAFETY: the methods have the signatures that AppKit calls.
     unsafe impl NSControlTextEditingDelegate for Ground {
+        /// A name and an address stay as they are typed. In a recipient field macOS neither replaces nor foretells a word.
+        #[unsafe(method(controlTextDidBeginEditing:))]
+        fn begins(&self, note: &NSNotification) {
+            let field = note.object().and_then(|field| field.downcast::<NSTokenField>().ok());
+            let Some(text) = field.and_then(|field| field.currentEditor()).and_then(|text| text.downcast::<NSTextView>().ok()) else { return };
+            text.setAutomaticTextReplacementEnabled(false);
+            text.setAutomaticSpellingCorrectionEnabled(false);
+            text.setAutomaticTextCompletionEnabled(false);
+        }
+
         #[unsafe(method(controlTextDidChange:))]
         fn changed(&self, _note: &NSNotification) {
             self.with(|sheet| {
@@ -422,13 +432,27 @@ define_class!(
 
     // SAFETY: the methods have the signatures that AppKit calls.
     unsafe impl NSTokenFieldDelegate for Ground {
+        /// What was typed before a comma and is no address stays, with its comma. AppKit takes the comma away, and the next address would stick to that word.
+        #[unsafe(method_id(tokenField:shouldAddObjects:atIndex:))]
+        fn add(&self, _field: &NSTokenField, all: &NSArray, _at: usize) -> Retained<NSArray> {
+            let comma = NSApplication::sharedApplication(self.mtm()).currentEvent().filter(|event| event.r#type() == NSEventType::KeyDown).and_then(|event| event.characters()).is_some_and(|key| key.to_string() == ",");
+            let last = all.count().saturating_sub(1);
+            let kept = |(at, one): (usize, Retained<AnyObject>)| match one.downcast_ref::<NSString>().map(|text| text.to_string()) {
+                Some(text) if addresses(&text).is_empty() && (comma || at < last) => Retained::into_super(Retained::into_super(NSString::from_str(&format!("{}, ", text.trim())))),
+                _ => one,
+            };
+            NSArray::from_retained_slice(&all.to_vec().into_iter().enumerate().map(kept).collect::<Vec<_>>())
+        }
+
         #[unsafe(method_id(tokenField:completionsForSubstring:indexOfToken:indexOfSelectedItem:))]
         fn complete(&self, _field: &NSTokenField, typed: &NSString, _token: NSInteger, chosen: *mut NSInteger) -> Option<Retained<NSArray>> {
+            let typed = typed.to_string();
             if !chosen.is_null() {
+                // Return takes the one that is marked. Whoever has typed a whole address means that one, however much it is like a known one.
                 // SAFETY: AppKit gives a place for the number.
-                unsafe { *chosen = 0 };
+                unsafe { *chosen = if engine::people::is_whole(&typed) || !crate::capsule::keeps() { -1 } else { 0 } };
             }
-            self.sheet().map(|sheet| sheet.suggest(&typed.to_string()))
+            self.sheet().map(|sheet| sheet.suggest(&typed))
         }
 
         /// A recipient shows by name, and by address when there is none.
@@ -2039,6 +2063,12 @@ pub fn seen() -> HashSet<String> {
 }
 
 /// For the tour: the text of the window in front, and whether the model writes in it.
+/// For the tour: who stands in To in the window in front, as the mail would get it.
+pub fn recipients() -> String {
+    let sheet = OPEN.with_borrow(|all| all.iter().find(|sheet| sheet.window.isKeyWindow()).cloned());
+    sheet.map(|sheet| line(&sheet.fields[TO])).unwrap_or_default()
+}
+
 pub fn in_front() -> (String, bool) {
     let sheet = OPEN.with_borrow(|all| all.iter().find(|sheet| sheet.window.isKeyWindow()).cloned());
     sheet.map_or_else(Default::default, |sheet| (sheet.text.string().to_string(), sheet.drafting.borrow().is_some()))

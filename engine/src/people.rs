@@ -113,6 +113,12 @@ impl People {
     }
 }
 
+/// Whether somebody has typed an address to its end: "laura@che" is on its way to a known one, "laura@chen.co" can be a new one.
+pub fn is_whole(typed: &str) -> bool {
+    let end = addresses(typed).pop().and_then(|(_, address)| address.rsplit_once('@').map(|(_, host)| host.to_string()));
+    end.as_deref().and_then(|host| host.rsplit_once('.')).is_some_and(|(host, end)| !host.is_empty() && end.chars().count() > 1)
+}
+
 fn spaced(text: &str) -> String {
     let mut words = String::new();
     split(text, |word| words.extend([" ", word]));
@@ -129,6 +135,16 @@ fn closeness(person: &Person, now: u32) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn knows_a_whole_address() {
+        for typed in ["laura@chen.co", "Laura Chen <laura@chen.example>", "me@post.example.org"] {
+            assert!(is_whole(typed), "{typed}");
+        }
+        for typed in ["", "laura", "laura@", "laura@che", "laura@chen.", "laura@chen.c", "laura@.co", "laura.chen"] {
+            assert!(!is_whole(typed), "{typed}");
+        }
+    }
 
     #[test]
     fn reads_address_lines() {

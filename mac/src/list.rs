@@ -17,12 +17,13 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSAnimatablePropertyContainer, NSAutoresizingMaskOptions, NSDragOperation, NSDraggingContext, NSDraggingItem, NSDraggingSession, NSDraggingSource, NSEvent, NSEventMask, NSEventModifierFlags, NSEventPhase,
+    NSAccessibility, NSAnimatablePropertyContainer, NSAutoresizingMaskOptions, NSDragOperation, NSDraggingContext, NSDraggingItem, NSDraggingSession, NSDraggingSource, NSEvent, NSEventMask, NSEventModifierFlags, NSEventPhase,
     NSColor, NSFont, NSFontWeightSemibold, NSLineBreakMode, NSMenu, NSMenuItem, NSPasteboardItem, NSScrollElasticity, NSScrollView, NSScrollerStyle, NSTextField, NSView, NSViewBoundsDidChangeNotification,
     NSViewFrameDidChangeNotification, NSViewLayerContentsRedrawPolicy, NSWindowOrderingMode,
 };
 use objc2_foundation::{NSArray, NSNotification, NSNotificationCenter, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString};
 
+use crate::button::{Button, Style};
 use crate::deed::{self, Deed};
 use crate::draw::{Pen, Theme, Worn, rect, rgb, rgba, themed};
 use crate::faces::{self, Face};
@@ -611,7 +612,15 @@ pub struct ListState {
     turn: Cell<u32>,
     /// The line over the mails that fit what a sentence means.
     heading: OnceCell<Retained<NSTextField>>,
+    /// Mails that came in and are not in the list yet, and the rows over the part on the screen that stand for such mails.
+    coming: RefCell<Vec<u32>>,
+    above: RefCell<Vec<usize>>,
+    /// Says how many those are, and goes to them.
+    fresh: OnceCell<Retained<Button>>,
 }
+
+/// How high the button for new mail is, and how far under the top of the list it stands.
+const FRESH: (f64, f64) = (28.0, 10.0);
 
 define_class!(
     // SAFETY: NSView may be subclassed, and only methods meant for it are overridden.
@@ -668,6 +677,7 @@ define_class!(
         #[unsafe(method(scrolled:))]
         fn scrolled(&self, _note: &NSNotification) {
             self.lay_out();
+            self.tell_new();
             // While rows run under the pointer none of them lights up.
             self.point(None, false);
             let turn = self.ivars().turn.get().wrapping_add(1);
@@ -1285,10 +1295,21 @@ impl List {
             state.selected.set(state.selected.get().filter(|_| same).and_then(now));
             // New mail does not take the row out of the fingers.
             swipe = swipe.filter(|_| same).and_then(|swipe| now(swipe.n).map(|n| Swipe { n, ..swipe }));
+            let mut coming = state.coming.take();
+            let mut above = vec![];
             if same && seen > 0.0 {
                 let first = old.heights.at(seen);
-                top = now(first).map_or(seen, |n| found.heights.top(n) + seen - old.heights.top(first));
+                let place = now(first);
+                // Whoever has the first row in sight is at the beginning, and sees there what comes in.
+                if first > 0 || place == Some(0) {
+                    top = place.map_or(seen, |n| found.heights.top(n) + seen - old.heights.top(first));
+                    // What nobody has scrolled to since then still counts.
+                    coming.extend(state.above.borrow().iter().filter_map(|n| old.rows.get(*n)).map(|row| row.mail));
+                    let upper = found.rows.iter().take(place.unwrap_or(first)).enumerate();
+                    above = if coming.is_empty() { above } else { upper.filter(|(_, row)| coming.contains(&row.mail)).map(|(n, _)| n).collect() };
+                }
             }
+            state.above.replace(above);
             same
         };
         self.setFrameSize(NSSize::new(self.wide(), found.heights.top(found.rows.len()).max(1.0)));
@@ -1317,11 +1338,54 @@ impl List {
             self.move_from(&old, seen.max(0.0));
         }
         self.draw_ahead();
+        self.tell_new();
         match (same, chosen, state.selected.get()) {
             (false, ..) => Shown::Other,
             (true, Some(n), None) => Shown::Gone(n),
             _ => Shown::Same,
         }
+    }
+
+    /// These mails just came in. The list that has them comes a moment later.
+    pub fn came(&self, mails: &[u32]) {
+        self.ivars().coming.borrow_mut().extend(mails);
+    }
+
+    /// Where the person has scrolled down, new mail would come in without a trace. A button says so until they have been there.
+    fn tell_new(&self) {
+        let state = self.ivars();
+        let first = state.found.borrow().heights.at(self.visibleRect().origin.y.max(0.0));
+        let count = {
+            let mut above = state.above.borrow_mut();
+            above.retain(|n| *n < first);
+            above.len()
+        };
+        if count == 0 {
+            return state.fresh.get().into_iter().for_each(|button| button.is_there(false));
+        }
+        let Some(scroll) = self.enclosingScrollView() else { return };
+        let button = state.fresh.get_or_init(|| {
+            let go = || crate::with_window(|w| w.list.scroll_to(0.0));
+            let button = Button::new(self.mtm(), rect(0.0, FRESH.1, 100.0, FRESH.0), Some((|icons| &icons.up, 14.0)), "", "Show the newest mail", Style::Full, false, go);
+            button.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinXMargin | NSAutoresizingMaskOptions::ViewMaxXMargin);
+            button.setHidden(true);
+            // Beside what scrolls, so it stays where it is and goes with the list when a mail lies over that.
+            scroll.addSubview(&button);
+            button
+        });
+        button.says(&if count == 1 { "1 New Message".into() } else { format!("{count} New Messages") });
+        let (wide, room) = (scroll.bounds().size.width, button.room());
+        button.setFrame(rect(((wide - room) / 2.0).round(), FRESH.1, room, FRESH.0));
+        button.is_there(true);
+    }
+
+    /// For the tour: what the button for new mail says, and a press on it.
+    pub fn fresh(&self) -> Option<String> {
+        self.ivars().fresh.get().filter(|button| !button.isHidden()).map(|button| button.words())
+    }
+
+    pub fn press_fresh(&self) {
+        self.ivars().fresh.get().inspect(|button| _ = button.accessibilityPerformPress());
     }
 
     /// Lets the rows on the screen come from their places in the list from before, which was scrolled to `seen`. A row that is new shows as

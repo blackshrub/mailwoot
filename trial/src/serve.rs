@@ -223,6 +223,13 @@ impl Server {
         if path == "/told" {
             return (200, json!(self.accounts.iter().map(|account| { let mut told = account.gmail.told(); told["revoked"] = account.revoked.into(); told }).collect::<Vec<_>>()).to_string().into_bytes());
         }
+        // Not Google's either: a mail that comes while somebody looks, as `/arrive/<account>/<subject>`.
+        if let Some((n, subject)) = path.strip_prefix("/arrive/").and_then(|rest| rest.split_once('/')) {
+            let Some(account) = n.parse::<usize>().ok().and_then(|n| self.accounts.get_mut(n)) else { return (404, vec![]) };
+            let subject = subject.replace('-', " ");
+            account.gmail.arrive(&["INBOX", "UNREAD"], &format!("From: Nadia Winter <nadia@winterstudio.example>\r\nTo: a@mail.example\r\nSubject: {subject}\r\nContent-Type: text/plain\r\n\r\nThis one came a moment ago."), None);
+            return (200, b"{}".to_vec());
+        }
         if path == "/revoke" {
             let known = text.strip_prefix("token=key-").and_then(|n| n.parse::<usize>().ok()).and_then(|n| self.accounts.get_mut(n)).filter(|account| !account.revoked);
             return known.map_or_else(|| (400, br#"{"error":"invalid_token"}"#.to_vec()), |account| { account.revoked = true; (200, b"{}".to_vec()) });
