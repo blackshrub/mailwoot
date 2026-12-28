@@ -213,7 +213,7 @@ Not every line goes down each time. The first build of version 0.1.2 took 66 MB 
 
 In its last step the index lost 9 MB and is built in 2.3 seconds instead of 13.3, because eight threads now share the work. Its middle search went from 0.04 to 0.05 ms, which is within what one run differs from the next. The first four come from the Mac, the others from the index on our server.
 
-These are the figures of version 0.1.2, which measured itself on 24 December 2026. The one to download is 0.1.12. In a race of four turns each, version 0.1.6 opened a folder in 10.4 ms, where 0.1.5 took 12.4. The report has [that race and every run since](docs/benchmarks.md#versions-013-to-0112), with the figures of 0.1.1. Both ran with the look of macOS 27, in a window of 1728 x 1084 points, without a connection to Gmail. [How they were taken](docs/benchmarks.md#on-a-mac)
+These are the figures of version 0.1.2, which measured itself on 24 December 2026. The one to download is 0.1.13. In a race of four turns each, version 0.1.6 opened a folder in 10.4 ms, where 0.1.5 took 12.4. The report has [that race and every run since](docs/benchmarks.md#versions-013-to-0113), with the figures of 0.1.1. Both ran with the look of macOS 27, in a window of 1728 x 1084 points, without a connection to Gmail. [How they were taken](docs/benchmarks.md#on-a-mac)
 
 ## The engine in your mail app
 
@@ -361,6 +361,7 @@ New versions come by themselves. Mailwoot looks for one when you open it, and a 
 - [Every subscription on one page](#fewer-newsletters-and-you-decide-which), and Auto-Read for the ones that you want to keep
 - Swipe to archive, flag, mark as read or throw away, and undo
 - Rules for new mail. Each one shows how many of your mails fit before you turn it on, and can do the same with those
+- Remove Account takes the mail off your Mac and ends the access of Mailwoot at Google
 - The open mail beside the list, under it or over it, a smaller or larger interface, and each mail on a line of its own if you do not like conversations
 - Finding a word in the open mail, and no notifications from a sender that you mute
 - Search on your Mac and in the old mail that is still only at your mail service
@@ -396,7 +397,7 @@ Copy Code on a notification is in the app already. We have not tried it on a Mac
 
 **Is there an app for Windows, Linux or the iPhone?** No, only for the Mac. The engine and its tests also run on Linux, which helps if you want to work on it.
 
-**How do I remove it?** Put Mailwoot in the Trash, and the folder `Library/Application Support/com.mailwoot.app` in your home folder too. Your mail stays at your mail service.
+**How do I remove it?** Choose Remove Accounts and Settings in the settings, under General. That also ends the access of Mailwoot at Google, on your other Macs too. Then put Mailwoot in the Trash, and the folder `Library/Application Support/com.mailwoot.app` in your home folder too. Your mail stays at your mail service.
 
 ## Take a number and make it smaller
 

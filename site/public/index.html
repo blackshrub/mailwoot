@@ -19,7 +19,7 @@
 <meta name="twitter:card" content="summary_large_image">
 <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#0d1420" media="(prefers-color-scheme: dark)">
-<script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"WebSite","@id":"https://mailwoot.com/#site","name":"Mailwoot","url":"https://mailwoot.com/"},{"@type":"SoftwareApplication","@id":"https://mailwoot.com/#app","name":"Mailwoot","url":"https://mailwoot.com/","description":"A native mail app for Mac, open source and without Electron. Gmail, Outlook, iCloud and other IMAP accounts in one window, results while you type, and a warning when a sender is not real.","applicationCategory":"CommunicationApplication","operatingSystem":"macOS 14 or newer","processorRequirements":"Apple silicon","softwareVersion":"0.1.12","downloadUrl":"https://github.com/blackshrub/mailwoot/releases/latest/download/Mailwoot.dmg","image":"https://mailwoot.com/logo-512.png","screenshot":"https://mailwoot.com/img/window.webp","license":"https://www.gnu.org/licenses/gpl-3.0.html","sameAs":"https://github.com/blackshrub/mailwoot"},{"@type":"SoftwareSourceCode","name":"Mailwoot","codeRepository":"https://github.com/blackshrub/mailwoot","programmingLanguage":"Rust","targetProduct":{"@id":"https://mailwoot.com/#app"},"license":"https://www.gnu.org/licenses/gpl-3.0.html"}]}</script>
+<script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"WebSite","@id":"https://mailwoot.com/#site","name":"Mailwoot","url":"https://mailwoot.com/"},{"@type":"SoftwareApplication","@id":"https://mailwoot.com/#app","name":"Mailwoot","url":"https://mailwoot.com/","description":"A native mail app for Mac, open source and without Electron. Gmail, Outlook, iCloud and other IMAP accounts in one window, results while you type, and a warning when a sender is not real.","applicationCategory":"CommunicationApplication","operatingSystem":"macOS 14 or newer","processorRequirements":"Apple silicon","softwareVersion":"0.1.13","downloadUrl":"https://github.com/blackshrub/mailwoot/releases/latest/download/Mailwoot.dmg","image":"https://mailwoot.com/logo-512.png","screenshot":"https://mailwoot.com/img/window.webp","license":"https://www.gnu.org/licenses/gpl-3.0.html","sameAs":"https://github.com/blackshrub/mailwoot"},{"@type":"SoftwareSourceCode","name":"Mailwoot","codeRepository":"https://github.com/blackshrub/mailwoot","programmingLanguage":"Rust","targetProduct":{"@id":"https://mailwoot.com/#app"},"license":"https://www.gnu.org/licenses/gpl-3.0.html"}]}</script>
 <link rel="preload" href="/funnel.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/style.css">
 </head>
@@ -278,7 +278,7 @@
 <div><dt>6<small>MB</small></dt><dd>to download, with three engines inside. On your Mac it takes 14.0 MB.</dd></div>
 <div><dt>0</dt><dd>servers of ours between you and your mail service.</dd></div>
 </dl>
-<p class="how">Version 0.1.2 timed itself on 24 December 2026, on a MacBook Pro with M4 Pro, with invented mail and no connection to Gmail. Version 0.1.12 is the one to download. In a race of four turns each, version 0.1.6 opened a folder in 10.4 ms, where 0.1.5 took 12.4. The report has that race and every run since. The senders and the index were timed on our server, and the tests below ran there too. <a href="https://github.com/blackshrub/mailwoot/blob/main/docs/benchmarks.md#figures-without-a-rival">Where each figure comes from</a></p>
+<p class="how">Version 0.1.2 timed itself on 24 December 2026, on a MacBook Pro with M4 Pro, with invented mail and no connection to Gmail. Version 0.1.13 is the one to download. In a race of four turns each, version 0.1.6 opened a folder in 10.4 ms, where 0.1.5 took 12.4. The report has that race and every run since. The senders and the index were timed on our server, and the tests below ran there too. <a href="https://github.com/blackshrub/mailwoot/blob/main/docs/benchmarks.md#figures-without-a-rival">Where each figure comes from</a></p>
 <div class="plot"><h3>What it had to survive</h3><p>An invented Gmail swallowed 241,579 answers, and the program was killed 26,247 times in the middle of its work. Then came mails that were broken at random. The slowest took 38 ms.</p></div>
 <figure class="chart"><picture><source media="(max-width: 760px)" srcset="/img/charts/trust-narrow.svg" width="404" height="362"><img src="/img/charts/trust.svg" width="876" height="251" loading="lazy" alt="Squares that stand for 10,000 each. 65,826 mails sent: 0 lost or sent twice. 355,753 clicks: 0 undone. 3,079,643 broken mails: 0 crashes."></picture></figure>
 <div class="plot"><h3>Tested with a page made to spy on you</h3><p>The page is called HTTPLeaks, and a security firm made it. The 53 addresses are all pictures. The holes were counted by the scanner Trivy, in our 129 libraries and in the 528 of Mailspring 2.0.2.</p></div>
@@ -406,7 +406,7 @@
 <dt>What it asks Microsoft for</dt><dd>Permission to read and change your mail, and to send it in your name. It does not ask for your contacts, calendar or files.</dd>
 <dt>Where your mail is</dt><dd>On your Mac, and at your mail service as before. Mailwoot has no server of its own, so we cannot see your mail.</dd>
 <dt>New versions</dt><dd>They come by themselves. Mailwoot looks for one when you open it, and a moment later the window is back as the new version. While you use it, a button in the sidebar offers the restart.</dd>
-<dt>Taking it back</dt><dd>Remove Mailwoot under the connections of your Google account or the app access of your Microsoft account, or withdraw the app password at your other mail service, and it can no longer reach your mail.</dd>
+<dt>Taking it back</dt><dd>Remove Account in Settings takes the mail off your Mac and ends our access at Google, on your other Macs too. You can also remove Mailwoot under the connections of your Google account or the app access of your Microsoft account, or withdraw the app password at your other mail service, and it can no longer reach your mail.</dd>
 </dl>
 <p><a href="/privacy/">Read the privacy policy</a></p>
 </div>
@@ -417,62 +417,6 @@
 <p>Mailwoot is open source under GPL-3.0. Gmail is a trademark of Google LLC, Outlook of Microsoft Corporation, iCloud of Apple Inc. and Yahoo of Yahoo. Mailwoot is not made or endorsed by any of them.</p>
 <nav aria-label="More"><a href="https://github.com/blackshrub/mailwoot">Source code</a><a href="https://github.com/blackshrub/mailwoot/issues">Report a bug</a><a href="/privacy/">Privacy policy</a></nav>
 </div></footer>
-<script>
-// The bars take as many seconds as each engine took milliseconds.
-const lanes = document.getElementById("lanes"), clock = document.getElementById("clock"), last = 9.65;
-const still = matchMedia("(prefers-reduced-motion: reduce)");
-let turn = 0;
-function run() {
-  if (still.matches) return;
-  const mine = ++turn, start = performance.now();
-  lanes.classList.remove("run");
-  void lanes.offsetWidth;
-  lanes.classList.add("run");
-  const tick = now => {
-    if (mine !== turn) return;
-    const at = Math.min(last, Math.max(0, now - start) / 1000);
-    clock.textContent = at.toFixed(2);
-    if (at < last) requestAnimationFrame(tick);
-  };
-  requestAnimationFrame(tick);
-}
-document.getElementById("again").addEventListener("click", run);
-
-// The dot that is closest to the pointer tells whose it is.
-const chart = document.getElementById("lead"), tip = document.getElementById("tip");
-let near = null;
-function point(event) {
-  let best = 26, found = null;
-  for (const dot of chart.querySelectorAll("circle")) {
-    const box = dot.getBoundingClientRect(), far = Math.hypot(box.x + box.width / 2 - event.clientX, box.y + box.height / 2 - event.clientY);
-    if (box.width && far < best) { best = far; found = dot; }
-  }
-  if (found === near) return;
-  near?.classList.remove("near");
-  near = found;
-  tip.hidden = !near;
-  if (!near) return;
-  near.classList.add("near");
-  tip.textContent = near.dataset.tip;
-  const box = near.getBoundingClientRect(), all = chart.getBoundingClientRect(), half = tip.offsetWidth / 2;
-  tip.style.left = `${Math.min(all.width - half, Math.max(half, box.x + box.width / 2 - all.x))}px`;
-  tip.style.top = `${box.y - all.y}px`;
-}
-for (const kind of ["pointermove", "pointerdown", "pointerleave"]) chart.addEventListener(kind, point);
-
-// Without this script the answer simply stands there.
-const pair = document.getElementById("pair"), told = document.getElementById("told"), answer = told.textContent;
-pair.classList.add("asks");
-told.textContent = "Press the one that you think is false.";
-pair.addEventListener("click", event => {
-  const chosen = event.target.closest("button");
-  if (!chosen) return;
-  pair.classList.remove("asks");
-  told.textContent = chosen.dataset.is === "false" ? answer.replace("The second one.", "Well spotted.") : answer.replace("The second one.", "That one is ours. The other is false.").replace("its name", "that name");
-});
-new IntersectionObserver((seen, watch) => {
-  if (seen.some(one => one.isIntersecting)) { watch.disconnect(); run(); }
-}, { threshold: .5 }).observe(lanes);
-</script>
+<script src="/race.js"></script>
 </body>
 </html>
