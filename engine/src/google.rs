@@ -130,6 +130,14 @@ impl Google {
         self.token(&[("grant_type", "refresh_token"), ("refresh_token", key)])
     }
 
+    /// Gives back what this key allows. Google then takes it from every program of this registration, so the person is signed out on their other Macs too.
+    pub fn end(&self, key: &str) -> Request {
+        // It stands beside the address that gives the keys.
+        let url = self.token_uri.rsplit_once('/').map_or_else(String::new, |(place, _)| format!("{place}/revoke"));
+        // The key goes in the body, because addresses end up in the logs of servers.
+        Request { method: Method::Post, url, token: String::new(), kind: "application/x-www-form-urlencoded", body: Some(form(&[("token", key)]).into_bytes()), more: vec![] }
+    }
+
     /// Asks where the photo of the person is.
     pub fn face(&self, token: &str) -> Request {
         let api = if self.api_uri == gmail() { "https://www.googleapis.com" } else { &self.api_uri };
@@ -254,5 +262,7 @@ mod tests {
         assert_eq!(browser.join().unwrap().map(|(code, on)| code + &on), ["404", "404", "303https://mailwoot.com/signed-in/"]);
         let asked = String::from_utf8(google.exchange(&code).body.unwrap()).unwrap();
         assert!(asked.contains("&code=4%2F0Abc&code_verifier=") && asked.ends_with("&client_id=ours.apps&client_secret=secret"), "{asked}");
+        let end = google.end("1//0key");
+        assert_eq!((&*end.url, end.body.as_deref()), ("https://login.example/revoke", Some(&b"token=1%2F%2F0key"[..])));
     }
 }

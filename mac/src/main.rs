@@ -69,6 +69,8 @@ mod welcome;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use block2::{Block, RcBlock};
@@ -680,18 +682,40 @@ pub fn clean(all: bool) {
     if composer::busy() {
         return tell_person("You are still writing a message", "Send it or close its window first, so that nothing you wrote is lost.");
     }
+    let mut google = vec![];
+    with_mails(|mails| google = mails.accounts.borrow().iter().filter(|own| own.service.is_empty()).map(|own| own.address.clone()).collect());
     let (title, text, button) = if all {
         ("Remove all accounts and settings from this Mac?", "Your mail stays at your mail service. Accounts, settings, signatures, templates and rules go, and so do pins, snoozes and reminders, because they are kept only on this Mac. This cannot be undone.", "Remove All")
     } else {
         ("Get all mail again?", "Mailwoot removes its copy of your mail from this Mac and gets it again from your mail service, which can take hours. Accounts and settings stay. Pins, snoozes and reminders go, because they are kept only on this Mac.", "Get All Mail Again")
     };
-    ask(title, text, &[button.into()], move |_| with_mails(|mails| {
-        let dir = mails.dir().to_path_buf();
+    let text = if all && !google.is_empty() {
+        format!("{text}\n\nMailwoot also gives up its access at Google, so your Gmail accounts are signed out of Mailwoot on your other Macs too.")
+    } else {
+        text.to_string()
+    };
+    ask(title, &text, &[button.into()], move |_| with_mails(|mails| {
+        let (dir, google) = (mails.dir().to_path_buf(), google.clone());
         mails.tell(Event::Settled(Box::new(move |good| DispatchQueue::main().exec_async(move || {
             if !good {
                 return tell_person("Not everything has reached your mail service yet", "Something you wrote or changed is still waiting on this Mac. Connect to the internet, wait a minute and try again.");
             }
-            if place::clean_next(&dir, all) { restart() } else { tell_person("Nothing was removed", "macOS did not let Mailwoot write to its folder. Restart this Mac and try again.") }
+            if !place::clean_next(&dir, all, &[]) {
+                return tell_person("Nothing was removed", "macOS did not let Mailwoot write to its folder. Restart this Mac and try again.");
+            }
+            if !all || google.is_empty() {
+                return restart();
+            }
+            toast::wait("Removing your accounts\u{2026}", 10.0);
+            // Whoever comes first, the answers of Google or the end of the wait, starts the program again.
+            let is_over = Arc::new(AtomicBool::new(false));
+            let end = move |left: Vec<String>| if !is_over.swap(true, Ordering::Relaxed) {
+                place::clean_next(&dir, true, &left);
+                restart();
+            };
+            let late = end.clone();
+            with_mails(|mails| mails.tell(Event::ForgetAll(Box::new(move |left| DispatchQueue::main().exec_async(move || end(left))))));
+            update::after(Duration::from_secs(10), move || late(google));
         }))));
     }));
 }

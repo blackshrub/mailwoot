@@ -24,4 +24,4 @@ cargo run --release -p trial -- fuzz 60 1
 
 ## Which version
 
-There is no release yet. Holes are fixed on `main`.
+The newest release. Mailwoot gets new versions by itself, so a fix goes out as a release, and we do not repair older ones.

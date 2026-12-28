@@ -221,7 +221,11 @@ impl Server {
             return (200, format!("<!doctype html><title>Garden Letter</title>{inside}").into_bytes());
         }
         if path == "/told" {
-            return (200, json!(self.accounts.iter().map(|account| account.gmail.told()).collect::<Vec<_>>()).to_string().into_bytes());
+            return (200, json!(self.accounts.iter().map(|account| { let mut told = account.gmail.told(); told["revoked"] = account.revoked.into(); told }).collect::<Vec<_>>()).to_string().into_bytes());
+        }
+        if path == "/revoke" {
+            let known = text.strip_prefix("token=key-").and_then(|n| n.parse::<usize>().ok()).and_then(|n| self.accounts.get_mut(n)).filter(|account| !account.revoked);
+            return known.map_or_else(|| (400, br#"{"error":"invalid_token"}"#.to_vec()), |account| { account.revoked = true; (200, b"{}".to_vec()) });
         }
         if path == "/token" {
             let of = |name: &str| text.split('&').find_map(|pair| pair.strip_prefix(name)?.strip_prefix('=')?.rsplit('-').next()?.parse::<usize>().ok());
@@ -1397,6 +1401,32 @@ mod tests {
         back.send(Event::Search("kuitansi".into(), None)).unwrap();
         world.pass(3_000);
         assert!(here(alike) && fits("kuitansi", alike, true));
+
+        // An account that is removed loses its permission at Google too, without a word when that worked.
+        let number = |n: usize| store.accounts().unwrap().iter().find(|own| own.address.starts_with(&format!("user{n}@"))).map(|own| own.id);
+        world.told();
+        back.send(Event::Forget(number(10).unwrap())).unwrap();
+        world.pass(60_000);
+        assert_eq!((world.told().1, number(10), kept.borrow()["user10@mail.example"].is_empty(), world.server.accounts[10].revoked), (vec!["21 accounts".to_string()], None, true, true));
+        // One that Google no longer knows needs no word either.
+        back.send(Event::Forget(number(4).unwrap())).unwrap();
+        world.pass(60_000);
+        assert!(number(4).is_none() && world.told().1.iter().all(|word| word.ends_with(" accounts")));
+        // Without the internet it goes from here, and the person hears what is left to do.
+        back.send(Event::Online(false)).unwrap();
+        back.send(Event::Forget(number(11).unwrap())).unwrap();
+        world.pass(1);
+        assert!(!world.server.accounts[11].revoked && number(11).is_none());
+        assert!(world.told().1.iter().any(|word| word.contains("user11@mail.example") && word.contains("myaccount.google.com/connections")));
+        // All of them at once: whoever waits hears it when the last answer is here, and nobody is asked to sign in again.
+        back.send(Event::Online(true)).unwrap();
+        world.pass(1);
+        let (give, left) = channel();
+        back.send(Event::ForgetAll(Box::new(move |all| give.send(all).unwrap()))).unwrap();
+        world.told();
+        world.pass(600_000);
+        assert_eq!(left.try_recv().unwrap(), Vec::<String>::new());
+        assert!(world.server.accounts.iter().enumerate().all(|(n, account)| account.revoked == (n != 11)) && world.told().1.is_empty());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

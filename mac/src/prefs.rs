@@ -744,10 +744,15 @@ impl Prefs {
             form.add(&button);
             x += 114.0;
         }
-        let (id, address) = (own.id, own.address.clone());
+        let (id, address, at_google) = (own.id, own.address.clone(), own.service.is_empty());
         form.add(&Button::new(mtm, rect(x, form.y, 150.0, 34.0), None, "Remove Account", "", Style::Framed, false, move || {
             let gone = address.clone();
-            let text = format!("Its mail is taken off this Mac, with its color, names and other settings here. At {} everything stays as it is, and you can add the account again.", crate::service(&address));
+            let here = "Its mail is taken off this Mac, with its color, names and other settings here.";
+            let text = if at_google {
+                format!("{here} Your mail stays at Gmail.\n\nMailwoot also gives up its access at Google, so this account is signed out of Mailwoot on your other Macs too.")
+            } else {
+                format!("{here} At {} everything stays as it is, and you can add the account again.", crate::service(&address))
+            };
             crate::ask(&format!("Remove {address}?"), &text, &["Remove Account".into()], move |_| {
                 with_mails(|mails| mails.tell(Event::Forget(id)));
                 faces::forget(&gone);

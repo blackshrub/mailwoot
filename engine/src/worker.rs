@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::error::Error;
 use std::fmt::Write;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -137,8 +137,12 @@ pub enum Event {
     /// Mails of other programs shall come into this account, or no more of them.
     Bring(u16, Vec<Found>),
     StopBringing,
-    /// The person no longer wants this account here. At Gmail everything stays as it is.
+    /// The person no longer wants this account here. The mail at the service stays as it is, and Google takes back what it allowed.
     Forget(u16),
+    /// The person wants none of the accounts here any more, and the program ends after this. Gives the addresses that Google still lets in.
+    ForgetAll(GiveLeft),
+    /// Google still lets Mailwoot in to these, although they are gone from here.
+    StillOpen(Vec<String>),
     /// Asks whether the mail services have everything that the person did here, so that nothing is lost when this copy goes.
     Settled(Box<dyn FnOnce(bool) + Send>),
     /// Leaves a list with one call. Gives what their server answered, or that the call never left.
@@ -166,6 +170,7 @@ pub struct Paper {
 /// Takes the mail, or nothing if it cannot be had now.
 pub type GiveMail = Box<dyn FnOnce(Option<&Message>) + Send>;
 pub type GiveBytes = Box<dyn FnOnce(Option<Vec<u8>>) + Send>;
+pub type GiveLeft = Box<dyn FnOnce(Vec<String>) + Send>;
 
 /// Why a mail stays here whose account was taken off this Mac.
 pub const NO_ACCOUNT: &str = "no account";
@@ -263,6 +268,18 @@ struct Own {
     office: Option<Office>,
     /// So often the service has refused the key, one after the other, and from when on the next no counts.
     refused: (u32, i64),
+}
+
+impl Own {
+    /// The address and the key, when this account is at Google and signed in.
+    fn at_google(&self) -> Option<(String, String)> {
+        (self.pass.is_none() && self.account.service.is_empty() && !self.key.is_empty()).then(|| (self.account.address.clone(), self.key.clone()))
+    }
+}
+
+/// What to say when Google could not be told that these accounts are gone from here.
+pub fn still_open(left: &[String]) -> String {
+    format!("Google could not be told that Mailwoot no longer needs {}. To end its access, remove Mailwoot at myaccount.google.com/connections.", left.join(", "))
 }
 
 pub struct Worker {
@@ -457,6 +474,31 @@ impl Worker {
         if let (Some(google), Some(own)) = (&self.google, self.each.iter().find(|own| own.account.id == account)) {
             let (address, back) = (own.account.address.clone(), self.back.clone());
             (self.around.send)(google.face(&own.token), Box::new(move |reply| drop(back.send(Event::Face(address, reply)))));
+        }
+    }
+
+    /// Tells Google that Mailwoot no longer needs these accounts, by address and key, and gives the addresses where that did not work.
+    fn end(&self, all: Vec<(String, String)>, give: GiveLeft) {
+        /// The last answer lets go of it, and that is when everything is known.
+        struct Left(Mutex<Vec<String>>, Mutex<Option<GiveLeft>>);
+        impl Drop for Left {
+            fn drop(&mut self) {
+                if let (Ok(left), Ok(Some(give))) = (self.0.get_mut(), self.1.get_mut().map(Option::take)) {
+                    give(std::mem::take(left));
+                }
+            }
+        }
+        let left = Arc::new(Left(Mutex::new(all.iter().map(|(address, _)| address.clone()).collect()), Mutex::new(Some(give))));
+        let Some(google) = self.google.as_ref().filter(|_| self.online) else { return };
+        for (address, key) in all {
+            let left = left.clone();
+            (self.around.send)(google.end(&key), Box::new(move |reply| {
+                // A key that Google does not know lets nobody in either.
+                let is_ended = matches!(&reply, Reply::Answer(200, _)) || matches!(&reply, Reply::Answer(400, body) if String::from_utf8_lossy(body).contains("invalid_token"));
+                if is_ended && let Ok(mut left) = left.0.lock() {
+                    left.retain(|one| *one != address);
+                }
+            }));
         }
     }
 
@@ -1182,6 +1224,7 @@ impl Worker {
             Event::Forget(id) => {
                 let Some(n) = self.each.iter().position(|own| own.account.id == id) else { return Ok(()) };
                 let (address, service) = (self.each[n].account.address.clone(), self.each[n].account.service().to_string());
+                let google = self.each[n].at_google();
                 // Noted before, so that a stop at any moment after it cannot leave the words of its mail here for good.
                 let _ = self.words.soil();
                 match self.store.forget(id)? {
@@ -1195,15 +1238,26 @@ impl Worker {
                         // Only a key that is named can be taken out, because `keep` leaves alone what it does not hear of.
                         self.keys.insert(address.clone(), String::new());
                         if !(self.around.keep)(&self.keys) {
-                            let place = if service == "Gmail" { "at myaccount.google.com/permissions".into() } else { format!("in the settings of {service}") };
+                            let place = if service == "Gmail" { "at myaccount.google.com/connections".into() } else { format!("in the settings of {service}") };
                             self.trouble(format!("macOS did not let Mailwoot take the sign-in of {address} out of the Keychain. To end it, take away the access {place}."));
                         }
                         self.keys.remove(&address);
                         (self.around.tell)(Tell::News(News { gone, ..News::default() }));
                         self.tell_accounts();
+                        if let Some(own) = google {
+                            let back = self.back.clone();
+                            self.end(vec![own], Box::new(move |left| if !left.is_empty() { drop(back.send(Event::StillOpen(left))) }));
+                        }
                         self.clean_words()?;
                     }
                 }
+            }
+            Event::StillOpen(left) => (self.around.tell)(Tell::Trouble(still_open(&left))),
+            Event::ForgetAll(give) => {
+                let all = self.each.iter().filter_map(Own::at_google).collect();
+                // From here on nobody asks Google for anything, or each account would want to be signed in again.
+                self.each.clear();
+                self.end(all, give);
             }
             Event::Settled(give) => give(self.unwritten.is_empty() && self.store.is_settled()?),
             Event::Leave(url, give) => {

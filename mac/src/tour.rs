@@ -460,7 +460,7 @@ fn swiping() -> (bool, bool) {
     now
 }
 
-const STEPS: [Step; 200] = [
+const STEPS: [Step; 202] = [
     ("start", || (), Here(|| { let mut any = false; with_window(|w| any = w.list.len() > 10); any }), Main),
     ("logos beside those who have one", logos, Here(|| crate::faces::face("harbor.goods@post.example", true).is_some() && crate::faces::face("harbor.goods@post.example", false).is_none()), Main),
     ("each row says how its mail begins", || (), Here(|| { let mut all = false; with_window(|w| { let rows = w.list.beginnings(); all = rows.len() > 3 && rows.iter().all(|row| !row.is_empty()); }); all }), Main),
@@ -683,8 +683,22 @@ const STEPS: [Step; 200] = [
     ("the new version is here", || crate::update::say_here("0.2.0"), Here(|| crate::toast::window().is_some()), Main),
     ("a new version is ready", || { crate::offer("0.2.0"); crate::update::say_ready("0.2.0"); }, Here(|| crate::toast::window().is_some()), Main),
     ("a new version is ready in the dark", || { theme("dark"); crate::update::say_ready("0.2.0"); }, Here(|| crate::draw::themed(|t| t.dark)), Main),
+    ("an account is to go", || { theme("light"); prefs::open(Tab::Accounts, last_account()); prefs::press_on_page("Remove Account"); }, Here(|| sheet().is_some()), Front),
+    // SAFETY: as above.
+    ("the account is gone, at Google too", || _ = front().and_then(|sheet| sheet.defaultButtonCell()).inspect(|button| unsafe { button.performClick(None) }), Gmail(|before, now| ended(now) == ended(before) + 1), Main),
     ("every button has air beside its words", || crate::button::tight().iter().for_each(|one| println!("tight: {one}")), Here(|| crate::button::tight().is_empty()), Nothing),
 ];
+
+/// So many accounts have taken their permission back at Google.
+fn ended(gmail: &Value) -> usize {
+    gmail.as_array().into_iter().flatten().filter(|one| one["revoked"] == true).count()
+}
+
+fn last_account() -> Option<u16> {
+    let mut last = None;
+    crate::with_mails(|mails| last = mails.accounts.borrow().last().map(|own| own.id));
+    last
+}
 
 /// Whether the first row says that a file has the words of the search.
 fn says(words: &str) -> bool {

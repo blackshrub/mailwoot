@@ -80,14 +80,16 @@ pub fn hold(dir: &Path) {
 /// The name of a file that says what the next start takes away before it opens the mail: `mail`, or `all`.
 const CLEAN: &str = "clean";
 
-/// The next start takes the mail off this Mac, and with `all` the accounts and settings too.
-pub fn clean_next(dir: &Path, all: bool) -> bool {
-    std::fs::write(dir.join(CLEAN), if all { "all" } else { "mail" }).is_ok()
+/// The next start takes the mail off this Mac, and with `all` the accounts and settings too. It then names the addresses that Google still lets in.
+pub fn clean_next(dir: &Path, all: bool, still_open: &[String]) -> bool {
+    std::fs::write(dir.join(CLEAN), [if all { "all" } else { "mail" }].into_iter().chain(still_open.iter().map(|address| &**address)).collect::<Vec<_>>().join("\n")).is_ok()
 }
 
 /// Does what was wanted before this start. It goes on after a start that was cut short, because the word about it goes last.
 pub fn clean(mtm: MainThreadMarker, dir: &Path) {
     let Ok(what) = std::fs::read_to_string(dir.join(CLEAN)) else { return };
+    let mut what = what.lines();
+    let (what, still_open) = (what.next().unwrap_or_default(), what.map(str::to_string).collect::<Vec<_>>());
     let drop = |name: &std::ffi::OsStr| {
         let path = dir.join(name);
         if path.is_dir() { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) }.is_ok() || !path.exists()
@@ -106,6 +108,9 @@ pub fn clean(mtm: MainThreadMarker, dir: &Path) {
     drop(CLEAN.as_ref());
     if !good {
         ask(mtm, "Some of it could not be removed", "macOS did not let Mailwoot remove everything. Restart this Mac, open Settings and try again.", &["OK"]);
+    }
+    if !still_open.is_empty() {
+        ask(mtm, "Google still lets Mailwoot in", &engine::worker::still_open(&still_open), &["OK"]);
     }
 }
 
