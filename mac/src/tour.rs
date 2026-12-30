@@ -460,7 +460,7 @@ fn swiping() -> (bool, bool) {
     now
 }
 
-const STEPS: [Step; 214] = [
+const STEPS: [Step; 218] = [
     ("start", || (), Here(|| { let mut any = false; with_window(|w| any = w.list.len() > 10); any }), Main),
     ("logos beside those who have one", logos, Here(|| crate::faces::face("harbor.goods@post.example", true).is_some() && crate::faces::face("harbor.goods@post.example", false).is_none()), Main),
     ("each row says how its mail begins", || (), Here(|| { let mut all = false; with_window(|w| { let rows = w.list.beginnings(); all = rows.len() > 3 && rows.iter().all(|row| !row.is_empty()); }); all }), Main),
@@ -678,9 +678,13 @@ const STEPS: [Step; 214] = [
     ("words on a photo", || with_window(|w| w.header.search("lighthouse")), Late(|| says("In Trips.png: ")), Main),
     ("the mail with the photo", || click(0, Held::empty()), Here(|| { let mut open = false; reader::with_front(|reader| open = reader.paper.title() == "Papers for the marina"); open }), Main),
     ("no search any more", || with_window(|w| w.header.search("")), Here(|| { let mut any = false; with_window(|w| any = w.list.len() > 10); any }), Nothing),
-    ("new mail while the first row is in sight", || arrive(3.0), Late(|| arrived() == (true, 0.0, None)), Main),
-    ("new mail over what is in sight", || arrive(700.0), Late(|| { let (is, down, says) = arrived(); is && down > 700.0 && says.as_deref() == Some("1 New Message") }), Main),
+    ("new mail while the first row is in sight", || arrive(3.0, "A-moment-ago"), Late(|| arrived() == (true, 0.0, None)), Main),
+    ("new mail over what is in sight", || arrive(700.0, "A-moment-ago"), Late(|| { let (is, down, says) = arrived(); is && down > 700.0 && says.as_deref() == Some("1 New Message") }), Main),
     ("its button goes there", || with_window(|w| w.list.press_fresh()), Here(|| { let (_, down, says) = arrived(); down == 0.0 && says.is_none() }), Main),
+    ("a mail for the web view", || arrive(0.0, "Lanterns/web"), Late(|| has_dot(true)), Nothing),
+    ("it is open and has no dot", || { let mut row = None; with_window(|w| row = w.list.holding("Lanterns")); row.into_iter().for_each(|row| click(row, Held::empty())); }, Here(|| has_dot(false)), Main),
+    ("its answer comes behind another window", || { composer::open(Start::New); arrive(0.0, "Lanterns/again"); }, Late(|| lanterns() == Some((true, "(2)".into()))), Main),
+    ("back at the window it has no dot", || press("Delete"), Here(|| !other() && has_dot(false)), Main),
     ("a mail to somebody new", || composer::open(Start::New), Here(other), Nothing),
     ("the first letter of a name", || strike("w"), Late(stays), Front),
     ("letters out of the middle of a name", || strike("hit"), Here(|| suggested() == ("whit".into(), true)), Front),
@@ -894,10 +898,10 @@ fn told(from: &str) -> Option<Value> {
 }
 
 /// A mail comes in while somebody looks at the list, which is so far down.
-fn arrive(down: f64) {
+fn arrive(down: f64, what: &'static str) {
     with_window(|w| w.list.scroll_to(down));
     ROWS.set(rows());
-    std::thread::spawn(|| gmail().and_then(|from| ask(&from, "arrive/0/A-moment-ago")));
+    std::thread::spawn(move || gmail().and_then(|from| ask(&from, &format!("arrive/0/{what}"))));
 }
 
 /// Whether that mail is in the list, how far down the list is now, and what the button over it says.
@@ -905,6 +909,17 @@ fn arrived() -> (bool, f64, Option<String>) {
     let mut now = (false, 0.0, None);
     with_window(|w| now = (w.list.len() == ROWS.get() + 1, w.list.visibleRect().origin.y, w.list.fresh()));
     now
+}
+
+/// The row of the mail that only the web view can show: whether it has the dot of an unread mail, and how many mails are in it.
+fn lanterns() -> Option<(bool, String)> {
+    let mut dot = None;
+    with_window(|w| dot = w.list.dot("Lanterns"));
+    dot
+}
+
+fn has_dot(on: bool) -> bool {
+    lanterns().is_some_and(|(dot, _)| dot == on)
 }
 
 /// Keys that a hand strikes in the window in front, one after the other, for what only answers to those.

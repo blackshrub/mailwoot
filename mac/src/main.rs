@@ -1202,6 +1202,7 @@ define_class!(
                 let there = w.window.firstResponder().is_some_and(|there| std::ptr::eq(Retained::as_ptr(&there).cast::<List>(), &*w.list));
                 w.list.has_keys(there && w.window.isKeyWindow());
             });
+            reader::all().iter().for_each(|reader| reader.back());
         }
 
         /// Another app is in front.

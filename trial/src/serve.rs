@@ -223,11 +223,15 @@ impl Server {
         if path == "/told" {
             return (200, json!(self.accounts.iter().map(|account| { let mut told = account.gmail.told(); told["revoked"] = account.revoked.into(); told }).collect::<Vec<_>>()).to_string().into_bytes());
         }
-        // Not Google's either: a mail that comes while somebody looks, as `/arrive/<account>/<subject>`.
-        if let Some((n, subject)) = path.strip_prefix("/arrive/").and_then(|rest| rest.split_once('/')) {
+        // Not Google's either: a mail that comes while somebody looks, as `/arrive/<account>/<subject>`. With `/web` after that it is one that only a web view
+        // can show, and with `/again` it goes on with the conversation of that subject.
+        if let Some((n, rest)) = path.strip_prefix("/arrive/").and_then(|rest| rest.split_once('/')) {
             let Some(account) = n.parse::<usize>().ok().and_then(|n| self.accounts.get_mut(n)) else { return (404, vec![]) };
+            let (subject, how) = rest.split_once('/').unwrap_or((rest, ""));
             let subject = subject.replace('-', " ");
-            account.gmail.arrive(&["INBOX", "UNREAD"], &format!("From: Nadia Winter <nadia@winterstudio.example>\r\nTo: a@mail.example\r\nSubject: {subject}\r\nContent-Type: text/plain\r\n\r\nThis one came a moment ago."), None);
+            let thread = if how == "again" { account.gmail.thread_of(&subject) } else { None };
+            let (kind, text) = if how == "web" { ("html", "<div style=\"padding:40px;background:radial-gradient(#fff4d6, #ffd0a8)\"><h1>Lanterns for the garden</h1><p>This one came a moment ago.</p></div>") } else { ("plain", "This one came a moment ago.") };
+            account.gmail.arrive(&["INBOX", "UNREAD"], &format!("From: Nadia Winter <nadia@winterstudio.example>\r\nTo: a@mail.example\r\nSubject: {subject}\r\nMessage-ID: <came-{}@winterstudio.example>\r\nContent-Type: text/{kind}\r\n\r\n{text}", self.requests), thread);
             return (200, b"{}".to_vec());
         }
         if path == "/revoke" {

@@ -1533,6 +1533,11 @@ impl List {
         rows.iter().filter(|row| !row.isHidden() && row.ivars().line.borrow().subject.contains(words)).map(|row| row.ivars().n.get()).min()
     }
 
+    /// Whether the row with these words has the dot of an unread mail, and how many mails it says that there are, for the tour.
+    pub fn dot(&self, words: &str) -> Option<(bool, String)> {
+        self.on_screen(|line| line.subject.contains(words).then(|| (line.unread, line.count.clone()))).into_iter().flatten().next()
+    }
+
     /// The middle of a row, for the tour.
     pub fn middle(&self, n: usize) -> NSPoint {
         let found = self.ivars().found.borrow();

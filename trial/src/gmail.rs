@@ -181,6 +181,11 @@ impl Gmail {
         id
     }
 
+    /// The conversation of the newest mail with this subject.
+    pub fn thread_of(&self, subject: &str) -> Option<u64> {
+        self.mails.iter().filter(|(_, mail)| mime::header(&mail.text, "Subject") == subject).max_by_key(|(id, _)| **id).map(|(_, mail)| mail.thread)
+    }
+
     /// Every mail that is there, for a look from outside: its number, its labels and its subject.
     pub fn told(&self) -> Value {
         let mails: Vec<Value> = self.all().into_iter().map(|(id, _, labels)| {

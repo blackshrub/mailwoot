@@ -528,8 +528,13 @@ pub struct State {
     /// Where in the window the menu was opened.
     asked: Cell<NSPoint>,
     web: OnceCell<Retained<Web>>,
-    /// The mail whose first picture on the screen has not been told yet.
+    /// The mail whose text has not been on the screen yet.
     fresh: Cell<Option<u32>>,
+    /// The mail that has not been on the screen at all. Once it has, it counts as read, whatever shows its text: the paper, the web view, or only its first
+    /// words while the rest is on its way.
+    unseen: Cell<Option<u32>>,
+    /// A mail came into the conversation while the window lay behind others.
+    behind: Cell<bool>,
     /// The part beyond the screen is about to be drawn.
     ahead: Cell<bool>,
     /// The text of an old mail takes long enough to say so.
@@ -557,6 +562,13 @@ fn under(press: &Press) -> &'static str {
 
 /// So much of a window is kept ready above and below it.
 const AHEAD: f64 = 0.5;
+
+/// Tells the readers what is on the screen, after this picture has gone there.
+fn tell_painted(mail: Option<u32>, first: bool, whole: bool) {
+    if let Some(mail) = mail {
+        dispatch2::DispatchQueue::main().exec_async(move || reader::all().iter().for_each(|reader| reader.painted(mail, first, whole)));
+    }
+}
 
 define_class!(
     // SAFETY: NSView may be subclassed, and only methods meant for it are overridden.
@@ -1200,6 +1212,8 @@ impl Paper {
         state.hits.borrow_mut().clear();
         state.mail.set(mail);
         state.fresh.set(mail);
+        state.unseen.set(mail);
+        state.behind.set(false);
         state.aside.set(talk.aside);
         state.down.set(talk.down);
         state.slow.set(false);
@@ -1255,6 +1269,7 @@ impl Paper {
     pub fn renew(&self, talk: Talk) {
         let state = self.ivars();
         let mut old = state.parts.take();
+        let is_news = talk.mails.iter().any(|letter| letter.unread && old.iter().all(|part| part.letter.id != letter.id));
         let parts = talk.mails.into_iter().map(|letter| match old.iter().position(|part| part.letter.id == letter.id) {
             Some(n) => Part { letter, ..old.swap_remove(n) },
             None => Part { open: true, letter, top: 0.0, high: 0.0, page: None, web: None, head: HEAD, crowd: 0.0, under: CROWD, warn: 0.0, card: 0.0, files: 0.0, wide: false, every: false, seam: (0.0, 0.0) },
@@ -1264,10 +1279,21 @@ impl Paper {
         state.tags.replace(talk.tags);
         state.aside.set(talk.aside);
         state.chosen.set(None);
-        // Nobody sees a mail that comes while the window lies behind others, so that one stays unread.
+        // Nobody sees a mail that comes while the window lies behind others, so that one stays unread until the person is back.
         if self.window().is_some_and(|window| window.isKeyWindow()) {
             state.fresh.set(state.mail.get());
+            if is_news {
+                state.unseen.set(state.mail.get());
+            }
+        } else if is_news {
+            state.behind.set(true);
         }
+    }
+
+    /// The conversation, if a mail came into it while the window lay behind others and the person is back now.
+    pub fn is_back(&self) -> Option<u32> {
+        let state = self.ivars();
+        state.mail.get().filter(|_| self.window().is_some_and(|window| window.isKeyWindow()) && state.behind.take())
     }
 
     /// The open mails, the newest first, with what is allowed for their pictures.
@@ -1586,6 +1612,11 @@ impl Paper {
         }
         if changed {
             self.place(false);
+        }
+        let shown = self.in_web().map(|at| state.parts.borrow()[at].letter.id);
+        if shown.is_some() && state.fresh.get() == shown {
+            state.fresh.set(None);
+            tell_painted(shown, false, true);
         }
     }
 
@@ -2274,12 +2305,11 @@ impl Paper {
                     let hits: Vec<_> = state.hits.borrow().iter().enumerate().filter(|(_, hit)| hit.0 == at).map(|(n, hit)| (hit.1, hit.2, n == now)).collect();
                     let chosen = state.chosen.get().filter(|(one, a, b)| *one == at && a != b).map(|(_, a, b)| (a.min(b), a.max(b)));
                     crate::with_window(|w| scenes::draw(pen, page, &w.reader.pictures, letter.id, (side(wide), part.text_top()), dirty, chosen, &hits));
-                    if (state.fresh.get() == Some(letter.id) || at + 1 == parts.len())
-                        && let Some(mail) = state.fresh.take()
-                    {
-                        // Told after this picture has gone to the screen.
-                        dispatch2::DispatchQueue::main().exec_async(move || reader::all().iter().for_each(|reader| reader.painted(mail)));
-                    }
+                }
+                if state.mail.get() == Some(letter.id) || at + 1 == parts.len() {
+                    let whole = part.page.as_ref().is_some_and(|page| !page.scene.unsure);
+                    let (unseen, fresh) = (state.unseen.take(), if whole { state.fresh.take() } else { None });
+                    tell_painted(unseen.or(fresh), unseen.is_some(), fresh.is_some());
                 }
             }
             for (n, (area, one)) in press.iter().enumerate().skip(state.foot.get()) {

@@ -415,21 +415,31 @@ impl Reader {
         self.paper.place(false);
     }
 
-    /// The mail is on the screen. Now there is time to lay out the ones above and below it.
-    pub fn painted(&self, mail: u32) {
-        if self.window.is_none() {
+    /// The mail is on the screen. With `first` it was not there before, and counts as read now. With `whole` its text is there too, and there is time to lay
+    /// out the ones above and below it.
+    pub fn painted(&self, mail: u32, first: bool, whole: bool) {
+        if whole && self.window.is_none() {
             crate::measure::painted(mail);
         }
-        if self.open.get() == Some(mail) {
+        if self.open.get() != Some(mail) {
+            return;
+        }
+        if first {
             match settings::with(|settings| settings.mark_as_read_delay) {
                 0 => crate::with_mails(|mails| mails.act(&[mail], Action::Read)),
                 1.. => self.read_later(mail),
                 _ => {}
             }
-            if self.window.is_some() {
-                return;
-            }
+        }
+        if whole && self.window.is_none() {
             crate::with_window(|w| w.list.neighbours().into_iter().for_each(|mail| self.prepare(mail)));
+        }
+    }
+
+    /// The person is back at the window, and sees what came into the open conversation meanwhile.
+    pub fn back(&self) {
+        if let Some(mail) = self.paper.is_back() {
+            self.painted(mail, true, false);
         }
     }
 
